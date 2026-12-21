@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-970: the user's own Shell starts in the active project's folder (Coding Mode's rule:
+// the user's own Shell starts in the active project's folder (Coding Mode's rule:
 // primary repo, else the first linked repo/folder), never the agent's runtime cwd, and falls
 // back to the home folder (null → host default) only when there is no project, no folder or
 // the read failed — a read still in flight is "pending", never home.
@@ -58,14 +58,14 @@ function resource(id: string, path: string, extra: Record<string, unknown> = {})
 const nexusLane = {
   id: "lane-1",
   kind: "extension",
-  title: "alpha",
+  title: "ace",
   closePolicy: "locked",
   regionAffinity: "main",
   extensionId: "lens.nexus",
   extensionSurfaceId: "nexus-conversation",
   params: {
     projectId: "p1",
-    target: "alpha",
+    target: "ace",
     // The agent's own runtime folder must NOT become the shell's cwd.
     cwd: "/home/u/.nexus/agents/a_1/sessions/s_1",
   },
@@ -167,7 +167,7 @@ describe("useLocalShellCwd", () => {
   });
 
   it("A→B→A never reuses A's earlier folder: pending until A's fresh read settles", async () => {
-    const laneB = { ...nexusLane, id: "lane-2", params: { projectId: "p2", target: "beacon" } } as SurfaceInstance;
+    const laneB = { ...nexusLane, id: "lane-2", params: { projectId: "p2", target: "builder" } } as SurfaceInstance;
     mocks.layout = layoutWithMain(nexusLane);
     mocks.getProject.mockResolvedValueOnce({ resources: [resource("old", "/home/u/Projects/a-old")] });
     const { result, rerender } = renderHook(() => useLocalShellCwd());

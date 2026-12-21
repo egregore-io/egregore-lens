@@ -1,8 +1,8 @@
-// Agent profile data (profile-v7): the skill and MCP library an agent can be
+// Agent profile data (profile design): the skill and MCP library an agent can be
 // granted, its grants on the `agent:<id>` scope, and its read-only access.
-//   readAgentLibrary   → agent_config_library (T-1612)
-//   readAccessSummary  → agent_access_summary (T-1613)
-//   avatarWrite        → set_agent_avatar     (T-1615)
+// readAgentLibrary → agent_config_library
+// readAccessSummary → agent_access_summary
+// avatarWrite → set_agent_avatar
 // On an older backend without those calls, each falls back to what exists.
 import {
   skillWarningWrite,
@@ -18,6 +18,12 @@ import {
 } from "@/stores/roles";
 import type { NexusRuntime } from "./model";
 import type { NexusAvatar } from "./store";
+import type {
+  AgentToolRequirementSource,
+  AgentToolRequirementsResponse,
+  McpGrantEffectiveProvider,
+  McpGrantEffectiveResponse,
+} from "./mcpGrantsApi";
 
 export const NEXUS_BUS = "nexus-bus";
 
@@ -38,7 +44,7 @@ export const NEXUS_BUS_TOOLS: readonly string[] = [
   "memory__search",
 ];
 
-/* ---------- T-1612 library ---------- */
+/* ---------- library ---------- */
 
 export type LibrarySkillSource = RoleLibrarySkillEntry["source"] | "nexus";
 export type LibrarySkill = Readonly<Omit<RoleLibrarySkillEntry, "source"> & { source: LibrarySkillSource }>;
@@ -75,7 +81,7 @@ function withNexusBus(skills: readonly LibrarySkill[]): LibrarySkill[] {
 }
 
 /**
- * The whole library for one agent: agent_config_library (T-1612). An older
+ * The whole library for one agent: agent_config_library. An older
  * backend without it gets a library assembled from what exists: the
  * session_skills discovery and the servers and Hub grants named in the
  * config scopes.
@@ -148,7 +154,16 @@ export async function readAgentLibrary(
 
 export type ServerKind = "nexus" | "hub" | "stdio" | "http";
 
-export type ServerTool = Readonly<{ name: string; description?: string }>;
+export type ServerTool = Readonly<{
+  name: string;
+  description?: string;
+  allowed?: boolean;
+  globalEnabled?: boolean;
+  blockedBy?: string | null;
+  canGrantForAgent?: boolean;
+  isOverride?: boolean;
+  reason?: string;
+}>;
 
 export type ServerView = Readonly<{
   name: string;
@@ -156,18 +171,35 @@ export type ServerView = Readonly<{
   locked: boolean;
   on: boolean;
   tools: readonly ServerTool[];
-  /** Tools denied by a `<provider>/<tool>` Hub grant. */
+  /** Tools denied by live MCP Hub grants. */
   offTools: ReadonlySet<string>;
-  /** True when the `agent:<id>` scope has an explicit Hub grant override for this server. */
+  /** True when live MCP Hub holds an explicit per-agent override for this server. */
   hasAgentOverride: boolean;
-  /** Tool names with an explicit `<provider>/<tool>` override on the `agent:<id>` scope. */
+  /** Tool names with an explicit `<provider>/<tool>` override in live MCP Hub. */
   overriddenTools: ReadonlySet<string>;
+  /** Live Hub global enablement (true for non-Hub / older Gateways). */
+  globalEnabled: boolean;
+  /** Blocking layer reported by live MCP Hub (`global_provider`, `agent_wildcard`, etc.). */
+  blockedBy: string | null;
+  /** Whether a per-agent grant toggle is allowed by live MCP Hub. */
+  canGrantForAgent: boolean;
+  /** Effective reason reported by live MCP Hub. */
+  reason?: string;
+  /** Read-only roles/skills requiring this provider (`nexus.agent_tool_requirements`). */
+  requiredBy: readonly AgentToolRequirementSource[];
   /** The muted subtitle: a custom server's command or URL, a Hub label. */
   summary: string;
 }>;
 
-/** A server an on skill needs that is off; `write` is its Turn on, if any. */
-export type SkillNeed = Readonly<{ server: string; write: RoleAgentConfigSetScopeInput | null }>;
+/** A server an on skill needs that is off; custom servers write via agentConfig,
+ *  while Hub servers grant live via `nexus.mcp_grants_grant`. */
+export type SkillNeed = Readonly<{
+  server: string;
+  write: RoleAgentConfigSetScopeInput | null;
+  hubGrantTarget?: string;
+  canGrantForAgent?: boolean;
+  blockedBy?: string | null;
+}>;
 
 export type SkillView = Readonly<{
   name: string;
@@ -187,47 +219,145 @@ export type GrantsView = Readonly<{
   warnings: number;
 }>;
 
-type Provenance = RoleAgentConfigReadResult["effective"]["provenance"];
-
-function hubEffect(p: Provenance | undefined, target: string) {
-  return p?.hubGrants?.[target]?.effect ?? null;
+function requirementsByProvider(
+  toolRequirements: AgentToolRequirementsResponse | null | undefined,
+): Map<string, AgentToolRequirementSource[]> {
+  const byProvider = new Map<string, AgentToolRequirementSource[]>();
+  const seenKey = new Map<string, Set<string>>();
+  for (const req of toolRequirements?.requirements ?? []) {
+    const pid = req.providerId?.trim();
+    if (!pid) continue;
+    let list = byProvider.get(pid);
+    let seen = seenKey.get(pid);
+    if (!list) {
+      list = [];
+      byProvider.set(pid, list);
+    }
+    if (!seen) {
+      seen = new Set();
+      seenKey.set(pid, seen);
+    }
+    for (const src of req.sources ?? []) {
+      const k = `${src.kind}:${src.id}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      list.push(src);
+    }
+  }
+  return byProvider;
 }
 
 export function grantsView(
   library: AgentLibrary,
   config: RoleAgentConfigReadResult | null,
   agentId: string,
+  liveEffective?: McpGrantEffectiveResponse | null,
+  toolRequirements?: AgentToolRequirementsResponse | null,
 ): GrantsView {
   // An older or partial config read may omit `effective`: show nothing granted, never crash.
   const p = config?.effective?.provenance;
-  const agentHubGrants = config?.scopes?.[`agent:${agentId}`]?.hubGrants ?? {};
+  const reqsByProvider = requirementsByProvider(toolRequirements);
+
+  const liveProviderById = new Map<string, McpGrantEffectiveProvider>();
+  for (const prov of liveEffective?.providers ?? []) {
+    liveProviderById.set(prov.providerId, prov);
+  }
+  const liveOverrideTargets = new Set((liveEffective?.overrides ?? []).map((o) => o.target));
+
+  // Merge library Hub providers with any live providers reported by MCP Hub.
+  const hubProviderIds: RoleLibraryHubProviderEntry[] = [...library.hubProviders];
+  const seenHubIds = new Set(hubProviderIds.map((h) => h.id));
+  for (const liveProv of liveEffective?.providers ?? []) {
+    if (seenHubIds.has(liveProv.providerId)) continue;
+    seenHubIds.add(liveProv.providerId);
+    hubProviderIds.push({
+      id: liveProv.providerId,
+      label: liveProv.displayName,
+      connected: liveProv.online,
+      locked: liveProv.providerId === NEXUS_BUS,
+      tools: liveProv.tools.map((t) => ({ name: t.toolId })),
+    });
+  }
+
   const servers: ServerView[] = [
-    ...library.hubProviders.map((h): ServerView => {
+    ...hubProviderIds.map((h): ServerView => {
       const locked = h.id === NEXUS_BUS || Boolean(h.locked);
+      const liveProv = liveProviderById.get(h.id) ?? null;
       const prefix = `${h.id}/`;
+      const descByTool = new Map(h.tools.map((t) => [t.name, t.description]));
+
+      const tools: ServerTool[] = locked
+        ? h.tools.map((t) => ({ name: t.name, description: t.description, allowed: true, globalEnabled: true, canGrantForAgent: true }))
+        : liveProv && liveProv.tools.length > 0
+          ? liveProv.tools.map((t) => ({
+              name: t.toolId,
+              description: descByTool.get(t.toolId),
+              allowed: t.allowed,
+              globalEnabled: t.globalEnabled ?? liveProv.globalEnabled ?? true,
+              blockedBy: t.blockedBy ?? null,
+              canGrantForAgent: t.canGrantForAgent ?? (t.globalEnabled ?? liveProv.globalEnabled ?? true),
+              isOverride: t.isOverride || liveOverrideTargets.has(`${h.id}/${t.toolId}`),
+              reason: t.reason,
+            }))
+          : h.tools.map((t) => ({
+              name: t.name,
+              description: t.description,
+              allowed: liveProv ? liveProv.allowed : false,
+              globalEnabled: liveProv ? (liveProv.globalEnabled ?? true) : true,
+              blockedBy: liveProv?.blockedBy ?? null,
+              canGrantForAgent: liveProv ? (liveProv.canGrantForAgent ?? (liveProv.globalEnabled ?? true)) : false,
+              isOverride: liveOverrideTargets.has(`${h.id}/${t.name}`),
+            }));
+
       const overriddenTools = new Set(
         locked
           ? []
-          : Object.keys(agentHubGrants)
-              .filter((k) => k.startsWith(prefix))
-              .map((k) => k.slice(prefix.length))
-              .filter(Boolean),
+          : [
+              ...[...liveOverrideTargets]
+                .filter((k) => k.startsWith(prefix))
+                .map((k) => k.slice(prefix.length))
+                .filter(Boolean),
+              ...tools.filter((t) => t.isOverride).map((t) => t.name),
+            ],
       );
+
+      const globalEnabled = locked ? true : (liveProv?.globalEnabled ?? true);
+      const blockedBy = locked ? null : (liveProv?.blockedBy ?? null);
+      const canGrantForAgent = locked
+        ? false
+        : liveProv
+          ? (liveProv.canGrantForAgent ?? globalEnabled)
+          : Boolean(liveEffective);
+      const on = locked ? true : Boolean(liveProv?.allowed);
+      const offTools = new Set(
+        locked ? [] : tools.filter((t) => t.allowed === false).map((t) => t.name),
+      );
+      const hasAgentOverride =
+        !locked && (Boolean(liveProv?.isOverride) || liveOverrideTargets.has(h.id));
+
       return {
         name: h.id,
         kind: locked ? "nexus" : "hub",
         locked,
-        on: locked || (hubEffect(p, h.id) ?? hubEffect(p, "*")) === "allow",
-        tools: h.tools,
-        offTools: new Set(
-          locked ? [] : h.tools.map((t) => t.name).filter((t) => hubEffect(p, `${h.id}/${t}`) === "deny"),
-        ),
-        hasAgentOverride: !locked && Object.prototype.hasOwnProperty.call(agentHubGrants, h.id),
+        on,
+        tools,
+        offTools,
+        hasAgentOverride,
         overriddenTools,
-        summary: h.label && h.label !== h.id ? h.label : "",
+        globalEnabled,
+        blockedBy,
+        canGrantForAgent,
+        reason: liveProv?.reason,
+        requiredBy: reqsByProvider.get(h.id) ?? [],
+        summary:
+          liveProv?.displayName && liveProv.displayName !== h.id
+            ? liveProv.displayName
+            : h.label && h.label !== h.id
+              ? h.label
+              : "",
       };
     }),
-    // A custom server lists its probed tools read-only (T-1646): custom
+    // A custom server lists its probed tools read-only: custom
     // stdio/http servers are server-level only, and per-tool grants exist
     // only for Hub servers.
     ...library.customMcpServers.map((s): ServerView => {
@@ -241,30 +371,53 @@ export function grantsView(
         offTools: new Set(),
         hasAgentOverride: false,
         overriddenTools: new Set(),
+        globalEnabled: true,
+        blockedBy: null,
+        canGrantForAgent: true,
+        requiredBy: reqsByProvider.get(s.name) ?? [],
         summary: s.summary,
       };
     }),
   ];
   const onServers = new Set(servers.filter((s) => s.on).map((s) => s.name));
-  // The backend's skillWarnings (T-1612) when it reports them; an older
-  // backend gets the same rows worked out here.
+  const serverByName = new Map(servers.map((s) => [s.name, s]));
   const reported = config?.effective?.skillWarnings;
   const skills = library.skills.map((s): SkillView => {
     const locked = s.name === NEXUS_BUS || Boolean(s.locked);
     const on = locked || p?.skills?.[s.name]?.enabled === true;
     const needs = s.requiredMcpServers;
-    const missing: SkillNeed[] = reported
-      ? reported
-          .filter((w) => w.skill === s.name)
-          .map((w) => ({ server: w.server, write: w.action ? skillWarningWrite(w.action) : null }))
-      : on
-        ? needs
-            .filter((n) => !onServers.has(n))
-            .map((n) => {
-              const server = servers.find((x) => x.name === n);
-              return { server: n, write: server ? serverPatch(agentId, server, true) : null };
-            })
-        : [];
+    const missing: SkillNeed[] = [];
+    const seenMissing = new Set<string>();
+    const addMissing = (serverName: string, actionWrite: RoleAgentConfigSetScopeInput | null) => {
+      if (seenMissing.has(serverName) || onServers.has(serverName)) return;
+      seenMissing.add(serverName);
+      const server = serverByName.get(serverName);
+      if (server?.kind === "hub") {
+        missing.push({
+          server: serverName,
+          write: null,
+          hubGrantTarget: server.name,
+          canGrantForAgent: server.canGrantForAgent && server.globalEnabled,
+          blockedBy: server.blockedBy,
+        });
+      } else {
+        missing.push({
+          server: serverName,
+          write: actionWrite ?? (server ? customServerPatch(agentId, server.name, true) : null),
+        });
+      }
+    };
+    if (on) {
+      for (const n of needs) {
+        addMissing(n, null);
+      }
+    }
+    if (reported) {
+      for (const w of reported) {
+        if (w.skill !== s.name) continue;
+        addMissing(w.server, w.action ? skillWarningWrite(w.action) : null);
+      }
+    }
     return {
       name: s.name,
       description: s.description,
@@ -284,44 +437,27 @@ export function skillUsers(server: string, skills: readonly SkillView[]) {
   return skills.filter((s) => s.on && s.name !== server && s.needs.includes(server)).map((s) => s.name);
 }
 
-/** The `agent:<id>` scope write for one switch. */
+/** The `agent:<id>` scope write for one skill switch. */
 export function skillPatch(agentId: string, name: string, on: boolean): RoleAgentConfigSetScopeInput {
   return { scope: `agent:${agentId}`, skills: { [name]: { enabled: on } } };
 }
 
-export function serverPatch(agentId: string, server: ServerView, on: boolean): RoleAgentConfigSetScopeInput {
-  return server.kind === "hub"
-    ? { scope: `agent:${agentId}`, hubGrants: { [server.name]: on ? "allow" : "deny" } }
-    : { scope: `agent:${agentId}`, mcpServers: { [server.name]: { enabled: on } } };
-}
-
-export function toolPatch(
+/** The `agent:<id>` scope write for one custom stdio/http MCP server switch.
+ *  Hub servers MUST use live `nexus.mcp_grants_*`, never `agentConfig`. */
+export function customServerPatch(
   agentId: string,
-  provider: string,
-  tool: string,
-  allow: boolean,
+  serverName: string,
+  on: boolean,
 ): RoleAgentConfigSetScopeInput {
-  return { scope: `agent:${agentId}`, hubGrants: { [`${provider}/${tool}`]: allow ? "allow" : "deny" } };
+  return { scope: `agent:${agentId}`, mcpServers: { [serverName]: { enabled: on } } };
 }
 
-/** Clear an explicit `agent:<id>` Hub grant override for one server back to default. */
-export function serverResetPatch(agentId: string, server: Pick<ServerView, "name">): RoleAgentConfigSetScopeInput {
-  return { scope: `agent:${agentId}`, hubGrants: { [server.name]: null } };
+export function serverPatch(agentId: string, server: ServerView, on: boolean): RoleAgentConfigSetScopeInput | null {
+  if (server.kind === "hub" || server.kind === "nexus") return null;
+  return customServerPatch(agentId, server.name, on);
 }
 
-/** Clear explicit `agent:<id>` per-tool Hub grant override(s) back to default. */
-export function toolResetPatch(
-  agentId: string,
-  provider: string,
-  tools: readonly string[],
-): RoleAgentConfigSetScopeInput {
-  return {
-    scope: `agent:${agentId}`,
-    hubGrants: Object.fromEntries(tools.map((tool) => [`${provider}/${tool}`, null])),
-  };
-}
-
-/* ---------- T-1613 read-only access ---------- */
+/* ---------- read-only access ---------- */
 
 export type AccessFolder = Readonly<{ path: string; kind: string; mode: "r" | "rw"; locked: boolean; note?: string }>;
 
@@ -384,7 +520,7 @@ export function accessFromSummary(result: RoleAgentAccessSummaryResult): AccessS
 }
 
 /**
- * The agent's access, read-only: agent_access_summary (T-1613). An older
+ * The agent's access, read-only: agent_access_summary. An older
  * backend without it shows only the runtime's working folder; nothing is
  * assumed from the harness.
  */
@@ -397,7 +533,7 @@ export async function readAccessSummary(
   return accessFromSummary(await driver.readAgentAccessSummary(args));
 }
 
-/* ---------- T-1615 avatar ---------- */
+/* ---------- avatar ---------- */
 
 /** The picker shows the default mark and seven variants of it. */
 export const AVATAR_VARIANTS = 8;

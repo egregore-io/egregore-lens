@@ -3,7 +3,7 @@
  *
  * The KERNEL owns the runtime event subscription — plugins call
  * `ctx.events.on(stream, ...)` and never import raw event transports or
- * `@tauri-apps/api/event`, keeping the sandbox boundary intact (indigo, minimal
+ * `@tauri-apps/api/event`, keeping the sandbox boundary intact (integrator, minimal
  * Option A). `events:terminal` and `events:fleet` are wired; the rest of the
  * P1-8 stream matrix (session/turn/nav) is deferred, and requesting an unwired
  * stream fails loud.

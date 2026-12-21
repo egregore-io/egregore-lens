@@ -52,7 +52,7 @@ def _run(coro: Any) -> Any:
 def events(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, Any], tuple[Any, ...]]]:
     """Wire the store to tmp_path and record the board's lane events.
 
-    T-1170 B3: decision writes go on ``lens.action-board/items`` (the old
+    B3: decision writes go on ``lens.action-board/items`` (the old
     ``action_items_changed`` notice is gone). Each record is (key, payload,
     and, from a separate connection at delivery, the committed ``(decision
     count, event count, revision of the named decision)``), so
@@ -360,7 +360,7 @@ def test_the_caller_cannot_set_host_fields(tmp_path, events, field):
     before = _store(tmp_path)
     emitted = len(events)
     values = {"id": "mine", "ref": "D-99", "state": "decided", "revision": 7, "origin": "agent_door",
-              "origin_ref": "nexus-board:Q-08", "asked_by": {"type": "agent", "id": "triage", "label": "triage"},
+              "origin_ref": "nexus-board:Q-08", "asked_by": {"type": "agent", "id": "triager", "label": "triager"},
               "answer": {"option_key": "a"}, "current_answer_id": "e", "created_at": 1,
               "updated_at": 1, "decided_at": 1}
     with pytest.raises(pydantic.ValidationError):
@@ -1096,12 +1096,12 @@ def test_decisions_persist_across_store_reopen(tmp_path, events):
     _connect_ui_cache_db().close()
     assert _list().decisions == [answered]
 
-# T-389: descriptive identity never impersonates the writer.
+# descriptive identity never impersonates the writer.
 def test_asking_metadata_keeps_writer_provenance_and_frozen_answer(tmp_path, events):
     from lens.schemas import ActionDecisionMetadataUpdateArgs
     from lens.domains.projects.action_decisions import action_decision_metadata_update_impl
-    decision = _create(asker={"kind": "agent", "id": "triage"})
-    assert decision.asker.model_dump() == {"kind": "agent", "id": "triage"}
+    decision = _create(asker={"kind": "agent", "id": "triager"})
+    assert decision.asker.model_dump() == {"kind": "agent", "id": "triager"}
     assert decision.origin == "local_user" and decision.asked_by.type == "user"
     answered = _answer(decision.id, decision.revision, "change", text="Yes").decision
     args = ActionDecisionMetadataUpdateArgs(id=decision.id, expected_revision=answered.revision,
@@ -1142,7 +1142,7 @@ def test_linked_ticket_must_exist_in_the_decisions_project(tmp_path, events):
 def test_metadata_correction_cannot_edit_the_question_and_explicit_null_clears_only_the_asker(tmp_path, events):
     from lens.schemas import ActionDecisionMetadataUpdateArgs
     from lens.domains.projects.action_decisions import action_decision_metadata_update_impl
-    d = _create(asker={"kind":"agent", "id":"triage"})
+    d = _create(asker={"kind":"agent", "id":"triager"})
     with pytest.raises(ValueError):
         ActionDecisionMetadataUpdateArgs(id=d.id, expected_revision=1, title="Changed")
     args = ActionDecisionMetadataUpdateArgs(id=d.id, expected_revision=1, asker=None)
@@ -1153,7 +1153,7 @@ def test_metadata_correction_cannot_edit_the_question_and_explicit_null_clears_o
 
 
 # ---------------------------------------------------------------------------
-# T-1170 B3: lens.action-board/items
+# B3: lens.action-board/items
 # ---------------------------------------------------------------------------
 
 @pytest.fixture

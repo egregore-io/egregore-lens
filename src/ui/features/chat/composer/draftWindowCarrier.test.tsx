@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-1806 (re-ported from T-910 story 4): "moving a tab moves its state", across OS windows. A native chat tab's
+// (shared window handling): "moving a tab moves its state", across OS windows. A native chat tab's
 // draft (story 2's registry, keyed by exact session) leaves with the tab and is waiting for
 // its composer in the new window; the old window keeps no copy.
 import { act, cleanup, renderHook } from "@testing-library/react";
@@ -13,12 +13,12 @@ import {
 import type { SurfaceInstance } from "@/ui/workbench/protocol";
 import { inspectComposerDrafts, resetComposerDraftsForTests, useComposerDrafts } from "./ComposerDraft";
 
-const architectKey = "egregore.session:s-timber\u0000\u0000session:s-timber";
+const architectKey = "egregore.session:s-tech\u0000\u0000session:s-tech";
 const architect: SurfaceInstance = {
-  id: "surface-timber",
+  id: "surface-tech",
   kind: "chat",
-  title: "Timber",
-  sessionId: "s-timber",
+  title: "Tech",
+  sessionId: "s-tech",
   closePolicy: "close-leaf",
   regionAffinity: "main",
 };
@@ -36,17 +36,17 @@ describe("a native chat's draft moves with its tab to another window", () => {
   it("exports the session's draft text, the destination retains it under the same key, the source lets go", () => {
     const { result } = renderHook(() => useComposerDrafts());
     act(() => { result.current.draftFor(architectKey).setText("half a thought"); });
-    act(() => { result.current.draftFor("egregore.session:s-bravo\u0000\u0000session:s-bravo").setText("Bravo's"); });
+    act(() => { result.current.draftFor("egregore.session:s-bot\u0000\u0000session:s-bot").setText("Bot's"); });
 
     const state = exportTabState(architect);
     expect(state["native-drafts"]).toEqual([{ key: architectKey, text: "half a thought" }]);
 
-    // The source lets go of Timber's draft only (Bravo's stays).
+    // The source lets go of Sender's draft only (Reviewer's stays).
     releaseTabState(architect);
     expect(inspectComposerDrafts().map((entry) => entry.key)).not.toContain(architectKey);
-    expect(inspectComposerDrafts().some((entry) => entry.text === "Bravo's")).toBe(true);
+    expect(inspectComposerDrafts().some((entry) => entry.text === "Bot's")).toBe(true);
 
-    // In the destination (a fresh registry), the draft waits for Timber's composer.
+    // In the destination (a fresh registry), the draft waits for Sender's composer.
     resetComposerDraftsForTests();
     importTabState(architect, state);
     expect(inspectComposerDrafts()).toContainEqual(

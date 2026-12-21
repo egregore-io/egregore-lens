@@ -1,4 +1,4 @@
-// Manager · Allowance tab and the Usage strip page (v5).
+// Manager · Allowance tab and the Usage strip page.
 import { AccessLead, InsetBox } from "./access/AccessKit";
 import { FormField } from "@/ui/design/patterns/forms";
 import { useState } from "react";

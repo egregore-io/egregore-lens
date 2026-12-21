@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// agent-brief-v8: the Identity row, the host usage card and the one native
+// agent-brief design: the Identity row, the host usage card and the one native
 // select chevron (core <Select data-chevron="native">).
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { readFileSync } from "node:fs";
@@ -17,7 +17,7 @@ afterEach(cleanup);
 
 const GW = "http://127.0.0.1:4197";
 const member = {
-  agentId: "a_orbit", name: "Orbit", sessionId: "s_orbit_1", agent: "claude", role: "UI builder", kind: "agent", presence: "online",
+  agentId: "a_drafter", name: "Drafter", sessionId: "s_drafter_1", agent: "claude", role: "UI builder", kind: "agent", presence: "online",
 };
 const snapshot = {
   status: { configured: true, connected: true, writeAuthenticated: true, gatewayUrl: GW },
@@ -34,14 +34,14 @@ function facts(over: Record<string, unknown> = {}) {
     harness: "claude", harnessName: "Claude Code", runtime: { transport: "acp", startedAt: Date.now() - 60_000 },
     runtimeCount: 1, lastSeen: Date.now() - 5_000, presence: "online", connection: null,
     operatorStopped: false, runtimeStopped: false, isPinned: true, attach: null, lifecycle: [],
-    permissionScope: { gatewayUrl: GW, agentId: "a_orbit", sessionId: "s_orbit_1" },
+    permissionScope: { gatewayUrl: GW, agentId: "a_drafter", sessionId: "s_drafter_1" },
     noCompactionSignal: false, capabilities: [],
     ...over,
   };
 }
 
 const contract = {
-  hero: { name: "Orbit", status: { state: "online", label: "online" } },
+  hero: { name: "Drafter", status: { state: "online", label: "online" } },
   context: {},
   telemetry: { rows: [] },
   drilldown: { latest: [], history: { initial: [], total: 0 }, search: async () => [] },
@@ -54,7 +54,7 @@ function setup({ analytics, withMember = true }: { analytics?: LensAnalyticsRunt
   const invoke = vi.fn(async (verb: string) => {
     if (verb === "accounts_list")
       return { providerAvailable: true, accounts: [
-        { id: "acc_w", harness: "claude", label: "Work · Max", status: "active", attachedIdentities: [{ agentId: "a_orbit" }], usage: { windows: [] } },
+        { id: "acc_w", harness: "claude", label: "Work · Max", status: "active", attachedIdentities: [{ agentId: "a_drafter" }], usage: { windows: [] } },
         { id: "acc_p", harness: "claude", label: "Personal · Pro", status: "active", attachedIdentities: [], usage: { windows: [] } },
       ] };
     if (verb === "agent_auto_approve_get") return { enabled: false, revision: 1 };
@@ -72,7 +72,7 @@ function setup({ analytics, withMember = true }: { analytics?: LensAnalyticsRunt
       <AgentBriefView
         ui={ui}
         snapshot={snapshot}
-        name="Orbit"
+        name="Drafter"
         contract={contract as never}
         facts={facts() as never}
         member={withMember ? (member as never) : null}
@@ -93,8 +93,8 @@ describe("Agent brief v8 · Identity row", () => {
     // First row of Runtime, labelled Identity, with the avatar and the name.
     expect(runtime.querySelector(".nx-ap-kv")).toBe(identity);
     expect(identity.querySelector(":scope > span")?.textContent).toBe("Identity");
-    const button = within(identity).getByRole("button", { name: "Open Orbit’s identity" });
-    expect(button.textContent).toBe("Orbit");
+    const button = within(identity).getByRole("button", { name: "Open Drafter’s identity" });
+    expect(button.textContent).toBe("Drafter");
     expect(button.querySelector(".nx-ab-idmark")).toBeTruthy();
 
     fireEvent.click(button);
@@ -103,7 +103,7 @@ describe("Agent brief v8 · Identity row", () => {
     expect(openSurface.mock.calls[0]).toEqual(openSurface.mock.calls[1]);
     expect(openSurface.mock.calls[0]).toEqual([
       "nexus",
-      expect.objectContaining({ view: "profile", gatewayUrl: GW, agentId: "a_orbit" }),
+      expect.objectContaining({ view: "profile", gatewayUrl: GW, agentId: "a_drafter" }),
       { title: "Nexus" },
     ]);
   });
@@ -113,7 +113,7 @@ describe("Agent brief v8 · Identity row", () => {
     render(page("session"));
     const identity = screen.getByTestId("nexus-agent-brief-identity");
     expect(within(identity).queryByRole("button")).toBeNull();
-    expect(identity.textContent).toBe("IdentityOrbit");
+    expect(identity.textContent).toBe("IdentityDrafter");
   });
 });
 
@@ -130,7 +130,7 @@ describe("Agent brief v8 · usage card", () => {
     const tab = screen.getByTestId("nexus-agent-brief-usage-tab");
     const card = await within(tab).findByTestId("agent-usage-card");
     await within(card).findByText("Hourly");
-    expect(analytics.agentUsage).toHaveBeenCalledWith(expect.objectContaining({ agentId: "a_orbit", window: "24h" }));
+    expect(analytics.agentUsage).toHaveBeenCalledWith(expect.objectContaining({ agentId: "a_drafter", window: "24h" }));
     expect(within(card).getByText("1.72M")).toBeTruthy();
     expect(within(card).getByRole("button", { name: /View in analytics/ })).toBeTruthy();
     // No Nexus role in the brief's usage.
@@ -140,7 +140,7 @@ describe("Agent brief v8 · usage card", () => {
   it("shows the card's empty and missing-source states", async () => {
     const empty = setup({ analytics: spied({ empty: true }) });
     render(empty.page("usage"));
-    expect(await screen.findByText("No proxy requests from Orbit in this range.")).toBeTruthy();
+    expect(await screen.findByText("No proxy requests from Drafter in this range.")).toBeTruthy();
     cleanup();
     const missing = setup({ analytics: spied({ proxyMissing: true }) });
     render(missing.page("usage"));

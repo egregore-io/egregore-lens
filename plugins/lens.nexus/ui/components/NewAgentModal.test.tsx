@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Owner protocol (2026-07-10): separate tests for EVERY harness and every
+// Operator protocol: separate tests for EVERY harness and every
 // scenario the wire modal offers. A failure here is a Lens bug by definition;
 // daemon-side rejections (e.g. headed pi) are asserted to SURFACE, loudly.
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
@@ -23,7 +23,7 @@ afterEach(() => {
 const snapshot: NexusSnapshot = {
   status: { configured: true, connected: true },
   threads: [
-    { name: "egregore-lens", members: ["indigo"], lastAt: 100 },
+    { name: "egregore-lens", members: ["watcher"], lastAt: 100 },
     { name: "nexus-project", members: [], lastAt: 90 },
   ],
   members: [],
@@ -34,7 +34,7 @@ const snapshot: NexusSnapshot = {
 } as unknown as NexusSnapshot;
 
 function makeUi() {
-  const invoke = vi.fn().mockResolvedValue({ name: "alpha", sessionId: "s_alpha" });
+  const invoke = vi.fn().mockResolvedValue({ name: "sender", sessionId: "s_sender" });
   const addThreadMember = vi.fn().mockResolvedValue(undefined);
   const refresh = vi.fn();
   const send = vi.fn().mockResolvedValue(undefined);
@@ -79,7 +79,7 @@ describe("NewAgentModal — per-harness launches", () => {
       fireEvent.click(launchButton());
 
       await vi.waitFor(() => {
-        expect(onLaunched).toHaveBeenCalledWith("alpha");
+        expect(onLaunched).toHaveBeenCalledWith("sender");
       });
       expect(invoke).toHaveBeenCalledWith("agent_launch", {
         kind: harness,
@@ -149,7 +149,7 @@ describe("NewAgentModal — scenarios", () => {
 
     nameAgent("  ");
     expect(launchButton().disabled).toBe(true);
-    nameAgent("pylon");
+    nameAgent("runner");
     expect(launchButton().disabled).toBe(false);
   });
 
@@ -157,14 +157,14 @@ describe("NewAgentModal — scenarios", () => {
     const { ui, invoke } = makeUi();
     renderModal(ui);
 
-    nameAgent("alpha");
+    nameAgent("sender");
     fireEvent.click(screen.getByRole("button", { name: /Headless/ }));
     fireEvent.click(launchButton());
 
     await vi.waitFor(() => {
       expect(invoke).toHaveBeenCalledWith("agent_launch", {
         kind: "claude",
-        name: "alpha",
+        name: "sender",
         initialPrompt: BOOT,
         headless: true,
       });
@@ -177,7 +177,7 @@ describe("NewAgentModal — scenarios", () => {
 
     // Nexus is unopinionated: roles live in Lens, so the launcher has no Role.
     expect(screen.queryByLabelText(/Role/)).toBeNull();
-    nameAgent("alpha");
+    nameAgent("sender");
     fireEvent.change(screen.getByLabelText(/Project/), {
       target: { value: "lens" },
     });
@@ -189,7 +189,7 @@ describe("NewAgentModal — scenarios", () => {
     await vi.waitFor(() => {
       expect(invoke).toHaveBeenCalledWith("agent_launch", {
         kind: "claude",
-        name: "alpha",
+        name: "sender",
         cwd: "/repo",
         project: "lens",
         initialPrompt: BOOT,
@@ -206,7 +206,7 @@ describe("NewAgentModal — scenarios", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "+ Add initial prompt" }),
     );
-    nameAgent("alpha");
+    nameAgent("sender");
     fireEvent.change(screen.getByLabelText("Initial prompt"), {
       target: { value: "Read the plan." },
     });
@@ -215,7 +215,7 @@ describe("NewAgentModal — scenarios", () => {
     await vi.waitFor(() => {
       expect(invoke).toHaveBeenCalledWith("agent_launch", {
         kind: "claude",
-        name: "alpha",
+        name: "sender",
         initialPrompt: `${BOOT}\n\nRead the plan.`,
       });
     });
@@ -231,7 +231,7 @@ describe("NewAgentModal — scenarios", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "#egregore-lens" }));
     fireEvent.click(screen.getByRole("button", { name: "#nexus-project" }));
-    nameAgent("alpha");
+    nameAgent("sender");
     fireEvent.click(launchButton());
 
     await vi.waitFor(() => {
@@ -239,12 +239,12 @@ describe("NewAgentModal — scenarios", () => {
     });
     expect(invoke).toHaveBeenCalledWith("agent_launch", {
       kind: "claude",
-      name: "alpha",
+      name: "sender",
       initialPrompt: BOOT,
     });
     // Joins use the LAUNCH RESULT name (daemon may stage a_* identities).
-    expect(addThreadMember).toHaveBeenCalledWith("egregore-lens", "alpha");
-    expect(addThreadMember).toHaveBeenCalledWith("nexus-project", "alpha");
+    expect(addThreadMember).toHaveBeenCalledWith("egregore-lens", "sender");
+    expect(addThreadMember).toHaveBeenCalledWith("nexus-project", "sender");
   });
 
   it("a daemon rejection surfaces in the modal instead of vanishing", async () => {
@@ -275,7 +275,7 @@ describe("NewAgentModal — scenarios", () => {
     addRoleSkill("lens", "pm", "board-pm");
     const { ui, invoke } = makeUi();
     renderModal(ui);
-    nameAgent("alpha");
+    nameAgent("sender");
     fireEvent.change(screen.getByLabelText(/Project/), { target: { value: "lens" } });
     fireEvent.click(launchButton());
     await vi.waitFor(() => expect(invoke).toHaveBeenCalled());

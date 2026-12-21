@@ -170,7 +170,7 @@ afterEach(async () => {
 });
 
 // The panel is a list only and a click opens the ticket in the right rail
-// (Owner 2026-11-25); with no workbench layout here, in the pop-up (the same
+//; with no workbench layout here, in the pop-up (the same
 // ticket component). The row stays a row, outlined. Its in-place expansion,
 // List/Board/Calendar views, card status chip and card drag are gone.
 describe("Overview Action Board panel: a list that opens tickets outside itself", () => {

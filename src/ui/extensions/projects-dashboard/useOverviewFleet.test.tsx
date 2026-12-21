@@ -18,14 +18,14 @@ it("resolves the PM by the full link identity, rejects stale reads and counts co
   const state = { project_id: "p1", status: "set", link: { link_row_id: "row", kind: "agent", target_id: "a1", source: "gateway" } } as ProjectManagerState;
   let release!: (state: ProjectManagerState) => void;
   getManager.mockResolvedValueOnce(state).mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
-  members = [{ kind: "link", id: "one", linkId: "row", label: "Alpha", live: true, openable: true, state: "online", activity: "working", currentWork: "Fix T-7" },
+  members = [{ kind: "link", id: "one", linkId: "row", label: "Ace", live: true, openable: true, state: "online", activity: "working", currentWork: "Fix T-7" },
     { kind: "link", id: "two", linkId: "idle", label: "Max", live: true, openable: true, state: "online" },
     { kind: "link", id: "off", linkId: "down", label: "Bo", live: false, state: "unavailable" }] as ProjectFleetLinkMember[];
   const detail = { project: { id: "p1" }, runtime_links: [link] } as ProjectDetail;
   const { result, rerender } = renderHook(({ detail }) => useOverviewFleet({ projectId: "p1", detail, sessions: [], onOpenSession: vi.fn() }), { initialProps: { detail } });
-  await waitFor(() => expect(result.current.manager?.name).toBe("Alpha"));
+  await waitFor(() => expect(result.current.manager?.name).toBe("Ace"));
   expect(result.current.working).toBe(1);
-  expect(result.current.rows.find(r => r.name === "Alpha")?.text).toBe("Fix T-7");
+  expect(result.current.rows.find(r => r.name === "Ace")?.text).toBe("Fix T-7");
   result.current.manager!.open?.();
   expect(open).toHaveBeenCalledWith(members[0]);
   rerender({ detail: { ...detail, runtime_links: [{ ...link, target_id: "reassigned" }] } });
@@ -59,7 +59,7 @@ it("counts every agent the Projects bar draws a live dot for, and is unknown onl
   // draws a live dot for the first two (online) only.
   members = [
     { id: "a", linkId: "a", state: "online", label: "Ali", live: true, openable: true },
-    { id: "b", linkId: "b", state: "online", label: "Beacon", live: true, openable: true, activity: "working" },
+    { id: "b", linkId: "b", state: "online", label: "Builder", live: true, openable: true, activity: "working" },
     { id: "c", linkId: "c", state: "offline", label: "Cy", live: true, openable: true },
     { id: "d", linkId: "d", state: "unavailable", label: "Di", live: false, openable: true },
   ] as ProjectFleetLinkMember[];
@@ -67,7 +67,7 @@ it("counts every agent the Projects bar draws a live dot for, and is unknown onl
   let sessions: unknown[] | null = [running];
   const { result, rerender } = renderHook(() => useOverviewFleet({ projectId: "p1", detail, sessions: sessions as never, onOpenSession: vi.fn() }));
   expect(result.current.active).toBe(3);
-  expect(result.current.rows.map(row => row.name)).toEqual(["Ali", "Beacon", "Eve"]);
+  expect(result.current.rows.map(row => row.name)).toEqual(["Ali", "Builder", "Eve"]);
   expect(result.current.sourceUnknown).toBe(false);
   // The session list not read yet: what is known still counts, flagged as a floor.
   sessions = null;

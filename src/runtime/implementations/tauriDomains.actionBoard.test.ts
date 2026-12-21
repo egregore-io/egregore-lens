@@ -168,13 +168,13 @@ describe("action board runtime domain: tracks", () => {
     vi.mocked(invokeBackend).mockResolvedValueOnce({ ok: false, message: "stale" });
     await expect(api.movePlanning!("a", "todo", fence)).rejects.toThrow("stale");
     await api.reorderTodo!({ orderedItemIds: ["b", "a"], projectId: "p" });
-    await api.getNudgePause!("bravo");
-    await api.setNudgePause!({ agentId: "bravo", paused: true });
+    await api.getNudgePause!("bot");
+    await api.setNudgePause!({ agentId: "bot", paused: true });
     expect(vi.mocked(invokeBackend).mock.calls).toEqual([
       ["board.item_move_planning", { projection: "lens", itemId: "a", targetStatus: "todo", ...fence }],
       ["board.todo_reorder", { orderedItemIds: ["b", "a"], projectId: "p" }],
-      ["board.nudge_pause_get", { agentId: "bravo" }],
-      ["board.nudge_pause_set", { agentId: "bravo", paused: true }],
+      ["board.nudge_pause_get", { agentId: "bot" }],
+      ["board.nudge_pause_set", { agentId: "bot", paused: true }],
     ]);
   });
 

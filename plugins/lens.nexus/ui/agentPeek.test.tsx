@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-// T-958: Agent peek — (1) pin/unpin so it stays open, (2) no duplicated last message,
+// Agent peek — (1) pin/unpin so it stays open, (2) no duplicated last message,
 // (3) clearer status line ("Idle" instead of "Not on anything the app knows of"),
-// (4) Owner's sent message stays in order above the reply without clientMessageId duplication.
+// (4) Operator's sent message stays in order above the reply without clientMessageId duplication.
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ReferenceScope, ReferenceText } from "@/ui/features/references/ReferenceLink";
@@ -18,8 +18,8 @@ const cleanups: Array<() => void> = [];
 const GATEWAY = { gateway: "http://127.0.0.1:4100" };
 const AUTHORITY = {
   gatewayUrl: "http://127.0.0.1:4100",
-  agentId: "a_s_timber",
-  sessionId: "s_timber",
+  agentId: "a_s_drafter",
+  sessionId: "s_drafter",
 };
 
 beforeEach(() => {
@@ -43,9 +43,9 @@ afterEach(() => {
 
 function makeMember(overrides: Partial<NexusMember> = {}): NexusMember {
   return {
-    agentId: "a_s_timber",
-    sessionId: "s_timber",
-    name: "Timber",
+    agentId: "a_s_drafter",
+    sessionId: "s_drafter",
+    name: "Drafter",
     agent: "claude",
     role: "agent",
     presence: "online",
@@ -108,7 +108,7 @@ function makePeekRuntime(options: {
       subscribe: () => () => {},
       answer: async () => {},
     },
-    identityName: () => "Owner",
+    identityName: () => "Supervisor",
     sessionLaneKey: (name: string) => `lane:${name}`,
     sessionConversationRows: () => options.rows,
     queueProjection: () => ({ messages: options.pendingMessages ?? [] }),
@@ -126,12 +126,12 @@ function registerFakeAgentKind(liveState: AgentPeekLiveState) {
   };
   cleanups.push(
     registerScopedReferenceKind({
-      id: "test.t958/agent",
+      id: "test.peek/agent",
       grammar: { type: "sigil-name", sigil: "@" },
       provider: {
         index: (scope) =>
           scope.gateway === GATEWAY.gateway
-            ? new Map([[liveState.name, { id: "g\na_s_timber\ns_timber", label: liveState.name }]])
+            ? new Map([[liveState.name, { id: "g\na_s_drafter\ns_drafter", label: liveState.name }]])
             : null,
         confirm: (token) => ({ target: token }),
         openPeekSession: () => fakeSession,
@@ -144,7 +144,7 @@ function registerFakeAgentKind(liveState: AgentPeekLiveState) {
 describe("Agent peek pin, deduplication, status line, and message ordering", () => {
   it("pins the agent peek open across outside clicks and unpins back to normal hover dismissal", async () => {
     registerFakeAgentKind({
-      name: "Timber",
+      name: "Drafter",
       harness: "claude",
       state: "online",
       work: "T-958",
@@ -158,16 +158,16 @@ describe("Agent peek pin, deduplication, status line, and message ordering", () 
     render(
       <ReferenceScope value={GATEWAY}>
         <div data-testid="outside-area">Outside</div>
-        <ReferenceText text="@Timber" />
+        <ReferenceText text="@Drafter" />
       </ReferenceScope>,
     );
 
-    const chip = await screen.findByRole("button", { name: /@Theo/i });
+    const chip = await screen.findByRole("button", { name: /@Drafter/i });
     await act(async () => {
       fireEvent.pointerEnter(chip, { pointerType: "mouse" });
       fireEvent.focus(chip);
     });
-    const dialog = await screen.findByRole("dialog", { name: /Theo/i });
+    const dialog = await screen.findByRole("dialog", { name: /Drafter/i });
     const pinButton = await screen.findByRole("button", { name: /Pin peek/i });
     expect(pinButton.getAttribute("aria-pressed")).toBe("false");
 
@@ -178,7 +178,7 @@ describe("Agent peek pin, deduplication, status line, and message ordering", () 
 
     // Outside click must NOT dismiss while pinned.
     fireEvent.pointerDown(screen.getByTestId("outside-area"));
-    expect(screen.getByRole("dialog", { name: /Theo/i })).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: /Drafter/i })).toBeTruthy();
 
     // Unpinning restores normal dismiss-on-outside-click behavior.
     fireEvent.click(unpinButton);
@@ -187,7 +187,7 @@ describe("Agent peek pin, deduplication, status line, and message ordering", () 
     });
     fireEvent.pointerDown(screen.getByTestId("outside-area"));
     await waitFor(() => {
-      expect(screen.queryByRole("dialog", { name: /Theo/i })).toBeNull();
+      expect(screen.queryByRole("dialog", { name: /Drafter/i })).toBeNull();
     });
   });
 
@@ -197,7 +197,7 @@ describe("Agent peek pin, deduplication, status line, and message ordering", () 
         {
           key: "saved-1",
           messageId: "m-1",
-          author: "Timber",
+          author: "Drafter",
           mine: false,
           body: "Done with the build check.",
           when: 1765200240000,
@@ -205,7 +205,7 @@ describe("Agent peek pin, deduplication, status line, and message ordering", () 
         {
           key: "live-1",
           messageId: "m-1",
-          author: "Timber",
+          author: "Drafter",
           mine: false,
           body: "Done with the build check.",
           when: 1765200240000,
@@ -223,7 +223,7 @@ describe("Agent peek pin, deduplication, status line, and message ordering", () 
         {
           key: "saved-first-status",
           messageId: "m-first-status",
-          author: "Timber",
+          author: "Drafter",
           mine: false,
           body: "Still waiting for the build.",
           when: 1765200240000,
@@ -231,7 +231,7 @@ describe("Agent peek pin, deduplication, status line, and message ordering", () 
         {
           key: "saved-second-status",
           messageId: "m-second-status",
-          author: "Timber",
+          author: "Drafter",
           mine: false,
           body: "Still waiting for the build.",
           when: 1765200270000,
@@ -247,7 +247,7 @@ describe("Agent peek pin, deduplication, status line, and message ordering", () 
 
   it("shows 'Idle' instead of 'Not on anything the app knows of' when agent has no current work", async () => {
     registerFakeAgentKind({
-      name: "Timber",
+      name: "Drafter",
       harness: "claude",
       state: "online",
       work: null,
@@ -260,38 +260,38 @@ describe("Agent peek pin, deduplication, status line, and message ordering", () 
 
     render(
       <ReferenceScope value={GATEWAY}>
-        <ReferenceText text="@Timber" />
+        <ReferenceText text="@Drafter" />
       </ReferenceScope>,
     );
 
-    const chip = await screen.findByRole("button", { name: /@Theo/i });
+    const chip = await screen.findByRole("button", { name: /@Drafter/i });
     await act(async () => {
       fireEvent.pointerEnter(chip, { pointerType: "mouse" });
       fireEvent.focus(chip);
     });
-    await screen.findByRole("dialog", { name: /Theo/i });
+    await screen.findByRole("dialog", { name: /Drafter/i });
     expect(await screen.findByText("Idle")).toBeTruthy();
     expect(screen.queryByText(/Not on anything the app knows of/i)).toBeNull();
   });
 
   it("keeps the operator's sent message in send-time order above the agent reply and never duplicates by clientMessageId", () => {
-    // Case A: transcript already has Owner's message (by clientMessageId) before Timber's reply,
+    // Case A: transcript already has Operator's message (by clientMessageId) before the agent's reply,
     // and queueProjection still holds that pending command.
     const { runtime: runtimeA, member: memberA } = makePeekRuntime({
       rows: [
         {
-          key: "saved-owner-1",
+          key: "saved-supervisor-1",
           messageId: null,
-          clientMessageId: "cm-owner-1",
-          author: "Owner",
+          clientMessageId: "cm-supervisor-1",
+          author: "Supervisor",
           mine: true,
           body: "check this",
           when: 1765200001000,
         },
         {
-          key: "saved-timber-1",
-          messageId: "m-timber-1",
-          author: "Timber",
+          key: "saved-drafter-1",
+          messageId: "m-drafter-1",
+          author: "Drafter",
           mine: false,
           body: "looking now",
           when: 1765200002000,
@@ -301,7 +301,7 @@ describe("Agent peek pin, deduplication, status line, and message ordering", () 
         {
           id: "cmd-1",
           commandId: "cmd-1",
-          clientMessageId: "cm-owner-1",
+          clientMessageId: "cm-supervisor-1",
           content: "check this",
           state: "queued",
           timestamp: 1765200001000,
@@ -314,13 +314,13 @@ describe("Agent peek pin, deduplication, status line, and message ordering", () 
       "looking now",
     ]);
 
-    // Case B: Owner's pending message is not yet in transcript rows, while Timber's newer reply already is.
+    // Case B: Operator's pending message is not yet in transcript rows, while the agent's newer reply already is.
     const { runtime: runtimeB, member: memberB } = makePeekRuntime({
       rows: [
         {
-          key: "saved-timber-2",
-          messageId: "m-timber-2",
-          author: "Timber",
+          key: "saved-drafter-2",
+          messageId: "m-drafter-2",
+          author: "Drafter",
           mine: false,
           body: "on it",
           when: 1765200010000,
@@ -330,7 +330,7 @@ describe("Agent peek pin, deduplication, status line, and message ordering", () 
         {
           id: "cmd-2",
           commandId: "cmd-2",
-          clientMessageId: "cm-owner-2",
+          clientMessageId: "cm-supervisor-2",
           content: "please check",
           state: "queued",
           timestamp: 1765200005000,

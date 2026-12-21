@@ -1,5 +1,5 @@
 /**
- * v23 title bar slots (gate 1 fix 2). The window-level controls (rail toggle,
+ * title bar slots (gate 1 fix 2). The window-level controls (rail toggle,
  * Back, Forward at the start; the side-panel toggle at the end) live in the
  * title bar, so no control straddles a plate's corner. The app header keeps
  * owning their state and renders them here through a portal. Without a

@@ -1,4 +1,4 @@
-"""T-1646 regression tests: tool list discovery for agent-local custom MCP servers."""
+"""regression tests: tool list discovery for agent-local custom MCP servers."""
 from __future__ import annotations
 
 import asyncio
@@ -230,7 +230,7 @@ def test_agent_config_library_reports_custom_mcp_tools_locally_and_skips_remote(
     backend = NexusBackend(host)  # type: ignore[arg-type]
     store = backend._require_agent_config_store()
     store.set_scope(
-        "agent:a_vector",
+        "agent:a_auditor",
         mcp_servers={
             "local-docs": {
                 "enabled": True,
@@ -255,7 +255,7 @@ def test_agent_config_library_reports_custom_mcp_tools_locally_and_skips_remote(
         backend.agent_config_library(
             NexusAgentConfigLibraryArgs(
                 harness="claude",
-                agentId="a_vector",
+                agentId="a_auditor",
                 expectedGatewayUrl="http://127.0.0.1:43123",
             ),
             None,  # type: ignore[arg-type]
@@ -278,7 +278,7 @@ def test_agent_config_library_reports_custom_mcp_tools_locally_and_skips_remote(
         backend.agent_config_library(
             NexusAgentConfigLibraryArgs(
                 harness="claude",
-                agentId="a_vector",
+                agentId="a_auditor",
                 expectedGatewayUrl="https://remote-node.example:9000",
             ),
             None,  # type: ignore[arg-type]

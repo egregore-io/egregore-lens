@@ -1,4 +1,4 @@
-/* Agent profile (profile-v7). Lens tokens only; sizes follow the v7 mock-up. */
+/* Agent profile (profile design). Lens tokens only; sizes follow the mock-up. */
 .nx-page,
 .nx-ap-dialog {
   --nx-ap-dim: color-mix(in srgb, var(--lens-text-muted) 82%, var(--lens-text-primary));
@@ -729,7 +729,7 @@ button.nx-ap-tag:hover {
 }
 
 /* Phones: the avatar dialog sits outside the nx-dash container, so it
-   follows the viewport. Cancel and "Use avatar" share one wide row (v7). */
+   follows the viewport. Cancel and "Use avatar" share one wide row. */
 @media (max-width: 38.75rem) {
   .nx-ap-dialog-buttons .lens-button {
     flex: auto;
@@ -877,7 +877,7 @@ button.nx-ap-tag:hover {
   }
 }
 
-/* T-1156: Hub reset-to-default & inline "Can X call Y?" effective check */
+/* Hub reset-to-default & inline "Can X call Y?" effective check */
 .nx-ap-row-actions {
   display: inline-flex;
   align-items: center;

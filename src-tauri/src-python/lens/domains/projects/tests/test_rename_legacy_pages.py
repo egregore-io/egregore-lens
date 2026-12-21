@@ -1,4 +1,4 @@
-"""T-1508 regression tests: rename legacy >64-char slugs and skip legacy body checks on rename."""
+"""regression tests: rename legacy >64-char slugs and skip legacy body checks on rename."""
 from __future__ import annotations
 
 import asyncio
@@ -57,7 +57,7 @@ def test_read_and_rename_legacy_long_slug_preserves_redirect_and_links(project: 
         "---\n\n"
         "# Board scheduler ephemeral event loops corrupt Nexus HTTP pool and auth\n\n"
         "## Root Cause And Legacy Heading With `code`\n\n"
-        "Mentions `one`, `two`, `three`, and `four` plus /home/developer/Projects/legacy.py.\n"
+        "Mentions `one`, `two`, `three`, and `four` plus /home/operator/Projects/legacy.py.\n"
     )
     legacy_file = reports_dir / f"{long_slug}.md"
     legacy_file.write_text(legacy_body, encoding="utf-8")
@@ -80,7 +80,7 @@ def test_read_and_rename_legacy_long_slug_preserves_redirect_and_links(project: 
             "slug": long_slug,
             "new_title": "Board scheduler event loops corrupt Nexus HTTP pool",
             "expected_sha256": loaded["sha256"],
-            "author": "vector",
+            "author": "validator",
         },
     )
     new_slug = "board-scheduler-event-loops-corrupt-nexus-http-pool"
@@ -92,7 +92,7 @@ def test_read_and_rename_legacy_long_slug_preserves_redirect_and_links(project: 
     assert (reports_dir / f"{new_slug}.md").exists()
     # Body lines remain untouched.
     assert "## Root Cause And Legacy Heading With `code`" in renamed["content"]
-    assert "/home/developer/Projects/legacy.py" in renamed["content"]
+    assert "/home/operator/Projects/legacy.py" in renamed["content"]
 
     # 3. Redirect table records the full >64-char old slug and both old & new reads work.
     redirects_raw = json.loads((_home(project) / ".redirects.json").read_text(encoding="utf-8"))
@@ -141,7 +141,7 @@ def test_rename_skips_legacy_body_checks_but_still_enforces_title_mismatch_and_s
         "---\n\n"
         "# Legacy Page — Complete Overview\n\n"
         "## Title Case Legacy Section\n\n"
-        "Paragraph with `a`, `b`, `c`, `d` and /home/developer/Projects/raw.txt.\n"
+        "Paragraph with `a`, `b`, `c`, `d` and /home/operator/Projects/raw.txt.\n"
     )
     legacy_path.write_text(legacy_content, encoding="utf-8")
 

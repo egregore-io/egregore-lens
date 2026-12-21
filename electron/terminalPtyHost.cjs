@@ -5,7 +5,7 @@ const { randomUUID } = require("node:crypto");
 const { createOperatorDrawerControl } = require("./operatorDrawerControl.cjs");
 
 /**
- * Lens main owns the user's local shells (shell B, T-975 §5/§6).
+ * Lens main owns the user's local shells (shell B, §5/§6).
  *
  * The renderer never chooses what runs: it names a profile, and main resolves the program,
  * its argv and its environment. The only profile today is `user-shell`: the passwd login
@@ -27,7 +27,7 @@ const MAX_SESSION_SHELL_ID = 4096;
 const SHELL_PREPARATION_TTL_MS = 15_000;
 const DRAWER_RUN_DIALECTS = new Set(["bash", "zsh", "sh", "shell"]);
 
-/** Names copied from Lens main's desktop environment into shell B (T-975 §5, D3). */
+/** Names copied from Lens main's desktop environment into shell B (§5, D3). */
 const SHELL_ENV_ALLOWED_NAMES = new Set([
   "PATH",
   "LANG",
@@ -39,7 +39,7 @@ const SHELL_ENV_ALLOWED_NAMES = new Set([
 ]);
 const SHELL_ENV_ALLOWED_PREFIXES = ["LC_"];
 
-/** T-975 §5 deny list; guards the prefix-matched names (LC_*) of the base env. */
+/** §5 deny list; guards the prefix-matched names (LC_*) of the base env. */
 const SHELL_ENV_DENIED = [
   /^NEXUS_/i,
   /^CLAUDE_CODE_SESSION_ID$/i,
@@ -285,7 +285,7 @@ function createTerminalPtyHost(options = {}) {
   }
 
   /**
-   * T-1806 (re-ported from T-910 story 4): hand a running endpoint to another window,
+   * (shared window handling): hand a running endpoint to another window,
    * explicitly. Only its owner may give it; the old owner's attachments end, so the two
    * windows never share it. A Shell still awaiting acceptance cannot move. No session:
    * nothing to hand (false).
@@ -499,7 +499,7 @@ function createSession({ endpointId, ownerId, profile, spawnPlan, control, cols,
     const handle = {
       attachId,
       endpointId,
-      // The endpoint's current owner (a hand-off to another window changes it, T-1806).
+      // The endpoint's current owner (a hand-off to another window changes it).
       get ownerId() {
         return self.ownerId;
       },
@@ -547,11 +547,11 @@ function createSession({ endpointId, ownerId, profile, spawnPlan, control, cols,
     hasAttach,
     hasPendingWrites: () => ptyWriter.hasPendingWrites(),
     close,
-    /** End every attachment (the endpoint is moving to another window, T-1806). */
+    /** End every attachment (the endpoint is moving to another window). */
     detachAll() {
       attachers.clear();
     },
-    // Mutable only through the host's transferOwner (T-1806).
+    // Mutable only through the host's transferOwner.
     ownerId,
     profile,
     control,

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Integration: T-1768 per-project Job roles driven through the Settings shell:
+// Integration: per-project Job roles driven through the Settings shell:
 // host Project picker, search rows per project, deep links, and redirects
 // from the removed global page.
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -152,7 +152,7 @@ describe("per-project Job roles in the Settings shell", () => {
     fireEvent.change(picker, { target: { value: "b" } });
     await screen.findByTestId("job-role-row-producer");
     expect(screen.queryByTestId("job-role-row-cartographer")).toBeNull();
-    // Charlie was never opened, so it was never read.
+    // Sender was never opened, so it was never read.
     expect(disk.read.mock.calls.map(([id]) => id)).toEqual(["a", "b"]);
   });
 

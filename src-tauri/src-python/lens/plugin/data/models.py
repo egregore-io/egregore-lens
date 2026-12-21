@@ -1,4 +1,4 @@
-"""Base datatypes plugins inherit to persist state via the Host Data Layer (C24 / T-1133).
+"""Base datatypes plugins inherit to persist state via the Host Data Layer (C24).
 
 Plugins declare subclasses of ``LensRecord``, ``LensLink``, ``LensEvent``, or
 ``LensExtension`` (or use ``LensKV``) and never write raw SQL, open SQLite

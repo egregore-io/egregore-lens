@@ -157,11 +157,11 @@ describe("comment threads stylesheet", () => {
     const narrow = CONTAINERS["lens-comment-reply (max-width: 30rem)"];
     expect(narrow).toBeDefined();
     expect(declarations(".lens-comments-reply-row", narrow)["flex-wrap"]).toBe("wrap");
-    // T-981: the field sits in its mention holder, which is the row's flex item.
+    // the field sits in its mention holder, which is the row's flex item.
     expect(declarations(".lens-comments-reply-row > .lens-comments-mention-field", narrow).flex).toBe("1 1 100%");
     expect(declarations(".lens-comments-reply-row > .lens-comments-send", narrow)["margin-inline-start"]).toBe("auto");
     expect(declarations(".lens-comments-reply-row > .lens-comments-voice", narrow)["margin-inline-start"]).toBe("auto");
-    // T-981: the recipient control is retired with the picker; its rules are gone too.
+    // the recipient control is retired with the picker; its rules are gone too.
     expect(declarations(".lens-comments-reply-row > .lens-comments-recipient-control")).toEqual({});
     expect(SOURCE).not.toContain("lens-comments-recipient-control");
     // Wide (the dialog), the row stays one line; the narrow rule comes after the base one so it wins.

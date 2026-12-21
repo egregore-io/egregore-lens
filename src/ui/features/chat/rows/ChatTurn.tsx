@@ -180,7 +180,7 @@ function ChatTurnImpl({
     stripNexusAttachmentBlock(content),
   );
   // Every Lens quote renders as its own quote card, in place, with the
-  // author's words between them in order (T-1798).
+  // author's words between them in order.
   const { segments, body: visibleContent, leadingQuotesOnly } = layoutQuotedMessage(afterReply);
   const author = chatItemAuthorFromMetadata(metadata);
   const controls = useMessageAccessory(visibleContent,
@@ -500,7 +500,7 @@ function UserBubble({
   /** Who a Not delivered message did not reach, when known. */
   deliveryRecipient?: string;
   outgoingStatus?: "sending" | "sent" | "in_context" | "delivered" | "unconfirmed" | "failed";
-  /** `peer`: held for an away remote machine; `harness_queued`: admitted into harness TUI queue (T-1897). */
+  /** `peer`: held for an away remote machine; `harness_queued`: admitted into harness TUI queue. */
   outgoingWaiting?: "busy" | "compacting" | "harness_queued" | "peer";
   outgoingTier?: string;
   onQuote?: (event: MouseEvent<HTMLElement>) => void;

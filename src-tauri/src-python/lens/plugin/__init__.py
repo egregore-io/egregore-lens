@@ -1,6 +1,6 @@
 """The Lens plugin system — backend host, manifest, loader.
 
-Contract: internal/design/plugin-contracts-v1.md (SETTLED v1). A plugin is a
+Contract: the design notes (SETTLED revision 1). A plugin is a
 self-contained folder: ``lens-plugin.json`` + optional backend package +
 optional frontend entry + assets. This package implements the BACKEND planes:
 manifest validation (gate error contract), the BackendHost, capability

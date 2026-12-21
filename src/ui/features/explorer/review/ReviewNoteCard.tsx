@@ -46,7 +46,7 @@ interface CardProps {
   onDelete: () => void;
   onResolve: () => void;
   onKeep: () => void;
-  /** T-1035c: show the "Include screenshot" camera beside this box's send control. */
+  /** c: show the "Include screenshot" camera beside this box's send control. */
   screenshotOption?: boolean;
   onSubmit: (body: string, options: ReviewSendOptions) => Promise<boolean>;
 }
@@ -171,7 +171,7 @@ export function ReviewNoteCard({
       onToggle={() => setIncludeScreenshot((on) => !on)}
     />
   ) : null;
-  // T-1035 slice 1: Save never sends, so every saved note says whether it has gone yet.
+  // slice 1: Save never sends, so every saved note says whether it has gone yet.
   const showNotSentYet = Boolean(note && !note.resolved && note.state === "unsent");
   const showSent = Boolean(note && !note.resolved && note.state === "sent");
 
@@ -201,7 +201,7 @@ export function ReviewNoteCard({
         <span className="review-card-meta">
           {note
             ? [
-                // T-1035 r1.1: the version, as the mock-up's card head; the author is on each entry.
+                // the version, as the mock-up's card head; the author is on each entry.
                 "v" + note.version,
                 showPage && "page " + note.anchor.page,
               ]

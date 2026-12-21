@@ -85,12 +85,12 @@ describe("C45 Story 1 history model", () => {
       ...base,
       source: "outside_commit",
       writerKind: "claimed",
-      writerLabel: "nimbus (claimed)",
+      writerLabel: "navigator (claimed)",
       summary: "edited outside Lens",
       recordedByLens: false,
     });
     expect(observed).toContain("Unknown writer");
-    expect(byHand).toContain("nimbus (claimed)");
+    expect(byHand).toContain("navigator (claimed)");
     expect(byHand).toContain("not recorded by Lens");
     for (const label of [observed, byHand]) expect(label).not.toMatch(/\bauthor\b/i);
   });

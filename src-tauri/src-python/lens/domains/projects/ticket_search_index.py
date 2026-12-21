@@ -1,4 +1,4 @@
-"""Core Lens local semantic search index for Action Board items (T-1757).
+"""Core Lens local semantic search index for Action Board items.
 
 Architecture & invariants:
 - Owned strictly by Lens in its own derived SQLite file beside ``ui-cache.sqlite3``
@@ -146,7 +146,7 @@ def evict_idle_ticket_search_caches(
     max_idle_s: float | None = None,
     now_monotonic: float | None = None,
 ) -> int:
-    """Evict idle in-memory ticket-search caches (~35-67 MB PSS) when no search has run recently (T-1874)."""
+    """Evict idle in-memory ticket-search caches (~35-67 MB PSS) when no search has run recently."""
     if max_idle_s is None:
         raw = os.getenv("LENS_TICKET_SEARCH_CACHE_IDLE_TTL_S", "").strip()
         try:
@@ -1725,7 +1725,7 @@ def _fast_scheduler_status_if_clean(
     idx_path: Path | None,
 ) -> dict[str, Any] | None:
     """SQLite-only O(1) check so idle background ticks never hydrate _CACHE_BY_DB (~67 MB)
-    or wake the ONNX worker (~165 MB) when the derived index is already up to date (T-1874)."""
+    or wake the ONNX worker (~165 MB) when the derived index is already up to date."""
     if idx_path is None or not idx_path.is_file():
         return None
     with _STATE_LOCK:
@@ -1791,7 +1791,7 @@ def scheduler_tick(*, max_embed_per_tick: int = DEFAULT_BG_EMBED_BATCH) -> dict[
         embedded = sum(1 for e in entries.values() if e.vector is not None)
         remaining = len(entries) - embedded
         if remaining == 0:
-            # Release the ~165 MB ONNX worker once background catch-up finishes (T-1874).
+            # Release the ~165 MB ONNX worker once background catch-up finishes.
             close_onnx_workers(reason="scheduler_catchup_complete")
         return {
             "indexed": len(entries),

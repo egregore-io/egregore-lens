@@ -15,6 +15,7 @@ import {
   type ReactNode,
 } from "react";
 import type { TaskListState } from "@/lib/types";
+import { needsOversight } from "@/runtime/types/boardStatus";
 import { Button } from "@/ui/design/primitives";
 import { LoadingPlaceholder } from "@/ui/design/patterns";
 import "./projects-dashboard.css";
@@ -541,8 +542,8 @@ export function ProjectCodingPanelsSurface({
     [invokeScaffold],
   );
 
-  // The task_list mirror is the base behaviour (board successor 4, Bravo
-  // 2026-11-24: split out to its own story, "coding panel task-list mirror:
+  // The task_list mirror is the base behaviour (board successor 4, Reviewer
+  // split out to its own story, "coding panel task-list mirror:
   // parse the real scaffold result, visit-fence its status"); this panel
   // makes no claim about it. Only the board write changed: "done" is the
   // ticket's board's done-KIND column, resolved BEFORE any side effect (none:
@@ -578,7 +579,7 @@ export function ProjectCodingPanelsSurface({
           throw new Error(`${NO_DONE_COLUMN} (The board's done column changed while this was being completed.)`);
         }
         try {
-          if (actionColumnsFor(scope).columns.some(c => c.kind === "review" && ["ready", "ready_for_earl", "ready_for_pm"].includes(c.id))) {
+          if (actionColumnsFor(scope).columns.some(c => c.kind === "review" && (needsOversight(c.id) || c.id === "ready_for_pm"))) {
             const review = listRegisteredProjectIntegrations().find(({ extension, integration }) =>
               extension.id === "lens.action-board" && integration.id === "action-board")?.integration.ticketReview;
             if (!review) throw new Error("Open the ticket in Action Board to close it.");

@@ -48,10 +48,10 @@ const ticket = {
   title: "Review package",
   description: "**Now:** Check the release.",
   egregoreProjectId: "p",
-  status: "ready_for_owner",
+  status: "oversight_ready",
   createdAt: 1000,
   updatedAt: 2000,
-  assignee: { type: "user", id: "owner" },
+  assignee: { type: "user", id: "operator" },
   origin: { type: "agent", id: "triage" },
 } as PersistedActionItem;
 const decision = {

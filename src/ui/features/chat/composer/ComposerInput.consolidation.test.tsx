@@ -137,7 +137,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-// T-910 story 2: one composer for every chat; the slim variant retired with
+// story 2: one composer for every chat; the slim variant retired with
 // the floating window, so its capability gating is held by the one composer.
 describe("ComposerInput capability gating", () => {
   it("does not render ModelChip or ReasoningEffortSelect when profile.available is false", () => {

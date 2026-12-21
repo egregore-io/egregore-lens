@@ -18,7 +18,7 @@ import {
 // ProjectScopeBar — quiet bottom row inside the composer shell with the
 // project picker of THIS pane's session (composer.projectScope).
 //
-// T-969: every session host shows this picker. A narrow host whose composer
+// every session host shows this picker. A narrow host whose composer
 // has a More menu folds the picker into that menu instead of this row.
 
 /** True while the picker lives in the composer's More menu instead. */

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Bravo's independent review (lens-save2view). Each sequence is his, verbatim; his
+// Reviewer's independent review (lens-save2view). Each sequence is his, verbatim; his
 // file asserted the broken outcomes, so the assertions marked INVERTED state the
 // corrected behaviour instead (and the titles say what now holds).
 import { act, renderHook } from "@testing-library/react";
@@ -46,7 +46,7 @@ it("a refusal while viewing a historical version keeps the user's draft for Curr
  rerender({canEdit:true});expect(result.current.draft).toBe("mine");expect(result.current.error).toContain("disk full");expect(result.current.editing).toBe(true);
  expect(facts.filter(f=>f.action==="file.edit").map(f=>f.phase)).toEqual(["intent","started","failed"]);stop();
 });
-// Bravo's sequence, verbatim; the assertion marked INVERTED replaces his broken-outcome one.
+// Reviewer's sequence, verbatim; the assertion marked INVERTED replaces his broken-outcome one.
 it("a save refusal from a retired visit publishes no global error toast", async()=>{
  let reject!:(e:Error)=>void; const saveFile=()=>new Promise<typeof file>((_r,j)=>{reject=j});
  const toastView=renderHook(()=>useToasts());

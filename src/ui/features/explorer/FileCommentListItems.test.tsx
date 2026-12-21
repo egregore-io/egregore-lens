@@ -18,7 +18,7 @@ import {
 import { SourceMappedMarkdown } from "./SourceMappedMarkdown";
 
 const PATH = "/repo/docs/decisions.md";
-// Owner's shape (TH-171): three numbered items, each with continuation lines.
+// Operator's shape (TH-171): three numbered items, each with continuation lines.
 const NUMBERED = [
   "## Decisions", // 1
   "",

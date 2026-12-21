@@ -1,7 +1,7 @@
 // The agent's shared terminal endpoint: ONE definition used by the brief's
 // "Open terminal" (openAgentTerminal) and by the lane's Chat | Terminal flip,
-// so both are "a facet of the terminal, like nexus attach <name>" (Owner
-// 2026-11-25) on the same daemon pty.
+// so both are "a facet of the terminal, like nexus attach <name>" (Operator
+// context) on the same daemon pty.
 import type { ExactAgentIdentity } from "./exactAgentSideChat";
 
 export function agentTerminalEndpoint(name: string, identity?: ExactAgentIdentity) {
@@ -20,7 +20,7 @@ export function agentTerminalEndpoint(name: string, identity?: ExactAgentIdentit
       : name,
     title: name,
     writable: !viewer,
-    // tmux-client semantics (Owner 2026-07-10): the pane being resized drives the
+    // tmux-client semantics: the pane being resized drives the
     // pty; the daemon broadcasts the new size so every other viewer stays a
     // coherent viewport instead of rendering a stale grid.
     resizePty: !viewer,

@@ -98,7 +98,7 @@ def _make_previous_store(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         conn.execute(
             "INSERT INTO project_runtime_links (id, project_id, kind, source, target_id, role,"
             " metadata_json, created_at, updated_at, provider_id, integration_id)"
-            " VALUES ('link-1', 'p1', 'nexus-agent', ?, 'prism', 'related', '{\"label\":\"Prism\"}',"
+            " VALUES ('link-1', 'p1', 'nexus-agent', ?, 'planner', 'related', '{\"label\":\"Planner\"}',"
             " 1.0, 1.0, 'lens.nexus', 'nexus')",
             (_GW,),
         )
@@ -188,7 +188,7 @@ def _make_slice_one_store(path: Path, monkeypatch: pytest.MonkeyPatch) -> list[t
     try:
         conn.execute(
             _PM_INSERT,
-            ("p1", "explicit", "link-1", "nexus-agent", _GW, "triage", 1700, _GW, 3, None, None, 9.5),
+            ("p1", "explicit", "link-1", "nexus-agent", _GW, "triager", 1700, _GW, 3, None, None, 9.5),
         )
         conn.execute(_PM_INSERT, ("p2", "auto", None, None, None, None, None, None, 2, None, None, 9.0))
         conn.execute(_PM_INSERT, ("p3", "cleared", None, None, None, None, None, None, 1, None, None, 8.0))
@@ -302,7 +302,7 @@ def test_designation_rows_survive_a_reopen(db_path: Path) -> None:
     try:
         conn.execute(
             _PM_INSERT,
-            ("p1", "explicit", "link-1", "nexus-agent", _GW, "triage", 1700, _GW, 3, None, None, 9.5),
+            ("p1", "explicit", "link-1", "nexus-agent", _GW, "triager", 1700, _GW, 3, None, None, 9.5),
         )
         conn.execute(_PM_INSERT, ("p2", "cleared", None, None, None, None, None, None, 1, None, None, 9.0))
         conn.commit()
@@ -398,7 +398,7 @@ def test_session_cache_cleanup_leaves_designation_rows_intact(db_path: Path) -> 
     try:
         conn.execute(
             _PM_INSERT,
-            ("p1", "auto", "link-1", "nexus-agent", _GW, "prism", 1700, _GW, 1, None, None, 2.0),
+            ("p1", "auto", "link-1", "nexus-agent", _GW, "planner", 1700, _GW, 1, None, None, 2.0),
         )
         conn.execute(
             "INSERT INTO session_ui (session_id, title, archived_at, created_at, updated_at)"

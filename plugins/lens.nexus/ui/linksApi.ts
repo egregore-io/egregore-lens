@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createChangeSignal } from "./changeSignal";
 
-/** T-1170 audit B7 / T-1902: the Gateway pushed a peer-links change
+/** audit B7 / the Gateway pushed a peer-links change
  * (members/events, routed onto lens.nexus/link). Mark cached entries stale
  * immediately so listeners re-read fresh data without 15s polling. */
 const peerLinksChanged = createChangeSignal();
@@ -384,7 +384,7 @@ export function classifyAcceptError(error: unknown): { kind: AcceptErrorKind; me
   return { kind: "other", message };
 }
 
-/** `words` reads like the v5 lists: "Now", "4 min ago", "3 h ago",
+/** `words` reads like the lists: "Now", "4 min ago", "3 h ago",
  * "Yesterday", a weekday within the week, then the date. */
 export function formatRelativeSeen(
   timestamp: number | null | undefined,
@@ -549,7 +549,7 @@ const peerLinksCache = new Map<string, CachedLinksEntry>();
 const peerLinksInFlight = new Map<string, Promise<void>>();
 const peerLinksCacheListeners = new Set<() => void>();
 let peerLinksCacheEpoch = 0;
-// T-1902: `peer-links.changed` on `lens.nexus/link` invalidates immediately via
+// `peer-links.changed` on `lens.nexus/link` invalidates immediately via
 // `notifyPeerLinksChanged()`; keep a slow 5-minute fallback TTL instead of 15s polling.
 const PEER_LINKS_FALLBACK_TTL_MS = 300_000;
 

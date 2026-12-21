@@ -1,5 +1,5 @@
 /**
- * A channel's history as Lens holds it (T-200).
+ * A channel's history as Lens holds it.
  *
  * One lane per (Gateway, channel). Opening a channel shows what the lane
  * holds at once: in memory when it was open before in this run, else Lens's

@@ -1,5 +1,5 @@
-"""Codex policy — the ONE harness whose terminal is `nexus attach` (Owner
-2026-07-11): headed codex runs an app-server (transport codex-appserver, no
+"""Codex policy — the ONE harness whose terminal is `nexus attach` (Operator
+): headed codex runs an app-server (transport codex-appserver, no
 daemon pty), so Lens opens a local terminal hosting the CLI and nexus owns
 the per-transport capability."""
 

@@ -276,7 +276,7 @@ export function ProjectsHome({ returnTo, projects, actions, actionsUnavailable, 
     returnTo.current = null;
   }, [cards, homeActive, pending, returnTo]);
   const activeCard = shownCards.some(card => card.project.id === expandedId) ? expandedId : null;
-  // C-125/C-131 / T-1728: Refresh re-reads what the home shows (projects,
+  // C-125/C-131 / Refresh re-reads what the home shows (projects,
   // sessions, and tickets) via the owning host invalidation seam and source.
   const refresh = () => {
     if (refreshing) return;

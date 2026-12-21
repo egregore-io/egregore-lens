@@ -1,4 +1,4 @@
-// Interactive driver: message lenskeeper and prism through the REAL UI over CDP.
+// Interactive driver: message maintainer and maintainer through the REAL UI over CDP.
 // Usage: node tests/e2e-live/drive-agents.mjs
 import { chromium } from "@playwright/test";
 
@@ -58,7 +58,7 @@ async function messageAgent(name) {
 }
 
 await snap("initial");
-await messageAgent("lenskeeper");
-await messageAgent("prism");
+await messageAgent("maintainer");
+await messageAgent("peer");
 console.log("DRIVE DONE");
 process.exit(0);

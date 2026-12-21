@@ -1,4 +1,4 @@
-"""Focused tests for T-591 native-queued delivery reconciliation across restarts and history pages."""
+"""Focused tests for native-queued delivery reconciliation across restarts and history pages."""
 
 from __future__ import annotations
 
@@ -23,10 +23,10 @@ from lens_nexus_plugin.submission_recovery import (
 )
 
 
-def _binding(session_id: str = "s_triage") -> dict:
+def _binding(session_id: str = "s_coordinator") -> dict:
     return {
         "gateway": "http://127.0.0.1:4100",
-        "agentId": "a_triage",
+        "agentId": "a_coordinator",
         "sessionId": session_id,
     }
 
@@ -115,7 +115,7 @@ def _raw_page(
     return {
         "version": 1,
         "binding": binding,
-        "recordingId": "rec-triage",
+        "recordingId": "rec-coordinator",
         "nativeVersion": {
             "fileIdentity": "file-1",
             "branchId": "main",
@@ -190,7 +190,7 @@ def test_extract_saved_user_input_covers_hook_and_evidence_schemas():
 
 
 def test_find_delivered_user_inputs_is_deleted():
-    """T-1897 Section 11 #9: full-history Gateway rescan helper is removed."""
+    """Section 11 #9: full-history Gateway rescan helper is removed."""
     assert not hasattr(gateway_recording, "find_delivered_user_inputs")
 
 
@@ -214,13 +214,13 @@ def test_backend_reconcile_native_queued_is_cache_only_never_scans_gateway(
 
     monkeypatch.setattr(backend, "_recording_auth_scope", fake_scope)
     monkeypatch.setattr(backend._recording_auth, "acquire", fail_if_called)
-    monkeypatch.setattr(backend, "_dismissal_viewer", lambda _gw: "viewer-owner")
+    monkeypatch.setattr(backend, "_dismissal_viewer", lambda _gw: "viewer-overseer")
 
     journal = SubmissionJournal(tmp_path)
     journal.record_native_delivered(
-        "viewer-owner",
-        "a_triage",
-        "s_triage",
+        "viewer-overseer",
+        "a_coordinator",
+        "s_coordinator",
         [
             {
                 "commandId": "cmd-cached",
@@ -232,9 +232,9 @@ def test_backend_reconcile_native_queued_is_cache_only_never_scans_gateway(
     )
 
     args = NexusReconcileNativeQueuedArgs(
-        name="triage",
-        agentId="a_triage",
-        sessionId="s_triage",
+        name="coordinator",
+        agentId="a_coordinator",
+        sessionId="s_coordinator",
         expectedGatewayUrl="http://127.0.0.1:4100",
         sourceGeneration="gen-1",
         commands=[
@@ -261,14 +261,14 @@ def test_backend_reconcile_native_queued_is_cache_only_never_scans_gateway(
 
 
 def test_observe_reader_buffers_delivery_status_with_cursor_filtering():
-    """T-1897: ObserveReader stamps consistent deliveredSeq + deliveryEpoch and fences replacement readers."""
+    """ObserveReader stamps consistent deliveredSeq + deliveryEpoch and fences replacement readers."""
     emitted: list[dict] = []
     reader = ObserveReader(
         "http://127.0.0.1:4100",
         {},
-        "rover",
+        "examiner",
         on_mutation=emitted.append,
-        expected_session_id="s_rover",
+        expected_session_id="s_examiner",
     )
     epoch1 = reader.delivery_epoch
     assert epoch1.startswith("de_")
@@ -280,7 +280,7 @@ def test_observe_reader_buffers_delivery_status_with_cursor_filtering():
                 "name": "nexus.delivery_status",
                 "value": {
                     "stage": "queued_in_tui",
-                    "sessionId": "s_rover",
+                    "sessionId": "s_examiner",
                     "clientMessageIds": ["cm_1", "cm_2"],
                     "deliveredSeq": 10,
                     "cursor": "rev_10",
@@ -297,7 +297,7 @@ def test_observe_reader_buffers_delivery_status_with_cursor_filtering():
                 "name": "nexus.delivery_status",
                 "value": {
                     "stage": "in_context",
-                    "sessionId": "s_rover",
+                    "sessionId": "s_examiner",
                     "clientMessageIds": ["cm_1", "cm_2"],
                     "batchSize": 2,
                     "deliveredSeq": 10,
@@ -331,9 +331,9 @@ def test_observe_reader_buffers_delivery_status_with_cursor_filtering():
     replacement = ObserveReader(
         "http://127.0.0.1:4100",
         {},
-        "rover",
+        "examiner",
         on_mutation=lambda _m: None,
-        expected_session_id="s_rover",
+        expected_session_id="s_examiner",
     )
     assert replacement.delivery_epoch != epoch1
     replacement._consume_message(
@@ -343,7 +343,7 @@ def test_observe_reader_buffers_delivery_status_with_cursor_filtering():
                 "name": "nexus.delivery_status",
                 "value": {
                     "kind": "runtime_restarted",
-                    "sessionId": "s_rover",
+                    "sessionId": "s_examiner",
                     "ts": 3000,
                 },
             }
@@ -367,8 +367,8 @@ def test_backend_queue_snapshot_preserves_native_queued(tmp_path):
 
     portable = QueueSnapshot.model_validate(
         {
-            "target": "triage",
-            "sessionId": "s_triage",
+            "target": "coordinator",
+            "sessionId": "s_coordinator",
             "turnActive": True,
             "steerCapability": "none",
             "seq": 7,
@@ -377,7 +377,7 @@ def test_backend_queue_snapshot_preserves_native_queued(tmp_path):
                 {
                     "commandId": "cmd-native",
                     "clientMessageId": "cid-native",
-                    "sessionId": "s_triage",
+                    "sessionId": "s_coordinator",
                     "text": "waiting in agy",
                     "state": "completed",
                     "nativeQueued": True,
@@ -409,9 +409,9 @@ def test_backend_queue_snapshot_preserves_native_queued(tmp_path):
     result = asyncio.run(
         backend.queue_snapshot(
             NexusObserveArgs(
-                name="triage",
-                agentId="a_triage",
-                sessionId="s_triage",
+                name="coordinator",
+                agentId="a_coordinator",
+                sessionId="s_coordinator",
                 gateway="http://127.0.0.1:4100",
             ),
             None,

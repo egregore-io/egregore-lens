@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 //
-// T-969 (Owner, 2026-12-04): each window or pane that shows a session is the
+// each window or pane that shows a session is the
 // OWNER of that session. Real Nexus conversations, each bound to its own
 // session, sit in separate panes. Each pane's Brief acts on ITS session only,
 // wide or folded, whatever its placement. Nexus has no safe per-session
@@ -274,7 +274,7 @@ describe("each Nexus pane owns its session's project and Brief", () => {
         ],
         width,
       );
-      // T-910 story 2 (narrow-v4): the Brief button never folds; it stays on
+      // story 2 (narrow design): the Brief button never folds; it stays on
       // the bar at every width.
       fireEvent.click(within(pane("one")).getByRole("button", { name: "Session brief" }));
       await waitFor(() =>
@@ -322,7 +322,7 @@ describe("a session pane opens on its own transcript", () => {
   });
 });
 
-// T-910 story 2: a chat tab owns its chat. A Nexus chat tab's draft lives in
+// story 2: a chat tab owns its chat. A Nexus chat tab's draft lives in
 // the one draft registry under its tab (surface) id: switching to another
 // tab and back restores it, and it never shows in another chat's tab.
 describe("a Nexus chat tab keeps its own draft across tab switches", () => {
@@ -341,7 +341,7 @@ describe("a Nexus chat tab keeps its own draft across tab switches", () => {
     expect(box().value).toBe("draft for two");
   });
 
-  // T-910 r2: a plain open replaces main's one thing, closing the replaced
+  // a plain open replaces main's one thing, closing the replaced
   // chat's tab; reopening that chat makes a new tab, which gets its draft back
   // from the registry by the chat's identity.
   it("a chat replaced in main and reopened in a new tab gets its own draft back", async () => {

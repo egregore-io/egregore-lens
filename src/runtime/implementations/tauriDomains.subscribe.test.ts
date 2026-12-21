@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /**
- * T-1170 audit step 1, defect 1: `subscribe(channel)` (behind `useSubscribe`)
+ * audit step 1, defect 1: `subscribe(channel)` (behind `useSubscribe`)
  * hears the window event its channel's change arrives as, not a raw native
  * channel that nothing emits any more.
  */

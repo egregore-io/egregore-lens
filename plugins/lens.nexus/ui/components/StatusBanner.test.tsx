@@ -45,9 +45,9 @@ describe("StatusBanner gateway affordance", () => {
     render(<StatusBanner snapshot={snap({ configured: false, connected: false })} onRetry={() => {}} onSetGateway={onSetGateway} />);
     expect(screen.getByRole("alert").textContent).toMatch(/not configured/);
     const input = screen.getByLabelText("Gateway URL") as HTMLInputElement;
-    fireEvent.change(input, { target: { value: " http://10.0.0.1:4100 " } });
+    fireEvent.change(input, { target: { value: " http://10.0.0.7:4100 " } });
     fireEvent.click(screen.getByRole("button", { name: "Connect" }));
-    await waitFor(() => expect(onSetGateway).toHaveBeenCalledWith("http://10.0.0.1:4100"));
+    await waitFor(() => expect(onSetGateway).toHaveBeenCalledWith("http://10.0.0.7:4100"));
     expect(input.value).toBe(""); // cleared on success
   });
 

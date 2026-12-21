@@ -1,4 +1,4 @@
-"""Preferred asyncio event-loop selection and startup logging for Lens (T-1909).
+"""Preferred asyncio event-loop selection and startup logging for Lens.
 
 Installs ``uvloop`` on supported platforms (Linux and macOS) with a clean
 fallback to Python's default ``asyncio`` event loop elsewhere (Windows or when

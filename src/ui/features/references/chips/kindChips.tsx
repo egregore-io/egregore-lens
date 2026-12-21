@@ -1,4 +1,4 @@
-// One chip per kind, each with its peek and its click (Owner 2026-11-25:
+// One chip per kind, each with its peek and its click (
 // "hover shows, click goes to where the thing lives"; "hover should work for
 // every chip too"). References in text draw these, and so does every place
 // in the app that shows a ticket, decision, channel, agent or file as a chip.
@@ -99,7 +99,7 @@ function clickOnly(open: (event: MouseEvent) => void) {
 }
 
 /**
- * The right-click menu every reference has (Owner: "rightclicking it then go
+ * The right-click menu every reference has (Operator: "rightclicking it then go
  * to source should go to it"): Go to source, Open in overlay where the kind
  * has one, Open in right rail for a ticket, Copy link and Copy id or path.
  * The menu key and Shift+F10 open it from the keyboard (the platform's
@@ -176,7 +176,7 @@ export function ReferenceMenu({ source, beforeGoToSource, openChat, overlay, rai
         ) : null}
         {overlay ? <ContextMenuItem onSelect={openOverlayFromMenu}>Open in overlay</ContextMenuItem> : null}
         {!phone && rail && context.layout ? <ContextMenuItem onSelect={() => context.layout && openTaskTab(context.layout, rail)}>Open in right rail</ContextMenuItem> : null}
-        {/* T-910 r2 (Owner): the same open, tabbed in beside main's one thing. */}
+        {/* (Operator): the same open, tabbed in beside main's one thing. */}
         {rail && context.layout ? <ContextMenuItem onSelect={() => { const layout = context.layout; if (layout) openAsTabInMain(() => openTaskTab(layout, rail)); }}>Open as tab in main</ContextMenuItem> : null}
         <ContextMenuSeparator />
         <ContextMenuItem onSelect={() => copy(link)}>Copy link</ContextMenuItem>
@@ -641,7 +641,7 @@ export function ScopedChip({
   reference: Reference;
   entry: ScopedReferenceEntry;
   scope: ReferenceScope | null;
-  /** False for a person named by the app (an owner chip): no hover peek (T-959). */
+  /** False for a person named by the app (an owner chip): no hover peek. */
   peek?: boolean;
 }) {
   const laneOpened = useContext(AgentLaneOpened);
@@ -721,7 +721,7 @@ export function ScopedChip({
 }
 
 /**
- * T-959 (Owner): an agent's hover peek lives only in the rails (the Nexus rail
+ * (Operator): an agent's hover peek lives only in the rails (the Nexus rail
  * and the Projects rail Fleet rows show the details peek). Everywhere else a
  * person or agent the app names (an owner avatar, an Activity row, a comment
  * or message author, an owner chip inside a ticket or decision peek) gets no
@@ -909,7 +909,7 @@ export function PeekFor({
   return children;
 }
 
-// ---- commit (T-1479) -------------------------------------------------------
+// ---- commit -------------------------------------------------------
 
 const RAW_COMMIT_TEXT_RE = /^(?:lens:\/\/project\/|commit:)/i;
 
@@ -1018,7 +1018,7 @@ export function CommitReferenceChip({
   );
 }
 
-// ---- symbol (T-1480) -------------------------------------------------------
+// ---- symbol -------------------------------------------------------
 
 const RAW_SYMBOL_TEXT_RE = /^(?:lens:\/\/project\/|symbol:)/i;
 

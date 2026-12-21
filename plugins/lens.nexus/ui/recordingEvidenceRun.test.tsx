@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-456: recording storage is retained; raw saved records have no chat projection.
+// recording storage is retained; raw saved records have no chat projection.
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, render } from "@testing-library/react";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
@@ -30,12 +30,12 @@ function evidenceRow(revision: number, kind = "tool_call"): NexusConversationRow
 }
 
 function messageRow(key: string, body: string, when: number): NexusConversationRow {
-  return { key, messageId: key, author: "triage", authorKind: "claude", sessionId: "s", mine: false, when, body };
+  return { key, messageId: key, author: "planner", authorKind: "claude", sessionId: "s", mine: false, when, body };
 }
 
 function contract(rows: NexusConversationRow[]) {
-  return buildNexusChatContract({ chatPlane: createChatPlaneContract(), mode: "session", target: "triage",
-    operatorName: "Owner", inFlight: false, onSubmit: async () => {}, rows });
+  return buildNexusChatContract({ chatPlane: createChatPlaneContract(), mode: "session", target: "planner",
+    operatorName: "Supervisor", inFlight: false, onSubmit: async () => {}, rows });
 }
 
 const ROWS = [
@@ -68,7 +68,7 @@ describe("saved records stay out of the conversation", () => {
   });
 
   it.each(["session", "thread", "dm"] as const)("does not leak evidence into %s projections", mode => {
-    const options = { chatPlane: createChatPlaneContract(), mode, target: "triage", operatorName: "Owner",
+    const options = { chatPlane: createChatPlaneContract(), mode, target: "planner", operatorName: "Supervisor",
       inFlight: false, onSubmit: async () => {} };
     const result = buildNexusChatContract({ ...options, rows: [evidenceRow(1)] }).core.transcript;
     const empty = buildNexusChatContract({ ...options, rows: [] }).core.transcript;

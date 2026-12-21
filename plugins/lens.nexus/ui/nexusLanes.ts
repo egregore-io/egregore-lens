@@ -1,5 +1,5 @@
 /**
- * T-1170 B1: the Nexus plugin's renderer reads its own lanes on the Lens bus
+ * B1: the Nexus plugin's renderer reads its own lanes on the Lens bus
  * (lens.nexus/agents, /messages, /link, /transcripts) instead of the old
  * `nexus:fleet` channel and the session-stream `transcript_updated` op.
  */
@@ -102,7 +102,7 @@ export function subscribeNexusLanes(lanes: PluginLanes, handlers: NexusLaneHandl
       .subscribe(
         lane,
         (event) => {
-          // T-1170 B2: the 64-watch capacity value lives on the link lane for the
+          // B2: the 64-watch capacity value lives on the link lane for the
           // debug view; it is not a fleet event.
           if (event.type === "hook-watch.capacity") return;
           if (lane === "lens.nexus/agents" && event.type === "compact.settled") {
@@ -145,7 +145,7 @@ export function subscribeNexusLanes(lanes: PluginLanes, handlers: NexusLaneHandl
 
 /** nel B1 N2: a transcripts gap re-reads the observed sessions' transcripts;
  * a gap on any other Nexus lane refreshes the fleet from the Gateway. A link
- * gap may also have dropped a peer-links change (T-1170 audit B7). */
+ * gap may also have dropped a peer-links change (audit B7). */
 export function routeNexusLaneGap(
   lane: string,
   actions: { refreshFleet(): void; resyncTranscripts(): void; peerLinksChanged?(): void },
@@ -160,7 +160,7 @@ export type RosterChangedRefreshDetails = {
   resync: boolean;
 };
 
-/** T-1170 audit B7 / T-1902: the Gateway's roster change stream (members/events).
+/** audit B7 / the Gateway's roster change stream (members/events).
  * Roster or runtime changes re-read the fleet (forwarding keys + resync so the
  * store can coalesce presence-echo bursts and scope reads); peer-link changes
  * tell the peer-links view. Returns false for any other event. */
@@ -170,6 +170,7 @@ export function routeRosterChanged(
     refreshFleet(details?: RosterChangedRefreshDetails): void;
     peerLinksChanged(): void;
     refreshPermissions?(): void;
+    mcpHubChanged?(details: RosterChangedRefreshDetails): void;
   },
 ): boolean {
   const payload = event as { kind?: unknown; keys?: unknown; resync?: unknown } | null;
@@ -189,5 +190,8 @@ export function routeRosterChanged(
   }
   if (keys.includes("peer-links")) actions.peerLinksChanged();
   if (keys.includes("permissions")) actions.refreshPermissions?.();
+  if (keys.includes("mcp-grants") || keys.includes("mcp-tools") || resync) {
+    actions.mcpHubChanged?.({ keys, resync });
+  }
   return true;
 }

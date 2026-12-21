@@ -5,12 +5,12 @@
   const report = port1.postMessage.bind(port1);
   parent.postMessage("lens-mockup-picker", "*", [port2]);
   const pageHeight = () => Math.max(1, document.documentElement.scrollHeight, document.body?.scrollHeight || 0);
-  // Note or Edit text (T-1772): a plain tap picks. In Look the page stays usable and only a
+  // Note or Edit text: a plain tap picks. In Look the page stays usable and only a
   // press-and-hold picks.
   let picking = false, pending, frame, suppressUntil = 0;
   const HOLD = 450, SLOP = 9;
   let keys = [], revision, focused = -1, spacer, lastGeometry, lastTop, lastHeight;
-  // T-1773: Edit (an element). A tap selects; Lens sends the change set, the page previews it. The
+  // Edit (an element). A tap selects; Lens sends the change set, the page previews it. The
   // engine (electron/mockupEditEngine.cjs) is prepended to this script by the frame.
   let edit = null, engine = null, selected = null, selectSerial;
   const drawEdit = () => { if (engine && edit) engine.drawOverlay({ selected, hot: edit.hot, marks: edit.marks }); };
@@ -117,7 +117,7 @@
       tellEdit(failed);
       return;
     }
-    // A tap on another board's picture picks at the same point once this board is live (T-1574).
+    // A tap on another board's picture picks at the same point once this board is live.
     if (data.type === "pick-at" && Number.isFinite(data.x) && Number.isFinite(data.y)) {
       const at = document.elementFromPoint(unit(data.x) * innerWidth, unit(data.y) * innerHeight);
       if (edit) selectEl(at);

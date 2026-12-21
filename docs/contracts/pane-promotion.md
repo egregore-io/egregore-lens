@@ -1,8 +1,8 @@
 # PanePromotion Contract - standard-contract spec
 
-Status: DRAFT (2026-07-08) · author enzo · review Indigo (+ Linus/Remy)
+Status: DRAFT (2026-07-08) · author designer · review Integrator (+ Architect/Implementer)
 Tracker row: C22 in ./00-index.md
-Origin: Owner 2026-07-08 — every browser tab needs a visible "open in new pane" affordance. Promotion must ride existing placement doors, not invent one.
+Origin: Operator 2026-07-08 — every browser tab needs a visible "open in new pane" affordance. Promotion must ride existing placement doors, not invent one.
 > Hub: [00-index.md](./00-index.md)
 
 ## 0. Decision - what owns this seam

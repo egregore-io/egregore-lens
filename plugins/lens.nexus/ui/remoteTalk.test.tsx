@@ -62,7 +62,7 @@ afterEach(cleanup);
 
 const REMOTE_ONLINE: NexusMember = {
   agentId: "a_shared",
-  name: "bravo@laptop",
+  name: "checker@laptop",
   sessionId: "s_shared",
   agent: "claude",
   role: null,
@@ -70,12 +70,12 @@ const REMOTE_ONLINE: NexusMember = {
   currentWork: "Running checks",
   remote: true,
   node: "laptop",
-  remoteName: "bravo",
+  remoteName: "checker",
 };
 
 const REMOTE_UNREACHABLE: NexusMember = {
   agentId: "a_unreach",
-  name: "eve@studio",
+  name: "evaluator@studio",
   sessionId: "s_unreach",
   agent: "codex",
   role: null,
@@ -83,12 +83,12 @@ const REMOTE_UNREACHABLE: NexusMember = {
   currentWork: null,
   remote: true,
   node: "studio",
-  remoteName: "eve",
+  remoteName: "evaluator",
 };
 
 const LOCAL_SAME_IDS: NexusMember = {
   agentId: "a_shared",
-  name: "bravo",
+  name: "checker",
   sessionId: "s_shared",
   agent: "claude",
   role: null,
@@ -96,10 +96,10 @@ const LOCAL_SAME_IDS: NexusMember = {
   currentWork: null,
 };
 
-const LOCAL_ZARA: NexusMember = {
-  agentId: "a_zara",
-  name: "zara",
-  sessionId: "s_zara",
+const LOCAL_WARDEN: NexusMember = {
+  agentId: "a_warden",
+  name: "warden",
+  sessionId: "s_warden",
   agent: "claude",
   role: null,
   presence: "online",
@@ -117,12 +117,12 @@ describe("remote agent model, rail ordering, and invite preview", () => {
   it("does not replace an exact local lane with a same-ID remote row when the local member disappears", () => {
     const onlyRemote = { store: { getSnapshot: () => ({ members: [REMOTE_ONLINE] }) } } as unknown as NexusUi;
     const target = { agentId: "a_shared", sessionId: "s_shared" };
-    expect(NexusUi.prototype.memberForAgent.call(onlyRemote, "bravo", target)).toBeNull();
+    expect(NexusUi.prototype.memberForAgent.call(onlyRemote, "checker", target)).toBeNull();
     expect(
-      NexusUi.prototype.memberForAgent.call(onlyRemote, "bravo@laptop", { ...target, node: "laptop" }),
+      NexusUi.prototype.memberForAgent.call(onlyRemote, "checker@laptop", { ...target, node: "laptop" }),
     ).toBe(REMOTE_ONLINE);
     expect(
-      NexusUi.prototype.memberForAgent.call(onlyRemote, "bravo@studio", { ...target, node: "studio" }),
+      NexusUi.prototype.memberForAgent.call(onlyRemote, "checker@studio", { ...target, node: "studio" }),
     ).toBeNull();
   });
 
@@ -130,15 +130,15 @@ describe("remote agent model, rail ordering, and invite preview", () => {
     const gatewayUrl = "http://127.0.0.1:8795";
     const ui = { store: { getSnapshot: () => ({ status: { gatewayUrl } }) } } as unknown as NexusUi;
     const target = { agentId: "a_shared", sessionId: "s_shared", gatewayUrl };
-    const local = NexusUi.prototype.sessionLaneKey.call(ui, "bravo", target);
-    const remote = NexusUi.prototype.sessionLaneKey.call(ui, "bravo@laptop", {
+    const local = NexusUi.prototype.sessionLaneKey.call(ui, "checker", target);
+    const remote = NexusUi.prototype.sessionLaneKey.call(ui, "checker@laptop", {
       ...target,
       node: "laptop",
     });
     expect(local).not.toBe(remote);
 
-    const localBinding = exactAgentSideChatBinding(target, "bravo");
-    const remoteBinding = exactAgentSideChatBinding({ ...target, node: "laptop" }, "bravo@laptop");
+    const localBinding = exactAgentSideChatBinding(target, "checker");
+    const remoteBinding = exactAgentSideChatBinding({ ...target, node: "laptop" }, "checker@laptop");
     expect(localBinding.target).not.toEqual(remoteBinding.target);
     const classifiedLocal = classifySideChatBinding(localBinding);
     const classifiedRemote = classifySideChatBinding(remoteBinding);
@@ -173,21 +173,21 @@ describe("remote agent model, rail ordering, and invite preview", () => {
     expect(isRemoteMember(LOCAL_SAME_IDS)).toBe(false);
     expect(remoteNodeOf(REMOTE_ONLINE)).toBe("laptop");
     expect(remoteNodeOf(LOCAL_SAME_IDS)).toBeNull();
-    expect(memberShortName(REMOTE_ONLINE)).toBe("bravo");
+    expect(memberShortName(REMOTE_ONLINE)).toBe("checker");
     expect(isUnreachablePresence(REMOTE_UNREACHABLE.presence)).toBe(true);
     expect(agentActivityLine(REMOTE_UNREACHABLE)).toBe(
       "Unreachable — link to studio is offline",
     );
 
     const ordered = filterAndSortMembers(
-      [REMOTE_ONLINE, LOCAL_ZARA, REMOTE_UNREACHABLE, LOCAL_SAME_IDS],
+      [REMOTE_ONLINE, LOCAL_WARDEN, REMOTE_UNREACHABLE, LOCAL_SAME_IDS],
       DEFAULT_AGENT_RAIL_FILTER,
     );
     expect(ordered.map((m) => m.name)).toEqual([
-      "bravo",
-      "zara",
-      "bravo@laptop",
-      "eve@studio",
+      "checker",
+      "warden",
+      "checker@laptop",
+      "evaluator@studio",
     ]);
   });
 
@@ -225,7 +225,7 @@ describe("remote agent model, rail ordering, and invite preview", () => {
 
     const validCode = encodeInvite({
       v: 1,
-      node: "dev-host.example.invalid",
+      node: "supervisor-desktop",
       url: "http://100.64.0.10:8795",
       token: "nxinv_1234567890abcdef",
       mode: "talk",
@@ -234,7 +234,7 @@ describe("remote agent model, rail ordering, and invite preview", () => {
     const valid = decodePeerInviteCode(validCode, 1000);
     expect(valid.status).toBe("valid");
     if (valid.status === "valid") {
-      expect(valid.preview.node).toBe("dev-host.example.invalid");
+      expect(valid.preview.node).toBe("supervisor-desktop");
       expect(valid.preview.mode).toBe("talk");
     }
 
@@ -268,7 +268,7 @@ describe("remote agent model, rail ordering, and invite preview", () => {
       face: "chat",
       setFace: vi.fn(),
       onInterrupt: vi.fn(),
-      avatarSeed: "bravo@laptop",
+      avatarSeed: "checker@laptop",
     });
     const nodeItem = decl.items.find((item) => item.id === "remote-node");
     const harnessItem = decl.items.find((item) => item.id === "harness");
@@ -301,7 +301,7 @@ describe("remote agent model, rail ordering, and invite preview", () => {
       member: REMOTE_ONLINE,
     });
     expect(remoteOpen).toEqual({
-      name: "bravo@laptop",
+      name: "checker@laptop",
       authority: {
         agentId: "a_shared",
         sessionId: "s_shared",
@@ -331,7 +331,7 @@ describe("remote agent model, rail ordering, and invite preview", () => {
           exact: { agentId: string; sessionId: string; node?: string },
         ) => Promise<boolean>;
       }
-    ).probeUnretainedExactSession.call(fakeProbeUi, "bravo@laptop", {
+    ).probeUnretainedExactSession.call(fakeProbeUi, "checker@laptop", {
       agentId: "a_shared",
       sessionId: "s_shared",
       node: "laptop",
@@ -349,14 +349,14 @@ describe("remote agent model, rail ordering, and invite preview", () => {
       openAgentBrief,
       store: { getSnapshot: () => ({ gatewayOffline: false }) },
     } as unknown as NexusUi;
-    NexusUi.prototype.openAgentSession.call(fakeOpenUi, "bravo@laptop", {
+    NexusUi.prototype.openAgentSession.call(fakeOpenUi, "checker@laptop", {
       agentId: "a_shared",
       sessionId: "s_shared",
       node: "laptop",
     });
     expect(openConversation).toHaveBeenCalledWith(
       "dm",
-      "bravo@laptop",
+      "checker@laptop",
       { agentId: "a_shared", sessionId: "s_shared", node: "laptop" },
       { moveToRegion: true },
     );
@@ -371,17 +371,17 @@ describe("remote agent model, rail ordering, and invite preview", () => {
       openAgentBrief,
       store: { getSnapshot: () => ({ gatewayOffline: false }) },
     } as unknown as NexusUi;
-    NexusUi.prototype.openAgentSession.call(fakeLocalOpenUi, "bravo", {
+    NexusUi.prototype.openAgentSession.call(fakeLocalOpenUi, "checker", {
       agentId: "a_shared",
       sessionId: "s_shared",
     });
     expect(openConversation).toHaveBeenCalledWith(
       "session",
-      "bravo",
+      "checker",
       { agentId: "a_shared", sessionId: "s_shared" },
       { moveToRegion: true },
     );
-    expect(openAgentBrief).toHaveBeenCalledWith("bravo", {
+    expect(openAgentBrief).toHaveBeenCalledWith("checker", {
       agentId: "a_shared",
       sessionId: "s_shared",
     });
@@ -390,7 +390,7 @@ describe("remote agent model, rail ordering, and invite preview", () => {
     const readSessionHistory = vi.fn();
     await NexusUi.prototype.loadEarlierSessionPage.call(
       { readSessionHistory } as unknown as NexusUi,
-      "bravo@laptop",
+      "checker@laptop",
       { agentId: "a_shared", sessionId: "s_shared", node: "laptop" },
     );
     expect(readSessionHistory).not.toHaveBeenCalled();
@@ -421,10 +421,10 @@ describe("adding remote agents to threads", () => {
     const badges = screen.getAllByTestId("nexus-node-badge");
     expect(badges.map((node) => node.textContent)).toEqual(["@laptop", "@studio"]);
 
-    const unreachableBtn = screen.getByRole("option", { name: /eve/i });
+    const unreachableBtn = screen.getByRole("option", { name: /evaluator/i });
     expect((unreachableBtn as HTMLButtonElement).disabled).toBe(true);
 
-    const reachableBtn = screen.getByRole("option", { name: /bob@laptop/i });
+    const reachableBtn = screen.getByRole("option", { name: /checker@laptop/i });
     fireEvent.click(reachableBtn);
 
     expect(screen.getByTestId("nexus-channel-share-notice").textContent).toContain(
@@ -434,7 +434,7 @@ describe("adding remote agents to threads", () => {
     fireEvent.click(screen.getByRole("button", { name: "Add members" }));
 
     await waitFor(() => {
-      expect(addThreadMember).toHaveBeenCalledWith("release", "bravo@laptop", undefined);
+      expect(addThreadMember).toHaveBeenCalledWith("release", "checker@laptop", undefined);
     });
   });
 });
@@ -449,7 +449,7 @@ describe("PeerLinksView (Owner-only Machines, Invite Modal, and Machine page)", 
         writeAuthenticated: true,
       },
       members: [LOCAL_SAME_IDS, REMOTE_ONLINE],
-      threads: [{ name: "core-leads", members: ["bravo"], lastAt: 1000 }],
+      threads: [{ name: "core-leads", members: ["checker"], lastAt: 1000 }],
       runtimes: [],
       avatars: new Map(),
       conversationRevisions: {},
@@ -475,8 +475,8 @@ describe("PeerLinksView (Owner-only Machines, Invite Modal, and Machine page)", 
     const invoke = vi.fn(async (verb: string, args?: Record<string, unknown>) => {
       if (verb === "links_list") {
         return {
-          node: "dev-host.example.invalid",
-          ownerName: "Owner",
+          node: "supervisor-desktop",
+          ownerName: "Supervisor",
           fingerprint: "nxk_112233445566",
           links: [
             {
@@ -484,7 +484,7 @@ describe("PeerLinksView (Owner-only Machines, Invite Modal, and Machine page)", 
               url: "http://100.64.0.2:8795",
               direction: "outbound",
               mode: "owner",
-              ownerName: "Owner",
+              ownerName: "Supervisor",
               generation: 1,
               status: "connected",
               rosterSynced: true,
@@ -496,8 +496,8 @@ describe("PeerLinksView (Owner-only Machines, Invite Modal, and Machine page)", 
               inUse: [
                 {
                   peerNode: "laptop",
-                  callerName: "Dana",
-                  callerQualified: "Dana@laptop",
+                  callerName: "Copyist",
+                  callerQualified: "Copyist@laptop",
                   agentId: "a_shared",
                   sessionId: "s_shared",
                   since: Date.now() - 120_000,
@@ -509,7 +509,7 @@ describe("PeerLinksView (Owner-only Machines, Invite Modal, and Machine page)", 
       }
       if (verb === "link_invites_list") {
         return {
-          node: "dev-host.example.invalid",
+          node: "supervisor-desktop",
           invites: [
             {
               inviteId: "inv_active",
@@ -530,7 +530,7 @@ describe("PeerLinksView (Owner-only Machines, Invite Modal, and Machine page)", 
       }
       if (verb === "link_invite_create") {
         return {
-          localNode: "dev-host.example.invalid",
+          localNode: "supervisor-desktop",
           token: "nxinv_one_time_secret_1234",
           inviteCode: "nxinvite_portable_code",
           invite: {
@@ -545,7 +545,7 @@ describe("PeerLinksView (Owner-only Machines, Invite Modal, and Machine page)", 
       }
       if (verb === "link_accept") {
         return {
-          localNode: "dev-host.example.invalid",
+          localNode: "supervisor-desktop",
           link: {
             node: "studio",
             direction: "outbound",
@@ -569,11 +569,11 @@ describe("PeerLinksView (Owner-only Machines, Invite Modal, and Machine page)", 
     await waitFor(() => {
       expect(screen.getByTestId("nexus-link-card-laptop")).toBeTruthy();
     });
-    expect(screen.getByTestId("nexus-links-local-node").textContent).toContain("dev-host.example.invalid");
+    expect(screen.getByTestId("nexus-links-local-node").textContent).toContain("supervisor-desktop");
     expect(screen.getByTestId("nexus-links-local-node").textContent).toContain("This machine");
     expect(screen.getByTestId("nexus-links-local-node").textContent).toContain("Local");
     expect(screen.getByTestId("nexus-link-status-laptop").textContent).toBe("Connected");
-    expect(screen.getByTestId("nexus-links-lead").textContent).toContain("dev-host.example.invalid ↔ laptop");
+    expect(screen.getByTestId("nexus-links-lead").textContent).toContain("supervisor-desktop ↔ laptop");
     // Talk-only occupancy strip and approval controls stay absent on owner-only pin
     expect(screen.queryByTestId("nexus-link-in-use-laptop")).toBeNull();
     expect(screen.queryByTestId("nexus-link-approve-laptop")).toBeNull();
@@ -589,7 +589,7 @@ describe("PeerLinksView (Owner-only Machines, Invite Modal, and Machine page)", 
       });
     });
 
-    // Invite a machine -> choose My machine (T-1002: Talk is the default) -> Create owner invite
+    // Invite a machine -> choose My machine (Talk is the default) -> Create owner invite
     fireEvent.change(screen.getByTestId("nexus-links-invite-mode"), { target: { value: "owner" } });
     fireEvent.change(screen.getByPlaceholderText("e.g. laptop"), {
       target: { value: "studio" },
@@ -615,10 +615,10 @@ describe("PeerLinksView (Owner-only Machines, Invite Modal, and Machine page)", 
     const validInvite = encodeInvite({
       v: 1,
       node: "studio",
-      url: "http://100.64.0.1:8795",
+      url: "http://100.64.0.20:8795",
       token: "nxinv_1234567890abcdef",
       mode: "owner",
-      owner: "Owner",
+      owner: "Supervisor",
       fingerprint: "nxk_aabbccddeeff",
       expiresAt: Date.now() + 3600_000,
     });
@@ -626,7 +626,7 @@ describe("PeerLinksView (Owner-only Machines, Invite Modal, and Machine page)", 
       target: { value: validInvite },
     });
     expect(screen.getByTestId("nexus-links-accept-preview").textContent).toContain("studio");
-    expect(screen.getByTestId("nexus-links-accept-preview").textContent).toContain("Owner");
+    expect(screen.getByTestId("nexus-links-accept-preview").textContent).toContain("Supervisor");
     expect(screen.getByTestId("nexus-links-accept-preview").textContent).toContain("nxk_aabbccddeeff");
     fireEvent.click(screen.getByTestId("nexus-links-accept-submit"));
     await waitFor(() => {
@@ -664,7 +664,7 @@ describe("PeerLinksView (Owner-only Machines, Invite Modal, and Machine page)", 
     expect(screen.getByTestId("nexus-link-unlink-laptop").textContent).toContain("Stop sharing with laptop?");
     fireEvent.click(screen.getByTestId("nexus-link-open-remove-laptop"));
     expect(screen.getByRole("heading", { name: "Remove machine link" })).toBeTruthy();
-    expect(screen.getByText("Disconnect dev-host.example.invalid from laptop?")).toBeTruthy();
+    expect(screen.getByText("Disconnect supervisor-desktop from laptop?")).toBeTruthy();
     expect(screen.getByText("Agents on laptop will disappear from this rail. To reconnect later, send a new invitation.")).toBeTruthy();
     expect(invoke.mock.calls.some(([verb]) => verb === "link_remove")).toBe(false);
     fireEvent.click(screen.getByTestId("nexus-link-confirm-remove-laptop"));
@@ -685,7 +685,7 @@ describe("PeerLinksView (Owner-only Machines, Invite Modal, and Machine page)", 
 });
 
 describe("Talk-only chat chips, owner attribution, and owner-only permission must-hold", () => {
-  it("renders Talk only · Dana on remote chat headers and Dana is here on local chat headers", () => {
+  it("renders Talk only · Copyist on remote chat headers and Copyist is here on local chat headers", () => {
     const remoteDecl = buildLaneHeader({
       member: REMOTE_ONLINE,
       runtime: null,
@@ -695,10 +695,10 @@ describe("Talk-only chat chips, owner attribution, and owner-only permission mus
       face: "chat",
       setFace: vi.fn(),
       onInterrupt: vi.fn(),
-      avatarSeed: "bravo@laptop",
-      remoteLink: { mode: "talk", ownerName: "Dana" },
+      avatarSeed: "checker@laptop",
+      remoteLink: { mode: "talk", ownerName: "Copyist" },
     });
-    expect(remoteDecl.items.find((i) => i.id === "remote-mode")?.label).toBe("Talk only · Dana");
+    expect(remoteDecl.items.find((i) => i.id === "remote-mode")?.label).toBe("Talk only · Copyist");
 
     const localDecl = buildLaneHeader({
       member: LOCAL_SAME_IDS,
@@ -709,19 +709,19 @@ describe("Talk-only chat chips, owner attribution, and owner-only permission mus
       face: "chat",
       setFace: vi.fn(),
       onInterrupt: vi.fn(),
-      avatarSeed: "bravo",
+      avatarSeed: "checker",
       sessionPresence: [
         {
-          peerNode: "dana-desktop",
-          callerName: "Dana",
-          callerQualified: "Dana@dana-desktop",
+          peerNode: "copyist-desktop",
+          callerName: "Copyist",
+          callerQualified: "Copyist@copyist-desktop",
           agentId: "a_shared",
           sessionId: "s_shared",
           since: 1000,
         },
       ],
     });
-    expect(localDecl.items.find((i) => i.id === "session-presence")?.label).toBe("Dana is here");
+    expect(localDecl.items.find((i) => i.id === "session-presence")?.label).toBe("Copyist is here");
   });
 
   it("MUST-HOLD: never draws Allow or Deny buttons for a permission request in a remote session the viewer does not own, while preserving owner attribution for owned sessions", async () => {
@@ -729,15 +729,15 @@ describe("Talk-only chat chips, owner attribution, and owner-only permission mus
     const gatewayUrl = "http://127.0.0.1:8795";
     const remotePermission = readHookRequest(
       {
-        agentId: "a_kai",
-        sessionId: "s_kai",
-        runtimeId: "rt_kai",
+        agentId: "a_janitor",
+        sessionId: "s_janitor",
+        runtimeId: "rt_janitor",
         requestId: "req_remote_1",
         harness: "claude",
         method: "session/request_permission",
         createdAtMs: 1000,
         params: {
-          sessionId: "s_kai",
+          sessionId: "s_janitor",
           toolCall: { toolCallId: "tc_1", title: "Run rm -rf /tmp/build" },
           options: [
             { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
@@ -751,14 +751,14 @@ describe("Talk-only chat chips, owner attribution, and owner-only permission mus
           commandLabel: "rm -rf /tmp/build",
         },
         promptedBy: {
-          peerNode: "dana-desktop",
-          callerName: "Dana",
-          callerQualified: "Dana@dana-desktop",
+          peerNode: "copyist-desktop",
+          callerName: "Copyist",
+          callerQualified: "Copyist@copyist-desktop",
           at: 950,
         },
       },
-      { gatewayUrl, agentId: "a_kai", sessionId: "s_kai", node: "dana-desktop" },
-      "rt_kai",
+      { gatewayUrl, agentId: "a_janitor", sessionId: "s_janitor", node: "copyist-desktop" },
+      "rt_janitor",
       { streamIncarnation: "inc_1", offerSeq: 1 },
     );
     expect(remotePermission).not.toBeNull();
@@ -775,14 +775,14 @@ describe("Talk-only chat chips, owner attribution, and owner-only permission mus
     // 1. Non-owned remote session (Talk-only peer): ZERO Allow/Deny/Cancel buttons, NO rule offer, respond() throws.
     const blockedControl = buildPermissionControl(
       remotePermission as LaneHookRequest,
-      "kai@dana-desktop",
+      "janitor@copyist-desktop",
       true,
       reply,
-      { viewerOwnsSession: false, ownerName: "Dana" },
+      { viewerOwnsSession: false, ownerName: "Copyist" },
     );
     expect(blockedControl.allowedActions).toEqual([]);
     expect(blockedControl.presentation?.actionLabels).toEqual({});
-    expect(blockedControl.presentation?.title).toBe("Waiting for Dana to approve");
+    expect(blockedControl.presentation?.title).toBe("Waiting for Copyist to approve");
     expect(blockedControl.answering).toBe(true);
     await expect(blockedControl.respond("allow_once")).rejects.toThrow(/owner/i);
     expect(reply).not.toHaveBeenCalled();
@@ -793,7 +793,7 @@ describe("Talk-only chat chips, owner attribution, and owner-only permission mus
     // 2. Owner-side session: Allow/Deny actions render AND kicker attributes the remote prompter.
     const ownerControl = buildPermissionControl(
       remotePermission as LaneHookRequest,
-      "kai",
+      "janitor",
       true,
       reply,
       { viewerOwnsSession: true },
@@ -801,18 +801,18 @@ describe("Talk-only chat chips, owner attribution, and owner-only permission mus
     expect(ownerControl.allowedActions).toContain("allow_once");
     expect(ownerControl.allowedActions).toContain("reject_once");
     expect(ownerControl.presentation?.kicker).toContain(
-      "asked while Dana@dana-desktop was prompting",
+      "asked while Copyist@copyist-desktop was prompting",
     );
     expect(ownerControl.presentation?.kicker).toContain("Only you can answer");
 
     // 3. Needs you waiting-request source MUST suppress permission requests from Talk-only or unknown remote nodes.
     publishPeerLinksCache(gatewayUrl, [
       {
-        node: "dana-desktop",
+        node: "copyist-desktop",
         direction: "outbound",
         mode: "talk",
         approvalState: "approved",
-        ownerName: "Dana",
+        ownerName: "Copyist",
         generation: 1,
         status: "connected",
         rosterSynced: true,
@@ -882,7 +882,7 @@ describe("Talk-only chat chips, owner attribution, and owner-only permission mus
     expect(() =>
       NexusUi.prototype.runComposerCompact.call(
         fakeUi,
-        "bravo@laptop",
+        "checker@laptop",
         {
           agentId: "a_shared",
           sessionId: "s_shared",
@@ -910,7 +910,7 @@ describe("Talk-only chat chips, owner attribution, and owner-only permission mus
       },
       captureSessionMutation: () => ({
         args: {
-          name: "bravo@laptop",
+          name: "checker@laptop",
           agentId: "a_shared",
           sessionId: "s_shared",
           expectedGatewayUrl: "http://127.0.0.1:8795",
@@ -922,7 +922,7 @@ describe("Talk-only chat chips, owner attribution, and owner-only permission mus
     expect(() =>
       NexusUi.prototype.runComposerCompact.call(
         fakeUiResolvedRemote,
-        "bravo@laptop",
+        "checker@laptop",
         undefined,
         {},
         "full",
@@ -945,8 +945,8 @@ describe("Talk-only chat chips, owner attribution, and owner-only permission mus
         REMOTE_ONLINE,
         {
           agentId: "a_other",
-          name: "mira",
-          sessionId: "s_mira0001",
+          name: "mediator",
+          sessionId: "s_mediator0001",
           agent: "other",
           role: null,
           presence: "online",
@@ -957,7 +957,7 @@ describe("Talk-only chat chips, owner attribution, and owner-only permission mus
       runtimes: [
         {
           agentId: "a_other",
-          runtimeId: "s_mira0001",
+          runtimeId: "s_mediator0001",
           active: true,
           presence: "online",
           harness: "claude",
@@ -982,15 +982,15 @@ describe("Talk-only chat chips, owner attribution, and owner-only permission mus
       surfaceInstanceId: "pane-remote",
       params: {
         mode: "session",
-        target: "bravo@laptop",
+        target: "checker@laptop",
         agentId: "a_shared",
         sessionId: "s_shared",
         gatewayUrl,
         node: "laptop",
       },
     }).getSnapshot();
-    expect(remoteHeader?.title).toBe("bravo@laptop");
-    expect(memberForAgentSpy).toHaveBeenCalledWith("bravo@laptop", {
+    expect(remoteHeader?.title).toBe("checker@laptop");
+    expect(memberForAgentSpy).toHaveBeenCalledWith("checker@laptop", {
       agentId: "a_shared",
       sessionId: "s_shared",
       gatewayUrl,
@@ -1014,7 +1014,7 @@ describe("Talk-only chat chips, owner attribution, and owner-only permission mus
         reply: vi.fn() as never,
         alwaysAllow: vi.fn() as never,
       },
-      identityName: () => "Owner",
+      identityName: () => "Supervisor",
       sessionLaneKey: () => `${gatewayUrl}\na_shared\ns_shared`,
       sessionConversationRows: () => [],
       send: vi.fn(async () => undefined),
@@ -1022,12 +1022,12 @@ describe("Talk-only chat chips, owner attribution, and owner-only permission mus
     };
     const peekSession = createNexusAgentPeekSession(
       peekRuntime,
-      "bravo@laptop",
+      "checker@laptop",
       { gatewayUrl, agentId: "a_shared", sessionId: "s_shared", node: "laptop" },
-      (snap) => snap.members.find((m) => m.name === "bravo@laptop") ?? null,
+      (snap) => snap.members.find((m) => m.name === "checker@laptop") ?? null,
     );
     peekSession.getSnapshot()?.openMain?.();
-    expect(openAgentSession).toHaveBeenCalledWith("bravo@laptop", {
+    expect(openAgentSession).toHaveBeenCalledWith("checker@laptop", {
       agentId: "a_shared",
       sessionId: "s_shared",
       node: "laptop",
@@ -1036,9 +1036,9 @@ describe("Talk-only chat chips, owner attribution, and owner-only permission mus
     openAgentSession.mockClear();
     const nodeLessPeek = createNexusAgentPeekSession(
       peekRuntime,
-      "bravo@laptop",
+      "checker@laptop",
       { gatewayUrl, agentId: "a_shared", sessionId: "s_shared" },
-      (snap) => snap.members.find((m) => m.name === "bravo@laptop") ?? null,
+      (snap) => snap.members.find((m) => m.name === "checker@laptop") ?? null,
     );
     expect(nodeLessPeek.getSnapshot()).toBeNull();
     expect(openAgentSession).not.toHaveBeenCalled();
@@ -1063,8 +1063,8 @@ describe("Talk-only chat chips, owner attribution, and owner-only permission mus
     // Retired (0.2.0): the rail's harness/session line is gone (redesign
     // B-024), so its runtime.harness fallback has nothing to label. The row
     // still renders and shows no session dump.
-    const miraRow = screen.getByRole("button", { name: /mira/i });
-    expect(miraRow.textContent).not.toContain("s_mira00");
+    const mediatorRow = screen.getByRole("button", { name: /mediator/i });
+    expect(mediatorRow.textContent).not.toContain("s_mediator");
   });
 });
 
@@ -1083,7 +1083,7 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
     let gatewayConnected = true;
     let writeAuthenticated = true;
     let sourceGeneration: string | undefined;
-    let operatorName = options?.operatorName ?? "operator";
+    let operatorName = options?.operatorName ?? "supervisorlogin";
     let members = options?.members ?? [LOCAL_SAME_IDS, REMOTE_ONLINE];
     const dmEntries = options?.dmEntries ?? [];
     const fleetListeners = new Set<(event: unknown) => void>();
@@ -1103,7 +1103,7 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
         };
       }
       if (verb === "members") return { members: [...members] };
-      if (verb === "threads") return { threads: [{ name: "general", members: [operatorName, "bravo@laptop"], lastAt: 1000 }] };
+      if (verb === "threads") return { threads: [{ name: "general", members: [operatorName, "checker@laptop"], lastAt: 1000 }] };
       if (verb === "runtimes") return { runtimes: [] };
       if (verb === "dm_history") {
         return options?.dmHistory ? options.dmHistory(args) : { entries: [...dmEntries] };
@@ -1159,11 +1159,11 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
 
   it("Bug 1 + Bug 4: mounted DM lane live-updates for BOTH outbound and inbound bus events into the same mounted lane with expectedGatewayUrl, zero duplicates, and human operator kind", async () => {
     const h = makeLivePluginHarness({
-      operatorName: "operator",
+      operatorName: "supervisorlogin",
       members: [
         {
           agentId: "a_echo",
-          name: "echo@owner-test",
+          name: "echo@supervisor-test",
           sessionId: "s_echo",
           agent: "claude",
           kind: "remote.agent",
@@ -1171,7 +1171,7 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
           presence: "online",
           currentWork: null,
           remote: true,
-          node: "owner-test",
+          node: "supervisor-test",
           remoteName: "echo",
         },
       ],
@@ -1182,7 +1182,7 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
     const updateParams = vi.fn();
     render(
       <Conversation
-        params={{ mode: "dm", target: "echo@owner-test" }}
+        params={{ mode: "dm", target: "echo@supervisor-test" }}
         updateParams={updateParams}
         active
       />,
@@ -1190,7 +1190,7 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
 
     await waitFor(() => {
       expect(h.invoke).toHaveBeenCalledWith("dm_history", expect.objectContaining({
-        name: "echo@owner-test",
+        name: "echo@supervisor-test",
         expectedGatewayUrl: h.gatewayUrl,
       }), { read: true });
     });
@@ -1199,13 +1199,13 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
     // 1. Outbound self-sent DM event (dm === operator, from === operator) refreshes the mounted peer DM lane.
     h.dmEntries.push({
       messageId: "m_out_1",
-      from: "operator",
+      from: "supervisorlogin",
       when: 1_700_000_001_000,
       summary: null,
       body: "outbound dm message",
     });
     act(() => {
-      h.emitFleet({ kind: "message", dm: "operator", from: "operator" });
+      h.emitFleet({ kind: "message", dm: "supervisorlogin", from: "supervisorlogin" });
     });
 
     await waitFor(() => {
@@ -1214,20 +1214,20 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
     const dmCallsAfterOutbound = h.invoke.mock.calls.filter(([verb]) => verb === "dm_history");
     expect(dmCallsAfterOutbound).toHaveLength(readsBefore + 1);
     expect(dmCallsAfterOutbound.at(-1)?.[1]).toMatchObject({
-      name: "echo@owner-test",
+      name: "echo@supervisor-test",
       expectedGatewayUrl: h.gatewayUrl,
     });
 
-    // 2. Inbound peer DM reply (dm === operator, from === "echo@owner-test") refreshes the SAME mounted lane.
+    // 2. Inbound peer DM reply (dm === operator, from === "echo@supervisor-test") refreshes the SAME mounted lane.
     h.dmEntries.push({
       messageId: "m_in_1",
-      from: "echo@owner-test",
+      from: "echo@supervisor-test",
       when: 1_700_000_002_000,
       summary: null,
       body: "Echo: outbound dm message",
     });
     act(() => {
-      h.emitFleet({ kind: "message", dm: "operator", from: "echo@owner-test" });
+      h.emitFleet({ kind: "message", dm: "supervisorlogin", from: "echo@supervisor-test" });
     });
 
     await waitFor(() => {
@@ -1237,7 +1237,7 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
     const dmCallsAfterInbound = h.invoke.mock.calls.filter(([verb]) => verb === "dm_history");
     expect(dmCallsAfterInbound).toHaveLength(readsBefore + 2);
     expect(dmCallsAfterInbound.at(-1)?.[1]).toMatchObject({
-      name: "echo@owner-test",
+      name: "echo@supervisor-test",
       expectedGatewayUrl: h.gatewayUrl,
     });
     expect(updateParams).not.toHaveBeenCalled();
@@ -1555,13 +1555,13 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
       });
       const readsBefore = h.invoke.mock.calls.filter(([verb]) => verb === "dm_history").length;
       const input = await screen.findByRole("textbox");
-      fireEvent.change(input, { target: { value: "hello exact remote bravo" } });
+      fireEvent.change(input, { target: { value: "hello exact remote checker" } });
 
       // Refused dm_agent retains the typed draft.
       await act(async () => {
         fireEvent.click(screen.getByRole("button", { name: "Send" }));
       });
-      expect((input as HTMLTextAreaElement).value).toBe("hello exact remote bravo");
+      expect((input as HTMLTextAreaElement).value).toBe("hello exact remote checker");
 
       // Accepted dm_agent sends with exact agentId, qualified name, message, idempotencyKey, expectedGatewayUrl.
       refuseDm = false;
@@ -1573,7 +1573,7 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
       expect(dmAgentCalls[1]?.[1]).toEqual({
         agentId: REMOTE_ONLINE.agentId,
         name: REMOTE_ONLINE.name,
-        message: "hello exact remote bravo",
+        message: "hello exact remote checker",
         idempotencyKey: expect.stringMatching(/^[A-Za-z0-9._:-]+$/),
         expectedGatewayUrl: h.gatewayUrl,
       });
@@ -1584,26 +1584,26 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
         from: h.operatorName,
         when: 1_700_000_003_000,
         summary: null,
-        body: "hello exact remote bravo",
+        body: "hello exact remote checker",
       });
       act(() => {
         h.emitFleet({ kind: "message", dm: h.operatorName, from: h.operatorName, gatewayUrl: h.gatewayUrl });
       });
       await waitFor(() => {
-        expect(screen.getAllByText("hello exact remote bravo")).toHaveLength(1);
+        expect(screen.getAllByText("hello exact remote checker")).toHaveLength(1);
       });
       h.dmEntries.push({
         messageId: "m_dm_2",
         from: REMOTE_ONLINE.name,
         when: 1_700_000_004_000,
         summary: null,
-        body: "reply from laptop bravo",
+        body: "reply from laptop checker",
       });
       act(() => {
         h.emitFleet({ kind: "message", dm: h.operatorName, from: REMOTE_ONLINE.name, gatewayUrl: h.gatewayUrl });
       });
       await waitFor(() => {
-        expect(screen.getAllByText("reply from laptop bravo")).toHaveLength(1);
+        expect(screen.getAllByText("reply from laptop checker")).toHaveLength(1);
       });
       expect(h.invoke.mock.calls.filter(([verb]) => verb === "dm_history")).toHaveLength(readsBefore + 2);
     } finally {
@@ -1834,10 +1834,10 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
     try {
       await h.ui.store.refresh();
       await expect(
-        h.ui.renameAgent(REMOTE_ONLINE.agentId!, REMOTE_ONLINE.name, "bravo-renamed"),
+        h.ui.renameAgent(REMOTE_ONLINE.agentId!, REMOTE_ONLINE.name, "checker-renamed"),
       ).rejects.toThrow(/remote/i);
       await expect(
-        h.ui.renameAgent(LOCAL_SAME_IDS.agentId!, LOCAL_SAME_IDS.name, "bravo-renamed", { node: "laptop" }),
+        h.ui.renameAgent(LOCAL_SAME_IDS.agentId!, LOCAL_SAME_IDS.name, "checker-renamed", { node: "laptop" }),
       ).rejects.toThrow(/remote/i);
       await expect(h.ui.killAgent(REMOTE_ONLINE.name)).rejects.toThrow(/remote/i);
       await expect(h.ui.killAgent(LOCAL_SAME_IDS.agentId!, { node: "laptop" })).rejects.toThrow(/remote/i);
@@ -1871,29 +1871,29 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
     expect(isHumanMember({ kind: "local.agent", agent: "claude" })).toBe(false);
 
     const h = makeLivePluginHarness({
-      operatorName: "operator",
+      operatorName: "supervisorlogin",
       members: [LOCAL_SAME_IDS, REMOTE_ONLINE],
       dmEntries: [
-        { messageId: "m1", from: "operator", when: 1000, summary: null, body: "hi bravo" },
-        { messageId: "m2", from: "bravo@laptop", when: 2000, summary: null, body: "hello owner" },
+        { messageId: "m1", from: "supervisorlogin", when: 1000, summary: null, body: "hi checker" },
+        { messageId: "m2", from: "checker@laptop", when: 2000, summary: null, body: "hello supervisor" },
       ],
     });
     await h.ui.store.refresh();
 
-    expect(h.ui.kindForAgent("operator")).toBe("human");
-    expect(h.ui.kindForAgent("bravo@laptop")).toBe("claude");
+    expect(h.ui.kindForAgent("supervisorlogin")).toBe("human");
+    expect(h.ui.kindForAgent("checker@laptop")).toBe("claude");
 
-    const dmRows = await h.ui.conversationRows("dm", "bravo@laptop", undefined, h.gatewayUrl);
+    const dmRows = await h.ui.conversationRows("dm", "checker@laptop", undefined, h.gatewayUrl);
     expect(dmRows.map((r) => [r.author, r.authorKind, r.mine])).toEqual([
-      ["operator", "human", true],
-      ["bravo@laptop", "claude", false],
+      ["supervisorlogin", "human", true],
+      ["checker@laptop", "claude", false],
     ]);
     const dmContract = buildNexusChatContract({
       chatPlane: h.ui.ctx.chatPlane!,
       mode: "dm",
-      target: "bravo@laptop",
-      identity: { chatId: "nexus:dm:bravo@laptop", sessionId: "nexus:bravo@laptop", surfaceId: "s" },
-      operatorName: "operator",
+      target: "checker@laptop",
+      identity: { chatId: "nexus:dm:checker@laptop", sessionId: "nexus:checker@laptop", surfaceId: "s" },
+      operatorName: "supervisorlogin",
       rows: dmRows,
       inFlight: false,
       onSubmit: async () => {},
@@ -1903,27 +1903,27 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
     expect(dmAuthorMeta(0)?.kind).toBe("human");
     expect(dmAuthorMeta(1)?.kind).toBe("agent");
 
-    // Agent-viewpoint (viewAs: "bravo"): bravo's own messages stay agent, while operator stays human.
-    const viewAsRows = await h.ui.conversationRows("dm", "operator", "bravo");
+    // Agent-viewpoint (viewAs: "checker"): checker's own messages stay agent, while supervisorlogin stays human.
+    const viewAsRows = await h.ui.conversationRows("dm", "supervisorlogin", "checker");
     expect(viewAsRows.map((r) => [r.author, r.authorKind])).toEqual([
-      ["operator", "human"],
-      ["bravo@laptop", "claude"],
+      ["supervisorlogin", "human"],
+      ["checker@laptop", "claude"],
     ]);
 
     const threadRows = h.ui.channelRows([
-      { messageId: "t1", from: "operator", when: 1000, summary: null, body: "thread post" },
-      { messageId: "t2", from: "bravo@laptop", when: 2000, summary: null, body: "reply" },
+      { messageId: "t1", from: "supervisorlogin", when: 1000, summary: null, body: "thread post" },
+      { messageId: "t2", from: "checker@laptop", when: 2000, summary: null, body: "reply" },
     ]);
     expect(threadRows.map((r) => [r.author, r.authorKind])).toEqual([
-      ["operator", "human"],
-      ["bravo@laptop", "claude"],
+      ["supervisorlogin", "human"],
+      ["checker@laptop", "claude"],
     ]);
     const threadContract = buildNexusChatContract({
       chatPlane: h.ui.ctx.chatPlane!,
       mode: "thread",
       target: "general",
       identity: { chatId: "nexus:thread:general", sessionId: "nexus:general", surfaceId: "s" },
-      operatorName: "operator",
+      operatorName: "supervisorlogin",
       rows: threadRows,
       inFlight: false,
       onSubmit: async () => {},
@@ -1937,13 +1937,13 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
 
   it("Bug 2: routes every remote agent open action to exact qualified DM (main moveToRegion + right rail) while keeping local agents on session", async () => {
     const h = makeLivePluginHarness({
-      operatorName: "operator",
+      operatorName: "supervisorlogin",
       members: [LOCAL_SAME_IDS, REMOTE_ONLINE],
     });
     await h.ui.store.refresh();
 
     // 1. openAgentSession + openAgentSessionInRail (remote -> dm with node + moveToRegion; local -> session)
-    h.ui.openAgentSession("bravo@laptop", {
+    h.ui.openAgentSession("checker@laptop", {
       agentId: "a_shared",
       sessionId: "s_shared",
       node: "laptop",
@@ -1952,19 +1952,19 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
       "nexus-conversation",
       expect.objectContaining({
         mode: "dm",
-        target: "bravo@laptop",
+        target: "checker@laptop",
         agentId: "a_shared",
         sessionId: "s_shared",
         node: "laptop",
         gatewayUrl: h.gatewayUrl,
       }),
       expect.objectContaining({
-        title: "\u2709 bravo@laptop",
+        title: "\u2709 checker@laptop",
         moveToRegion: true,
         chatBinding: expect.objectContaining({
           target: expect.objectContaining({
             mode: "dm",
-            target: "bravo@laptop",
+            target: "checker@laptop",
             agentId: "a_shared",
             sessionId: "s_shared",
             node: "laptop",
@@ -1976,7 +1976,7 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
     );
 
     h.openSurface.mockClear();
-    h.ui.openAgentSessionInRail("bravo@laptop", {
+    h.ui.openAgentSessionInRail("checker@laptop", {
       agentId: "a_shared",
       sessionId: "s_shared",
       node: "laptop",
@@ -1985,19 +1985,19 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
       "nexus-conversation",
       expect.objectContaining({
         mode: "dm",
-        target: "bravo@laptop",
+        target: "checker@laptop",
         agentId: "a_shared",
         sessionId: "s_shared",
         node: "laptop",
       }),
       expect.objectContaining({
-        title: "\u2709 bravo@laptop",
+        title: "\u2709 checker@laptop",
         regionAffinity: "right",
         moveToRegion: true,
         chatBinding: expect.objectContaining({
           target: expect.objectContaining({
             mode: "dm",
-            target: "bravo@laptop",
+            target: "checker@laptop",
             node: "laptop",
           }),
         }),
@@ -2005,7 +2005,7 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
     );
 
     h.openSurface.mockClear();
-    h.ui.openAgentSessionInRail("bravo", {
+    h.ui.openAgentSessionInRail("checker", {
       agentId: "a_shared",
       sessionId: "s_shared",
     });
@@ -2013,12 +2013,12 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
       "nexus-conversation",
       expect.objectContaining({
         mode: "session",
-        target: "bravo",
+        target: "checker",
         agentId: "a_shared",
         sessionId: "s_shared",
       }),
       expect.objectContaining({
-        title: "bravo",
+        title: "checker",
         regionAffinity: "right",
         moveToRegion: true,
       }),
@@ -2029,17 +2029,17 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
   it("Bug 2 UI labels & entry points: RailSection context menu, AgentsGrid, PeerLinksView, and paletteItems (owner -> session, talk -> dm)", async () => {
     clearPeerLinksCache();
     const gatewayUrl = "http://127.0.0.1:8795";
-    const TALK_REMOTE_MILAN: NexusMember = {
-      agentId: "a_milan",
-      name: "alice@milan",
-      sessionId: "s_milan",
+    const TALK_REMOTE_OUTPOST: NexusMember = {
+      agentId: "a_outpost",
+      name: "approver@outpost",
+      sessionId: "s_outpost",
       agent: "codex",
       role: null,
       presence: "online",
       currentWork: "Reviewing",
       remote: true,
-      node: "milan",
-      remoteName: "alice",
+      node: "outpost",
+      remoteName: "approver",
     };
     const snapshot: NexusSnapshot = {
       status: {
@@ -2048,7 +2048,7 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
         gatewayUrl,
         writeAuthenticated: true,
       },
-      members: [LOCAL_SAME_IDS, REMOTE_ONLINE, TALK_REMOTE_MILAN],
+      members: [LOCAL_SAME_IDS, REMOTE_ONLINE, TALK_REMOTE_OUTPOST],
       threads: [],
       runtimes: [],
       avatars: new Map(),
@@ -2090,7 +2090,7 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
                     updatedAt: 2000,
                   },
                   {
-                    node: "milan",
+                    node: "outpost",
                     direction: "outbound",
                     mode: "talk",
                     generation: 1,
@@ -2122,11 +2122,11 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
     // 1. RailSection: row click & remote context menu labels (owner -> session, talk -> dm)
     const Rail = makeRailSection(railUi);
     render(<Rail />);
-    // T-960: remote agents sit in a node group that starts collapsed.
+    // remote agents sit in a node group that starts collapsed.
     fireEvent.click(screen.getByRole("button", { name: "Remote · laptop" }));
-    const remoteBtn = screen.getByRole("button", { name: /bob@laptop/i });
+    const remoteBtn = screen.getByRole("button", { name: /checker@laptop/i });
     fireEvent.click(remoteBtn);
-    expect(openAgentSession).toHaveBeenCalledWith("bravo@laptop", {
+    expect(openAgentSession).toHaveBeenCalledWith("checker@laptop", {
       agentId: "a_shared",
       sessionId: "s_shared",
       gatewayUrl,
@@ -2137,7 +2137,7 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
     const mainItem = await screen.findByRole("menuitem", { name: "Open agent session in main" });
     const railItem = screen.getByRole("menuitem", { name: "Open agent session in rail" });
     fireEvent.click(railItem);
-    expect(openAgentSessionInRail).toHaveBeenCalledWith("bravo@laptop", {
+    expect(openAgentSessionInRail).toHaveBeenCalledWith("checker@laptop", {
       agentId: "a_shared",
       sessionId: "s_shared",
       gatewayUrl,
@@ -2146,21 +2146,21 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
     expect(mainItem).toBeTruthy();
 
     // Talk-linked remote agent keeps "Open DM in main" / "Open DM in rail"
-    fireEvent.click(screen.getByRole("button", { name: "Remote · milan" }));
-    const talkBtn = screen.getByRole("button", { name: /alice@milan/i });
+    fireEvent.click(screen.getByRole("button", { name: "Remote · outpost" }));
+    const talkBtn = screen.getByRole("button", { name: /approver@outpost/i });
     fireEvent.contextMenu(talkBtn, { clientX: 40, clientY: 120 });
     expect(await screen.findByRole("menuitem", { name: "Open DM in main" })).toBeTruthy();
     const talkRailItem = screen.getByRole("menuitem", { name: "Open DM in rail" });
     fireEvent.click(talkRailItem);
-    expect(openAgentSessionInRail).toHaveBeenCalledWith("alice@milan", {
-      agentId: "a_milan",
-      sessionId: "s_milan",
+    expect(openAgentSessionInRail).toHaveBeenCalledWith("approver@outpost", {
+      agentId: "a_outpost",
+      sessionId: "s_outpost",
       gatewayUrl,
-      node: "milan",
+      node: "outpost",
     });
 
     // Local context menu keeps "Open agent session in main" / "Open agent session in rail"
-    const localBtn = screen.getAllByRole("button", { name: /^bob/i }).find(
+    const localBtn = screen.getAllByRole("button", { name: /^checker/i }).find(
       (el) => !el.textContent?.includes("@laptop"),
     )!;
     fireEvent.contextMenu(localBtn, { clientX: 40, clientY: 80 });
@@ -2168,13 +2168,13 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
     expect(screen.getByRole("menuitem", { name: "Open agent session in rail" })).toBeTruthy();
     cleanup();
 
-    // 2. AgentsGrid (v5): every card opens the agent's profile on its exact
+    // 2. AgentsGrid: every card opens the agent's profile on its exact
     // binding, remote node included; session vs DM is decided there.
     render(<AgentsGrid ui={railUi} />);
-    fireEvent.click(await screen.findByRole("button", { name: "View profile for alice@milan" }));
+    fireEvent.click(await screen.findByRole("button", { name: "View profile for approver@outpost" }));
     expect(railUi.ctx.nav.openSurface).toHaveBeenLastCalledWith(
       "nexus",
-      { view: "profile", gatewayUrl, agentId: "a_milan", sessionId: "s_milan", node: "milan" },
+      { view: "profile", gatewayUrl, agentId: "a_outpost", sessionId: "s_outpost", node: "outpost" },
       { title: "Nexus" },
     );
     expect(screen.queryByRole("button", { name: "Open DM" })).toBeNull();
@@ -2186,31 +2186,31 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
     fireEvent.click(screen.getByTestId("nexus-link-card-laptop"));
     await waitFor(() => expect(screen.getByTestId("nexus-machine-detail-laptop")).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: "Open" }));
-    expect(openConversation).toHaveBeenCalledWith("session", "bravo@laptop", {
+    expect(openConversation).toHaveBeenCalledWith("session", "checker@laptop", {
       agentId: "a_shared",
       sessionId: "s_shared",
       gatewayUrl,
       node: "laptop",
     });
     fireEvent.click(screen.getByRole("button", { name: "Machines" }));
-    await waitFor(() => expect(screen.getByTestId("nexus-link-card-milan")).toBeTruthy());
-    fireEvent.click(screen.getByTestId("nexus-link-card-milan"));
-    await waitFor(() => expect(screen.getByTestId("nexus-machine-detail-milan")).toBeTruthy());
+    await waitFor(() => expect(screen.getByTestId("nexus-link-card-outpost")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("nexus-link-card-outpost"));
+    await waitFor(() => expect(screen.getByTestId("nexus-machine-detail-outpost")).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: "Open" }));
-    expect(openConversation).toHaveBeenCalledWith("dm", "alice@milan", {
-      agentId: "a_milan",
-      sessionId: "s_milan",
+    expect(openConversation).toHaveBeenCalledWith("dm", "approver@outpost", {
+      agentId: "a_outpost",
+      sessionId: "s_outpost",
       gatewayUrl,
-      node: "milan",
+      node: "outpost",
     });
     cleanup();
 
     // 4. paletteItems: remote person item opens with node authority
     openAgentSession.mockClear();
     const palette = createPaletteItemSource(railUi);
-    const remoteItem = palette.getSnapshot().find((item) => item.label === "bravo@laptop")!;
+    const remoteItem = palette.getSnapshot().find((item) => item.label === "checker@laptop")!;
     remoteItem.run();
-    expect(openAgentSession).toHaveBeenCalledWith("bravo@laptop", {
+    expect(openAgentSession).toHaveBeenCalledWith("checker@laptop", {
       agentId: "a_shared",
       sessionId: "s_shared",
       node: "laptop",
@@ -2255,7 +2255,7 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
     cleanup();
 
     const h = makeLivePluginHarness({
-      operatorName: "operator",
+      operatorName: "supervisorlogin",
       members: [LOCAL_SAME_IDS, REMOTE_ONLINE],
     });
     await h.ui.store.refresh();
@@ -2269,14 +2269,14 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
     );
     await act(async () => {
       window.dispatchEvent(
-        new CustomEvent("lens:nexus-open-author", { detail: { name: "bravo@laptop" } }),
+        new CustomEvent("lens:nexus-open-author", { detail: { name: "checker@laptop" } }),
       );
     });
     expect(h.openSurface).toHaveBeenCalledWith(
       "nexus-conversation",
       expect.objectContaining({
         mode: "dm",
-        target: "bravo@laptop",
+        target: "checker@laptop",
         node: "laptop",
       }),
       expect.objectContaining({ moveToRegion: true }),
@@ -2285,14 +2285,14 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
     h.openSurface.mockClear();
     await act(async () => {
       window.dispatchEvent(
-        new CustomEvent("lens:nexus-open-author", { detail: { name: "bravo" } }),
+        new CustomEvent("lens:nexus-open-author", { detail: { name: "checker" } }),
       );
     });
     expect(h.openSurface).toHaveBeenCalledWith(
       "nexus-conversation",
       expect.objectContaining({
         mode: "session",
-        target: "bravo",
+        target: "checker",
       }),
       expect.objectContaining({ moveToRegion: true }),
       expect.any(Object),
@@ -2304,11 +2304,11 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
     let dmOutcome: unknown = {
       status: "unknown",
       reason:
-        "Couldn't confirm delivery: owner-test is unreachable. Check after it reconnects before resending.",
+        "Couldn't confirm delivery: supervisor-test is unreachable. Check after it reconnects before resending.",
     };
     const remoteEchoOnline: NexusMember = {
       agentId: "a_echo",
-      name: "echo@owner-test",
+      name: "echo@supervisor-test",
       sessionId: "s_echo",
       agent: "claude",
       kind: "remote.agent",
@@ -2316,7 +2316,7 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
       presence: "online",
       currentWork: null,
       remote: true,
-      node: "owner-test",
+      node: "supervisor-test",
       remoteName: "echo",
     };
     const remoteEchoUnreachable: NexusMember = {
@@ -2370,10 +2370,10 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
       });
       const banner = await screen.findByTestId("nexus-remote-unreachable-banner");
       expect(banner.textContent).toContain(
-        "echo@owner-test is unreachable: the link to owner-test is offline. Nothing is queued; try again when it reconnects.",
+        "echo@supervisor-test is unreachable: the link to supervisor-test is offline. Nothing is queued; try again when it reconnects.",
       );
       expect((screen.getByRole("button", { name: "Send" }) as HTMLButtonElement).disabled).toBe(true);
-      expect(input.placeholder).toBe("Can't send: owner-test is unreachable. Nothing is queued.");
+      expect(input.placeholder).toBe("Can't send: supervisor-test is unreachable. Nothing is queued.");
       expect(input.value).toBe("draft before link drop");
 
       await act(async () => {
@@ -2400,7 +2400,7 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
       expect(input.value).toBe("draft before link drop");
       const failCall = (h.ui.ctx.fail as ReturnType<typeof vi.fn>).mock.calls.at(-1);
       expect(String(failCall?.[1])).toContain("Couldn't confirm delivery:");
-      expect(String(failCall?.[1])).toContain("owner-test is unreachable");
+      expect(String(failCall?.[1])).toContain("supervisor-test is unreachable");
       expect(String(failCall?.[1])).toContain("Check after it reconnects before resending.");
       expect(String(failCall?.[1])).not.toMatch(/not delivered|not sent|sending again is safe/i);
 
@@ -3105,7 +3105,7 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
   it("reuses the exact idempotencyKey when retrying an unconfirmed DM and mints a fresh key after acceptance, draft edit, or recipient/Gateway change", async () => {
     const REMOTE_OTHER: NexusMember = {
       agentId: "a_remote_other",
-      name: "cara@laptop",
+      name: "caretaker@laptop",
       sessionId: "s_remote_other",
       agent: "claude",
       role: null,
@@ -3113,7 +3113,7 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
       currentWork: null,
       remote: true,
       node: "laptop",
-      remoteName: "cara",
+      remoteName: "caretaker",
     };
     let dmOutcome:
       | { status: "unknown"; messageId?: null; reason: string }

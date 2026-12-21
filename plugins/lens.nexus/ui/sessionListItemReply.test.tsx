@@ -19,8 +19,8 @@ vi.mock("@/stores/ai/providers", () => ({
 
 const AT = Date.UTC(2026, 10, 25, 3, 14, 0);
 const gatewayUrl = "http://gateway";
-const authority = { agentId: "a_triage", sessionId: "s_triage" };
-const LIST = ["Three options for the build:", "", "1. Ship the fix now", "2. Hold for Bravo", "3. Revert the references merge"].join("\n");
+const authority = { agentId: "a_planner", sessionId: "s_planner" };
+const LIST = ["Three options for the build:", "", "1. Ship the fix now", "2. Hold for Checker", "3. Revert the references merge"].join("\n");
 
 beforeEach(() => {
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
@@ -38,13 +38,13 @@ async function mount() {
     switch (verb) {
       case "status":
         return { configured: true, connected: true, writeAuthenticated: true, gatewayUrl, recordingMode: "gateway",
-          localOperatorName: "Operator" };
+          localOperatorName: "Human Supervisor" };
       case "members":
-        return { members: [{ name: "triage", ...authority, agent: "claude", kind: "local.agent", tier: "agent", presence: "online" }] };
+        return { members: [{ name: "planner", ...authority, agent: "claude", kind: "local.agent", tier: "agent", presence: "online" }] };
       case "threads":
         return { threads: [] };
       case "queue_snapshot":
-        return { ...authority, target: "triage", commands: [], seq: 0, revision: 0 };
+        return { ...authority, target: "planner", commands: [], seq: 0, revision: 0 };
       case "session_transcript":
         return { events: [] };
       case "observe_tail":
@@ -69,7 +69,7 @@ async function mount() {
     surfaces: { bind: (key: string, surface: SurfaceRender) => surfaces.set(key, surface) },
     commands: { bind: vi.fn() }, rail: { bind: vi.fn() }, projectIntegrations: { bind: vi.fn() },
     plugins: { bind: vi.fn() }, nav: { openSurface: vi.fn() }, events: { on: () => () => {} },
-    storage: { get: (key: string, fallback: unknown) => (key === "identity" ? { name: "Operator" } : fallback), set: vi.fn() },
+    storage: { get: (key: string, fallback: unknown) => (key === "identity" ? { name: "Human Supervisor" } : fallback), set: vi.fn() },
     chatPlane: createChatPlaneContract(), fail: vi.fn(),
   } as unknown as PluginContext;
   await plugin.activate(ctx);
@@ -86,7 +86,7 @@ async function rowWith(text: string): Promise<HTMLElement> {
 
 it("offers a reply per item on the agent's settled message in its session lane, and sends the answers as one prompt to that exact session", async () => {
   const { Conversation, invoke } = await mount();
-  render(<Conversation params={{ mode: "session", target: "triage", ...authority, gatewayUrl }} active updateParams={() => {}} />);
+  render(<Conversation params={{ mode: "session", target: "planner", ...authority, gatewayUrl }} active updateParams={() => {}} />);
   const row = await rowWith("Three options for the build:");
   const buttons = await within(row).findAllByRole("button", { name: /^Reply to item / });
   expect(buttons).toHaveLength(3);
@@ -98,11 +98,11 @@ it("offers a reply per item on the agent's settled message in its session lane, 
   expect(within(mine).queryAllByRole("button", { name: /^Reply to item / })).toEqual([]);
   expect(screen.getAllByRole("button", { name: /^Reply to item / })).toHaveLength(3);
   fireEvent.click(buttons[1]!);
-  fireEvent.change(screen.getByRole("textbox", { name: "Your reply to 2. Hold for Bravo" }), { target: { value: "hold it" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "Your reply to 2. Hold for Checker" }), { target: { value: "hold it" } });
   fireEvent.click(screen.getByRole("button", { name: "Send" }));
   await waitFor(() => expect(invoke.mock.calls.filter(([verb]) => verb === "prompt")).toHaveLength(1));
   const [, prompt] = invoke.mock.calls.find(([verb]) => verb === "prompt")! as unknown as [string, Record<string, unknown>];
   expect(prompt).toMatchObject({ ...authority, expectedGatewayUrl: gatewayUrl });
-  expect(prompt.message).toBe(["> Quoting triage, 2026-11-25 03:14 UTC:", "> 2. Hold for Bravo", "", "hold it"].join("\n"));
+  expect(prompt.message).toBe(["> Quoting planner, 2026-11-25 03:14 UTC:", "> 2. Hold for Checker", "", "hold it"].join("\n"));
   await waitFor(() => expect(screen.queryAllByRole("textbox", { name: /^Your reply to / })).toEqual([]));
 });

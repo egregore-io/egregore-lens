@@ -1,4 +1,4 @@
-"""Unit tests for owner devices & remote access SDK + backend bridge commands (T-956, T-957)."""
+"""Unit tests for owner devices & remote access SDK + backend bridge commands."""
 
 from __future__ import annotations
 
@@ -92,7 +92,7 @@ async def test_devices_backend_commands_cover_all_eight_endpoints_and_encoding()
     }
     sample_device = {
         "deviceId": "dev/special id",
-        "label": "Owner's iPhone",
+        "label": "Director's iPhone",
         "deviceKind": "phone",
         "authKind": "webauthn_es256",
         "publicKeySpkiB64": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE",
@@ -110,7 +110,7 @@ async def test_devices_backend_commands_cover_all_eight_endpoints_and_encoding()
     sample_enrollment = {
         "enrollmentId": "denr/special id",
         "confirmationCode": "K7M-492",
-        "label": "Owner's iPhone",
+        "label": "Director's iPhone",
         "deviceKind": "phone",
         "authKind": "webauthn_es256",
         "publicKeyFingerprint": "sha256:abcd1234",

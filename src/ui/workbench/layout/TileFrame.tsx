@@ -52,20 +52,20 @@ export function TileFrame({
   /** Drawn in the expand (maximize) layer. */
   expanded?: boolean;
   onFocus: () => void;
-  /** v23 rail pair: this pane is the companion of that split (Swap and ×). */
+  /** rail pair: this pane is the companion of that split (Swap and ×). */
   companionOf?: string;
-  /** T-910: a work-area pane's tab strip, drawn above its row. */
+  /** a work-area pane's tab strip, drawn above its row. */
   tabStrip?: ReactNode;
-  /** T-910: this pane takes dropped tabs (its leaf id). */
+  /** this pane takes dropped tabs (its leaf id). */
   dropLeafId?: string;
-  /** T-1827: optional bounded keep-warm panels rendered in stable insertion order. */
+  /** optional bounded keep-warm panels rendered in stable insertion order. */
   warmPanels?: readonly SurfaceFramePanel[];
   children?: ReactNode;
 }) {
   const rowExtras = useTileRowExtras();
   const paneRow = seat === "tile" && dropLeafId !== undefined;
   const [dropZone, setDropZone] = useState<PaneDropZone | null>(null);
-  // T-910 r2: the body takes a tab only with intent. The pointer must rest
+  // the body takes a tab only with intent. The pointer must rest
   // over the body (the centre zone) for TAB_DROP_DWELL_MS before its preview
   // shows and a drop there makes a tab; edges answer at once; the strip
   // (PaneTabStrip) takes drops directly.
@@ -179,6 +179,10 @@ export function TileFrame({
         ) : undefined
       }
       tabStrip={tabStrip}
+      // An expanded pane keeps its corner capsule open at rest, so Restore is
+      // always on screen and clickable, including after a reload restores the
+      // expanded state with no pointer over the row.
+      generalAlwaysVisible={expanded === true}
       // Work-area panes only: the rail keeps today's rows until story 5.
       identityFallback={paneRow ? rowExtras?.identityFallback?.(surface) : undefined}
       extraTools={paneRow ? rowExtras?.extraTools?.(surface) : undefined}

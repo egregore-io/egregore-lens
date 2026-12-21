@@ -1,4 +1,4 @@
-// Allowance readings for the v5 Manager: one account's two windows as a
+// Allowance readings for the Manager: one account's two windows as a
 // "72% · 54%" line, a two-layer meter (week, then the short window) and the
 // time left before each window resets.
 import type { ReactNode } from "react";

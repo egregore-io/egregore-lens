@@ -4,9 +4,9 @@ Contract: docs/contracts/nerve-center.md, ratified at 737477d4 as the
 contract and fixture baseline. Implemented here:
 
 - the read-only pre-enrollment inventory (classify, inventory), passed by
-  Bravo at 07df00f9;
+  Reviewer at 07df00f9;
 - set-up and enrollment (set_up_new, enroll) with section 9's restricted
-  git runner (GitRunner.argv, env, run), passed by Bravo at d14372fc;
+  git runner (GitRunner.argv, env, run), passed by Reviewer at d14372fc;
 - the writer (save_base, capture_save, capture_pending; section 5): a save
   the host already published is queued, then committed to main only when
   its order is proved, through a private index, git's own index lock, a

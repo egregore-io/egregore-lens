@@ -71,7 +71,7 @@ def test_exact_terminal_uses_session_only_even_for_same_name_and_refuses_stale_t
     discovery.write_text(json.dumps({"url": "http://gw", "pid": os.getpid()}))
     backend = NexusBackend(_Host())
     async def local_agent(selector):
-        return {"agent":{"agentId":"a_right", "name":"harbor", "disabled":False},
+        return {"agent":{"agentId":"a_right", "name":"integrator", "disabled":False},
                 "runtimes":[{"agentId":"a_right", "runtimeId":"s_right", "harness":"codex", "active":True}]}
     local_read = AsyncMock(side_effect=local_agent)
     monkeypatch.setattr(backend_module, "read_local_terminal_agent", local_read)
@@ -84,7 +84,7 @@ def test_exact_terminal_uses_session_only_even_for_same_name_and_refuses_stale_t
 
     for changes in ({"sessionId": "s_wrong"}, {"agentId": "a_wrong"}):
         with pytest.raises(PluginCommandError, match="session"):
-            _run(backend.terminal_attach(NexusTerminalAttachArgs(name="harbor", **{**args, **changes}), _AppHandle()))
+            _run(backend.terminal_attach(NexusTerminalAttachArgs(name="integrator", **{**args, **changes}), _AppHandle()))
     assert spawn.await_count == 1
     # The same stable IDs can exist in a second local or port-forwarded Gateway.
     # Its valid roster cannot authorize access to the local daemon's PTY.
@@ -97,7 +97,7 @@ def test_exact_terminal_uses_session_only_even_for_same_name_and_refuses_stale_t
     assert spawn.await_count == 1
     for key in args:
         with pytest.raises(ValidationError):
-            NexusTerminalAttachArgs(name="harbor", **{k: v for k, v in args.items() if k != key})
+            NexusTerminalAttachArgs(name="integrator", **{k: v for k, v in args.items() if k != key})
 
 
 def test_terminal_attach_no_manifest_raises_loud(monkeypatch, tmp_path):
@@ -106,13 +106,13 @@ def test_terminal_attach_no_manifest_raises_loud(monkeypatch, tmp_path):
 
     from unittest.mock import AsyncMock
     monkeypatch.setattr(backend_module, "read_local_terminal_agent", AsyncMock(return_value={
-        "agent":{"agentId":"a_harbor", "name":"harbor"},
-        "runtimes":[{"agentId":"a_harbor", "runtimeId":"s_harbor", "harness":"claude", "active":True}]}))
+        "agent":{"agentId":"a_integrator", "name":"integrator"},
+        "runtimes":[{"agentId":"a_integrator", "runtimeId":"s_integrator", "harness":"claude", "active":True}]}))
 
     with pytest.raises(PluginCommandError, match="no live terminal"):
         _run(
             backend.terminal_attach(
-                NexusTerminalAttachArgs(name="harbor"), _AppHandle()
+                NexusTerminalAttachArgs(name="integrator"), _AppHandle()
             )
         )
     # nothing registered on a failed attach
@@ -182,7 +182,7 @@ def test_terminal_detach_unknown_is_noop():
 
 
 def test_terminal_attach_codex_hosts_nexus_attach_cli(monkeypatch):
-    """Per-harness policy (Owner 2026-07-11): codex has no daemon pty — its
+    """Per-harness policy: codex has no daemon pty — its
     terminal is a local pty hosting `nexus attach <name>`."""
     from lens_nexus_plugin import backend as backend_module
     backend = NexusBackend(_Host())
@@ -452,8 +452,8 @@ def test_terminal_opens_and_streams_from_daemon_with_gateway_stopped(monkeypatch
     monkeypatch.setattr(backend, "_captured_source", forbidden)
     monkeypatch.setattr(backend, "_get", forbidden)
     # The daemon-owned local read, independent of Gateway health.
-    local = AsyncMock(return_value={"agent":{"agentId":"a_harbor", "name":"harbor", "disabled":False},
-        "runtimes":[{"agentId":"a_harbor", "runtimeId":"s_harbor", "harness":"claude", "active":True, "presence":"online"}]})
+    local = AsyncMock(return_value={"agent":{"agentId":"a_integrator", "name":"integrator", "disabled":False},
+        "runtimes":[{"agentId":"a_integrator", "runtimeId":"s_integrator", "harness":"claude", "active":True, "presence":"online"}]})
     monkeypatch.setattr(backend_module, "read_local_terminal_agent", local, raising=False)
 
     async def check():
@@ -473,11 +473,11 @@ def test_terminal_opens_and_streams_from_daemon_with_gateway_stopped(monkeypatch
                 await writer.wait_closed()
         path = str(tmp_path / "term.sock")
         server = await asyncio.start_unix_server(daemon, path=path)
-        (tmp_path / "s_harbor.json").write_text(json.dumps({"session_id":"s_harbor", "path":path, "token":"test-token"}))
+        (tmp_path / "s_integrator.json").write_text(json.dumps({"session_id":"s_integrator", "path":path, "token":"test-token"}))
         app = _AppHandle()
         attach_id = None
         try:
-            result = await backend.terminal_attach(NexusTerminalAttachArgs(expectedGatewayUrl="http://gw", agentId="a_harbor", sessionId="s_harbor"), app)
+            result = await backend.terminal_attach(NexusTerminalAttachArgs(expectedGatewayUrl="http://gw", agentId="a_integrator", sessionId="s_integrator"), app)
             attach_id = result.attach_id
             await backend.terminal_start(NexusTerminalStartArgs(attachId=attach_id), app)
             for _ in range(100):
@@ -489,7 +489,7 @@ def test_terminal_opens_and_streams_from_daemon_with_gateway_stopped(monkeypatch
                 await asyncio.sleep(.01)
             outputs = [base64.b64decode(e[1]["chunk"]) for e in app.events if e[1].get("kind") == "output"]
             assert outputs == [b"daemon without Gateway", b" still streaming"]
-            assert seen == [(FRAME_AUTH,b"test-token"),(FRAME_HELLO,b"s_harbor")]
+            assert seen == [(FRAME_AUTH,b"test-token"),(FRAME_HELLO,b"s_integrator")]
             forbidden.assert_not_awaited()
         finally:
             finish.set()

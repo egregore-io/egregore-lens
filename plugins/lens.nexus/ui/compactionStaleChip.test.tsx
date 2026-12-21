@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-969: after an idle auto compaction ends, the lane drops its "Compacting
+// after an idle auto compaction ends, the lane drops its "Compacting
 // context" chip, shows the context ring and the terminal door again, and an
 // auto compaction is never labelled "manual".
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
@@ -25,7 +25,7 @@ vi.mock("@/ui/terminal/TerminalPane", () => ({
 }));
 
 const gateway = "http://127.0.0.1:7777";
-const ids = { agentId: "a_beacon", sessionId: "s_beacon" };
+const ids = { agentId: "a_helper", sessionId: "s_helper" };
 const authority = { ...ids, gatewayUrl: gateway };
 const autoEpisode = { operationId: "cmp_idle_auto", source: "claude-hook", trigger: "auto" } as const;
 const manualEpisode = { operationId: "cmp_manual", source: "claude-hook", trigger: "manual" } as const;
@@ -50,13 +50,13 @@ async function mountAgentLane() {
   const invoke = vi.fn(async (verb: string) => {
     switch (verb) {
       case "status": return { configured: true, connected: true, gatewayUrl: gateway, writeAuthenticated: true, recordingMode: "gateway" };
-      case "members": return { members: [{ name: "BEACON", ...ids, agent: "claude", presence: "online" }] };
+      case "members": return { members: [{ name: "HELPER", ...ids, agent: "claude", presence: "online" }] };
       case "runtimes":
       case "agent_runtimes": return { runtimes };
       case "threads": return { threads: [] };
       case "observe_tail": return { events: [], turnActive: false };
       case "session_transcript": return { events: [] };
-      case "queue_snapshot": return { target: "BEACON", sessionId: ids.sessionId, commands: [], seq: 0, revision: 0 };
+      case "queue_snapshot": return { target: "HELPER", sessionId: ids.sessionId, commands: [], seq: 0, revision: 0 };
       case "commands": return { harness: "claude", catalogVersion: "t", commands: [] };
       default: return {};
     }
@@ -73,16 +73,16 @@ async function mountAgentLane() {
   disposers.push(() => ui.dispose());
   await ui.store.refresh();
   const Framed = makeFramedConversation(ui, makeConversation(ui));
-  const params = { mode: "session", target: "BEACON", ...authority };
+  const params = { mode: "session", target: "HELPER", ...authority };
   render(
-    <SurfaceFrame frameKey="lane-beacon" placement="main" title="BEACON" policy={() => ({ placement: "main", title: "BEACON", handlers: {} })}>
+    <SurfaceFrame frameKey="lane-helper" placement="main" title="HELPER" policy={() => ({ placement: "main", title: "HELPER", handlers: {} })}>
       <Framed {...({ params, active: true, updateParams: () => {} } as unknown as SurfaceRenderProps)} />
     </SurfaceFrame>,
   );
   await act(async () => {});
-  const key = ui.sessionLaneKey("BEACON", authority);
+  const key = ui.sessionLaneKey("HELPER", authority);
   const apply = (mutation: Omit<NexusSessionStreamMutation, "session" | "laneKey">) =>
-    act(() => ui.sessionStream.apply({ ...mutation, session: "BEACON", laneKey: key } as NexusSessionStreamMutation));
+    act(() => ui.sessionStream.apply({ ...mutation, session: "HELPER", laneKey: key } as NexusSessionStreamMutation));
   return { ui, key, apply };
 }
 
@@ -145,7 +145,7 @@ describe("the lane after an idle auto compaction", () => {
 });
 
 describe("the episode ends on its evidence and stays ended", () => {
-  const lane = "lane-beacon";
+  const lane = "lane-helper";
   const start = (store: NexusSessionStreamStore, observed = true) =>
     store.apply({ op: "compaction_state", session: lane, state: "active",
       ...(observed ? {} : { compactionStartObserved: false }),

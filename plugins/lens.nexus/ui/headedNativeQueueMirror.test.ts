@@ -4,7 +4,7 @@ import type { PluginContext } from "./plugin-api";
 import { NexusUi } from "./runtime";
 
 const GATEWAY = "http://127.0.0.1:4100";
-const LANE = { agentId: "a_triage", sessionId: "s_triage" };
+const LANE = { agentId: "a_planner", sessionId: "s_planner" };
 const instances: NexusUi[] = [];
 
 afterEach(() => {
@@ -26,7 +26,7 @@ function setup() {
     }
     if (verb === "members") {
       return {
-        members: [{ name: "triage", ...LANE, agent: "claude", presence: "working" }],
+        members: [{ name: "planner", ...LANE, agent: "claude", presence: "working" }],
       };
     }
     if (verb === "threads") return { threads: [] };
@@ -73,7 +73,7 @@ function setup() {
 
   const emit = (payload: Record<string, unknown>) => {
     listeners.get("session-stream")?.({
-      session: "triage",
+      session: "planner",
       gateway: GATEWAY,
       agentId: LANE.agentId,
       runtimeSessionId: LANE.sessionId,
@@ -89,8 +89,8 @@ function setup() {
 
   const openSession = async () => {
     await ui.store.refresh();
-    const unobserve = ui.retainSessionObserver("triage", LANE.sessionId, LANE);
-    await ui.bootstrapSession("triage", LANE.sessionId, true, LANE);
+    const unobserve = ui.retainSessionObserver("planner", LANE.sessionId, LANE);
+    await ui.bootstrapSession("planner", LANE.sessionId, true, LANE);
     await flush();
     return unobserve;
   };
@@ -104,13 +104,13 @@ describe("headed agent TUI input queue mirrors in Lens queue", () => {
     const unobserve = await openSession();
 
     const now = Date.now();
-    ui.markQueueSaving("triage", "queued in claude tui", "cm-t1458-1", LANE);
+    ui.markQueueSaving("planner", "queued in claude tui", "cm-tray-1", LANE);
     emit({
       op: "queue_transition",
       queueSequence: 5,
       command: {
-        commandId: "cmd-t1458-1",
-        clientMessageId: "cm-t1458-1",
+        commandId: "cmd-tray-1",
+        clientMessageId: "cm-tray-1",
         sessionId: LANE.sessionId,
         text: "queued in claude tui",
         state: "completed",
@@ -124,17 +124,17 @@ describe("headed agent TUI input queue mirrors in Lens queue", () => {
     await flush();
 
     // Must remain mirrored in queueProjection as native_queued (not dropped by isCompletedByNexus).
-    const proj1 = ui.queueProjection("triage", LANE);
+    const proj1 = ui.queueProjection("planner", LANE);
     expect(proj1.messages).toHaveLength(1);
     expect(proj1.messages[0]).toMatchObject({
-      commandId: "cmd-t1458-1",
-      clientMessageId: "cm-t1458-1",
+      commandId: "cmd-tray-1",
+      clientMessageId: "cm-tray-1",
       content: "queued in claude tui",
       deliveryEvidence: "native_queued",
     });
 
     // Must NOT be prematurely projected as a Sent bubble in the transcript while still queued in TUI.
-    const rowsWhileQueued = ui.sessionConversationRows("triage", "Owner", LANE);
+    const rowsWhileQueued = ui.sessionConversationRows("planner", "Supervisor", LANE);
     expect(rowsWhileQueued.some((r) => r.body === "queued in claude tui")).toBe(false);
 
     // Subsequent empty queue_snapshot must retain the unretired nativeQueued command.
@@ -146,26 +146,26 @@ describe("headed agent TUI input queue mirrors in Lens queue", () => {
     });
     await flush();
 
-    const projAfterSnapshot = ui.queueProjection("triage", LANE);
+    const projAfterSnapshot = ui.queueProjection("planner", LANE);
     expect(projAfterSnapshot.messages).toHaveLength(1);
-    expect(projAfterSnapshot.messages[0]?.commandId).toBe("cmd-t1458-1");
+    expect(projAfterSnapshot.messages[0]?.commandId).toBe("cmd-tray-1");
 
     // Once the agent's TUI actually submits the prompt, the matching native user_input retires it from queueProjection.
     emit({
       op: "upsert",
       sourceSeq: 10,
       row: {
-        id: "r_t1458_1",
+        id: "r_tray_1",
         role: "operator",
         text: "queued in claude tui",
         when: now + 1_000,
-        messageId: "cm-t1458-1",
+        messageId: "cm-tray-1",
       },
     });
     await flush();
 
-    expect(ui.queueProjection("triage", LANE).messages).toHaveLength(0);
-    const rowsAfterSubmit = ui.sessionConversationRows("triage", "Owner", LANE);
+    expect(ui.queueProjection("planner", LANE).messages).toHaveLength(0);
+    const rowsAfterSubmit = ui.sessionConversationRows("planner", "Supervisor", LANE);
     expect(rowsAfterSubmit.some((r) => r.body === "queued in claude tui")).toBe(true);
     unobserve();
   });
@@ -174,13 +174,13 @@ describe("headed agent TUI input queue mirrors in Lens queue", () => {
     const { ui, emit, flush, openSession } = setup();
     const unobserve = await openSession();
 
-    ui.markQueueSaving("triage", "submitted immediately", "cm-t1458-2", LANE);
+    ui.markQueueSaving("planner", "submitted immediately", "cm-tray-2", LANE);
     emit({
       op: "queue_transition",
       queueSequence: 7,
       command: {
-        commandId: "cmd-t1458-2",
-        clientMessageId: "cm-t1458-2",
+        commandId: "cmd-tray-2",
+        clientMessageId: "cm-tray-2",
         sessionId: LANE.sessionId,
         text: "submitted immediately",
         state: "completed",
@@ -192,8 +192,8 @@ describe("headed agent TUI input queue mirrors in Lens queue", () => {
     });
     await flush();
 
-    expect(ui.queueProjection("triage", LANE).messages).toHaveLength(0);
-    const rows = ui.sessionConversationRows("triage", "Owner", LANE);
+    expect(ui.queueProjection("planner", LANE).messages).toHaveLength(0);
+    const rows = ui.sessionConversationRows("planner", "Supervisor", LANE);
     expect(rows.some((r) => r.body === "submitted immediately")).toBe(true);
     unobserve();
   });

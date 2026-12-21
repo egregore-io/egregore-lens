@@ -1,4 +1,4 @@
-// T-1773: edit an element on the fly in a mock-up. The one engine that selects, measures and
+// edit an element on the fly in a mock-up. The one engine that selects, measures and
 // changes elements in a mock-up's page. It runs in three places, always as its own source text:
 //   - the desktop guest's isolated world (electron/mockupPicker.cjs), for the live preview;
 //   - the phone's sandboxed frame (src/ui/features/mockups/mobilePicker.js), for the live preview;

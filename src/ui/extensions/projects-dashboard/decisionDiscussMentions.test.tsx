@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-// T-981 r2 (Timber S1): a decision card's Discuss note follows Owner's routing rule of
-// 2026-12-10 like every other comment surface (C40 "Sending to an agent", decision
+// (Sender S1): a decision card's Discuss note follows Operator's routing rule of
+// like every other comment surface (C40 "Sending to an agent", decision
 // discussion notes): it goes to the decision's owner PLUS the agents the note itself
 // @mentions, the owner first, and the saved text is led by the owner (`withOwnerLead`).
 // Through the real entry: `DecisionAnswerCard` with the real `useDecisionCardSender`
@@ -42,12 +42,12 @@ function agent(name: string): CommentDeliveryTarget {
   };
 }
 const COORDINATOR = agent("triage");
-const WORKER = agent("bravo");
+const WORKER = agent("bot");
 const RAY = agent("ray");
 
 function delivery(): CommentDelivery & { send: ReturnType<typeof vi.fn> } {
   const send = vi.fn(async () => ({ status: "accepted" as const, providerId: "lens.nexus", messageId: `m_${send.mock.calls.length}` }));
-  // A decision's owner is its project manager (Owner 12-10).
+  // A decision's owner is its project manager.
   return {
     targets: [COORDINATOR, WORKER, RAY], projectManagerLinkId: COORDINATOR.linkId, ownerLinkId: COORDINATOR.linkId,
     unavailableReason: null, send,
@@ -100,8 +100,8 @@ async function discuss(decision: AdmittedDecision, text: string) {
   fireEvent.click(await screen.findByRole("button", { name: "Discuss" }));
   const box = await screen.findByRole("textbox", { name: `Question or comment on ${decision.ref}` });
   fireEvent.change(box, { target: { value: text } });
-  // T-981 r3 (prism R2): the Send names the whole audience before it is pressed, owner first.
-  const ask = await screen.findByRole("button", { name: /^Ask trisha(, [^,]+)*, keep open$/ });
+  // (maintainer R2): the Send names the whole audience before it is pressed, owner first.
+  const ask = await screen.findByRole("button", { name: /^Ask triage(, [^,]+)*, keep open$/ });
   await act(async () => {
     fireEvent.click(ask);
   });
@@ -188,11 +188,11 @@ describe("a decision card's Discuss note goes to the owner plus the note's own @
   it("start path: a first note that mentions @worker reaches coordinator (the owner, first) and worker; the saved text leads with @coordinator", async () => {
     const seeded = backend.seedDecision({ project_id: "p1", title: "Pick a database" });
     const host = hosted.delivery as ReturnType<typeof delivery>;
-    await discuss(admittedOf(seeded), "@bravo please weigh in");
+    await discuss(admittedOf(seeded), "@bot please weigh in");
     expect(wire("comments.thread_open")).toHaveLength(1);
     await settled(host);
     expect(outcome(host)).toEqual({
-      bodies: ["@triage @bravo please weigh in"], admitted: ["triage", "bravo"], sent: [COORDINATOR.linkId, WORKER.linkId],
+      bodies: ["@triage @bot please weigh in"], admitted: ["triage", "bot"], sent: [COORDINATOR.linkId, WORKER.linkId],
     });
     // Ray is linked but not mentioned: never a recipient.
     expect(admitted()).not.toContain("ray");
@@ -203,12 +203,12 @@ describe("a decision card's Discuss note goes to the owner plus the note's own @
     const thread = await openCommentThread({ kind: "decision", v: 1, decisionId: seeded.id });
     const host = hosted.delivery as ReturnType<typeof delivery>;
     backend.state.calls.length = 0;
-    await discuss(admittedOf(seeded), "Can (@bravo) check the migration?");
+    await discuss(admittedOf(seeded), "Can (@bot) check the migration?");
     expect(wire("comments.thread_open")).toEqual([]);
     expect(wire("comments.entry_append").map((call) => (call as { thread_id: string }).thread_id)).toEqual([thread.id]);
     await settled(host);
     expect(outcome(host)).toEqual({
-      bodies: ["@triage Can (@bravo) check the migration?"], admitted: ["triage", "bravo"], sent: [COORDINATOR.linkId, WORKER.linkId],
+      bodies: ["@triage Can (@bot) check the migration?"], admitted: ["triage", "bot"], sent: [COORDINATOR.linkId, WORKER.linkId],
     });
   });
 
@@ -221,7 +221,7 @@ describe("a decision card's Discuss note goes to the owner plus the note's own @
   });
 });
 
-// T-981 r2.1: the card's status line shows every agent the note went to, the owner first,
+// the card's status line shows every agent the note went to, the owner first,
 // each as its avatar and @name (Lens: visual, not wordy).
 describe("the Discuss status line names every recipient, owner first", () => {
   it("review: Discuss shows the resolved mentioned recipient before sending", async () => {
@@ -230,24 +230,24 @@ describe("the Discuss status line names every recipient, owner first", () => {
     const { container } = render(<Card decision={admittedOf(seeded)} />);
     fireEvent.click(await screen.findByRole("button", { name: "Discuss" }));
     const box = await screen.findByRole("textbox", { name: `Question or comment on ${seeded.ref}` });
-    fireEvent.change(box, { target: { value: "@bravo please weigh in" } });
+    fireEvent.change(box, { target: { value: "@bot please weigh in" } });
     const submit = await screen.findByRole("button", { name: /^Ask .*keep open$/ });
     expect(host.send).not.toHaveBeenCalled();
     // Authored text by itself does not identify a resolved agent.
     const beforeSend = container.querySelector(".lens-decision-compose")!.cloneNode(true) as HTMLElement;
     beforeSend.querySelector("textarea")?.remove();
     await act(async () => { fireEvent.click(submit); });
-    await waitFor(() => expect(admitted()).toEqual(["triage", "bravo"]));
-    expect(beforeSend.textContent).toMatch(/\bbob\b/i);
+    await waitFor(() => expect(admitted()).toEqual(["triage", "bot"]));
+    expect(beforeSend.textContent).toMatch(/\bbot\b/i);
   });
 
   it("a note to coordinator (owner) and @worker says it was sent to @coordinator and @worker, in that order", async () => {
     const seeded = backend.seedDecision({ project_id: "p1", title: "Pick a database" });
     const host = hosted.delivery as ReturnType<typeof delivery>;
-    await discuss(admittedOf(seeded), "@bravo please weigh in");
+    await discuss(admittedOf(seeded), "@bot please weigh in");
     await settled(host);
     const status = screen.getByRole("status");
-    await waitFor(() => expect([...status.querySelectorAll("[data-recipient]")].map((chip) => chip.textContent)).toEqual(["@triage", "@bravo"]));
+    await waitFor(() => expect([...status.querySelectorAll("[data-recipient]")].map((chip) => chip.textContent)).toEqual(["@triage", "@bot"]));
     // Each recipient carries its avatar.
     for (const chip of status.querySelectorAll("[data-recipient]")) expect(chip.querySelector(".lens-decision-recipient-avatar")).toBeTruthy();
     expect(status.textContent).toMatch(/^Sent to/);
@@ -263,8 +263,8 @@ describe("the Discuss status line names every recipient, owner first", () => {
   });
 });
 
-// T-981 r3 (prism R2): the audience shows on Send before it is pressed, and only the agents the
-// text names: with no mention, the owner alone; with @bravo, the owner then bravo.
+// (maintainer R2): the audience shows on Send before it is pressed, and only the agents the
+// text names: with no mention, the owner alone; with @reviewer, the owner then reviewer.
 describe("the Discuss Send names its exact audience before it is pressed", () => {
   it("owner alone with no mention; owner then worker once @worker is typed; owner alone again once it is deleted", async () => {
     const seeded = backend.seedDecision({ project_id: "p1", title: "Pick a database" });
@@ -273,15 +273,15 @@ describe("the Discuss Send names its exact audience before it is pressed", () =>
     const box = await screen.findByRole("textbox", { name: `Question or comment on ${seeded.ref}` });
     fireEvent.change(box, { target: { value: "go ahead" } });
     expect(await screen.findByRole("button", { name: "Ask triage, keep open" })).toBeTruthy();
-    fireEvent.change(box, { target: { value: "go ahead @bravo" } });
-    expect(await screen.findByRole("button", { name: "Ask triage, bravo, keep open" })).toBeTruthy();
+    fireEvent.change(box, { target: { value: "go ahead @bot" } });
+    expect(await screen.findByRole("button", { name: "Ask triage, bot, keep open" })).toBeTruthy();
     fireEvent.change(box, { target: { value: "go ahead" } });
     expect(await screen.findByRole("button", { name: "Ask triage, keep open" })).toBeTruthy();
     expect((hosted.delivery as ReturnType<typeof delivery>).send).not.toHaveBeenCalled();
   });
 });
 
-// T-981 (Owner 12-10): no replaced-mention warning and no disabled Send; after Send the card shows
+// no replaced-mention warning and no disabled Send; after Send the card shows
 // Nexus's per-recipient result, and nothing is retried.
 describe("the Discuss card shows Nexus's answer per recipient, no Retry (12-10)", () => {
   it("a mentioned agent removed before Send: says @worker isn't a live agent, still sends to the owner, Send never disabled", async () => {
@@ -291,15 +291,15 @@ describe("the Discuss card shows Nexus's answer per recipient, no Retry (12-10)"
     const view = render(<Card decision={decision} />);
     fireEvent.click(await screen.findByRole("button", { name: "Discuss" }));
     const box = await screen.findByRole("textbox", { name: `Question or comment on ${seeded.ref}` });
-    fireEvent.change(box, { target: { value: "@bravo please look" } });
-    await screen.findByRole("button", { name: "Ask triage, bravo, keep open" });
+    fireEvent.change(box, { target: { value: "@bot please look" } });
+    await screen.findByRole("button", { name: "Ask triage, bot, keep open" });
     hosted.delivery = { ...host, targets: [COORDINATOR, RAY] };
     view.rerender(<Card decision={decision} />);
     const ask = await screen.findByRole("button", { name: "Ask triage, keep open" });
     expect((ask as HTMLButtonElement).disabled).toBe(false);
     await act(async () => { fireEvent.click(ask); });
     const alert = await screen.findByRole("alert");
-    await waitFor(() => expect(alert.textContent ?? "").toContain("@bravo isn't a live agent."));
+    await waitFor(() => expect(alert.textContent ?? "").toContain("@bot isn't a live agent."));
     expect([...alert.querySelectorAll("[data-recipient]")].map((chip) => chip.textContent)).toEqual(["@triage"]);
     expect(host.send.mock.calls.map(([target]) => (target as CommentDeliveryTarget).linkId)).toEqual([COORDINATOR.linkId]);
     expect(screen.queryByRole("button", { name: /retry/i })).toBeNull();
@@ -310,17 +310,17 @@ describe("the Discuss card shows Nexus's answer per recipient, no Retry (12-10)"
     const host = hosted.delivery as ReturnType<typeof delivery>;
     host.send.mockImplementation(async (target: CommentDeliveryTarget) =>
       target.linkId === WORKER.linkId
-        ? { status: "refused", reason: "bravo's session is closed" }
+        ? { status: "refused", reason: "bot's session is closed" }
         : { status: "accepted", providerId: "lens.nexus", messageId: "m_1" });
     render(<Card decision={admittedOf(seeded)} />);
     fireEvent.click(await screen.findByRole("button", { name: "Discuss" }));
     fireEvent.change(await screen.findByRole("textbox", { name: `Question or comment on ${seeded.ref}` }), {
-      target: { value: "@bravo please look" },
+      target: { value: "@bot please look" },
     });
-    await act(async () => { fireEvent.click(await screen.findByRole("button", { name: "Ask triage, bravo, keep open" })); });
+    await act(async () => { fireEvent.click(await screen.findByRole("button", { name: "Ask triage, bot, keep open" })); });
     const alert = await screen.findByRole("alert");
-    await waitFor(() => expect(alert.textContent ?? "").toContain("Not sent to @bravo: bravo's session is closed"));
-    expect(alert.textContent).toMatch(/^Sent to @trisha/);
+    await waitFor(() => expect(alert.textContent ?? "").toContain("Not sent to @bot: bot's session is closed"));
+    expect(alert.textContent).toMatch(/^Sent to @triage/);
     expect(screen.queryByRole("button", { name: /retry/i })).toBeNull();
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
     expect(host.send.mock.calls.map(([target]) => (target as CommentDeliveryTarget).linkId)).toEqual([COORDINATOR.linkId, WORKER.linkId]);
@@ -335,14 +335,14 @@ describe("the Discuss card shows Nexus's answer per recipient, no Retry (12-10)"
     render(<Card decision={admittedOf(seeded)} />);
     fireEvent.click(await screen.findByRole("button", { name: "Discuss" }));
     fireEvent.change(await screen.findByRole("textbox", { name: `Question or comment on ${seeded.ref}` }), {
-      target: { value: "@bravo please look" },
+      target: { value: "@bot please look" },
     });
-    await act(async () => { fireEvent.click(await screen.findByRole("button", { name: "Ask bravo, keep open" })); });
+    await act(async () => { fireEvent.click(await screen.findByRole("button", { name: "Ask bot, keep open" })); });
     const alert = await screen.findByRole("alert");
     await waitFor(() => expect(alert.textContent ?? "").toContain("The owner Unknown agent isn't a live agent"));
     // Never the raw id inline (coordinator 12-10).
     expect(alert.textContent ?? "").not.toContain("a_triage");
-    expect([...alert.querySelectorAll("[data-recipient]")].map((chip) => chip.textContent)).toEqual(["@bravo"]);
-    expect(host.send.mock.calls.map(([target]) => (target as CommentDeliveryTarget).recipient.targetId)).toEqual(["a_bravo"]);
+    expect([...alert.querySelectorAll("[data-recipient]")].map((chip) => chip.textContent)).toEqual(["@bot"]);
+    expect(host.send.mock.calls.map(([target]) => (target as CommentDeliveryTarget).recipient.targetId)).toEqual(["a_bot"]);
   });
 });

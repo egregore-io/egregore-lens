@@ -1,6 +1,6 @@
 // One live copy of the rail's agent filter and remote-agent choices per
 // plugin storage, so the rail and the Filter agents page read and write the
-// same state and see each other's changes at once (T-1522).
+// same state and see each other's changes at once.
 import { useCallback, useSyncExternalStore } from "react";
 import type { PluginStorage } from "./plugin-api";
 import {

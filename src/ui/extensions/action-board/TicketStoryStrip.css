@@ -1,5 +1,5 @@
 @layer components {
-  /* "Subtask of" leads the story strip; "2 of 5" closes it (v27, C-120). */
+  /* "Subtask of" leads the story strip; "2 of 5" closes it (C-120). */
   .lens-task-path-lead {
     flex: 0 0 auto;
     color: var(--lens-text-muted);

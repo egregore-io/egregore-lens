@@ -1,4 +1,4 @@
-"""T-1481: Finish the Lens event bus (core lanes, out-of-process CLI nudge, compact board delta)."""
+"""Finish the Lens event bus (core lanes, out-of-process CLI nudge, compact board delta)."""
 from __future__ import annotations
 
 import sqlite3
@@ -175,7 +175,7 @@ def test_out_of_process_stage_and_nudge_deliver_to_live_board_lane(tmp_path: Pat
             cli_conn.execute(
                 """
                 INSERT INTO action_item_updates (id, item_id, kind, body, findings_json, author, source, auto, created_at)
-                VALUES ('upd-cli-1', 'item-1', 'note', 'CLI note', '[]', 'vector', 'cli', 0, ?)
+                VALUES ('upd-cli-1', 'item-1', 'note', 'CLI note', '[]', 'validator', 'cli', 0, ?)
                 """,
                 (time.time(),),
             )

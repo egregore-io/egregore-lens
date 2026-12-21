@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-481: Agent peek card with chat in place (v4 approved design).
+// Agent peek card with chat in place (revision 4 approved design).
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ReferenceScope, ReferenceText } from "../ReferenceLink";
@@ -39,14 +39,14 @@ function createAgentHarness(initial: Partial<AgentPeekLiveState> = {}): AgentSta
   const listeners = new Set<() => void>();
 
   let state: AgentPeekLiveState = {
-    name: "Bravo",
+    name: "Bot",
     harness: "codex",
     state: "working",
     work: "Reviewing T-481",
     liveTool: { name: "bash", title: "npm run test -- ReferencePeek.interaction.test.tsx" },
     messages: [
-      { id: "m1", mine: true, author: "Owner", body: "Check that hover closes on scroll.", when: Date.now() - 60_000 },
-      { id: "m2", mine: false, author: "Bravo", body: "Will do. Running the interaction tests now.", when: Date.now() - 30_000 },
+      { id: "m1", mine: true, author: "Host", body: "Check that hover closes on scroll.", when: Date.now() - 60_000 },
+      { id: "m2", mine: false, author: "Bot", body: "Will do. Running the interaction tests now.", when: Date.now() - 30_000 },
     ],
     canSend: true,
     send: sendSpy,
@@ -107,7 +107,7 @@ const waitMs = (ms: number) => act(async () => {
   await new Promise((resolve) => setTimeout(resolve, ms));
 });
 
-const agentChip = (name = "Bravo") =>
+const agentChip = (name = "Bot") =>
   screen.getByRole("button", { name: new RegExp(`@${name}`) });
 
 beforeEach(() => {
@@ -129,22 +129,22 @@ describe("agent peek card with chat in place", () => {
     document.documentElement.dataset.lensMobile = "1";
     vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
     vi.stubGlobal("PointerEvent", MouseEvent);
-    const ctx = createAgentHarness({ name: "Bravo@agent-box" });
-    render(<ReferenceScope value={GATEWAY}><ReferenceText text="Ask @Bravo@agent-box" /></ReferenceScope>);
+    const ctx = createAgentHarness({ name: "Bot@agent-box" });
+    render(<ReferenceScope value={GATEWAY}><ReferenceText text="Ask @Bot@agent-box" /></ReferenceScope>);
     const tap = (target: Element) => {
       const point = { button: 0, clientX: 75, clientY: 317, detail: 1 };
       fireEvent.pointerDown(target, point);
       fireEvent.pointerUp(target, point);
       fireEvent.click(target, point);
     };
-    tap(agentChip("Bravo@agent-box"));
+    tap(agentChip("Bot@agent-box"));
     // Synchronous shell, even before a cold chunk or network lookup resolves.
     expect(document.querySelector(selector)).toBeTruthy();
     expect(lastOverlay).toBeUndefined();
     expect(ctx.openRailSpy).not.toHaveBeenCalled();
     tap(document.querySelector(selector)!);
     expect(ctx.openRailSpy).toHaveBeenCalledExactlyOnceWith(
-      { target: "Bravo@agent-box" }, expect.objectContaining({ label: "Bravo@agent-box" }),
+      { target: "Bot@agent-box" }, expect.objectContaining({ label: "Bot@agent-box" }),
     );
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(lastOverlay).toBeUndefined();
@@ -153,11 +153,11 @@ describe("agent peek card with chat in place", () => {
     document.documentElement.dataset.lensMobile = "1";
     vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
     vi.stubGlobal("PointerEvent", MouseEvent);
-    const ctx = createAgentHarness({ name: "Bravo@agent-box" });
-    render(<ReferenceScope value={GATEWAY}><ReferenceText text="Ask @Bravo@agent-box" /></ReferenceScope>);
-    const chip = agentChip("Bravo@agent-box");
+    const ctx = createAgentHarness({ name: "Bot@agent-box" });
+    render(<ReferenceScope value={GATEWAY}><ReferenceText text="Ask @Bot@agent-box" /></ReferenceScope>);
+    const chip = agentChip("Bot@agent-box");
     expect(chip.getAttribute("data-peer-agent")).toBe("true");
-    expect(chip.querySelector(".lens-refchip-label")?.getAttribute("data-label")).toBe("Bravo");
+    expect(chip.querySelector(".lens-refchip-label")?.getAttribute("data-label")).toBe("Bot");
     expect(chip.getAttribute("data-peer-colour")).toBeTruthy();
     fireEvent.pointerDown(chip, { button: 0, clientY: 8 });
     fireEvent.pointerMove(chip, { clientY: 40 });
@@ -170,7 +170,7 @@ describe("agent peek card with chat in place", () => {
       fireEvent.click(chip);
     }
     expect(ctx.openRailSpy).toHaveBeenCalledOnce();
-    expect(ctx.openRailSpy.mock.calls[0]?.[0]).toEqual({ target: "Bravo@agent-box" });
+    expect(ctx.openRailSpy.mock.calls[0]?.[0]).toEqual({ target: "Bot@agent-box" });
     await waitMs(300);
     expect(screen.queryByRole("dialog")).toBeNull();
   });
@@ -181,7 +181,7 @@ describe("agent peek card with chat in place", () => {
     vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
     vi.stubGlobal("PointerEvent", MouseEvent);
     const ctx = createAgentHarness();
-    render(<ReferenceScope value={GATEWAY}><ReferenceText text="Ask @Bravo" /></ReferenceScope>);
+    render(<ReferenceScope value={GATEWAY}><ReferenceText text="Ask @Bot" /></ReferenceScope>);
     const chip = agentChip();
     fireEvent.pointerDown(chip, { button: 0, clientX: 4, clientY: 10 });
     const menu = await screen.findByRole("menu");
@@ -194,7 +194,7 @@ describe("agent peek card with chat in place", () => {
     fireEvent.click(chip);
     expect(ctx.openRailSpy).not.toHaveBeenCalled();
     fireEvent.click(within(menu).getByText("Peek"));
-    expect(await screen.findByRole("textbox", { name: "Message Bravo" }, { timeout: 2000 })).toBeTruthy();
+    expect(await screen.findByRole("textbox", { name: "Message Bot" }, { timeout: 2000 })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
     act(() => { expect(restoreMenu?.()).toBe(true); });
     expect(await screen.findByRole("menu")).toBeTruthy();
@@ -206,11 +206,11 @@ describe("agent peek card with chat in place", () => {
     vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
     vi.stubGlobal("PointerEvent", MouseEvent);
     const ctx = createAgentHarness({ model: "model-a", usage: "34 in · 21 out · turn", jobRole: "developer" });
-    ctx.emit({ messages: [{ id: "m0", mine: true, author: "Owner", body: "Older turn." }, ...ctx.state.messages] });
-    render(<ReferenceScope value={GATEWAY}><ReferenceText text="Ask @Bravo" /></ReferenceScope>);
+    ctx.emit({ messages: [{ id: "m0", mine: true, author: "Host", body: "Older turn." }, ...ctx.state.messages] });
+    render(<ReferenceScope value={GATEWAY}><ReferenceText text="Ask @Bot" /></ReferenceScope>);
     fireEvent.click(agentChip());
     const dialog = await screen.findByRole("dialog");
-    const input = await within(dialog).findByRole("textbox", { name: "Message Bravo" });
+    const input = await within(dialog).findByRole("textbox", { name: "Message Bot" });
     expect(document.activeElement).not.toBe(input);
     expect(dialog.textContent).not.toMatch(/model-a|34 in|Current turn|Job role|Tap to peek|Older turn\./);
     expect(dialog.querySelectorAll(".lens-agent-peek-msg")).toHaveLength(2);
@@ -238,7 +238,7 @@ describe("agent peek card with chat in place", () => {
     createAgentHarness();
     render(
       <ReferenceScope value={GATEWAY}>
-        <ReferenceText text="Ask @Bravo about T-481" />
+        <ReferenceText text="Ask @Bot about T-481" />
       </ReferenceScope>,
     );
 
@@ -248,21 +248,21 @@ describe("agent peek card with chat in place", () => {
 
     expect(dialog.getAttribute("data-peek")).toBe("agent");
     expect(dialog.getAttribute("data-expanded")).toBe("true");
-    expect(within(dialog).getByRole("textbox", { name: "Message Bravo" })).toBeTruthy();
-    expect(within(dialog).getByRole("log", { name: "Conversation with Bravo" })).toBeTruthy();
+    expect(within(dialog).getByRole("textbox", { name: "Message Bot" })).toBeTruthy();
+    expect(within(dialog).getByRole("log", { name: "Conversation with Bot" })).toBeTruthy();
 
     const collapseChevron = within(dialog).getByRole("button", { name: "Collapse" });
     expect(collapseChevron.getAttribute("aria-expanded")).toBe("true");
     fireEvent.click(collapseChevron);
 
     await waitFor(() => expect(dialog.getAttribute("data-expanded")).toBe("false"));
-    expect(within(dialog).queryByRole("textbox", { name: "Message Bravo" })).toBeNull();
+    expect(within(dialog).queryByRole("textbox", { name: "Message Bot" })).toBeNull();
 
     const expandChevron = within(dialog).getByRole("button", { name: "Expand chat" });
     expect(expandChevron.getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(expandChevron);
 
-    const input = await within(dialog).findByRole("textbox", { name: "Message Bravo" });
+    const input = await within(dialog).findByRole("textbox", { name: "Message Bot" });
     expect(dialog.getAttribute("data-expanded")).toBe("true");
     await waitFor(() => expect(document.activeElement).toBe(input));
   });
@@ -271,7 +271,7 @@ describe("agent peek card with chat in place", () => {
     createAgentHarness();
     render(
       <ReferenceScope value={GATEWAY}>
-        <ReferenceText text="Ask @Bravo" />
+        <ReferenceText text="Ask @Bot" />
       </ReferenceScope>,
     );
 
@@ -283,7 +283,7 @@ describe("agent peek card with chat in place", () => {
     });
     fireEvent.click(latest);
 
-    const input = await within(dialog).findByRole("textbox", { name: "Message Bravo" });
+    const input = await within(dialog).findByRole("textbox", { name: "Message Bot" });
     expect(dialog.getAttribute("data-expanded")).toBe("true");
     await waitFor(() => expect(document.activeElement).toBe(input));
   });
@@ -292,7 +292,7 @@ describe("agent peek card with chat in place", () => {
     const harness = createAgentHarness();
     render(
       <ReferenceScope value={GATEWAY}>
-        <ReferenceText text="Ping @Bravo" />
+        <ReferenceText text="Ping @Bot" />
       </ReferenceScope>,
     );
 
@@ -307,7 +307,7 @@ describe("agent peek card with chat in place", () => {
       <>
         <div data-testid="feed" style={{ overflowY: "auto" }}>
           <ReferenceScope value={GATEWAY}>
-            <ReferenceText text="Check @Bravo" />
+            <ReferenceText text="Check @Bot" />
           </ReferenceScope>
         </div>
         <button type="button">Outside target</button>
@@ -317,7 +317,7 @@ describe("agent peek card with chat in place", () => {
     // Unfocused hover peek closes on pointer leave.
     hover(agentChip());
     const hoveredDialog = await screen.findByRole("dialog", {}, { timeout: 2000 });
-    await waitFor(() => expect(hoveredDialog.textContent).toContain("Bravo"));
+    await waitFor(() => expect(hoveredDialog.textContent).toContain("Bot"));
     leave(agentChip());
     await waitMs(PEEK_CLOSE_DELAY_MS + 80);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -331,9 +331,9 @@ describe("agent peek card with chat in place", () => {
     // Focused composer stays open on pointer leave and scroll.
     hover(agentChip());
     const expanded = await screen.findByRole("dialog", {}, { timeout: 2000 });
-    const input = await within(expanded).findByRole("textbox", { name: "Message Bravo" });
+    const input = await within(expanded).findByRole("textbox", { name: "Message Bot" });
     act(() => input.focus());
-    fireEvent.change(input, { target: { value: "Unsent note for Bravo" } });
+    fireEvent.change(input, { target: { value: "Unsent note for Bot" } });
     leave(expanded);
     fireEvent.scroll(screen.getByTestId("feed"));
     await waitMs(PEEK_CLOSE_DELAY_MS + 80);
@@ -346,8 +346,8 @@ describe("agent peek card with chat in place", () => {
     // Re-hover restores draft; click elsewhere closes EVEN with unsent draft.
     hover(agentChip());
     const reopened = await screen.findByRole("dialog", {}, { timeout: 2000 });
-    const restoredInput = (await within(reopened).findByRole("textbox", { name: "Message Bravo" })) as HTMLTextAreaElement;
-    expect(restoredInput.value).toBe("Unsent note for Bravo");
+    const restoredInput = (await within(reopened).findByRole("textbox", { name: "Message Bot" })) as HTMLTextAreaElement;
+    expect(restoredInput.value).toBe("Unsent note for Bot");
     fireEvent.pointerDown(screen.getByRole("button", { name: "Outside target" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
@@ -356,7 +356,7 @@ describe("agent peek card with chat in place", () => {
     const harness = createAgentHarness();
     render(
       <ReferenceScope value={GATEWAY}>
-        <ReferenceText text="Ping @Bravo" />
+        <ReferenceText text="Ping @Bot" />
       </ReferenceScope>,
     );
 
@@ -365,7 +365,7 @@ describe("agent peek card with chat in place", () => {
 
     hover(chip);
     const dialog = await screen.findByRole("dialog", {}, { timeout: 2000 });
-    const input = (await within(dialog).findByRole("textbox", { name: "Message Bravo" })) as HTMLTextAreaElement;
+    const input = (await within(dialog).findByRole("textbox", { name: "Message Bot" })) as HTMLTextAreaElement;
 
     // Shift+Enter inserts newline and does not send.
     fireEvent.change(input, { target: { value: "Line 1" } });
@@ -381,7 +381,7 @@ describe("agent peek card with chat in place", () => {
     // Re-hover restores draft and Enter sends.
     hover(chip);
     const dialog2 = await screen.findByRole("dialog", {}, { timeout: 2000 });
-    const input2 = (await within(dialog2).findByRole("textbox", { name: "Message Bravo" })) as HTMLTextAreaElement;
+    const input2 = (await within(dialog2).findByRole("textbox", { name: "Message Bot" })) as HTMLTextAreaElement;
     expect(input2.value).toBe("Line 1");
 
     fireEvent.keyDown(input2, { key: "Enter", shiftKey: false });
@@ -394,8 +394,8 @@ describe("agent peek card with chat in place", () => {
       harness.emit({
         messages: [
           ...harness.state.messages,
-          { id: "m3", mine: true, author: "Owner", body: "Line 1", when: Date.now() },
-          { id: "m4", mine: false, author: "Bravo", body: "Noted. Running", when: Date.now(), streaming: true },
+          { id: "m3", mine: true, author: "Host", body: "Line 1", when: Date.now() },
+          { id: "m4", mine: false, author: "Bot", body: "Noted. Running", when: Date.now(), streaming: true },
         ],
       });
     });
@@ -406,7 +406,7 @@ describe("agent peek card with chat in place", () => {
       harness.emit({
         messages: [
           ...harness.state.messages.slice(0, 3),
-          { id: "m4", mine: false, author: "Bravo", body: "Noted. Running now.", when: Date.now(), streaming: false },
+          { id: "m4", mine: false, author: "Bot", body: "Noted. Running now.", when: Date.now(), streaming: false },
         ],
       });
     });
@@ -430,7 +430,7 @@ describe("agent peek card with chat in place", () => {
     };
 
     const harness = createAgentHarness({
-      name: "nimbus",
+      name: "navigator",
       harness: "agy",
       state: "waiting",
       waitingRequest: permReq,
@@ -438,11 +438,11 @@ describe("agent peek card with chat in place", () => {
 
     render(
       <ReferenceScope value={GATEWAY}>
-        <ReferenceText text="Check @nimbus" />
+        <ReferenceText text="Check @navigator" />
       </ReferenceScope>,
     );
 
-    hover(agentChip("nimbus"));
+    hover(agentChip("navigator"));
     const dialog = await screen.findByRole("dialog", {}, { timeout: 2000 });
     await waitFor(() => expect(dialog.textContent).toContain("cargo test -p nexus-gateway"));
 
@@ -483,14 +483,14 @@ describe("agent peek card with chat in place", () => {
 
   it("renders harness icon instead of text word in header; header icons open main/rail and offline disables composer", async () => {
     const harness = createAgentHarness({
-      name: "Bravo",
+      name: "Bot",
       harness: "claude",
       state: "working",
     });
 
     render(
       <ReferenceScope value={GATEWAY}>
-        <ReferenceText text="Ask @Bravo" />
+        <ReferenceText text="Ask @Bot" />
       </ReferenceScope>,
     );
 
@@ -522,7 +522,7 @@ describe("agent peek card with chat in place", () => {
     });
     hover(agentChip());
     const offlineDialog = await screen.findByRole("dialog", {}, { timeout: 2000 });
-    const offlineInput = (await within(offlineDialog).findByRole("textbox", { name: "Message Bravo" })) as HTMLTextAreaElement;
+    const offlineInput = (await within(offlineDialog).findByRole("textbox", { name: "Message Bot" })) as HTMLTextAreaElement;
     const offlineState = offlineDialog.querySelector(".lens-agent-peek-state");
     expect(offlineState?.getAttribute("data-tone")).toBe("off");
     expect(offlineState?.textContent).toContain("Offline");

@@ -16,9 +16,9 @@ import { avatarForMember } from "./store";
 const NO_ALERTS: readonly AgentHealthAlert[] = [];
 
 /**
- * Roster presence that needs the person (T-480 item 4). The daemon reports
- * these: a harness on a setup or sign-in screen (T-546) and an agent that is
- * running but takes no input (T-547). Plain offline is not an alert: paused
+ * Roster presence that needs the person (item 4). The daemon reports
+ * these: a harness on a setup or sign-in screen and an agent that is
+ * running but takes no input. Plain offline is not an alert: paused
  * and retired agents are offline on purpose.
  */
 const UNREACHABLE_PRESENCE = new Set(["unreachable", "not_responding", "unresponsive"]);
@@ -31,7 +31,7 @@ export function healthKind(presence: string | null | undefined): AgentHealthAler
 }
 
 /**
- * The sign-in action (T-198): open the agent's lane, where the composer shows
+ * The sign-in action: open the agent's lane, where the composer shows
  * its health alert and the terminal to finish in. The Needs-you alert and every
  * roster row or card that shows "Sign-in required" go through here. Returns
  * false when the member is not an agent in a health state or has no session.

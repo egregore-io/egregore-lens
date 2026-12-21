@@ -134,19 +134,19 @@ class _FakeGateway:
             "/api/v1/health": {"ok": True},
             "/api/v1/capabilities": {"version": 1},
             "/api/v1/threads": {
-                "threads": [{"name": "core", "members": ["a_bravo"], "lastAt": 9}]
+                "threads": [{"name": "core", "members": ["a_clerk"], "lastAt": 9}]
             },
             "/api/v1/threads/core/history": {
                 "entries": [
                     {
                         "messageId": "m_thread",
-                        "from": "a_bravo",
+                        "from": "a_clerk",
                         "when": 10,
                         "body": "thread body",
                     }
                 ]
             },
-            "/api/v1/dms/a_bravo/history": {
+            "/api/v1/dms/a_clerk/history": {
                 "entries": [
                     {
                         "messageId": "m_dm",
@@ -159,44 +159,44 @@ class _FakeGateway:
             "/api/v1/members": {
                 "members": [
                     {
-                        "agentId": "a_bravo",
+                        "agentId": "a_clerk",
                         "kind": "local.agent",
-                        "name": "Bravo",
-                        "sessionId": "s_bravo",
+                        "name": "Clerk",
+                        "sessionId": "s_clerk",
                         "presence": "online",
                     },
                     {
                         "kind": "local.human",
-                        "name": "Owner",
-                        "sessionId": "s_owner",
+                        "name": "Director",
+                        "sessionId": "s_director",
                         "presence": "online",
                     },
                 ]
             },
-            "/api/v1/agents/a_bravo": {
+            "/api/v1/agents/a_clerk": {
                 "agent": {
-                    "agentId": "a_bravo",
-                    "name": "Bravo",
+                    "agentId": "a_clerk",
+                    "name": "Clerk",
                     "disabled": False,
                 },
                 "runtimes": [
                     {
-                        "runtimeId": "r_bravo",
-                        "agentId": "a_bravo",
+                        "runtimeId": "r_clerk",
+                        "agentId": "a_clerk",
                         "presence": "online",
                         "harness": "codex",
                         "active": True,
                     }
                 ],
             },
-            "/api/v1/agents/a_bravo/metadata": {
+            "/api/v1/agents/a_clerk/metadata": {
                 "metadata": {"lens": {"role": "reviewer", "project": "default"}}
             },
             "/api/v1/runtimes": {
                 "runtimes": [
                     {
-                        "runtimeId": "r_bravo",
-                        "agentId": "a_bravo",
+                        "runtimeId": "r_clerk",
+                        "agentId": "a_clerk",
                         "presence": "online",
                         "harness": "codex",
                         "active": True,
@@ -205,7 +205,7 @@ class _FakeGateway:
             },
             "/api/v1/messages/m_1": {
                 "id": "m_1",
-                "from": "a_bravo",
+                "from": "a_clerk",
                 "scope": "thread",
                 "thread": "core",
                 "body": "resolved",
@@ -213,8 +213,8 @@ class _FakeGateway:
             },
             "/api/v1/search": {"hits": [{"kind": "message", "id": "m_1"}]},
             "/api/conversation/prompt": {
-                "target": "Bravo",
-                "sessionId": "s_bravo",
+                "target": "Clerk",
+                "sessionId": "s_clerk",
                 "turnActive": False,
                 "steerCapability": "native_steer",
                 "seq": 4,
@@ -262,15 +262,15 @@ async def test_gateway_read_matrix_returns_portable_values_without_pact_or_termi
     threads = await backend.threads(NexusEmptyArgs(), app)
     thread_history = await backend.thread_history(NexusThreadHistoryArgs(name="core"), app)
     dm_history = await backend.dm_history(
-        NexusDmHistoryArgs(name="a_bravo", me="a_alice"), app
+        NexusDmHistoryArgs(name="a_clerk", me="a_approver"), app
     )
     members = await backend.members(NexusEmptyArgs(), app)
-    agent = await backend.agent_show(NexusAgentArgs(agentId="a_bravo"), app)
+    agent = await backend.agent_show(NexusAgentArgs(agentId="a_clerk"), app)
     runtimes = await backend.runtimes(NexusEmptyArgs(), app)
     message = await backend.read_message(NexusReadMessageArgs(id="m_1"), app)
     search = await backend.search(NexusSearchArgs(query="resolved", limit=3), app)
     queue_snapshot = await backend.queue_snapshot(
-        NexusObserveArgs(name="Bravo", agentId="a_bravo", sessionId="s_bravo"), app
+        NexusObserveArgs(name="Clerk", agentId="a_clerk", sessionId="s_clerk"), app
     )
     await asyncio.sleep(0)
 
@@ -287,7 +287,7 @@ async def test_gateway_read_matrix_returns_portable_values_without_pact_or_termi
         "sourceGeneration": "fixture-generation",
     }
     assert threads.model_dump(by_alias=True)["threads"] == [
-        {"name": "core", "threadId": None, "members": ["a_bravo"], "lastAt": 9}
+        {"name": "core", "threadId": None, "members": ["a_clerk"], "lastAt": 9}
     ]
     assert thread_history.model_dump(by_alias=True)["entries"][0]["messageId"] == "m_thread"
     assert dm_history.model_dump(by_alias=True)["entries"][0]["messageId"] == "m_dm"
@@ -296,19 +296,19 @@ async def test_gateway_read_matrix_returns_portable_values_without_pact_or_termi
         "local.human",
     ]
     assert agent.model_dump(by_alias=True)["agent"] == {
-        "agentId": "a_bravo",
-        "name": "Bravo",
+        "agentId": "a_clerk",
+        "name": "Clerk",
         "tier": None,
         "disabled": False,
         "role": "reviewer",
         "project": "default",
     }
-    assert runtimes.model_dump(by_alias=True)["runtimes"][0]["runtimeId"] == "r_bravo"
+    assert runtimes.model_dump(by_alias=True)["runtimes"][0]["runtimeId"] == "r_clerk"
     assert message.model_dump(by_alias=True)["body"] == "resolved"
     assert search.model_dump(by_alias=True)["hits"] == [{"kind": "message", "id": "m_1"}]
-    assert queue_snapshot.model_dump(by_alias=True)["sessionId"] == "s_bravo"
+    assert queue_snapshot.model_dump(by_alias=True)["sessionId"] == "s_clerk"
     assert backend._terminals == {}
-    assert ("GET", "/api/v1/dms/a_bravo/history", {"me": "a_alice", "anonymous": True}) in gateway.calls
+    assert ("GET", "/api/v1/dms/a_clerk/history", {"me": "a_approver", "anonymous": True}) in gateway.calls
 
 
 @pytest.mark.asyncio
@@ -379,7 +379,7 @@ class _FakeSessionReader:
         return {
             "commandId": "cmd_prompt",
             "clientMessageId": client_id,
-            "sessionId": "s_bravo",
+            "sessionId": "s_clerk",
             "state": "queued",
             "revision": 1,
             "seq": 1,
@@ -391,7 +391,7 @@ class _FakeSessionReader:
         )
 
     def steer_result(self, client_id: str) -> dict[str, Any]:
-        return {"t": "steer.ack", "clientMessageId": client_id, "sessionId": "s_bravo", "accepted": True, "delivery": "native", "turnId": "turn_1"}
+        return {"t": "steer.ack", "clientMessageId": client_id, "sessionId": "s_clerk", "accepted": True, "delivery": "native", "turnId": "turn_1"}
 
     def send_interrupt(self, *, client_message_id: str, agent_id: str | None) -> None:
         self.frames.append(
@@ -399,13 +399,13 @@ class _FakeSessionReader:
         )
 
     def interrupt_result(self, client_id: str) -> dict[str, Any]:
-        return {"t": "interrupt.ack", "clientMessageId": client_id, "sessionId": "s_bravo", "interrupted": True}
+        return {"t": "interrupt.ack", "clientMessageId": client_id, "sessionId": "s_clerk", "interrupted": True}
 
     def command_receipt(self, client_id: str) -> dict[str, Any]:
         return {
             "t": "command.receipt",
             "commandKind": "harness.interrupt",
-            "sessionId": "s_bravo",
+            "sessionId": "s_clerk",
             "commandId": "cmd_interrupt",
             "clientId": client_id,
             "state": "completed",
@@ -419,7 +419,7 @@ class _FakeSessionReader:
         return {
             "clientMutationId": mutation_id,
             "commandId": "cmd_prompt",
-            "sessionId": "s_bravo",
+            "sessionId": "s_clerk",
             "state": "queued",
             "steerCapability": "native_steer",
             "revision": 2,
@@ -474,10 +474,10 @@ class _FakePortableBoundSession:
                 },
             )
         )
-        return PromptOutcome(disposition="acknowledged", sessionId="s_bravo", clientMessageId=client_message_id, receipt=QueueReceipt(**{
+        return PromptOutcome(disposition="acknowledged", sessionId="s_clerk", clientMessageId=client_message_id, receipt=QueueReceipt(**{
             "commandId": "cmd_prompt",
             "clientMessageId": client_message_id,
-            "sessionId": "s_bravo",
+            "sessionId": "s_clerk",
             "state": "queued",
             "revision": 1,
             "seq": 1,
@@ -535,7 +535,7 @@ async def test_session_command_matrix_preserves_exact_target_and_correlation(
         return reader
 
     async def member(_name: str) -> Any:
-        return type("Member", (), {"agent_id": "a_bravo"})()
+        return type("Member", (), {"agent_id": "a_clerk"})()
 
     monkeypatch.setattr(backend, "_session_reader", session_reader)
     monkeypatch.setattr(backend, "_member_for_agent", member)
@@ -548,9 +548,9 @@ async def test_session_command_matrix_preserves_exact_target_and_correlation(
 
     receipt = await backend.prompt(
         NexusPromptArgs(
-            name="Bravo",
-            agentId="a_bravo",
-            sessionId="s_bravo",
+            name="Clerk",
+            agentId="a_clerk",
+            sessionId="s_clerk",
             message="hello",
             clientMessageId="input_1",
         ),
@@ -558,19 +558,19 @@ async def test_session_command_matrix_preserves_exact_target_and_correlation(
     )
     steer = await backend.steer(
         NexusSteerArgs(
-            name="Bravo", agentId="a_bravo", sessionId="s_bravo", message="redirect", clientMessageId="steer_1"
+            name="Clerk", agentId="a_clerk", sessionId="s_clerk", message="redirect", clientMessageId="steer_1"
         ),
         app,
     )
     interrupt = await backend.interrupt(
-        NexusInterruptArgs(name="Bravo", agentId="a_bravo", sessionId="s_bravo", clientMessageId="stop_1"),
+        NexusInterruptArgs(name="Clerk", agentId="a_clerk", sessionId="s_clerk", clientMessageId="stop_1"),
         app,
     )
     mutation = await backend.queue_mutate(
         NexusQueueMutationArgs(
-            name="Bravo",
-            agentId="a_bravo",
-            sessionId="s_bravo",
+            name="Clerk",
+            agentId="a_clerk",
+            sessionId="s_clerk",
             action="cancel",
             clientMutationId="mutation_1",
             commandId="cmd_prompt",
@@ -579,22 +579,22 @@ async def test_session_command_matrix_preserves_exact_target_and_correlation(
         app,
     )
     catalog = await backend.commands(
-        NexusObserveArgs(name="Bravo", agentId="a_bravo", sessionId="s_bravo"), app
+        NexusObserveArgs(name="Clerk", agentId="a_clerk", sessionId="s_clerk"), app
     )
     command = await backend.command(
         NexusCommandArgs(
-            name="Bravo", agentId="a_bravo", sessionId="s_bravo", command="status", args={"verbose": True}, clientCommandId="command_1"
+            name="Clerk", agentId="a_clerk", sessionId="s_clerk", command="status", args={"verbose": True}, clientCommandId="command_1"
         ),
         app,
     )
-    compact = await backend.compact(NexusCompactArgs(name="Bravo", agentId="a_bravo", sessionId="s_bravo"), app)
+    compact = await backend.compact(NexusCompactArgs(name="Clerk", agentId="a_clerk", sessionId="s_clerk"), app)
 
     assert receipt.client_message_id == "input_1"
     assert receipt.disposition == "acknowledged"
     assert receipt.receipt.command_id == "cmd_prompt"
     assert receipt.source_generation == "fixture-generation"
     assert steer.model_dump(by_alias=True) == {
-        "sessionId": "s_bravo",
+        "sessionId": "s_clerk",
         "accepted": True,
         "delivery": "native",
         "turnId": "turn_1",
@@ -606,7 +606,7 @@ async def test_session_command_matrix_preserves_exact_target_and_correlation(
     assert portable_calls == [
         (
             "bind",
-            {"agentId": "a_bravo", "sessionId": "s_bravo", "name": "Bravo"},
+            {"agentId": "a_clerk", "sessionId": "s_clerk", "name": "Clerk"},
         ),
         (
             "prompt",
@@ -618,10 +618,10 @@ async def test_session_command_matrix_preserves_exact_target_and_correlation(
         ),
     ]
     assert bindings[:4] == [
-        ("Bravo", "s_bravo", "a_bravo"),
-        ("Bravo", "s_bravo", "a_bravo"),
-        ("Bravo", "s_bravo", "a_bravo"),
-        ("Bravo", "s_bravo", "a_bravo"),
+        ("Clerk", "s_clerk", "a_clerk"),
+        ("Clerk", "s_clerk", "a_clerk"),
+        ("Clerk", "s_clerk", "a_clerk"),
+        ("Clerk", "s_clerk", "a_clerk"),
     ]
     assert {frame.get("clientMessageId") for frame in reader.frames} >= {
         "steer_1",
@@ -634,9 +634,9 @@ async def test_session_command_matrix_preserves_exact_target_and_correlation(
 
 def test_reconnect_keeps_stable_identity_and_requeues_pending_input_once() -> None:
     reader = object.__new__(ObserveReader)
-    reader.name = "Bravo"
-    reader.expected_session_id = "s_bravo"
-    reader.expected_agent_id = "a_bravo"
+    reader.name = "Clerk"
+    reader.expected_session_id = "s_clerk"
+    reader.expected_agent_id = "a_clerk"
     reader._base_url = "http://127.0.0.1:4551"
     reader._last_stream_id = "88"
     reader._stop = threading.Event()
@@ -649,22 +649,22 @@ def test_reconnect_keeps_stable_identity_and_requeues_pending_input_once() -> No
     reader._pending_inputs = {}
     reader._queued_input_ids = set()
 
-    reader.send_input("hello", client_message_id="input_reconnect", agent_id="a_bravo")
+    reader.send_input("hello", client_message_id="input_reconnect", agent_id="a_clerk")
     sent = queued.popleft()
     reader._queued_input_ids.discard("input_reconnect")
     reader._requeue_pending_inputs()
     reader._requeue_pending_inputs()
 
     assert reader._ws_url() == (
-        "ws://127.0.0.1:4551/api/agui/ws?session=Bravo&agentId=a_bravo&expectedSessionId=s_bravo&afterId=88"
+        "ws://127.0.0.1:4551/api/agui/ws?session=Clerk&agentId=a_clerk&expectedSessionId=s_clerk&afterId=88"
     )
     assert list(queued) == [sent]
     assert sent == {
         "t": "input",
         "text": "hello",
         "clientMessageId": "input_reconnect",
-        "expectedSessionId": "s_bravo",
-        "agentId": "a_bravo",
+        "expectedSessionId": "s_clerk",
+        "agentId": "a_clerk",
     }
 
 
@@ -674,27 +674,27 @@ async def test_portable_resource_results_match_the_frozen_backend_shapes() -> No
         payloads = {
             "/api/v1/threads": {
                 "threads": [
-                    {"name": "core", "members": ["a_bravo"], "lastAt": 9}
+                    {"name": "core", "members": ["a_clerk"], "lastAt": 9}
                 ]
             },
-            "/api/v1/agents/a_bravo": {
+            "/api/v1/agents/a_clerk": {
                 "agent": {
-                    "agentId": "a_bravo",
-                    "name": "Bravo",
+                    "agentId": "a_clerk",
+                    "name": "Clerk",
                     "disabled": False,
                 },
                 "runtimes": [
                     {
-                        "runtimeId": "r_bravo",
-                        "agentId": "a_bravo",
+                        "runtimeId": "r_clerk",
+                        "agentId": "a_clerk",
                         "presence": "online",
                         "harness": "codex",
                     }
                 ],
             },
             "/api/conversation/prompt": {
-                "target": "Bravo",
-                "sessionId": "s_bravo",
+                "target": "Clerk",
+                "sessionId": "s_clerk",
                 "turnActive": False,
                 "steerCapability": "native_steer",
                 "seq": 4,
@@ -714,21 +714,21 @@ async def test_portable_resource_results_match_the_frozen_backend_shapes() -> No
 
     assert (await nexus.threads.list()).model_dump(by_alias=True) == {
         "threads": [
-            {"name": "core", "threadId": None, "members": ["a_bravo"], "lastAt": 9}
+            {"name": "core", "threadId": None, "members": ["a_clerk"], "lastAt": 9}
         ]
     }
-    assert (await nexus.agents.show("a_bravo")).model_dump(by_alias=True) == {
+    assert (await nexus.agents.show("a_clerk")).model_dump(by_alias=True) == {
         "agent": {
-            "agentId": "a_bravo",
-            "name": "Bravo",
+            "agentId": "a_clerk",
+            "name": "Clerk",
             "tier": None,
             "disabled": False,
         },
         "runtimes": [
             {
                 "name": None,
-                "runtimeId": "r_bravo",
-                "agentId": "a_bravo",
+                "runtimeId": "r_clerk",
+                "agentId": "a_clerk",
                 "active": None,
                 "transport": None,
                 "presence": "online",
@@ -743,10 +743,10 @@ async def test_portable_resource_results_match_the_frozen_backend_shapes() -> No
         ],
     }
     assert (
-        await nexus.sessions.queue_snapshot(name="Bravo", agent_id="a_bravo")
+        await nexus.sessions.queue_snapshot(name="Clerk", agent_id="a_clerk")
     ).model_dump(by_alias=True) == {
-        "target": "Bravo",
-        "sessionId": "s_bravo",
+        "target": "Clerk",
+        "sessionId": "s_clerk",
         "turnActive": False,
         "steerCapability": "native_steer",
         "seq": 4,

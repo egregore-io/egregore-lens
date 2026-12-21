@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
-// T-968 (Owner, TH-364; Bravo's hold on bce2946f): an @mention in a comment
+// (Operator, TH-364; Reviewer's hold on bce2946f): an @mention in a comment
 // thread is the same reference chip as in chat. A thread with no project
 // resolves only the panel's linked agents: an unlinked agent, a channel and a
 // message id stay text and nothing is read for them. A mention of a linked
-// agent (picked or typed) sends THAT comment to them plus the owner (Owner's rule
-// of 2026-12-10): a later comment reaches them only when it mentions them again;
+// agent (picked or typed) sends THAT comment to them plus the owner (the rule
+// in the earlier design): a later comment reaches them only when it mentions them again;
 // an @name that is not a linked agent adds nobody. Through the REAL comments
 // port and runtime bindings, with the fake backend behind `window.lensElectron`.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -34,7 +34,7 @@ import { registerCommentVoice } from "./commentVoice";
 const backend = createFakeActionItemsBackend();
 const task: CommentSubjectInput = { kind: "task", taskId: "a1", alias: "T-1", title: "Plan release" };
 const SOURCE = "http://127.0.0.1:4100";
-const PATH = "/home/developer/Downloads/temp/mock.html";
+const PATH = "/home/operator/Downloads/temp/mock.html";
 const PLACE = { startLine: 1, endLine: 1, block: "paragraph" as const, anchor: "line 1" };
 
 function agent(name: string): CommentDeliveryTarget {
@@ -150,7 +150,7 @@ function registerKinds() {
   unregister = () => offs.forEach((off) => off());
 }
 
-/** Project p1's stored runtime links: triage and ray (agents), zed (agent, not a delivery target), #ops (a channel). */
+/** Project p1's stored runtime links: manager and ray (agents), zed (agent, not a delivery target), #ops (a channel). */
 const P1_LINKS = [
   ...["triage", "ray", "zed"].map((name) => ({
     id: `link-${name}`, project_id: "p1", kind: AGENT_LINK, source: SOURCE, target_id: `a_${name}`,
@@ -160,7 +160,7 @@ const P1_LINKS = [
     role: "", created_at: 1, updated_at: 1, metadata: {}, provider_id: "lens.agents", integration_id: null },
 ];
 
-/** T-981: the agent chips drawn INSIDE the field (its mirror layer), in order: [name, default?]. */
+/** the agent chips drawn INSIDE the field (its mirror layer), in order: [name, default?]. */
 function inField(field: HTMLElement): Array<[string | null, string | null]> {
   const holder = field.closest(".lens-comments-mention-field");
   expect(holder, "the field sits in the mention field holder").not.toBeNull();
@@ -222,7 +222,7 @@ describe("a mention in a comment renders the chat's agent chip", () => {
       render(<Bridge><CommentThreads subject={task} delivery={host} presentation="card" /></Bridge>);
       fireEvent.click(await screen.findByText("Dictate"));
       expect(host.send).not.toHaveBeenCalled();
-      fireEvent.click(await screen.findByRole("button", { name: /^Send to (trisha and ray|ray and trisha)$/ }));
+      fireEvent.click(await screen.findByRole("button", { name: /^Send to (triage and ray|ray and triage)$/ }));
       await waitFor(() => expect(host.send).toHaveBeenCalledTimes(2));
       for (const [, message] of host.send.mock.calls) expect(message).toMatchObject({ voiceContext });
       host.send.mockClear();
@@ -383,8 +383,8 @@ describe("a mention in a comment renders the chat's agent chip", () => {
 });
 
 describe("a projectless thread's agent lookup is never file-preview authority (Worker's hold on 13f1aa61)", () => {
-  const NOTES = "/home/developer/Projects/app/notes.md";
-  const PLAN = "/home/developer/Projects/app/plan.md";
+  const NOTES = "/home/operator/Projects/app/notes.md";
+  const PLAN = "/home/operator/Projects/app/plan.md";
 
   async function hoverFileChip(path: string) {
     const chip = await waitFor(() => {
@@ -439,12 +439,12 @@ describe("an @mention sends that comment to the linked agent, plus the owner (Op
     expect(option).toContain("ray");
     expect(option).not.toContain("joins this thread");
     fireEvent.keyDown(field, { key: "Enter" });
-    // T-981: ray's chip is inside the field, after the owner's leading chip; it notifies, so no
+    // ray's chip is inside the field, after the owner's leading chip; it notifies, so no
     // "not notified" line under it.
     expect(inField(field)).toEqual([["triage", "true"], ["ray", null]]);
     expect(document.querySelector(".lens-comments-mention-hint")).toBeNull();
-    // Slice 4: the thread's ordinary Send, with no join hover (Owner 12-10: nobody joins).
-    const send = await screen.findByRole("button", { name: /^Send to (trisha and ray|ray and trisha)$/ });
+    // Slice 4: the thread's ordinary Send, with no join hover (nobody joins).
+    const send = await screen.findByRole("button", { name: /^Send to (triage and ray|ray and triage)$/ });
     expect(send.getAttribute("title") ?? "").not.toMatch(/later comments|joins/i);
     fireEvent.click(send);
     await waitFor(() => expect(host.send).toHaveBeenCalledTimes(2));
@@ -461,14 +461,14 @@ describe("an @mention sends that comment to the linked agent, plus the owner (Op
     host.send.mockClear();
     type(field, "next step @ra");
     fireEvent.keyDown(field, { key: "Enter" });
-    fireEvent.click(await screen.findByRole("button", { name: /^Send to (trisha and ray|ray and trisha)$/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Send to (triage and ray|ray and triage)$/ }));
     await waitFor(() => expect(host.send).toHaveBeenCalledTimes(2));
     expect(host.send.mock.calls.map(([target]) => target.linkId).sort()).toEqual([RAY.linkId, COORDINATOR.linkId]);
-    // A send adds nobody to the thread (T-981, Owner 12-10).
+    // A send adds nobody to the thread.
     expect(await recipientTargets(thread.id)).toEqual(["a_triage"]);
   });
 
-  // Slice 4 (Owner 12-09: every @mention is the chip and the route): a typed linked agent's
+  // Slice 4 (Operator 12-09: every @mention is the chip and the route): a typed linked agent's
   // name routes exactly like a picked one; deleting it drops it again.
   it("typing a linked agent's name without picking it routes them like a pick; deleting it drops them", async () => {
     const thread = await openCommentThread({ kind: "task", v: 1, taskId: "a1" });
@@ -478,7 +478,7 @@ describe("an @mention sends that comment to the linked agent, plus the owner (Op
     render(<Bridge><CommentThreads subject={task} delivery={host} presentation="card" /></Bridge>);
     const field = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Comment on TH-1" });
     type(field, "fyi @ray please look");
-    expect(await screen.findByRole("button", { name: /^Send to (trisha and ray|ray and trisha)$/ })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: /^Send to (triage and ray|ray and triage)$/ })).toBeTruthy();
     // Deleting the typed name drops ray again: only the owner gets it.
     type(field, "fyi please look");
     fireEvent.click(await screen.findByRole("button", { name: "Send to triage" }));
@@ -488,7 +488,7 @@ describe("an @mention sends that comment to the linked agent, plus the owner (Op
     // Typed again and sent: ray gets this comment (nobody joins the thread).
     host.send.mockClear();
     type(field, "fyi @ray take it");
-    const send = await screen.findByRole("button", { name: /^Send to (trisha and ray|ray and trisha)$/ });
+    const send = await screen.findByRole("button", { name: /^Send to (triage and ray|ray and triage)$/ });
     expect(send.getAttribute("title") ?? "").not.toMatch(/later comments|joins/i);
     fireEvent.click(send);
     await waitFor(() => expect(host.send).toHaveBeenCalledTimes(2));
@@ -523,7 +523,7 @@ describe("an @mention sends that comment to the linked agent, plus the owner (Op
     render(<Bridge><CommentThreads subject={task} delivery={host} presentation="card" /></Bridge>);
     const field = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Comment on TH-1" });
     type(field, "ask @nobody and @raymond about it");
-    // T-981: no chip for an unresolved name; only the owner's (triage) chip, leading the field.
+    // no chip for an unresolved name; only the owner's (manager) chip, leading the field.
     expect(inField(field)).toEqual([["triage", "true"]]);
     fireEvent.click(await screen.findByRole("button", { name: "Send to triage" }));
     await waitFor(() => expect(host.send).toHaveBeenCalledTimes(1));

@@ -1,9 +1,9 @@
-"""T-1747: each project's own mock-ups folder.
+"""each project's own mock-ups folder.
 
 Mock-ups live in ``<project internal workspace>/mockups/<topic>-mockups/``. The Mock-ups
 pane reads that folder for the active project as a built-in root; agents learn the
 path and create a topic folder through ``lens projects mockups path|new``. The folder
-has no git history (Operator, 2026-12-17).
+has no git history.
 """
 from __future__ import annotations
 
@@ -53,7 +53,7 @@ class ProjectMockupsNewResult(BaseModel):
 
 
 def normalize_mockup_topic(topic: str) -> str:
-    """A kebab-case topic (``t1747-folder``), without a trailing ``-mockups``; else ValueError."""
+    """A kebab-case topic (``folder``), without a trailing ``-mockups``; else ValueError."""
     clean = str(topic or "").strip()
     if clean.endswith("-mockups"):
         clean = clean[: -len("-mockups")]

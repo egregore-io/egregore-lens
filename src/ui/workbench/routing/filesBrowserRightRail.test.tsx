@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 /**
- * T-910 railfix (Owner, 2026-12-10, batch 8 regression): a file link clicked in a
+ * railfix (batch 8 regression): a file link clicked in a
  * chat, and the Browser, open in the RIGHT RAIL by default, as they did before
- * T-910 story 1 routed them to the work area (Files → main, Browser → bottom).
+ * story 1 routed them to the work area (Files → main, Browser → bottom).
  * The real click path runs: the chat's Markdown link, the pane-activation door,
  * the Files/Browser routing and the layout store. Explicit choices stay: "Open
  * as tab in main" puts the Files tab in Center, and a later open reuses it
@@ -188,7 +188,7 @@ describe("railfix: chat file links and the Browser open in the right rail", () =
     expect(after.maximized).toBeNull();
   });
 
-  // T-910 railfix r2 (prism HOLD on a130f00bd, repro 424cf38e): one rule for every admitted
+  // railfix r2 (maintainer HOLD on a130f00bd, repro 424cf38e): one rule for every admitted
   // open into the right rail while another surface is maximized (Focus): the maximize is
   // restored, so the opened surface is visible. Reopening the maximized surface itself keeps it.
   it("a first chat file link reveals the right-rail Files tab over maximized Center", async () => {

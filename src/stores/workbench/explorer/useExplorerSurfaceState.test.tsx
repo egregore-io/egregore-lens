@@ -366,8 +366,8 @@ describe("useExplorerSurfaceState", () => {
     expect(view.result.current.activeFile).toBe(file);
   });
 
-  // Bravo's sequence, verbatim; the assertion marked INVERTED replaces his broken-outcome one.
-  // Bravo's sequence, verbatim; assertions marked INVERTED replace his broken-outcome ones.
+  // Reviewer's sequence, verbatim; the assertion marked INVERTED replaces his broken-outcome one.
+  // Reviewer's sequence, verbatim; assertions marked INVERTED replace his broken-outcome ones.
   it("S1's pending close leaves S2's independently opened tab at the same path alone",async()=>{
     const {contract}=createFilesStateHarness("old-close");const file=fileResult("/repo/shared.txt");
     mockReadFile.mockImplementation(async()=>file);
@@ -384,7 +384,7 @@ describe("useExplorerSurfaceState", () => {
     // INVERTED: were activePath null and openPaths without the file.
     expect(view.result.current.activePath).toBe(file.path);expect(view.result.current.openPaths).toContain(file.path);
   });
-  // Bravo's sequence; assertions marked INVERTED replace his broken-outcome ones. One
+  // Reviewer's sequence; assertions marked INVERTED replace his broken-outcome ones. One
   // SEQUENCE CHANGE: the harness passes owner: host.editOwner, as the real FileViewer does.
   it("rebind to a new session same path keeps the old draft recoverable but neither editable nor sendable",async()=>{
     const {contract}=createFilesStateHarness("draft-rebind");const file=fileResult("/repo/shared.txt");
@@ -406,7 +406,7 @@ describe("useExplorerSurfaceState", () => {
     // INVERTED: was called with the old grant and visit. No port call at all.
     expect(mockSaveWorkspaceFileEdit).not.toHaveBeenCalled();
   });
-  // Bravo's sequence, verbatim; the assertion marked INVERTED replaces his broken-outcome one.
+  // Reviewer's sequence, verbatim; the assertion marked INVERTED replaces his broken-outcome one.
   it("remove-from-context refusal from an unmounted pane publishes no global toast",async()=>{
     const toastView=renderHook(()=>useToasts());let reject!:(e:Error)=>void;
     mockFileManagerInvoke.mockImplementationOnce(()=>new Promise((_r,j)=>{reject=j}));
@@ -433,7 +433,7 @@ describe("useExplorerSurfaceState", () => {
     // INVERTED: was "stale old-session text".
     expect(view.result.current.activeFile?.contents).toBe("current bytes");
   });
-  // Bravo's sequence, verbatim; the assertion marked INVERTED replaces his broken-outcome one.
+  // Reviewer's sequence, verbatim; the assertion marked INVERTED replaces his broken-outcome one.
   it("a pending file read does not reopen the file in place of the selected new tab",async()=>{
     const file=fileResult("/repo/pending.md");
     let done!:()=>void;
@@ -873,7 +873,7 @@ describe("useExplorerSurfaceState", () => {
 
     let saved: WorkspaceFileReadResult | undefined;
     await act(async () => {
-      saved = await result.current.saveFile(binding!, "after", "action-owner");
+      saved = await result.current.saveFile(binding!, "after", "action-host");
     });
 
     expect(mockSaveWorkspaceFileEdit).toHaveBeenCalledTimes(1);
@@ -881,7 +881,7 @@ describe("useExplorerSurfaceState", () => {
       grantId: "grant:/notes/notes.md",
       path: "/notes/notes.md",
       content: "after",
-      actionId: "action-owner",
+      actionId: "action-host",
       visitId: binding!.writer === "workspace" ? binding!.visitId : null,
     });
     expect(saved?.contents).toBe("after");
@@ -905,7 +905,7 @@ describe("useExplorerSurfaceState", () => {
     expect(mockFileManagerInvoke).not.toHaveBeenCalled();
   });
 
-  // T-517: Bravo's 676,908-byte file saved as the bridge's 500,000-character preview plus its note.
+  // Reviewer's 676,908-byte file saved as the bridge's 500,000-character preview plus its note.
   it("never sends a buffer carrying the transport truncation note to the workspace door", async () => {
     const { result } = renderExplorerHook();
     await show(() => result.current, "/notes/large.ts");

@@ -1,4 +1,4 @@
-"""Project Overview Activity Feed (T-306).
+"""Project Overview Activity Feed.
 
 Covers:
 - Wire registration of ``projects.project_activity_list``
@@ -7,7 +7,7 @@ Covers:
   - action_items (created + closed)
   - action_decisions (asked) + action_decision_events (approve/change/reopen/withdraw)
   - comment_threads (ticket-scoped & project-level, actor from first comment entry)
-  - action_item_documents & action_item_links (T-269 optional tables: skipped when absent, included when present)
+  - action_item_documents & action_item_links (optional tables: skipped when absent, included when present)
 - Project isolation (Project B never leaks into Project A)
 - Deterministic newest-first order + keyset cursor pagination across >50 rows including identical timestamps
 - Server-side filter by actor and by kind across full history + distinct project actors/kinds
@@ -54,7 +54,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(
         "lens.domains.projects.action_items.emit_change",
         lambda _handle, _name, _payload: None,
-        raising=False,  # action_items no longer imports emit_change (T-1170 audit D9)
+        raising=False,  # action_items no longer imports emit_change (audit D9)
     )
     monkeypatch.setattr(
         "lens.domains.projects.action_decisions.emit_change",
@@ -312,8 +312,8 @@ def test_wire_registration_and_all_core_sources(env: dict[str, Any]):
         status="done",
         created_at=1000.0,
         completed_at=1070.0,
-        origin_json=json.dumps({"label": "triage"}),
-        assignee_json=json.dumps({"name": "quartz"}),
+        origin_json=json.dumps({"label": "triager"}),
+        assignee_json=json.dumps({"name": "reporter"}),
     )
     # 2. Ticket updates: manual + auto
     _seed_update(
@@ -322,7 +322,7 @@ def test_wire_registration_and_all_core_sources(env: dict[str, Any]):
         item_id="item-1",
         kind="started",
         body="Started SQL union query",
-        author="quartz",
+        author="reporter",
         created_at=1010.0,
     )
     _seed_update(
@@ -331,7 +331,7 @@ def test_wire_registration_and_all_core_sources(env: dict[str, Any]):
         item_id="item-1",
         kind="status_change",
         body="Status moved from todo to in_progress",
-        author="quartz",
+        author="reporter",
         created_at=1020.0,
         auto=True,
     )
@@ -342,7 +342,7 @@ def test_wire_registration_and_all_core_sources(env: dict[str, Any]):
         ref_number=7,
         project_id="proj-a",
         title="Use keyset pagination?",
-        asked_by_json=json.dumps({"type": "agent", "id": "a1", "label": "prism"}),
+        asked_by_json=json.dumps({"type": "agent", "id": "a1", "label": "planner"}),
         created_at=1030.0,
     )
     _seed_decision_event(
@@ -353,7 +353,7 @@ def test_wire_registration_and_all_core_sources(env: dict[str, Any]):
         action="approve",
         option_key="a",
         option_label="Yes, keyset",
-        by_json=json.dumps({"type": "user", "id": "u1", "label": "Owner"}),
+        by_json=json.dumps({"type": "user", "id": "u1", "label": "Operator"}),
         created_at=1040.0,
     )
     _seed_decision_event(
@@ -362,7 +362,7 @@ def test_wire_registration_and_all_core_sources(env: dict[str, Any]):
         decision_id="dec-1",
         number=2,
         action="reopen",
-        by_json=json.dumps({"type": "user", "id": "u1", "label": "Owner"}),
+        by_json=json.dumps({"type": "user", "id": "u1", "label": "Operator"}),
         created_at=1045.0,
     )
     _seed_decision_event(
@@ -371,7 +371,7 @@ def test_wire_registration_and_all_core_sources(env: dict[str, Any]):
         decision_id="dec-1",
         number=3,
         action="withdraw",
-        by_json=json.dumps({"type": "user", "id": "u1", "label": "Owner"}),
+        by_json=json.dumps({"type": "user", "id": "u1", "label": "Operator"}),
         created_at=1048.0,
     )
     # 4. Discussions: ticket-scoped & project-level
@@ -384,7 +384,7 @@ def test_wire_registration_and_all_core_sources(env: dict[str, Any]):
         subject_key="item-1",
         title="Edge case on identical timestamps",
         created_at=1050.0,
-        first_author="prism",
+        first_author="planner",
     )
     _seed_thread(
         db,
@@ -395,7 +395,7 @@ def test_wire_registration_and_all_core_sources(env: dict[str, Any]):
         subject_key="proj-a",
         title="Release readiness",
         created_at=1060.0,
-        first_author="Owner",
+        first_author="Operator",
     )
 
     result = _run(project_activity_list_impl(ProjectActivityListArgs(project_id="proj-a"), _FakeHandle()))
@@ -427,23 +427,23 @@ def test_wire_registration_and_all_core_sources(env: dict[str, Any]):
     assert ticket_thread.target_kind == "ticket"
     assert ticket_thread.ticket_id == "item-1"
     assert ticket_thread.ticket_ref == "T-42"
-    assert ticket_thread.actor == "prism"
+    assert ticket_thread.actor == "planner"
 
     # Check project-level discussion resolves target_kind='thread' & TH-4
     proj_thread = next(e for e in result.items if e.id == "thread:th-2")
     assert proj_thread.target_kind == "thread"
     assert proj_thread.target_ref == "TH-4"
     assert proj_thread.ticket_ref is None
-    assert proj_thread.actor == "Owner"
+    assert proj_thread.actor == "Operator"
 
     # Check decision targets
     dec_asked = next(e for e in result.items if e.kind == "decision_asked")
     assert dec_asked.target_kind == "decision"
     assert dec_asked.target_ref == "D-7"
-    assert dec_asked.actor == "prism"
+    assert dec_asked.actor == "planner"
 
     # Check actors and kinds lists
-    assert set(result.actors) == {"Owner", "prism", "quartz", "triage"}
+    assert set(result.actors) == {"Operator", "planner", "reporter", "triager"}
     assert "started" in result.kinds
     assert "decision_answered" in result.kinds
 
@@ -457,11 +457,11 @@ def test_optional_documents_and_links_tables(env: dict[str, Any]):
     _seed_item(db, item_id="item-1", project_id="proj-a", ref_number=10, title="Primary", created_at=1000.0)
     _seed_item(db, item_id="item-2", project_id="proj-a", ref_number=11, title="Target", created_at=1001.0)
 
-    # Without T-269 tables: succeeds cleanly
+    # Without tables: succeeds cleanly
     before = _run(project_activity_list_impl(ProjectActivityListArgs(project_id="proj-a"), _FakeHandle()))
     assert [e.kind for e in before.items] == ["ticket_created", "ticket_created"]
 
-    # Create T-269 tables matching candidate schema
+    # Create tables matching candidate schema
     conn = sqlite3.connect(str(db))
     try:
         conn.execute(
@@ -492,13 +492,13 @@ def test_optional_documents_and_links_tables(env: dict[str, Any]):
         conn.execute(
             """
             INSERT INTO action_item_documents (id, item_id, kind, target, label, created_at, created_by)
-            VALUES ('doc-1', 'item-1', 'file', 'docs/spec.md', 'Activity Spec', 1020.0, 'triage')
+            VALUES ('doc-1', 'item-1', 'file', 'docs/spec.md', 'Activity Spec', 1020.0, 'triager')
             """
         )
         conn.execute(
             """
             INSERT INTO action_item_links (id, source_item_id, target_item_id, kind, created_at, created_by)
-            VALUES ('lnk-1', 'item-1', 'item-2', 'blocks', 1030.0, 'quartz')
+            VALUES ('lnk-1', 'item-1', 'item-2', 'blocks', 1030.0, 'reporter')
             """
         )
         conn.commit()
@@ -507,10 +507,10 @@ def test_optional_documents_and_links_tables(env: dict[str, Any]):
 
     after = _run(project_activity_list_impl(ProjectActivityListArgs(project_id="proj-a"), _FakeHandle()))
     assert [e.kind for e in after.items[:2]] == ["link_added", "document_added"]
-    assert after.items[0].actor == "quartz"
+    assert after.items[0].actor == "reporter"
     assert after.items[0].ticket_ref == "T-10"
     assert "T-11" in after.items[0].summary
-    assert after.items[1].actor == "triage"
+    assert after.items[1].actor == "triager"
     assert after.items[1].ticket_ref == "T-10"
     assert "Activity Spec" in after.items[1].summary
 
@@ -570,7 +570,7 @@ def test_keyset_pagination_identical_timestamps_no_duplicates_or_gaps(env: dict[
             item_id="item-1",
             kind="note",
             body=f"Update {i}",
-            author="quartz" if i % 2 == 0 else "prism",
+            author="reporter" if i % 2 == 0 else "planner",
             created_at=ts,
         )
 
@@ -603,14 +603,14 @@ def test_server_side_filter_by_actor_and_kind_across_more_than_50_rows(env: dict
     _seed_project(db, "proj-f", "Filtered")
     _seed_item(db, item_id="item-1", project_id="proj-f", ref_number=1, title="Base", created_at=100.0)
 
-    # Older rare entry by 'triage' with kind 'shipped' (older than 55 newer rows)
+    # Older rare entry by 'manager' with kind 'shipped' (older than 55 newer rows)
     _seed_update(
         db,
         update_id="upd-rare",
         item_id="item-1",
         kind="shipped",
         body="Shipped v1",
-        author="triage",
+        author="triager",
         created_at=200.0,
     )
     for i in range(55):
@@ -620,17 +620,17 @@ def test_server_side_filter_by_actor_and_kind_across_more_than_50_rows(env: dict
             item_id="item-1",
             kind="note",
             body=f"Noise {i}",
-            author="quartz",
+            author="reporter",
             created_at=300.0 + i,
         )
 
     # Filtering by actor finds the old entry beyond row 50
     by_actor = _run(
-        project_activity_list_impl(ProjectActivityListArgs(project_id="proj-f", actor="TRIAGE"), _FakeHandle())
+        project_activity_list_impl(ProjectActivityListArgs(project_id="proj-f", actor="TRIAGER"), _FakeHandle())
     )
     assert len(by_actor.items) == 1
     assert by_actor.items[0].id == "upd:upd-rare"
-    assert set(by_actor.actors) >= {"quartz", "triage"}
+    assert set(by_actor.actors) >= {"reporter", "triager"}
 
     # Filtering by kind finds the old entry beyond row 50
     by_kind = _run(
@@ -705,7 +705,7 @@ def test_overview_keys_filter_before_cursor_and_read_operator_replies(env):
         ("q", "note", "Is the build ready?", 95),
         ("not-ready", "note", "Build not ready to install", 94),
     ]:
-        _seed_update(db, update_id=key, item_id="t", kind=kind, body=body, author="Bravo", created_at=at, auto=kind=="status_change")
+        _seed_update(db, update_id=key, item_id="t", kind=kind, body=body, author="Builder", created_at=at, auto=kind=="status_change")
     for n in range(105):
         _seed_update(db, update_id=f"noise{n}", item_id="t", kind="started", body="Started work", author="agent", created_at=500+n)
     _seed_thread(db, thread_id="th", ref_number=2, project_id="p", subject_kind="task", subject_key="t", title="Review", created_at=20)
@@ -893,7 +893,7 @@ def test_overview_evaluates_readiness_in_the_reporting_sentence(env):
         ("n3", "Build not ready to install. No restart is required."),
     ]
     for n, (uid, body) in enumerate(reports):
-        _seed_update(db, update_id=uid, item_id="t", kind="note", body=body, author="nimbus", created_at=100+n)
+        _seed_update(db, update_id=uid, item_id="t", kind="note", body=body, author="inspector", created_at=100+n)
     with sqlite3.connect(db) as conn:
         actual = query_project_activity(conn, project_id="p", overview="key")
         assert {row.id for row in actual.items if row.kind == "ready"} == {"upd:r1", "upd:r2", "upd:r3"}
@@ -906,12 +906,12 @@ def test_overview_only_folds_the_same_recorded_operation(env):
     _seed_project(db, "p")
     for i, kind in enumerate(["note", "started", "note"], start=1):
         _seed_item(db, item_id=f"t{i}", project_id="p", ref_number=i, title="Scope", created_at=i*600)
-        _seed_update(db, update_id=f"u{i}", item_id=f"t{i}", kind=kind, body="Work recorded", author="Bravo", created_at=3000+i)
+        _seed_update(db, update_id=f"u{i}", item_id=f"t{i}", kind=kind, body="Work recorded", author="Builder", created_at=3000+i)
     with sqlite3.connect(db) as conn:
         assert not query_project_activity(conn, project_id="p", overview="key").items
         rows = query_project_activity(conn, project_id="p", overview="everything").items
         assert {row.id for row in rows if row.source_kind == "action_item_update"} == {"upd:u1","upd:u2","upd:u3"}
-    _seed_update(db, update_id="u4", item_id="t2", kind="note", body="Scope noted", author="Bravo", created_at=3004)
+    _seed_update(db, update_id="u4", item_id="t2", kind="note", body="Scope noted", author="Builder", created_at=3004)
     with sqlite3.connect(db) as conn:
         rows = query_project_activity(conn, project_id="p", overview="everything").items
         batch, = [row for row in rows if row.kind == "bulk"]

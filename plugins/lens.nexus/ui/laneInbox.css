@@ -1,4 +1,4 @@
-/* The lane inbox (card T-248) and its trace in the conversation. Design
+/* The lane inbox (card) and its trace in the conversation. Design
    tokens only; sizes from the space, radius and type scales. The overlay sits
    above the transcript (z 2) and its fade strips (z 10), below the docked
    composer (z 20), which it never covers. */
@@ -933,7 +933,7 @@
   font-size: 0.92em;
 }
 
-/* v23 A-002: seated in the lane header (one group with the terminal switch),
+/* A-002: seated in the lane header (one group with the terminal switch),
    the inbox tab is a quiet header button, not a floating pill. */
 .nx-inbox-header-slot {
   display: inline-flex;
@@ -980,7 +980,7 @@
   background: var(--lens-danger);
 }
 
-/* T-391: Distinct job/watcher/routine notification chip & structured payload details */
+/* Distinct job/watcher/routine notification chip & structured payload details */
 .nx-inbox-job-chip {
   display: inline-flex;
   align-items: center;

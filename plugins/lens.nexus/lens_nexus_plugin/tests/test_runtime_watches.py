@@ -89,7 +89,7 @@ def test_auth_invalidation_revokes_every_reader_even_when_ui_emission_fails(monk
 
 
 def test_runtime_and_hook_watch_registries_multiplex_many_watches_onto_one_thread_each(monkeypatch):
-    """T-610: starting 10 concurrent watches must spawn only 1 daemon event-loop
+    """starting 10 concurrent watches must spawn only 1 daemon event-loop
     thread per registry instead of 1 OS thread + asyncio loop per watch."""
     from lens_nexus_plugin import hook_watches as hook_module
     from lens_nexus_plugin.hook_watches import HookWatchRegistry
@@ -147,7 +147,7 @@ def test_runtime_and_hook_watch_registries_multiplex_many_watches_onto_one_threa
 
 
 def test_watch_stop_uses_single_cancellation_owner_so_suspended_cleanup_completes(monkeypatch):
-    """Bravo T-645 follow-up: stop() must rely on stream.invalidate() as the single
+    """Reviewer follow-up: stop must rely on stream.invalidate as the single
     cancellation owner so an awaited best-effort unsubscribe in finally: is not
     interrupted by a second external future.cancel()."""
     from lens_nexus_plugin import hook_watches as hook_module

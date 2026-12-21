@@ -1,4 +1,4 @@
-"""Tests for T-1828: Projects overview backend read caching, branch pushdown,
+"""Tests for Projects overview backend read caching, branch pushdown,
 optional facets, SQLite WAL/SHM invalidation, and live-turn overlay on status digest.
 """
 from __future__ import annotations
@@ -77,7 +77,7 @@ def _seed_project(db_path: Path, project_id: str, name: str = "Demo") -> None:
 _REF_SEQ = 0
 
 
-def _insert_ticket(db_path: Path, project_id: str, item_id: str, title: str, ts: float, actor: str = "vector") -> None:
+def _insert_ticket(db_path: Path, project_id: str, item_id: str, title: str, ts: float, actor: str = "validator") -> None:
     global _REF_SEQ
     _REF_SEQ += 1
     conn = sqlite3.connect(str(db_path))
@@ -115,7 +115,7 @@ def test_activity_include_facets_false_matches_top_item_and_caches(
     db_path: Path = isolated_env["db"]
     _seed_project(db_path, "proj-1", "Alpha")
     _insert_ticket(db_path, "proj-1", "t-1", "Older task", 1700000100.0, actor="alice")
-    _insert_ticket(db_path, "proj-1", "t-2", "Newest task", 1700000200.0, actor="bravo")
+    _insert_ticket(db_path, "proj-1", "t-2", "Newest task", 1700000200.0, actor="builder")
 
     fast = _run(
         project_activity.project_activity_list_impl(
@@ -136,7 +136,7 @@ def test_activity_include_facets_false_matches_top_item_and_caches(
     assert fast.next_cursor == full.next_cursor
     assert fast.actors == []
     assert fast.kinds == []
-    assert set(full.actors) == {"alice", "bravo"}
+    assert set(full.actors) == {"alice", "builder"}
     assert "ticket_created" in full.kinds
 
     # Second call with unchanged DB must hit the file-stamp cache without re-opening SQLite.
@@ -195,13 +195,13 @@ def test_activity_bypasses_cache_for_in_memory_and_open_transaction() -> None:
             """
         )
         conn.execute(
-            "INSERT INTO action_items VALUES ('a1', 'p1', 'First', 1, '{\"label\":\"Alpha\"}', '{}', 100.0, NULL)"
+            "INSERT INTO action_items VALUES ('a1', 'p1', 'First', 1, '{\"label\":\"Analyst\"}', '{}', 100.0, NULL)"
         )
         r1 = project_activity.query_project_activity(conn, project_id="p1", limit=5, include_facets=False)
         assert [i.target_id for i in r1.items] == ["a1"]
 
         conn.execute(
-            "INSERT INTO action_items VALUES ('a2', 'p1', 'Second', 2, '{\"label\":\"Bravo\"}', '{}', 200.0, NULL)"
+            "INSERT INTO action_items VALUES ('a2', 'p1', 'Second', 2, '{\"label\":\"Builder\"}', '{}', 200.0, NULL)"
         )
         r2 = project_activity.query_project_activity(conn, project_id="p1", limit=5, include_facets=False)
         assert [i.target_id for i in r2.items] == ["a2", "a1"]
@@ -301,7 +301,7 @@ def test_status_digest_caches_static_reads_overlays_live_turns_and_invalidates(
 def test_status_digest_never_caches_stale_snapshot_across_concurrent_wal_update_and_checkpoint(
     isolated_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Regression test (T-1828 r2): an in-place WAL UPDATE + checkpoint landing
+    """Regression test: an in-place WAL UPDATE + checkpoint landing
     during digest computation must NOT cache the stale pre-UPDATE snapshot under
     the post-checkpoint file stamp."""
     from lens.domains.projects import concierge
@@ -369,7 +369,7 @@ def test_status_digest_never_caches_stale_snapshot_across_concurrent_wal_update_
 
 
 def test_sqlite_file_stamp_preserves_wal_shm_posix_dms_lock(tmp_path: Path) -> None:
-    """T-1909: sqlite_file_stamp must NEVER open/close -shm directly and drop POSIX fcntl locks."""
+    """sqlite_file_stamp must NEVER open/close -shm directly and drop POSIX fcntl locks."""
     import os
     import subprocess
     import sys

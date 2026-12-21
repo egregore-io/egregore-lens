@@ -14,9 +14,9 @@ import {
 import { useCrossProjectCommentDelivery } from "@/ui/features/explorer/crossProjectCommentDelivery";
 import { fileCommentProjectId, useActiveProjectId } from "@/ui/features/explorer/useFileReaderComments";
 
-// T-1172 (C47 N2): who a mock-up's notes go to. The owner lives in Lens's own file-owner store
-// (T-660), exactly as in Files; a mock-up only adds a default: its maker, named by the folder's
-// legacy `.mockup-owner`, else the agent whose chat message opened it (T-1185, Operator 2026-12-09:
+// (C47 N2): who a mock-up's notes go to. The owner lives in Lens's own file-owner store
+//, exactly as in Files; a mock-up only adds a default: its maker, named by the folder's
+// legacy `.mockup-owner`, else the agent whose chat message opened it (
 // "by default the owner should be the one that made them"). Nothing is written to the folder.
 
 const NO_MARKS: readonly FileCommentMark[] = [];
@@ -118,7 +118,7 @@ export function useMockupOwner({
   });
   const ownerTarget = ownership.saving ? null : ownership.ownerTarget;
   const storedOwner = ownership.ownership?.owner ?? null;
-  // T-981 (Operator 12-10): the owner is the stored exact id (never the project manager, never a
+  // the owner is the stored exact id (never the project manager, never a
   // name); Send resolves it against the live delivery at the click.
   const ownerId = ownership.saving
     ? null
@@ -161,7 +161,7 @@ export function useMockupOwner({
     void setOwner(fileOwnerForTarget(defaultTarget));
   }, [defaultTarget, path, setOwner]);
 
-  // Operator 2026-12-10: no project-manager fallback; with no owner a note goes only to whom it mentions.
+  //: no project-manager fallback; with no owner a note goes only to whom it mentions.
   const target = ownerTarget;
 
   const [chipOpen, setChipOpen] = useState(false);

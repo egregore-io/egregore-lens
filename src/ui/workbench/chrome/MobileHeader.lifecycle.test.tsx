@@ -147,6 +147,6 @@ describe("MobileHeader Stop confirmation", () => {
     fireEvent.click(screen.getByText("Resume agent"));
 
     expect(onResume).toHaveBeenCalledTimes(1);
-    expect(screen.queryByText(/Stop trisha/)).toBeNull();
+    expect(screen.queryByText(/Stop triage/)).toBeNull();
   });
 });

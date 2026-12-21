@@ -189,7 +189,7 @@ export type SessionBriefSection =
       rows: readonly SessionBriefDetailRow[];
     };
 
-/** One scaffold's drill-in page (wire design C, Owner 2026-07-05): running
+/** One scaffold's drill-in page (wire design C): running
  * config, live context size (token_usage()/get_token_limit(), warn at 80%),
  * tools WITH their descriptions + where each description is stored
  * (desc_path file → decorator → docstring), and current live state. */

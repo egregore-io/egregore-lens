@@ -1,10 +1,9 @@
 # Wire Command Naming Contract — standard-contract spec
 
-Status: ENFORCED · RATIFIED (liv) + COUNTERSIGNED (cara) · joint C4
-· 2026-07-04 · liv
-Tracker row: C4 in `/home/developer/Projects/egregore-lens/internal/trackers/missing-contracts-hunt.md`
-Evidence: `/home/developer/Projects/egregore-lens/internal/msg/liv/contract-enforcement-audit.md` (seam 5)
-> **Tracker** · row C4 · stage: **🟩 ENFORCED** · spec: liv (cara countersign) · build: liv
+Status: ENFORCED · RATIFIED (editor) + COUNTERSIGNED (author) · joint C4
+· 2026-07-04 · editor
+Tracker row: C4
+> **Tracker** · row C4 · stage: **🟩 ENFORCED** · spec: editor (author countersign) · build: editor
 > 🟩 I1 registration door + I4 plugin-namespace door (py) · I2 transport type+runtime door (ts) · I3 pinned · 2 bare calls canonicalized (audit said 1; the type gate found a second, dead P6a wire)
 > Hub: [00-index.md](./00-index.md) · Burn-down: [PROD-READINESS.md](./PROD-READINESS.md)
 

@@ -24,7 +24,7 @@ types), agent side `../skills/lens-commands/` (one script, one skill).
   that is not one object: shown as the ordinary message it is. Never an
   error, never a broken element.
 - The operator's own messages are never drawn as an agent's command.
-- **Minimal data** (Owner, TH-5). A message carries only what its reader
+- **Minimal data** (Operator, TH-5). A message carries only what its reader
   needs now: the thing's id, its own content, and a one-line pointer to the
   rest. Context the reader may want (a file comment's anchor, quote and
   block, earlier entries) is fetched on demand by the retrieval command
@@ -118,7 +118,7 @@ credentials, plugin management, runtime-link or PM writes, other agents'
 sessions, files outside the project's folders, or the command registry.
 Each grant is one auditable record (C25). `lens_thread.py` writes straight
 into the store as the local user, with no capability: acceptable only as it
-exists today (`reply`, and `open`, added 2026-11-25 at Owner's request on the
+exists today (`reply`, and `open`, added 2026-11-25 at the request on the
 same path, through the insert Lens itself uses). Before any further write command: writes go through the
 running host's door (no script opens the database), every write carries the
 caller's link and capability and an idempotency key, and the owner applies

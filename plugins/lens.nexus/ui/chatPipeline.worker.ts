@@ -1,5 +1,5 @@
 /**
- * Dedicated Web Worker for Lens's async chat pipeline (T-1909).
+ * Dedicated Web Worker for Lens's async chat pipeline.
  *
  * Runs strictly off the renderer main thread (NEVER imported by main-thread
  * runtime modules — only spawned via `new Worker(new URL("./chatPipeline.worker.ts", ...))`).

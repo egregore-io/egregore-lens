@@ -1,4 +1,4 @@
-// T-1765: the leader line from a docked note to its spot on the board (docked-notes-v1, variant A).
+// the leader line from a docked note to its spot on the board (docked-notes design, variant A).
 // Pure geometry so it can be tested without a layout engine. Every rect is in viewport pixels;
 // the result is in the overlay's own coordinates (its origin is `origin`).
 

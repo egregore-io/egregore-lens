@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// The floating lane inbox (card T-248): the tab and its counts, the pulse,
+// The floating lane inbox (card): the tab and its counts, the pulse,
 // the quiet state, the hover peek, the panel (open, close, focus), its two
 // tabs, an item shown whole with Reply and Open, held and failed deliveries,
 // the narrow form, and a trace opening the inbox on its items.
@@ -31,22 +31,22 @@ function notification(id: string, from: string, at: number, body: string, extra:
 }
 
 const FAILED = notification("m_fail", "nexus", 48,
-  "Delivery to nimbus (s_6e6d) failed (contract_error): headed raw PTY did not show the pasted turn in its composer within 5s; refusing to send Enter.",
-  { delivery: "failed", failure: { to: "nimbus", session: "s_6e6d", error: "contract_error", reason: "headed raw PTY did not show the pasted turn in its composer within 5s; refusing to send Enter." } });
+  "Delivery to maintainer (s_6e6d) failed (contract_error): headed raw PTY did not show the pasted turn in its composer within 5s; refusing to send Enter.",
+  { delivery: "failed", failure: { to: "maintainer", session: "s_6e6d", error: "contract_error", reason: "headed raw PTY did not show the pasted turn in its composer within 5s; refusing to send Enter." } });
 
 const ITEMS: InboxItem[] = [
-  message("m_bravo1", "Bravo", 49, { body: "T-221 | source passed" }),
-  message("m_bravo2", "Bravo", 51, { body: "Early install-scope finding: the existing s1d install.sh restarts the Gateway" }),
-  message("m_nimbus", "nimbus", 55, { body: "Never received the review request" }),
-  message("m_prism", "prism", 56, { body: "Official c41b7476 **HELD** on three P1s" }),
-  message("m_owner", "Operator", 30, { scope: "thread", thread: "Nexus", body: "any way can I restart" }),
+  message("m_implementer1", "Implementer", 49, { body: "T-221 | source passed" }),
+  message("m_implementer2", "Implementer", 51, { body: "Early install-scope finding: the existing s1d install.sh restarts the Gateway" }),
+  message("m_maintainer", "maintainer", 55, { body: "Never received the review request" }),
+  message("m_inspector", "inspector", 56, { body: "Official c41b7476 **HELD** on three P1s" }),
+  message("m_principal", "Principal One", 30, { scope: "thread", thread: "Nexus", body: "any way can I restart" }),
   notification("m_pr", "pr-watch", 58, "PR #32 Approvals: verify passed. 14 checks green"),
-  notification("m_rem", "stale-check-reminder", 59, "Hourly reminder (set by Owner 2026-11-22): check for stale branches"),
+  notification("m_rem", "stale-check-reminder", 59, "Hourly reminder (set by Principal 2026-11-22): check for stale branches"),
   FAILED,
 ];
 
-// Before the first sight nothing is new; Bravo's first and Owner's are read.
-const READS: InboxReads = { since: T0 + 40 * minute, read: new Set(["m_bravo1"]), dismissed: new Set() };
+// Before the first sight nothing is new; Reviewer's first and Operator's are read.
+const READS: InboxReads = { since: T0 + 40 * minute, read: new Set(["m_implementer1"]), dismissed: new Set() };
 
 type HarnessProps = {
   items?: InboxItem[];
@@ -75,7 +75,7 @@ function Harness({ items = ITEMS, reads = READS, children, handlers = {}, landin
         <div role="dialog" aria-label="Other dialog"><button type="button">In a dialog</button></div>
         <button type="button" data-testid="mark" onClick={() => setCurrent(reads)}>refresh</button>
         <LaneInbox
-          owner="triage"
+          owner="coordinator"
           items={items}
           reads={current}
           state={state}
@@ -150,12 +150,12 @@ describe("the tab", () => {
     expect(tab().querySelector(".nx-inbox-pulse")).toBeNull();
     rerender(<Harness items={[...ITEMS, notification("m_pr2", "pr-watch", 61, "PR #33")]} />);
     expect(tab().querySelector(".nx-inbox-pulse")).toBeNull();
-    rerender(<Harness items={[...ITEMS, notification("m_pr2", "pr-watch", 61, "PR #33"), message("m_new", "quartz", 61)]} />);
+    rerender(<Harness items={[...ITEMS, notification("m_pr2", "pr-watch", 61, "PR #33"), message("m_new", "scribe", 61)]} />);
     expect(tab().querySelector(".nx-inbox-pulse")).not.toBeNull();
   });
 
   it("shows held messages in amber beside the new ones", () => {
-    const held = message("m_held", "Operator", 61, { delivery: "held", heldSince: T0 + 61 * minute, thread: "Nexus", scope: "thread", rowKey: null });
+    const held = message("m_held", "Principal One", 61, { delivery: "held", heldSince: T0 + 61 * minute, thread: "Nexus", scope: "thread", rowKey: null });
     render(<Harness items={[...ITEMS, held]} />);
     expect(tab().querySelector("[data-kind='held']")!.textContent).toBe("1");
     expect(tab().getAttribute("aria-label")).toContain("1 held");
@@ -168,7 +168,7 @@ describe("before the read state is known", () => {
     expect(tab().dataset.loading).toBe("true");
     expect(tab().textContent).toBe("");
     expect(tab().getAttribute("aria-label")).toBe("Inbox, loading");
-    rerender(<Harness reads={READS} items={[...ITEMS, message("m_late", "quartz", 61)]} />);
+    rerender(<Harness reads={READS} items={[...ITEMS, message("m_late", "scribe", 61)]} />);
     expect(tab().querySelector(".nx-inbox-pulse")).toBeNull();
   });
 });
@@ -193,7 +193,7 @@ describe("the peek", () => {
     fireEvent.mouseEnter(tab());
     const peek = screen.getByTestId("nexus-inbox-peek");
     const rows = [...peek.querySelectorAll(".nx-inbox-row")].map((row) => row.getAttribute("data-item-id"));
-    expect(rows).toEqual(["m_rem", "m_pr", "m_prism"]);
+    expect(rows).toEqual(["m_rem", "m_pr", "m_inspector"]);
     expect(peek.textContent).toContain("3 notifications");
     expect(peek.textContent).toContain("1 not delivered");
     expect(onRead).not.toHaveBeenCalled();
@@ -215,7 +215,7 @@ describe("the peek", () => {
   it("clicking a peeked message opens the inbox on it", () => {
     render(<Harness />);
     fireEvent.mouseEnter(tab());
-    fireEvent.click(screen.getByTestId("nexus-inbox-peek").querySelector("[data-item-id='m_prism']")!);
+    fireEvent.click(screen.getByTestId("nexus-inbox-peek").querySelector("[data-item-id='m_inspector']")!);
     expect(screen.getByTestId("nexus-inbox-detail").textContent).toContain("Official c41b7476");
   });
 });
@@ -225,12 +225,12 @@ describe("the panel", () => {
     render(<Harness />);
     tab().focus();
     fireEvent.click(tab());
-    const panel = screen.getByRole("dialog", { name: "triage's inbox" });
+    const panel = screen.getByRole("dialog", { name: "coordinator's inbox" });
     expect(screen.getByTestId("nexus-inbox-scrim")).toBeTruthy();
     expect(panel.contains(document.activeElement)).toBe(true);
     expect(screen.getByTestId("nexus-lane-inbox").querySelector<HTMLButtonElement>(".nx-inbox-tab")!.hidden).toBe(true);
     fireEvent.keyDown(document.activeElement!, { key: "Escape" });
-    expect(screen.queryByRole("dialog", { name: "triage's inbox" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "coordinator's inbox" })).toBeNull();
     expect(document.activeElement).toBe(tab());
   });
 
@@ -238,18 +238,18 @@ describe("the panel", () => {
     render(<Harness />);
     fireEvent.click(tab());
     screen.getByRole("textbox", { name: "Composer" }).focus();
-    expect(screen.getByRole("dialog", { name: "triage's inbox" })).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "coordinator's inbox" })).toBeTruthy();
     fireEvent.mouseDown(screen.getByTestId("nexus-inbox-scrim"));
-    expect(screen.queryByRole("dialog", { name: "triage's inbox" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "coordinator's inbox" })).toBeNull();
   });
 
   it("Alt+I opens and closes it from the lane, the tab or the panel", () => {
     render(<Harness />);
     const lane = screen.getByTestId("shell");
     fireEvent.keyDown(lane, { key: "i", code: "KeyI", altKey: true });
-    expect(screen.getByRole("dialog", { name: "triage's inbox" })).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "coordinator's inbox" })).toBeTruthy();
     fireEvent.keyDown(document.activeElement!, { key: "i", code: "KeyI", altKey: true });
-    expect(screen.queryByRole("dialog", { name: "triage's inbox" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "coordinator's inbox" })).toBeNull();
   });
 
   // Reviewer probe L1 (2d574538): Alt+I was taken in the capture phase from
@@ -265,7 +265,7 @@ describe("the panel", () => {
     render(<Harness />);
     const event = new KeyboardEvent("keydown", { key: "i", code: "KeyI", altKey: true, bubbles: true, cancelable: true });
     target().dispatchEvent(event);
-    expect(screen.queryByRole("dialog", { name: "triage's inbox" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "coordinator's inbox" })).toBeNull();
     expect(event.defaultPrevented).toBe(false);
   });
 
@@ -279,7 +279,7 @@ describe("the panel", () => {
     ]) {
       const event = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
       target.dispatchEvent(event);
-      expect(screen.getByRole("dialog", { name: "triage's inbox" })).toBeTruthy();
+      expect(screen.getByRole("dialog", { name: "coordinator's inbox" })).toBeTruthy();
       expect(event.defaultPrevented).toBe(false);
     }
   });
@@ -288,9 +288,9 @@ describe("the panel", () => {
     render(<Harness />);
     fireEvent.click(tab());
     const ids = () => [...screen.getByRole("list").querySelectorAll(".nx-inbox-row")].map((row) => row.getAttribute("data-item-id"));
-    expect(ids()).toEqual(["m_prism", "m_nimbus", "m_bravo2", "m_bravo1"]);
+    expect(ids()).toEqual(["m_inspector", "m_maintainer", "m_implementer2", "m_implementer1"]);
     fireEvent.click(screen.getByRole("tab", { name: /Channels/ }));
-    expect(ids()).toEqual(["m_owner"]);
+    expect(ids()).toEqual(["m_principal"]);
     fireEvent.click(screen.getByRole("tab", { name: /Notifications/ }));
     expect(ids()).toEqual(["m_fail", "m_rem", "m_pr"]);
     // The failed delivery is pinned under "Needs you".
@@ -302,20 +302,20 @@ describe("the panel", () => {
     render(<Harness handlers={{ onRead }} />);
     fireEvent.click(tab());
     // Opening selects the newest message and reads it.
-    expect(onRead).toHaveBeenLastCalledWith(["m_prism"]);
+    expect(onRead).toHaveBeenLastCalledWith(["m_inspector"]);
     const detail = () => screen.getByTestId("nexus-inbox-detail");
     expect(detail().textContent).toContain("Official c41b7476");
-    expect(detail().textContent).toContain("DM to triage");
+    expect(detail().textContent).toContain("DM to coordinator");
     expect(detail().textContent).toContain("delivered");
     fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
     expect(detail().textContent).toContain("Never received the review request");
-    expect(onRead).toHaveBeenLastCalledWith(["m_nimbus"]);
+    expect(onRead).toHaveBeenLastCalledWith(["m_maintainer"]);
     fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
     expect(screen.getByRole("tab", { name: /Channels/ }).getAttribute("aria-selected")).toBe("true");
-    fireEvent.keyDown(screen.getByRole("dialog", { name: "triage's inbox" }), { key: "ArrowRight" });
+    fireEvent.keyDown(screen.getByRole("dialog", { name: "coordinator's inbox" }), { key: "ArrowRight" });
     expect(screen.getByRole("tab", { name: /Notifications/ }).getAttribute("aria-selected")).toBe("true");
-    fireEvent.keyDown(screen.getByRole("dialog", { name: "triage's inbox" }), { key: "ArrowLeft" });
-    fireEvent.keyDown(screen.getByRole("dialog", { name: "triage's inbox" }), { key: "ArrowLeft" });
+    fireEvent.keyDown(screen.getByRole("dialog", { name: "coordinator's inbox" }), { key: "ArrowLeft" });
+    fireEvent.keyDown(screen.getByRole("dialog", { name: "coordinator's inbox" }), { key: "ArrowLeft" });
     expect(screen.getByRole("tab", { name: /DMs/ }).getAttribute("aria-selected")).toBe("true");
   });
 
@@ -325,32 +325,32 @@ describe("the panel", () => {
     render(<Harness handlers={{ onReply, onOpen }} />);
     fireEvent.click(tab());
     fireEvent.click(screen.getByRole("button", { name: "Reply" }));
-    expect(onReply).toHaveBeenLastCalledWith(expect.objectContaining({ id: "m_prism" }));
-    fireEvent.click(screen.getByRole("button", { name: "Open DM with prism" }));
-    expect(onOpen).toHaveBeenLastCalledWith(expect.objectContaining({ id: "m_prism" }));
+    expect(onReply).toHaveBeenLastCalledWith(expect.objectContaining({ id: "m_inspector" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open DM with inspector" }));
+    expect(onOpen).toHaveBeenLastCalledWith(expect.objectContaining({ id: "m_inspector" }));
     fireEvent.click(screen.getByRole("tab", { name: /Channels/ }));
-    fireEvent.click(screen.getByRole("list").querySelector("[data-item-id='m_owner']")!);
+    fireEvent.click(screen.getByRole("list").querySelector("[data-item-id='m_principal']")!);
     expect(screen.getByRole("button", { name: "Open #Nexus" })).toBeTruthy();
     fireEvent.keyDown(document.activeElement!, { key: "r" });
-    expect(onReply).toHaveBeenLastCalledWith(expect.objectContaining({ id: "m_owner" }));
+    expect(onReply).toHaveBeenLastCalledWith(expect.objectContaining({ id: "m_principal" }));
     fireEvent.keyDown(document.activeElement!, { key: "o" });
-    expect(onOpen).toHaveBeenLastCalledWith(expect.objectContaining({ id: "m_owner" }));
+    expect(onOpen).toHaveBeenLastCalledWith(expect.objectContaining({ id: "m_principal" }));
   });
 
   it("new, read, held and failed are told apart", () => {
-    const held = message("m_held", "Operator", 61, { delivery: "held", heldSince: T0 + 61 * minute, thread: "Nexus", scope: "thread", rowKey: null });
+    const held = message("m_held", "Principal One", 61, { delivery: "held", heldSince: T0 + 61 * minute, thread: "Nexus", scope: "thread", rowKey: null });
     render(<Harness items={[...ITEMS, held]} handlers={{ onRead: vi.fn() }} />);
     fireEvent.click(tab());
-    const row = (id: string) => screen.getByRole("dialog", { name: "triage's inbox" }).querySelector<HTMLElement>(`[data-item-id='${id}']`)!;
-    expect(row("m_nimbus").dataset.new).toBe("true");
-    expect(row("m_bravo1").dataset.new).toBeUndefined();
+    const row = (id: string) => screen.getByRole("dialog", { name: "coordinator's inbox" }).querySelector<HTMLElement>(`[data-item-id='${id}']`)!;
+    expect(row("m_maintainer").dataset.new).toBe("true");
+    expect(row("m_implementer1").dataset.new).toBeUndefined();
     fireEvent.click(screen.getByRole("tab", { name: /Channels/ }));
     expect(row("m_held").dataset.delivery).toBe("held");
     expect(row("m_held").querySelector(".nx-inbox-when")!.textContent).toBe("1m");
     expect(row("m_held").querySelector(".nx-inbox-av-wait")).not.toBeNull();
-    expect(screen.getByText("Held · triage is busy, delivered when the turn ends")).toBeTruthy();
+    expect(screen.getByText("Held · coordinator is busy, delivered when the turn ends")).toBeTruthy();
     fireEvent.click(row("m_held"));
-    expect(screen.getByTestId("nexus-inbox-detail").textContent).toContain("held 1m, triage is busy");
+    expect(screen.getByTestId("nexus-inbox-detail").textContent).toContain("held 1m, coordinator is busy");
     fireEvent.click(screen.getByRole("tab", { name: /Notifications/ }));
     expect(row("m_fail").dataset.delivery).toBe("failed");
     expect(row("m_fail").querySelector(".nx-inbox-pill[data-tone='danger']")!.textContent).toBe("not delivered");
@@ -363,14 +363,14 @@ describe("the panel", () => {
     fireEvent.click(tab());
     fireEvent.click(screen.getByRole("tab", { name: /Notifications/ }));
     const detail = screen.getByTestId("nexus-inbox-detail");
-    expect(detail.textContent).toContain("Delivery to nimbus failed");
+    expect(detail.textContent).toContain("Delivery to maintainer failed");
     expect(detail.textContent).toContain("refusing to send Enter");
     expect(within(detail).getByText("contract_error")).toBeTruthy();
     expect(within(detail).getByText("s_6e6d")).toBeTruthy();
     fireEvent.click(within(detail).getByRole("button", { name: "Dismiss" }));
     expect(onDismiss).toHaveBeenCalledWith("m_fail");
-    fireEvent.click(within(detail).getByRole("button", { name: "Open nimbus's lane" }));
-    expect(onOpenLane).toHaveBeenCalledWith("nimbus");
+    fireEvent.click(within(detail).getByRole("button", { name: "Open maintainer's lane" }));
+    expect(onOpenLane).toHaveBeenCalledWith("maintainer");
   });
 });
 
@@ -378,13 +378,13 @@ describe("times", () => {
   it("each row and the selected item show the Gateway's time, relative, exact on hover; an undated message shows none", () => {
     const now = T0 + 62 * minute;
     const items = [
-      message("m_a", "prism", 56, { created: now - 6 * minute }),
-      message("m_b", "nimbus", 55, { created: null }),
+      message("m_a", "inspector", 56, { created: now - 6 * minute }),
+      message("m_b", "maintainer", 55, { created: null }),
       notification("m_n", "pr-watch", 58, "PR #32", { created: null }),
     ];
     render(<Harness items={items} />);
     fireEvent.click(tab());
-    const row = (id: string) => screen.getByRole("dialog", { name: "triage's inbox" }).querySelector<HTMLElement>(`[data-item-id='${id}'] .nx-inbox-when`);
+    const row = (id: string) => screen.getByRole("dialog", { name: "coordinator's inbox" }).querySelector<HTMLElement>(`[data-item-id='${id}'] .nx-inbox-when`);
     expect(row("m_a")!.textContent).toBe("6m");
     expect(row("m_a")!.getAttribute("title")).toMatch(/2026/);
     expect(row("m_b")).toBeNull();
@@ -405,10 +405,10 @@ describe("a narrow lane", () => {
     expect(tab().querySelector("[data-kind='notifications']")!.textContent).toBe("");
     expect(tab().querySelector(".nx-inbox-alert")).not.toBeNull();
     fireEvent.click(tab());
-    expect(screen.getByRole("dialog", { name: "triage's inbox" }).dataset.mode).toBe("list");
+    expect(screen.getByRole("dialog", { name: "coordinator's inbox" }).dataset.mode).toBe("list");
     expect(screen.queryByTestId("nexus-inbox-detail")).toBeNull();
-    fireEvent.click(screen.getByRole("list").querySelector("[data-item-id='m_bravo2']")!);
-    expect(screen.getByRole("dialog", { name: "triage's inbox" }).dataset.mode).toBe("item");
+    fireEvent.click(screen.getByRole("list").querySelector("[data-item-id='m_implementer2']")!);
+    expect(screen.getByRole("dialog", { name: "coordinator's inbox" }).dataset.mode).toBe("item");
     expect(screen.queryByRole("list")).toBeNull();
     expect(screen.getByRole("button", { name: "Open" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Back to the list" }));
@@ -421,7 +421,7 @@ describe("the quiet mark beside the conversation", () => {
   function Row() {
     return <div className="lens-chat-row" data-chat-row-id="row_b"><div className="fake-row">I am on it.</div></div>;
   }
-  const landings = new Map([["r_m_nimbus", "row_b"], ["r_m_bravo2", "row_b"]]);
+  const landings = new Map([["r_m_maintainer", "row_b"], ["r_m_implementer2", "row_b"]]);
 
   beforeEach(() => {
     vi.spyOn(HTMLElement.prototype, "getClientRects").mockImplementation(function (this: HTMLElement) {
@@ -432,7 +432,7 @@ describe("the quiet mark beside the conversation", () => {
   it("sits in the gutter right of the row it arrived at, adds no row, and shows a tiny count for more than one", () => {
     render(<Harness landings={landings}><Row /></Harness>);
     const mark = screen.getByTestId("nexus-inbox-mark");
-    expect(mark.getAttribute("aria-label")).toBe("triage received 2 DMs here. Open in the inbox.");
+    expect(mark.getAttribute("aria-label")).toBe("coordinator received 2 DMs here. Open in the inbox.");
     expect(parseFloat(mark.style.left)).toBeGreaterThanOrEqual(600);
     expect(parseFloat(mark.style.left)).toBeLessThan(900 - 12);
     expect(parseFloat(mark.style.top)).toBeGreaterThanOrEqual(300);
@@ -449,14 +449,14 @@ describe("the quiet mark beside the conversation", () => {
     const peek = screen.getByRole("tooltip");
     expect(parseFloat(peek.style.left)).toBeGreaterThanOrEqual(600);
     expect(parseFloat(peek.style.left) + parseFloat(peek.style.width)).toBeLessThanOrEqual(900 - 12);
-    expect(peek.textContent).toContain("nimbus");
+    expect(peek.textContent).toContain("maintainer");
     expect(peek.textContent).toContain("Never received the review request");
     fireEvent.click(mark);
     expect(screen.getByTestId("nexus-inbox-detail").textContent).toContain("Never received the review request");
   });
 
   it("shows inline code (and references) in the gutter peek and the list as elsewhere, never literal backticks or markup", () => {
-    const items = ITEMS.map((item) => (item.id === "m_nimbus"
+    const items = ITEMS.map((item) => (item.id === "m_maintainer"
       ? { ...item, body: "Merged `c41b7476` for `T-242` <img src=x onerror=\"window.__pwned=1\">" }
       : item));
     render(<Harness items={items} landings={landings}><Row /></Harness>);
@@ -467,7 +467,7 @@ describe("the quiet mark beside the conversation", () => {
     expect(peek.querySelector("img")).toBeNull();
     fireEvent.mouseLeave(screen.getByTestId("nexus-inbox-mark"));
     fireEvent.click(tab());
-    const row = screen.getByRole("list").querySelector("[data-item-id='m_nimbus']")!;
+    const row = screen.getByRole("list").querySelector("[data-item-id='m_maintainer']")!;
     expect(row.textContent).not.toContain("`");
     expect(row.querySelector("code")?.textContent).toBe("c41b7476");
     expect(row.querySelector("img")).toBeNull();
@@ -484,8 +484,8 @@ describe("the quiet mark beside the conversation", () => {
     const onShow = vi.fn();
     render(<Harness landings={landings} handlers={{ onShow }}><Row /></Harness>);
     fireEvent.click(tab());
-    fireEvent.click(screen.getByRole("list").querySelector("[data-item-id='m_nimbus']")!);
+    fireEvent.click(screen.getByRole("list").querySelector("[data-item-id='m_maintainer']")!);
     fireEvent.click(screen.getByRole("button", { name: "Show in conversation" }));
-    expect(onShow).toHaveBeenCalledWith(expect.objectContaining({ id: "m_nimbus" }));
+    expect(onShow).toHaveBeenCalledWith(expect.objectContaining({ id: "m_maintainer" }));
   });
 });

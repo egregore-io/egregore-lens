@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Repro for reopened T-1082 (Owner's delivery-status rule + nimbus TH-513 (a)-(c)):
+// Repro for reopened (Operator's delivery-status rule + peer TH-513 (a)-(c)):
 // A sent user bubble may only show delivered once the harness has accepted it
 // as a turn AND it is still in the conversation. If it is later rewound or
 // cancelled (e.g. Escape before reply -> PACT turn_end interrupted and/or
@@ -23,8 +23,8 @@ vi.mock("@/stores/ai/providers", () => ({
 
 const GW = "http://127.0.0.1:4100";
 const AGENT_IDS = {
-  agentId: "a_s_0123456777b3191ca1fbe08d84b9d3eb",
-  sessionId: "s_012345670fe458c16a759e6e76591338",
+  agentId: "a_s_2222222200025865b5f9a91c2944b4f4",
+  sessionId: "s_01234567000362983e6b3eff47989095",
 };
 const AUTHORITY = {
   ...AGENT_IDS,
@@ -36,12 +36,12 @@ const STATUS_CONNECTED = {
   writeAuthenticated: true,
   gatewayUrl: GW,
   recordingMode: "gateway" as const,
-  localOperatorName: "Owner",
+  localOperatorName: "Supervisor",
   localOperatorProject: "egregore",
-  sourceGeneration: "gen-t1082-delivery",
+  sourceGeneration: "gen-delivery",
 };
 const AGENT_MEMBER = {
-  name: "triage",
+  name: "planner",
   ...AGENT_IDS,
   agent: "claude",
   role: "agent",
@@ -91,9 +91,9 @@ function savedHookEvent(
     text: `Saved evidence · ${document.kind}\n${JSON.stringify({ document })}`,
     evidence: {
       binding: { gateway: GW, ...AGENT_IDS },
-      recordingId: "rec-triage",
+      recordingId: "rec-planner",
       nativeVersion: {
-        fileIdentity: "root-triage",
+        fileIdentity: "root-planner",
         branchId: "main",
         revision: Math.max(revision, 58790),
       },
@@ -146,7 +146,7 @@ function makeUi(options: {
     if (verb === "session_transcript_cached") return null;
     if (verb === "queue_snapshot") {
       return {
-        target: "triage",
+        target: "planner",
         sessionId: AGENT_IDS.sessionId,
         commands: options.queueCommands ?? [],
         revision: 4,
@@ -156,19 +156,19 @@ function makeUi(options: {
     }
     if (verb === "session_transcript") {
       return {
-        target: "triage",
+        target: "planner",
         sessionId: AGENT_IDS.sessionId,
         events: options.savedEvents ?? [],
         has_before: false,
         has_after: false,
         cursors: { before: null, after: null },
-        head: { root_id: "root-triage", revision: 58790 },
+        head: { root_id: "root-planner", revision: 58790 },
         recording_mode: "gateway",
       };
     }
     if (verb === "observe_tail") {
       return {
-        target: "triage",
+        target: "planner",
         sessionId: AGENT_IDS.sessionId,
         events: options.liveEvents ?? [],
         turnActive: false,
@@ -242,8 +242,8 @@ function makeUi(options: {
 
 describe("a sent bubble shows delivered only once the harness accepts it", () => {
   it("PACT user_input + PACT turn_end(interrupted) flips bubble to Not delivered with Resend and never vanishes", async () => {
-    const interruptedCid = "lens:nexus:triage:mxepwm20:7dxp6ffd";
-    const deliveredCid = "lens:nexus:triage:mxepwm21:good1234";
+    const interruptedCid = "lens:nexus:planner:mxepwm20:7dxp6ffd";
+    const deliveredCid = "lens:nexus:planner:mxepwm21:good1234";
     const savedEvents = [
       savedHookEvent(
         58787,
@@ -300,9 +300,9 @@ describe("a sent bubble shows delivered only once the harness accepts it", () =>
     const { ui, sentPrompts } = makeUi({ savedEvents });
     await ui.store.refresh();
 
-    await ui.bootstrapSession("triage", AGENT_IDS.sessionId, true, AUTHORITY);
+    await ui.bootstrapSession("planner", AGENT_IDS.sessionId, true, AUTHORITY);
 
-    const rows = ui.sessionConversationRows("triage", "Owner", AUTHORITY);
+    const rows = ui.sessionConversationRows("planner", "Supervisor", AUTHORITY);
     const interruptedRow = rows.find((r) => r.body.includes("redraw problem"));
     const deliveredRow = rows.find((r) => r.body === "to now");
 
@@ -316,7 +316,7 @@ describe("a sent bubble shows delivered only once the harness accepts it", () =>
     const Conversation = makeConversation(ui);
     render(
       <Conversation
-        params={{ mode: "session", target: "triage", ...AUTHORITY }}
+        params={{ mode: "session", target: "planner", ...AUTHORITY }}
         active
         close={() => {}}
         updateParams={() => {}}
@@ -344,7 +344,7 @@ describe("a sent bubble shows delivered only once the harness accepts it", () =>
   });
 
   it("retroactive cancelled queue transition (-32004) flips existing live or PACT user bubble to Not delivered + Resend instead of vanishing", async () => {
-    const cid = "lens:nexus:triage:mxepwm20:retro999";
+    const cid = "lens:nexus:planner:mxepwm20:retro999";
     const savedEvents = [
       savedHookEvent(
         58787,
@@ -365,7 +365,7 @@ describe("a sent bubble shows delivered only once the harness accepts it", () =>
     const Conversation = makeConversation(ui);
     render(
       <Conversation
-        params={{ mode: "session", target: "triage", ...AUTHORITY }}
+        params={{ mode: "session", target: "planner", ...AUTHORITY }}
         active
         close={() => {}}
         updateParams={() => {}}
@@ -380,7 +380,7 @@ describe("a sent bubble shows delivered only once the harness accepts it", () =>
     expect(screen.queryByText(/Not delivered/i)).toBeNull();
 
     // Gateway emits retroactive queue_transition: completed -> cancelled (-32004)
-    const laneKey = ui.sessionLaneKey("triage", AUTHORITY);
+    const laneKey = ui.sessionLaneKey("planner", AUTHORITY);
     await act(async () => {
       ui.sessionStream.apply({
         session: laneKey,
@@ -415,7 +415,7 @@ describe("a sent bubble shows delivered only once the harness accepts it", () =>
   });
 
   it("pending queued prompt (not yet accepted as a turn) is withheld from delivered transcript bubbles even when matched by PACT clientMessageId", async () => {
-    const queuedCid = "lens:nexus:triage:mxepwm20:queued01";
+    const queuedCid = "lens:nexus:planner:mxepwm20:queued01";
     const savedEvents = [
       savedHookEvent(
         58790,
@@ -451,7 +451,7 @@ describe("a sent bubble shows delivered only once the harness accepts it", () =>
     const Conversation = makeConversation(ui);
     render(
       <Conversation
-        params={{ mode: "session", target: "triage", ...AUTHORITY }}
+        params={{ mode: "session", target: "planner", ...AUTHORITY }}
         active
         close={() => {}}
         updateParams={() => {}}
@@ -518,9 +518,9 @@ describe("a sent bubble shows delivered only once the harness accepts it", () =>
 
     const { ui } = makeUi({ savedEvents });
     await ui.store.refresh();
-    await ui.bootstrapSession("triage", AGENT_IDS.sessionId, true, AUTHORITY);
+    await ui.bootstrapSession("planner", AGENT_IDS.sessionId, true, AUTHORITY);
 
-    const rows = ui.sessionConversationRows("triage", "Owner", AUTHORITY);
+    const rows = ui.sessionConversationRows("planner", "Supervisor", AUTHORITY);
     const first = rows.find((r) => r.body === "First question");
     const second = rows.find((r) => r.body === "Second question");
     expect(first).toBeDefined();
@@ -530,7 +530,7 @@ describe("a sent bubble shows delivered only once the harness accepts it", () =>
   });
 
   it("live-only operator bubble flipped by retroactive cancelled queue transition stays visible as Not delivered + Resend", async () => {
-    const cid = "lens:nexus:triage:mxepwm22:liveonly";
+    const cid = "lens:nexus:planner:mxepwm22:liveonly";
     const { ui } = makeUi({
       savedEvents: [],
       liveEvents: [
@@ -551,7 +551,7 @@ describe("a sent bubble shows delivered only once the harness accepts it", () =>
     const Conversation = makeConversation(ui);
     render(
       <Conversation
-        params={{ mode: "session", target: "triage", ...AUTHORITY }}
+        params={{ mode: "session", target: "planner", ...AUTHORITY }}
         active
         close={() => {}}
         updateParams={() => {}}
@@ -562,7 +562,7 @@ describe("a sent bubble shows delivered only once the harness accepts it", () =>
       expect(screen.getByText("Live prompt later cancelled")).toBeTruthy();
     });
 
-    const laneKey = ui.sessionLaneKey("triage", AUTHORITY);
+    const laneKey = ui.sessionLaneKey("planner", AUTHORITY);
     await act(async () => {
       ui.sessionStream.apply({
         session: laneKey,
@@ -594,7 +594,7 @@ describe("a sent bubble shows delivered only once the harness accepts it", () =>
   });
 
   it("mixed live + saved anchored merge preserves PACT turn_end(interrupted) Not delivered state on the merged user bubble", async () => {
-    const cid = "lens:nexus:triage:mxepwm23:mixed01";
+    const cid = "lens:nexus:planner:mxepwm23:mixed01";
     const { ui } = makeUi({
       savedEvents: [
         savedHookEvent(
@@ -632,7 +632,7 @@ describe("a sent bubble shows delivered only once the harness accepts it", () =>
     const Conversation = makeConversation(ui);
     render(
       <Conversation
-        params={{ mode: "session", target: "triage", ...AUTHORITY }}
+        params={{ mode: "session", target: "planner", ...AUTHORITY }}
         active
         close={() => {}}
         updateParams={() => {}}
@@ -647,7 +647,7 @@ describe("a sent bubble shows delivered only once the harness accepts it", () =>
   });
 
   it("sending a new message after Stop auto-resends the interrupted message first and clears Not delivered + Resend", async () => {
-    const interruptedCid = "lens:nexus:triage:t1275:stopped1";
+    const interruptedCid = "lens:nexus:planner:interrupted:stopped1";
     const savedEvents = [
       savedHookEvent(
         59001,
@@ -679,7 +679,7 @@ describe("a sent bubble shows delivered only once the harness accepts it", () =>
     const Conversation = makeConversation(ui);
     render(
       <Conversation
-        params={{ mode: "session", target: "triage", ...AUTHORITY }}
+        params={{ mode: "session", target: "planner", ...AUTHORITY }}
         active
         close={() => {}}
         updateParams={() => {}}
@@ -714,7 +714,7 @@ describe("a sent bubble shows delivered only once the harness accepts it", () =>
   });
 
   it.each([false, true])("a fresh send does not wait for an interrupted prompt retry reply (refused: %s)", async (refused) => {
-    const interruptedCid = "lens:nexus:triage:t1275:stopped1";
+    const interruptedCid = "lens:nexus:planner:interrupted:stopped1";
     const savedEvents = [
       savedHookEvent(
         59001,
@@ -751,7 +751,7 @@ describe("a sent bubble shows delivered only once the harness accepts it", () =>
     const Conversation = makeConversation(ui);
     render(
       <Conversation
-        params={{ mode: "session", target: "triage", ...AUTHORITY }}
+        params={{ mode: "session", target: "planner", ...AUTHORITY }}
         active
         close={() => {}}
         updateParams={() => {}}
@@ -772,7 +772,7 @@ describe("a sent bubble shows delivered only once the harness accepts it", () =>
     });
 
     try {
-      // T-1513: while pending ("sending"), the fresh send lives in the composer aux bar
+      // while pending ("sending"), the fresh send lives in the composer aux bar
       // (never as a transcript bubble) and dispatches immediately without waiting on the retry.
       expect(sentPrompts.map(({ message }) => message)).toEqual(["laright checking", "there?"]);
       expect(screen.getByTestId("durable-command-queue").textContent).toContain("there?");
@@ -784,14 +784,14 @@ describe("a sent bubble shows delivered only once the harness accepts it", () =>
     expect(sentPrompts.map(({ message }) => message)).toEqual(["laright checking", "there?"]);
     expect((textbox as HTMLTextAreaElement).value).toBe("");
     if (refused) {
-      const original = ui.sessionConversationRows("triage", ui.identityName(), AUTHORITY)
+      const original = ui.sessionConversationRows("planner", ui.identityName(), AUTHORITY)
         .find((row) => row.clientMessageId === interruptedCid);
       expect(original?.deliveryStatus).toBe("not_delivered");
     }
   });
 
   it("a lost resend reply must not erase the original interrupted status", async () => {
-    const interruptedCid = "lens:nexus:triage:t1275:stopped1";
+    const interruptedCid = "lens:nexus:planner:interrupted:stopped1";
     const savedEvents = [
       savedHookEvent(
         59001,
@@ -823,7 +823,7 @@ describe("a sent bubble shows delivered only once the harness accepts it", () =>
     const Conversation = makeConversation(ui);
     render(
       <Conversation
-        params={{ mode: "session", target: "triage", ...AUTHORITY }}
+        params={{ mode: "session", target: "planner", ...AUTHORITY }}
         active
         close={() => {}}
         updateParams={() => {}}
@@ -853,14 +853,14 @@ describe("a sent bubble shows delivered only once the harness accepts it", () =>
     // The resend ran through recovery, but the receipt was lost. Only its own
     // queue row may become uncertain; the previously interrupted original
     // must not silently turn into a delivered-looking bubble.
-    const original = ui.sessionConversationRows("triage", ui.identityName(), AUTHORITY)
+    const original = ui.sessionConversationRows("planner", ui.identityName(), AUTHORITY)
       .find((row) => row.clientMessageId === interruptedCid);
     expect(original).toBeDefined();
     expect(original?.deliveryStatus).toBe("not_delivered");
   });
 
   it("control: an older interrupted message before an assistant reply is not auto-resent on a later send", async () => {
-    const oldInterruptedCid = "lens:nexus:triage:t1275:old1";
+    const oldInterruptedCid = "lens:nexus:planner:interrupted:old1";
     const savedEvents = [
       savedHookEvent(
         59101,
@@ -902,7 +902,7 @@ describe("a sent bubble shows delivered only once the harness accepts it", () =>
     const Conversation = makeConversation(ui);
     render(
       <Conversation
-        params={{ mode: "session", target: "triage", ...AUTHORITY }}
+        params={{ mode: "session", target: "planner", ...AUTHORITY }}
         active
         close={() => {}}
         updateParams={() => {}}

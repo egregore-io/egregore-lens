@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 //
-// T-969 (Owner, 2026-12-04): each window or pane that shows a session is the
+// each window or pane that shows a session is the
 // OWNER of that session, not a view of one owned elsewhere. Every session host
 // (main pane, split, right region, pop-out window) wears the full composer:
 // terminal door, context ring, session brief and project picker. A narrow host
@@ -114,7 +114,7 @@ function resizeHostTo(width: number) {
 
 const WIDE = 900;
 const NARROW = 360;
-/** Narrow enough to fold only the project (narrow-v4 at 736 px). */
+/** Narrow enough to fold only the project (narrow design at 736 px). */
 const MID = COMPOSER_PROJECT_FOLD_MAX_WIDTH;
 
 /** Every kind of pane that can show, and so own, a session. */
@@ -188,7 +188,7 @@ function ownedSessionContract(
         readonly: false,
         submit: vi.fn(),
         stop: state.chat.stop,
-        terminalDoor: { label: "Open Orbit's terminal", onOpen: openTerminal },
+        terminalDoor: { label: "Open Observer's terminal", onOpen: openTerminal },
         ...ownership,
       },
       lifecycle: {
@@ -245,8 +245,8 @@ function renderSessionHost(
     <SurfaceFrame
       frameKey={`session-host-${placement}`}
       placement={placement}
-      title="Orbit"
-      policy={() => ({ placement, title: "Orbit", handlers: {} })}
+      title="Observer"
+      policy={() => ({ placement, title: "Observer", handlers: {} })}
     >
       {options.contract ? (
         <SessionComposer contract={options.contract} />
@@ -288,7 +288,7 @@ describe("a pane that shows a session owns it: the full composer in every sessio
 
       expect(inBar().queryByRole("button", { name: "More session controls" })).toBeNull();
 
-      fireEvent.click(inBar().getByRole("button", { name: "Open Orbit's terminal" }));
+      fireEvent.click(inBar().getByRole("button", { name: "Open Observer's terminal" }));
       expect(openTerminal).toHaveBeenCalledTimes(1);
 
       fireEvent.click(inBar().getByRole("button", { name: "Session brief" }));
@@ -312,21 +312,21 @@ describe("a pane that shows a session owns it: the full composer in every sessio
     },
   );
 
-  // T-910 story 2 (narrow-v4): a narrow host folds the terminal door and the
+  // story 2 (narrow design): a narrow host folds the terminal door and the
   // project into More; the Brief, the ring and Send stay on the bar.
   it.each(SESSION_HOSTS)(
     "a narrow $host folds the terminal door and project into More, keeping Brief and ring",
     ({ placement }) => {
       renderSessionHost(placement, NARROW);
 
-      expect(inBar().queryByRole("button", { name: "Open Orbit's terminal" })).toBeNull();
+      expect(inBar().queryByRole("button", { name: "Open Observer's terminal" })).toBeNull();
       expect(screen.queryByTestId("composer-project-picker")).toBeNull();
       expect(inBar().getByRole("button", { name: "Session brief" })).toBeTruthy();
       expect(barRing()).not.toBeNull();
       expect(inBar().getByTestId("composer-overflow-count").textContent).toBe("2");
 
       const menu = within(openOverflow());
-      expect(menu.getByRole("menuitem", { name: "Open Orbit's terminal" })).toBeTruthy();
+      expect(menu.getByRole("menuitem", { name: "Open Observer's terminal" })).toBeTruthy();
       expect(menu.getByTestId("composer-overflow-project-picker").textContent).toContain("No project");
       expect(menu.queryByRole("menuitem", { name: "Session brief" })).toBeNull();
     },
@@ -337,11 +337,11 @@ describe("a pane that shows a session owns it: the full composer in every sessio
     ({ placement }) => {
       renderSessionHost(placement, MID);
 
-      expect(inBar().getByRole("button", { name: "Open Orbit's terminal" })).toBeTruthy();
+      expect(inBar().getByRole("button", { name: "Open Observer's terminal" })).toBeTruthy();
       expect(screen.queryByTestId("composer-project-picker")).toBeNull();
       expect(inBar().getByTestId("composer-overflow-count").textContent).toBe("1");
       const menu = within(openOverflow());
-      expect(menu.queryByRole("menuitem", { name: "Open Orbit's terminal" })).toBeNull();
+      expect(menu.queryByRole("menuitem", { name: "Open Observer's terminal" })).toBeNull();
       expect(menu.getByTestId("composer-overflow-project-picker")).toBeTruthy();
     },
   );
@@ -349,7 +349,7 @@ describe("a pane that shows a session owns it: the full composer in every sessio
   // Each More entry runs once the menu has closed and released focus.
   it("the terminal door from More opens the same terminal", async () => {
     renderSessionHost("main", NARROW);
-    fireEvent.click(within(openOverflow()).getByRole("menuitem", { name: "Open Orbit's terminal" }));
+    fireEvent.click(within(openOverflow()).getByRole("menuitem", { name: "Open Observer's terminal" }));
     await waitFor(() => expect(openTerminal).toHaveBeenCalledTimes(1));
   });
 
@@ -392,20 +392,20 @@ describe("a pane that shows a session owns it: the full composer in every sessio
 
   it("folds and unfolds as the session host itself is resized", () => {
     renderSessionHost("rail", WIDE);
-    expect(inBar().getByRole("button", { name: "Open Orbit's terminal" })).toBeTruthy();
+    expect(inBar().getByRole("button", { name: "Open Observer's terminal" })).toBeTruthy();
 
     resizeHostTo(COMPOSER_PROJECT_FOLD_MAX_WIDTH);
-    expect(inBar().getByRole("button", { name: "Open Orbit's terminal" })).toBeTruthy();
+    expect(inBar().getByRole("button", { name: "Open Observer's terminal" })).toBeTruthy();
     expect(screen.queryByTestId("composer-project-picker")).toBeNull();
     expect(inBar().getByRole("button", { name: "More session controls" })).toBeTruthy();
 
     resizeHostTo(COMPOSER_DOOR_FOLD_MAX_WIDTH);
-    expect(inBar().queryByRole("button", { name: "Open Orbit's terminal" })).toBeNull();
+    expect(inBar().queryByRole("button", { name: "Open Observer's terminal" })).toBeNull();
     expect(inBar().getByRole("button", { name: "Session brief" })).toBeTruthy();
     expect(barRing()).not.toBeNull();
 
     resizeHostTo(COMPOSER_PROJECT_FOLD_MAX_WIDTH + 1);
-    expect(inBar().getByRole("button", { name: "Open Orbit's terminal" })).toBeTruthy();
+    expect(inBar().getByRole("button", { name: "Open Observer's terminal" })).toBeTruthy();
     expect(inBar().getByRole("button", { name: "Session brief" })).toBeTruthy();
     expect(barRing()).not.toBeNull();
     expect(screen.getByTestId("composer-project-picker")).toBeTruthy();
@@ -414,7 +414,7 @@ describe("a pane that shows a session owns it: the full composer in every sessio
 
   it("an unmeasured session host keeps the full bar", () => {
     renderSessionHost("window", 0);
-    expect(inBar().getByRole("button", { name: "Open Orbit's terminal" })).toBeTruthy();
+    expect(inBar().getByRole("button", { name: "Open Observer's terminal" })).toBeTruthy();
     expect(barRing()).not.toBeNull();
     expect(inBar().queryByRole("button", { name: "More session controls" })).toBeNull();
   });
@@ -436,7 +436,7 @@ describe("a pane that shows a session owns it: the full composer in every sessio
     expect(draftButtons[0]!.getAttribute("aria-label")).not.toBe("Stop");
   });
 
-  // main-v4: terminal door, Brief, ring, then Send.
+  // main design: terminal door, Brief, ring, then Send.
   it("the main pane at normal width keeps its bar: door, Brief, ring, then Send", () => {
     renderSessionHost("main", WIDE);
     const row = chromeRow();
@@ -467,11 +467,11 @@ describe("a pane that shows an agent lane owns its scope row", () => {
         submit: vi.fn(),
         ...(runtimeOnly
           ? { runtimeMode: "headless" as const }
-          : { terminalDoor: { label: "Open Orbit's terminal", onOpen: openTerminal } }),
+          : { terminalDoor: { label: "Open Observer's terminal", onOpen: openTerminal } }),
         workingDirectory: {
           status: "reported",
           project: "Egregore",
-          path: "/home/developer/Projects/egregore-lens",
+          path: "/home/operator/Projects/egregore-lens",
           branch: "feat/t969",
         },
       },
@@ -484,7 +484,7 @@ describe("a pane that shows an agent lane owns its scope row", () => {
     });
   }
 
-  // T-910 story 2 (narrow-v4 at 736 px): the working folder folds away with
+  // story 2 (narrow design at 736 px): the working folder folds away with
   // the project; the branch stays in the scope row. Nothing is dropped: both
   // are listed in More.
   it.each(SESSION_HOSTS)("a narrow $host keeps the branch in its scope row and folds project and folder into More", ({ placement }) => {

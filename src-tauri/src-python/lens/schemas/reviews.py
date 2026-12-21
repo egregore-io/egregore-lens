@@ -243,7 +243,7 @@ class DesignRunRead(BaseModel):
     broken: dict[str, str] = Field(default_factory=dict)
     #: The revision a branch created (``comments.design_run_branch``).
     created: str | None = None
-    #: T-1743: read from a plain mock-up folder (no manifest); nothing is written for it.
+    #: read from a plain mock-up folder (no manifest); nothing is written for it.
     derived: bool = False
 
 

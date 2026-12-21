@@ -4,7 +4,7 @@ import picker from "./mobilePicker.js?raw";
 import engine from "../../../../electron/mockupEditEngine.cjs?raw";
 import { sanitizeInspect, type ElementInfo } from "./elementEdit/elementEditModel";
 
-/** T-1773: what Lens tells a board's page while Edit is on (the desktop guest gets the same). */
+/** what Lens tells a board's page while Edit is on (the desktop guest gets the same). */
 export type MockupEditSpec = {
   on: true;
   ops: unknown[];
@@ -102,7 +102,7 @@ export async function mobileDocument(entry: string, signal: AbortSignal, texts: 
   const policy = "default-src 'none'; base-uri 'none'; form-action 'none'; img-src data:; font-src data:; style-src 'unsafe-inline' data:; script-src 'unsafe-inline' data:; worker-src 'none'";
   doc.head.insertAdjacentHTML("afterbegin", `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}">`);
   const script = doc.createElement("script");
-  // T-1773: the edit engine first (it only previews changes; Lens writes files), then the picker.
+  // the edit engine first (it only previews changes; Lens writes files), then the picker.
   script.textContent = engine.replace(/\bif \(typeof module !== "undefined"[^\n]*\n?/, "") + "\n" + picker;
   doc.head.querySelector("meta[http-equiv]")!.after(script);
   return "<!doctype html>" + doc.documentElement.outerHTML;
@@ -116,7 +116,7 @@ type FrameProps = {
   /** A run board's saved text edits, applied to the page before it is shown (C47 R). */
   texts?: readonly { key: string; text: string }[];
   name: string;
-  /** Note or Edit text is on (T-1772): a tap picks. Off (Look), only a press-and-hold picks. */
+  /** Note or Edit text is on: a tap picks. Off (Look), only a press-and-hold picks. */
   picking?: boolean;
   onPick?: (anchor: ReviewAnchor) => void;
   onViewport?: (viewport: { top: number; height: number }) => void;
@@ -124,7 +124,7 @@ type FrameProps = {
   focusKey?: string;
   focusSerial?: number;
   onAnchors?: (anchors: { key: string; rect: number[] | null }[]) => void;
-  /** T-1773: Edit is on: a tap selects, and the page previews the change set. */
+  /** Edit is on: a tap selects, and the page previews the change set. */
   edit?: MockupEditSpec | null;
   onInspect?: (info: ElementInfo | null, failed: string[]) => void;
 };

@@ -1,4 +1,4 @@
-"""T-1170 B0 r2: RED tests for pulse's review (H1-H4, N1)."""
+"""B0 r2: RED tests for partner's review (H1-H4, N1)."""
 
 from __future__ import annotations
 

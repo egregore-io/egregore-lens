@@ -1,4 +1,4 @@
-"""Cross-project Needs-you attention queue, agent request tool backend, auto-clear, and notification hooks (T-1638).
+"""Cross-project Needs-you attention queue, agent request tool backend, auto-clear, and notification hooks.
 
 Unifies everything waiting on the operator into a single oldest-first cross-project feed:
 - ``decision``: projected live from open ``action_decisions`` rows (never duplicated),
@@ -199,21 +199,21 @@ def unregister_needs_you_notifier(callback: NeedsYouNotifier) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Action-item verification hook registry (T-1649)
+# Action-item verification hook registry
 # ---------------------------------------------------------------------------
 
 NeedsYouActionVerifier = Callable[[NeedsYouItem], NeedsYouVerificationResult | None]
 _VERIFIERS_LOCK = threading.RLock()
 _ACTION_VERIFIERS: list[NeedsYouActionVerifier] = []
 
-_OPERATOR_ACTORS: frozenset[str] = frozenset(("user", "operator", "human", "earl"))
+_OPERATOR_ACTORS: frozenset[str] = frozenset(("user", "operator", "human"))
 _NON_AGENT_RECIPIENTS: frozenset[str] = frozenset(("user", "operator", "human", "local", "you", "system"))
 _NON_AGENT_PREFIXES: tuple[str, ...] = ("job:", "system:", "cron:")
 _VALID_VERIFICATION_STATUSES: frozenset[str] = frozenset(("verified", "failed", "unverified", "skipped"))
 
 
 def register_needs_you_action_verifier(verifier: NeedsYouActionVerifier) -> Callable[[], None]:
-    """Register a read-only verifier called when the operator marks an action item Done (T-1649)."""
+    """Register a read-only verifier called when the operator marks an action item Done."""
     with _VERIFIERS_LOCK:
         if verifier not in _ACTION_VERIFIERS:
             _ACTION_VERIFIERS.append(verifier)
@@ -278,7 +278,7 @@ def _format_action_done_notice(
         status_note = f"verified: {verification.detail}" if verification.detail else "verified"
     else:
         status_note = f"unverified: {verification.detail}" if verification.detail else "unverified"
-    return f'Earl marked Needs-you action "{item.reason}" done ({status_note}).'
+    return f'The operator marked Needs-you action "{item.reason}" done ({status_note}).'
 
 
 async def _notify_agent_action_done(
@@ -286,7 +286,7 @@ async def _notify_agent_action_done(
     item: NeedsYouItem,
     verification: NeedsYouVerificationResult | None,
 ) -> tuple[bool, str | None]:
-    """Best-effort post-commit Nexus notification telling the requesting agent Owner marked it Done."""
+    """Best-effort post-commit Nexus notification telling the requesting agent Operator marked it Done."""
     recipient = _is_notifiable_agent(item.agent_id, item.agent_name)
     if not recipient:
         return False, None
@@ -444,7 +444,7 @@ def _validate_ask_user_payload(
     raw_set_id: Any,
     now_sec: float,
 ) -> str | None:
-    """Validate optional AskUser question set or set-id reference for conversation items (T-1648)."""
+    """Validate optional AskUser question set or set-id reference for conversation items."""
     explicit_set_id = _validate_ask_user_set_id(raw_set_id)
     if raw_ask_user is None and explicit_set_id is None:
         return None
@@ -1305,7 +1305,7 @@ def needs_you_resolve_sync(
     target_status: NeedsYouItemStatus = "dismissed" if body.dismiss else "resolved"
     clock = now_fn or time.time
 
-    # Run optional read-only action verification outside the SQLite write lock (T-1649).
+    # Run optional read-only action verification outside the SQLite write lock.
     verification: NeedsYouVerificationResult | None = precomputed_verification
     if verification is None:
         candidate = _lookup_needs_you_target(item_id=item_id, dedupe_key=dedupe_key)

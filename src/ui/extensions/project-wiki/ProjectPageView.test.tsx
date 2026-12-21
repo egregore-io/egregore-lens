@@ -70,7 +70,7 @@ const NO_COMMENTS: WikiCommentState = { result: null, loading: false, error: "",
 
 const BRIEF = `---
 template: brief
-author: trisha
+author: triage
 section: specs
 plugins: [action-board, nexus]
 stages: [Draft, Review, Build, Ship]
@@ -111,7 +111,7 @@ function briefDoc(patch: Partial<ProjectDoc> = {}, content = BRIEF): ProjectDoc 
     status: "draft",
     importance: "",
     updated_at: Date.now() - 12 * 60_000,
-    path: "/home/owner/project/.internal/docs/close-brief.md",
+    path: "/home/operator/project/.internal/docs/close-brief.md",
     wikilinks: [],
     metadata: {},
     content,
@@ -233,7 +233,7 @@ describe("Nerve Center page", () => {
   it.each(["open", "legacy", "resolved", "drifted"])("keeps section 7 isolated with review state %s", (state) => {
     const text = ["# Pilot", ...Array.from({ length: 5 }, (_, i) => "## Part " + (i + 1)),
       "## Risks and mitigations", "Risk assessment. ".repeat(300), "Check the timeline",
-      "## Open questions for Owner", "Decisions for review"].join("\n");
+      "## Open questions for Host", "Decisions for review"].join("\n");
     const doc = briefDoc({ title: "Pilot", kind: "plans", section: "plans", status: "draft", content: text, body: text });
     const quote = state === "drifted" ? "Removed text" : "Check the timeline";
     const comment = {
@@ -246,7 +246,7 @@ describe("Nerve Center page", () => {
       round: 1, comments: [comment], open_count: comment.resolved ? 0 : 1,
     } } });
     const toc = within(screen.getByRole("navigation", { name: "Table of Contents" }));
-    fireEvent.click(toc.getByTitle("Open questions for Owner"));
+    fireEvent.click(toc.getByTitle("Open questions for Host"));
     expect(screen.getByText(/Decisions for review/)).toBeTruthy();
     expect(screen.queryByText(/Risk assessment/)).toBeNull();
     if (state === "open" || state === "legacy") {
@@ -254,7 +254,7 @@ describe("Nerve Center page", () => {
       fireEvent.click(screen.getByRole("button", { name: "Pin" }));
       expect(screen.getByText(/Risk assessment/)).toBeTruthy();
       expect(screen.queryByText(/Decisions for review/)).toBeNull();
-      fireEvent.click(toc.getByTitle("Open questions for Owner"));
+      fireEvent.click(toc.getByTitle("Open questions for Host"));
       expect(screen.queryByText(/Risk assessment/)).toBeNull();
     }
   });
@@ -372,7 +372,7 @@ describe("Nerve Center page", () => {
     const crumb = screen.getByRole("navigation", { name: "Breadcrumb" });
     fireEvent.click(within(crumb).getByRole("button", { name: "Lens Nerve Center" }));
     expect(home).toHaveBeenCalled();
-    // The section id is `specs`; Owner sees "Specs".
+    // The section id is `specs`; Operator sees "Specs".
     fireEvent.click(within(crumb).getByRole("button", { name: "Specs" }));
     expect(section).toHaveBeenCalledWith("specs");
     expect(screen.getByRole("heading", { level: 1, name: "Close brief" })).toBeTruthy();
@@ -491,7 +491,7 @@ describe("Nerve Center page", () => {
     cleanups.push(registerPageHistoryDoor(({ label, updatedAt }) => <button type="button">{label} ({updatedAt > 0 ? "door" : ""})</button>));
     renderPage();
     expect(screen.getByText("owner chip for triage")).toBeTruthy();
-    expect(owner.mock.calls[0][0]).toMatchObject({ projectId: "project-1", pagePath: "/home/owner/project/.internal/docs/close-brief.md" });
+    expect(owner.mock.calls[0][0]).toMatchObject({ projectId: "project-1", pagePath: "/home/operator/project/.internal/docs/close-brief.md" });
     expect(screen.queryByTitle("Owner: triage")).toBeNull();
     expect(screen.getByRole("button", { name: "updated 12m ago (door)" })).toBeTruthy();
     const margin = margins[margins.length - 1];
@@ -565,7 +565,7 @@ describe("Nerve Center page", () => {
     const writer = vi.fn<ProjectPageWriter>();
     const { container } = renderPage({ writer });
     const scope = scopes[scopes.length - 1];
-    expect(scope).toMatchObject({ projectId: "project-1", pagePath: "/home/owner/project/.internal/docs/close-brief.md", enabled: true, fallbackOwner: "triage" });
+    expect(scope).toMatchObject({ projectId: "project-1", pagePath: "/home/operator/project/.internal/docs/close-brief.md", enabled: true, fallbackOwner: "triage" });
     expect(scope.source.startsWith("---")).toBe(true);
     expect(within(screen.getByTestId("scope")).getByRole("heading", { level: 1, name: "Close brief" })).toBeTruthy();
     expect(within(screen.getByTestId("comments-body")).getByTestId("ticket-close")).toBeTruthy();
@@ -688,7 +688,7 @@ describe("Nerve Center page", () => {
         <PageComponentRegistryProvider registry={makeRegistry()}>
           <NerveHomeApiProvider api={createNerveHomeApi()}>
             <ProjectNerveCenterTab
-              projectId="project-1" projectName="Lens" nerveRoot="/home/owner/project/.internal"
+              projectId="project-1" projectName="Lens" nerveRoot="/home/operator/project/.internal"
               page={page} target={{}} onPage={setPage} onTarget={() => {}}
               onOpenDocumentTab={() => {}} onOpenFolder={() => {}} trackers={null}
             />
@@ -782,8 +782,8 @@ describe("Nerve Center page", () => {
   });
 
   it("a sibling tab in the same leaf unmounts the page's host; the draft is there when the tab comes back", () => {
-    // Bravo, hold 3 finding 1: hosts share the app's drafts, which outlive any host's mount.
-    const key = pageDraftKey("project-1", "/home/owner/project/.internal/docs/close-brief.md");
+    // Reviewer, hold 3 finding 1: hosts share the app's drafts, which outlive any host's mount.
+    const key = pageDraftKey("project-1", "/home/operator/project/.internal/docs/close-brief.md");
     APP_PAGE_DRAFTS.set(key, undefined);
     const writer = vi.fn<ProjectPageWriter>(async (input) => briefDoc({}, input.content));
     const host = () => (
@@ -823,7 +823,7 @@ describe("Nerve Center page", () => {
   });
 
   it("Discard in Read while a save is out drops the text but not the save's fence; re-edited text waits for it", async () => {
-    // Bravo, hold 3 finding 2.
+    // Reviewer, hold 3 finding 2.
     let finish!: (doc: ProjectDoc) => void;
     const writer = vi.fn<ProjectPageWriter>();
     writer.mockReturnValueOnce(new Promise<ProjectDoc>((resolve) => (finish = resolve)));
@@ -850,7 +850,7 @@ describe("Nerve Center page", () => {
   });
 
   it("one editor per page: a second copy says Editing in another tab, and no copy writes over text it did not type", () => {
-    // Bravo, hold 4 finding 1: the page open in the Nerve Center and in its own tab.
+    // Reviewer, hold 4 finding 1: the page open in the Nerve Center and in its own tab.
     const drafts = createPageDraftStore();
     const writer = vi.fn<ProjectPageWriter>(async (input) => briefDoc({}, input.content));
     const ownTab = vi.fn();
@@ -909,7 +909,7 @@ describe("Nerve Center page", () => {
   });
 
   it("Edit here waits for the other copy's save, then opens on the revision that save confirmed", async () => {
-    // Bravo, formal hold on a01b3949, finding 2: defer Save A in the Nerve Center, try to
+    // Reviewer, formal hold on a01b3949, finding 2: defer Save A in the Nerve Center, try to
     // take Edit over in the page's own tab, let A succeed, type B: B's write uses A's SHA.
     // Hold 6: the old and the saved revision carry the SAME file time; lineage decides.
     const MTIME = 1_764_000_000_000;
@@ -971,7 +971,7 @@ describe("Nerve Center page", () => {
   });
 
   it("after a real outside change with an older file time, Load the newer version wins over an earlier save's receipt", async () => {
-    // Bravo, hold 6: a genuine replacement (sha-X) whose preserved mtime is older than the
+    // Reviewer, hold 6: a genuine replacement (sha-X) whose preserved mtime is older than the
     // receipt's must still become the edit base once it is read again.
     const drafts = createPageDraftStore();
     let finish!: (doc: ProjectDoc) => void;
@@ -1264,7 +1264,7 @@ describe("a same page read again (the page comments' file watcher)", () => {
 
 describe("C-043: Mark read on a page", () => {
   afterEach(cleanup);
-  const PATH = "/home/owner/project/.internal/docs/close-brief.md";
+  const PATH = "/home/operator/project/.internal/docs/close-brief.md";
 
   /** A section row's read chip elsewhere in the app, reading the same receipts. */
   function SectionChip() {
@@ -1429,7 +1429,7 @@ describe("ProjectDocumentView reader location restore", () => {
       "## 4. Timeline", "Timeline body.",
       "## 5. Risks", "Risks body.",
       "## 6. Verification", "Verification body.",
-      "## 7. Open questions for Owner", "Decision points waiting on Owner.",
+      "## 7. Open questions for Host", "Decision points waiting on Host.",
     ].join("\n\n");
     const doc = briefDoc({
       title: "T-605 Video editing plugin plan",
@@ -1443,8 +1443,8 @@ describe("ProjectDocumentView reader location restore", () => {
     const onReaderLocationChange = vi.fn();
     const first = renderPage({ doc, onReaderLocationChange });
     const toc = within(within(first.container).getByRole("navigation", { name: "Table of Contents" }));
-    fireEvent.click(toc.getByTitle("7. Open questions for Owner"));
-    expect(within(first.container).getByText(/Decision points waiting on Earl/)).toBeTruthy();
+    fireEvent.click(toc.getByTitle("7. Open questions for Host"));
+    expect(within(first.container).getByText(/Decision points waiting on Host/)).toBeTruthy();
     expect(within(first.container).queryByText(/Background narrative/)).toBeNull();
     expect(onReaderLocationChange).toHaveBeenCalled();
     const savedLocation = onReaderLocationChange.mock.calls.at(-1)?.[0] as {
@@ -1459,10 +1459,10 @@ describe("ProjectDocumentView reader location restore", () => {
     const restored = renderPage({ doc, initialReaderLocation: savedLocation });
     const restoredModes = within(within(restored.container).getByRole("group", { name: "Reading mode" }));
     expect(restoredModes.getByRole("button", { name: "Sectioned", pressed: true })).toBeTruthy();
-    expect(within(restored.container).getByText(/Decision points waiting on Earl/)).toBeTruthy();
+    expect(within(restored.container).getByText(/Decision points waiting on Host/)).toBeTruthy();
     expect(within(restored.container).queryByText(/Background narrative/)).toBeNull();
     const restoredToc = within(within(restored.container).getByRole("navigation", { name: "Table of Contents" }));
-    expect(restoredToc.getByTitle("7. Open questions for Owner").getAttribute("aria-current")).toBe("location");
+    expect(restoredToc.getByTitle("7. Open questions for Host").getAttribute("aria-current")).toBe("location");
     restored.unmount();
 
     // Relaunch when the saved section was removed: falls back cleanly to Section 1 in Sectioned mode.
@@ -1471,7 +1471,7 @@ describe("ProjectDocumentView reader location restore", () => {
       initialReaderLocation: { sectioned: true, chapterId: "removed-section-99" },
     });
     expect(within(fallback.container).getByText(/Background narrative/)).toBeTruthy();
-    expect(within(fallback.container).queryByText(/Decision points waiting on Earl/)).toBeNull();
+    expect(within(fallback.container).queryByText(/Decision points waiting on Host/)).toBeNull();
   });
 });
 

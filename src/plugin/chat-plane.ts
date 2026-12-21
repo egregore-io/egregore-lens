@@ -64,6 +64,7 @@ export type ChatPlaneBuildConversationInput = {
     prepareSubmit?(input: ChatInput): ChatInput;
     submit(input: ChatInput): Promise<void> | void;
     defaultSubmitMode?: "submit" | "steer";
+    queuesWhileReconnecting?: boolean;
     steer?(input: ChatInput): Promise<void> | void;
     retryOutgoing?(rowId: string): Promise<void> | void;
     dismissOutgoing?(rowId: string): Promise<void> | void;
@@ -204,6 +205,7 @@ export function createChatPlaneContract(
             ...(input.composer.defaultSubmitMode
               ? { defaultSubmitMode: input.composer.defaultSubmitMode }
               : {}),
+            ...(input.composer.queuesWhileReconnecting ? { queuesWhileReconnecting: true } : {}),
             ...(steer ? { steer } : {}),
             ...(input.composer.retryOutgoing ? { retryOutgoing: input.composer.retryOutgoing } : {}),
             ...(input.composer.dismissOutgoing ? { dismissOutgoing: input.composer.dismissOutgoing } : {}),
@@ -256,8 +258,8 @@ export function createChatPlaneContract(
 }
 
 /**
- * Opaque in v1. Read-only typed projections over sessions + PACT (capability
- * `kernel:sessions:read`). Members land alongside felix's backend host.
+ * Opaque in revision 1. Read-only typed projections over sessions + PACT (capability
+ * `kernel:sessions:read`). Members land alongside collaborator's backend host.
  */
 export interface SessionReads {
   // TODO P1-3/P1-8: typed session/PACT projection reads.

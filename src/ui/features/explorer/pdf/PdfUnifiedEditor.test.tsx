@@ -37,7 +37,7 @@ const mocks = vi.hoisted(() => ({
     reopenThread: vi.fn(),
     listRecipients: vi.fn(async (_threadId: string): Promise<CommentRecipientView[]> => []),
     addRecipient: vi.fn(),
-    // T-981 (Owner 12-10): the store records who a comment went to and Nexus's answer; no batch.
+    // the store records who a comment went to and Nexus's answer; no batch.
     addressEntry: vi.fn(),
     recordReceipt: vi.fn(),
   },
@@ -52,10 +52,10 @@ const mocks = vi.hoisted(() => ({
       recipient: { projectId: "proj-1", kind: "nexus", source: "nexus", targetId: "triage" },
     },
     {
-      linkId: "link-pulse",
-      label: "pulse",
+      linkId: "link-pilot",
+      label: "pilot",
       state: "online",
-      recipient: { projectId: "proj-1", kind: "nexus", source: "nexus", targetId: "pulse" },
+      recipient: { projectId: "proj-1", kind: "nexus", source: "nexus", targetId: "pilot" },
     },
   ] as CommentDeliveryTarget[],
 }));
@@ -348,7 +348,7 @@ async function createUnifiedHarness(options: {
             thread_id: id,
             number: 1,
             kind: "note",
-            author: { type: "user", id: "owner", label: "Owner" },
+            author: { type: "user", id: "host", label: "Host" },
             source: "local_user",
             relay: null,
             body: input.body,
@@ -498,7 +498,7 @@ async function createUnifiedHarness(options: {
         thread_id: threadId,
         number: mark.entries.length + 1,
         kind: "note" as const,
-        author: { type: "user" as const, id: "owner", label: "Owner" },
+        author: { type: "user" as const, id: "host", label: "Host" },
         source: "local_user" as const,
         relay: null,
         body,
@@ -606,7 +606,7 @@ async function createUnifiedHarness(options: {
   };
 }
 
-/** T-1035 slice 1: the page's one Send control (it replaced the toolbar's Send marked pages and camera). */
+/** slice 1: the page's one Send control (it replaced the toolbar's Send marked pages and camera). */
 const sendIslandEl = () => screen.getByRole("group", { name: "Send waiting notes" });
 const islandSend = () => within(sendIslandEl()).getByRole<HTMLButtonElement>("button", { name: /^Send \d/ });
 /** What the island says the last send did: its "Sent to …" line and each not-sent line. */
@@ -714,7 +714,7 @@ describe("Unified PDF Editor mounted suite", () => {
       return { root, stage };
     }
 
-    // T-981 (Owner 12-10): the island sends each waiting note to its owner (the file owner, by exact
+    // the island sends each waiting note to its owner (the file owner, by exact
     // id) plus the agents the note itself mentions, resolved at the click; one ordinary Nexus send
     // each, the note's text only. No camera, no screenshot, no batch, no Retry.
     const agent = (label: string, agentId = label, state: CommentDeliveryTarget["state"] = "online"): CommentDeliveryTarget => {
@@ -730,10 +730,10 @@ describe("Unified PDF Editor mounted suite", () => {
     it("a waiting note goes to its owner then to the agent it mentions, one send each with its text; the owner once; nothing captured or attached", async () => {
       const h = await createUnifiedHarness({ projectId: null });
       // As Save stores them: the owner's lead mention, then what was typed.
-      await h.reviewApi.note({ page: 1, rect: [0.2, 0.2, 0.3, 0.08], body: "@triage ask @bravo to tighten this" });
-      await h.reviewApi.note({ page: 1, rect: [0.2, 0.6, 0.3, 0.08], body: "@bravo and @triage, check the date" });
+      await h.reviewApi.note({ page: 1, rect: [0.2, 0.2, 0.3, 0.08], body: "@triage ask @bot to tighten this" });
+      await h.reviewApi.note({ page: 1, rect: [0.2, 0.6, 0.3, 0.08], body: "@bot and @triage, check the date" });
       const coordinator = agent("triage");
-      const worker = agent("bravo");
+      const worker = agent("bot");
       const send = nexus();
       const delivery = { ...routeFor(coordinator, worker), send };
       const capture = vi.fn(async () => ({ sha256: "a".repeat(64) }));
@@ -743,12 +743,12 @@ describe("Unified PDF Editor mounted suite", () => {
       expect(within(sendIslandEl()).queryByRole("button", { name: "Include screenshot" })).toBeNull();
       await waitFor(() => expect(islandSend().disabled).toBe(false));
       fireEvent.click(islandSend());
-      await waitFor(() => expect(islandReport().sent).toBe("Sent to @triage @bravo"));
+      await waitFor(() => expect(islandReport().sent).toBe("Sent to @triage @bot"));
       expect(sentTo(send)).toEqual([
-        ["triage", "@triage ask @bravo to tighten this"],
-        ["bravo", "@triage ask @bravo to tighten this"],
-        ["triage", "@bravo and @triage, check the date"],
-        ["bravo", "@bravo and @triage, check the date"],
+        ["triage", "@triage ask @bot to tighten this"],
+        ["bot", "@triage ask @bot to tighten this"],
+        ["triage", "@bot and @triage, check the date"],
+        ["bot", "@bot and @triage, check the date"],
       ]);
       expect(islandReport().problems).toEqual([]);
       expect(capture).not.toHaveBeenCalled();
@@ -758,19 +758,19 @@ describe("Unified PDF Editor mounted suite", () => {
 
     it("Nexus's error for one recipient is shown in its words; the other is still sent; no Retry, and nothing sends again", async () => {
       const h = await createUnifiedHarness({ projectId: null });
-      await h.reviewApi.note({ page: 1, rect: [0.2, 0.2, 0.3, 0.08], body: "@triage @bravo fix the header" });
+      await h.reviewApi.note({ page: 1, rect: [0.2, 0.2, 0.3, 0.08], body: "@triage @bot fix the header" });
       const coordinator = agent("triage");
-      const worker = agent("bravo");
-      const send = nexus({ coordinator: "Gateway refused: session closed" });
+      const worker = agent("bot");
+      const send = nexus({ triage: "Gateway refused: session closed" });
       h.renderViewer(ownerState(h.path, { ...routeFor(coordinator, worker), send }, coordinator));
       await screen.findByRole("button", { name: "Comment thread 1" });
       await waitFor(() => expect(islandSend().disabled).toBe(false));
       fireEvent.click(islandSend());
       await waitFor(() => expect(islandReport()).toEqual({
-        sent: "Sent to @bravo",
+        sent: "Sent to @bot",
         problems: ["Not sent to @triage: Gateway refused: session closed"],
       }));
-      expect(sentTo(send).map(([to]) => to)).toEqual(["triage", "bravo"]);
+      expect(sentTo(send).map(([to]) => to)).toEqual(["triage", "bot"]);
       expect(screen.queryByRole("button", { name: /retry/i })).toBeNull();
       await act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)); });
       expect(send).toHaveBeenCalledTimes(2);
@@ -778,37 +778,37 @@ describe("Unified PDF Editor mounted suite", () => {
 
     it("an owner id that is not a live agent gets nothing and is said unreachable; the mentioned agent still gets it; an unknown @name is not a live agent", async () => {
       const h = await createUnifiedHarness({ projectId: null });
-      await h.reviewApi.note({ page: 1, rect: [0.2, 0.2, 0.3, 0.08], body: "@triage @bravo fix the header, cc @zed" });
+      await h.reviewApi.note({ page: 1, rect: [0.2, 0.2, 0.3, 0.08], body: "@triage @bot fix the header, cc @zed" });
       const gone = agent("triage", "triage", "unavailable");
-      const worker = agent("bravo");
+      const worker = agent("bot");
       const send = nexus();
       h.renderViewer(ownerState(h.path, { ...routeFor(gone, worker), send }, gone));
       await screen.findByRole("button", { name: "Comment thread 1" });
       await waitFor(() => expect(islandSend().disabled).toBe(false));
       fireEvent.click(islandSend());
       await waitFor(() => expect(islandReport()).toEqual({
-        sent: "Sent to @bravo",
+        sent: "Sent to @bot",
         problems: [
           "The owner triage isn't a live agent, so it was not sent to them.",
           "@zed isn't a live agent.",
         ],
       }));
-      expect(sentTo(send).map(([to]) => to)).toEqual(["bravo"]);
+      expect(sentTo(send).map(([to]) => to)).toEqual(["bot"]);
     });
 
     it("who a note goes to is resolved at the click: worker replaced by another agent named worker after Save reaches the live worker", async () => {
       const h = await createUnifiedHarness({ projectId: null });
-      await h.reviewApi.note({ page: 1, rect: [0.2, 0.2, 0.3, 0.08], body: "@triage ask @bravo to tighten this" });
+      await h.reviewApi.note({ page: 1, rect: [0.2, 0.2, 0.3, 0.08], body: "@triage ask @bot to tighten this" });
       const coordinator = agent("triage");
-      const before = { ...routeFor(coordinator, agent("bravo", "bravo-old")), send: nexus() };
-      const after = { ...routeFor(coordinator, agent("bravo", "bravo-new")), send: nexus() };
+      const before = { ...routeFor(coordinator, agent("bot", "bot-old")), send: nexus() };
+      const after = { ...routeFor(coordinator, agent("bot", "bot-new")), send: nexus() };
       const { rerenderOwner } = h.renderViewer(ownerState(h.path, before, coordinator));
       await screen.findByRole("button", { name: "Comment thread 1" });
       rerenderOwner(ownerState(h.path, after, coordinator));
       await waitFor(() => expect(islandSend().disabled).toBe(false));
       fireEvent.click(islandSend());
-      await waitFor(() => expect(islandReport().sent).toBe("Sent to @triage @bravo"));
-      expect(sentTo(after.send).map(([to]) => to)).toEqual(["triage", "bravo-new"]);
+      await waitFor(() => expect(islandReport().sent).toBe("Sent to @triage @bot"));
+      expect(sentTo(after.send).map(([to]) => to)).toEqual(["triage", "bot-new"]);
       expect(before.send).not.toHaveBeenCalled();
     });
 
@@ -852,7 +852,7 @@ describe("Unified PDF Editor mounted suite", () => {
       fireEvent.pointerUp(overlay, { button: 0, clientX: 260, clientY: 200 });
       const draftCard = await screen.findByRole("dialog", { name: "New note 1" });
       expect(within(draftCard).queryByRole("checkbox", { name: /Send to/i })).toBeNull();
-      // r1.1 #5 (Owner: visual, not wordy): no hint line in the comment box; the field's tooltip says it.
+      // r1.1 #5 (Operator: visual, not wordy): no hint line in the comment box; the field's tooltip says it.
       expect(within(draftCard).queryByText("Mention @agent to route this note; Send sends all waiting notes")).toBeNull();
       const textarea = within(draftCard).getByRole("textbox", { name: "What should change, and how?" });
       expect(textarea.getAttribute("title")).toBe("Mention @agent to route this note; Send sends all waiting notes");
@@ -862,7 +862,7 @@ describe("Unified PDF Editor mounted suite", () => {
       await screen.findByRole("button", { name: "Comment thread 1" });
       expect(mocks.port.addressEntry).not.toHaveBeenCalled();
       expect(coordinatorSend).not.toHaveBeenCalled();
-      // 2) A reply naming @triage is saved too; the island sends it to triage.
+      // 2) A reply naming @manager is saved too; the island sends it to manager.
       const threadCard = await screen.findByRole("dialog", { name: "Comment thread 1" });
       const replyInput = within(threadCard).getByRole("textbox", { name: "Reply to comment thread" });
       expect(replyInput.getAttribute("title")).toBe("Mention @agent to route this note; Send sends all waiting notes");
@@ -898,7 +898,7 @@ describe("Unified PDF Editor mounted suite", () => {
           },
           entries: [{
             id: "ent-th-b1-1", ref: "entry:ent-th-b1-1", thread_id: "th-b1", number: 1, kind: "note",
-            author: { type: "user", id: "owner", label: "Owner" }, source: "local_user", relay: null,
+            author: { type: "user", id: "host", label: "Host" }, source: "local_user", relay: null,
             body: "Note on B", created_at: 1000, recipients: [],
           }],
         }],
@@ -951,10 +951,10 @@ describe("Unified PDF Editor mounted suite", () => {
       return { hA, hB, held, viewer };
     }
 
-    // Timber r1.1 #3: FileViewer reuses one PdfFileViewer across files. A send on PDF A that settles
+    // Sender r1.1 #3: FileViewer reuses one PdfFileViewer across files. A send on PDF A that settles
     // after a switch to PDF B must not touch B's island: B starts with its own island, and A's
     // success or failure never replaces B's sending phase or its report. A's own answer is still
-    // recorded for A. (T-981: no camera; the island's report is the send's result.)
+    // recorded for A. (no camera; the island's report is the send's result.)
     it.each(["accepted", "refused"] as const)("a PDF send that settles (%s) after a switch to another PDF leaves that PDF's island alone", async (outcome) => {
       const pathA = `/repo/brief-${outcome}.pdf`;
       const pathB = `/repo/other-${outcome}.pdf`;
@@ -992,7 +992,7 @@ describe("Unified PDF Editor mounted suite", () => {
       expect(mocks.port.recordReceipt).toHaveBeenCalledWith("ent-th-b1-1:Owner A", expect.anything());
     });
 
-    // Timber r1.2 (policy): the island belongs to the FILE under review, by path, not to fileVisit.
+    // Sender r1.2 (policy): the island belongs to the FILE under review, by path, not to fileVisit.
     // Re-selecting the same PDF advances fileVisit and keeps the island and its in-flight send,
     // which then completes it with Nexus's answer.
     it.each(["accepted", "refused"] as const)("re-selecting the same PDF (fileVisit advanced) while its send is pending keeps the island; that send completes it (%s)", async (outcome) => {
@@ -1028,7 +1028,7 @@ describe("Unified PDF Editor mounted suite", () => {
       expect(sendA.delivery.send).toHaveBeenCalledOnce();
     });
 
-    // Timber r1.2 (policy): another path is another review. Switching to PDF B while A's send is
+    // Sender r1.2 (policy): another path is another review. Switching to PDF B while A's send is
     // pending gives B an idle island; when A settles, B's island and report do not change.
     it.each(["accepted", "refused"] as const)("switching to another PDF while a send is pending gives it an idle island that the old send never changes (%s)", async (outcome) => {
       const pathA = `/repo/idle-a-${outcome}.pdf`;
@@ -1156,7 +1156,7 @@ describe("Unified PDF Editor mounted suite", () => {
 
     const chooser = screen.getByRole<HTMLSelectElement>("combobox", { name: "Choose agent" });
     expect(chooser.value).toBe("link-triage");
-    fireEvent.change(chooser, { target: { value: "link-pulse" } });
+    fireEvent.change(chooser, { target: { value: "link-pilot" } });
     const editor = screen.getByRole("textbox", { name: "Ask AI about this PDF" });
     fireEvent.change(editor, { target: { value: "Review the project brief" } });
     fireEvent.submit(editor.closest("form")!);
@@ -1199,16 +1199,16 @@ describe("Unified PDF Editor mounted suite", () => {
     expect(h.reviewApi.note.mock.calls[0][0]).not.toHaveProperty("project_id");
   });
 
-  // T-981 r2 (Timber S3): C40 / C47 N1: a saved reply keeps the owner-leading text, as a new note does.
+  // (Sender S3): C40 / C47 N1: a saved reply keeps the owner-leading text, as a new note does.
   it("a PDF reply saved under the file owner is led by the owner's @name, Save only", async () => {
     const h = await createUnifiedHarness({ projectId: null });
     const owner: CommentDeliveryTarget = {
       linkId: "standalone-owner",
-      label: "Orbit",
-      recipient: { projectId: "", kind: "fixture-direct", source: "nexus", targetId: "fixture-orbit" },
+      label: "Observer",
+      recipient: { projectId: "", kind: "fixture-direct", source: "nexus", targetId: "fixture-observer" },
       state: "online",
     };
-    const ownerSend = vi.fn<CommentDelivery["send"]>(async () => ({ status: "accepted", providerId: "nexus", messageId: "m-orbit" }));
+    const ownerSend = vi.fn<CommentDelivery["send"]>(async () => ({ status: "accepted", providerId: "nexus", messageId: "m-observer" }));
     const { container } = h.renderViewer({
       path: h.path,
       delivery: { targets: [owner], projectManagerLinkId: null, ownerLinkId: null, unavailableReason: null, send: ownerSend },
@@ -1226,18 +1226,18 @@ describe("Unified PDF Editor mounted suite", () => {
     fireEvent.click(within(draftCard).getByRole("button", { name: "Save" }));
     const threadCard = await screen.findByRole("dialog", { name: "Comment thread 1" });
     // The new note is led by the owner (the shared rule); its reply must be too.
-    expect(h.reviewApi.note).toHaveBeenCalledWith(expect.objectContaining({ body: "@Orbit Check the cap" }));
+    expect(h.reviewApi.note).toHaveBeenCalledWith(expect.objectContaining({ body: "@Observer Check the cap" }));
     mocks.port.appendComment.mockClear();
     const reply = within(threadCard).getByLabelText("Reply to comment thread");
     fireEvent.change(reply, { target: { value: "tighten this" } });
     fireEvent.submit(reply.closest("form")!);
     await waitFor(() => expect(mocks.port.appendComment).toHaveBeenCalledTimes(1));
-    expect(mocks.port.appendComment.mock.calls[0]!.slice(1)).toEqual(["@Orbit tighten this"]);
+    expect(mocks.port.appendComment.mock.calls[0]!.slice(1)).toEqual(["@Observer tighten this"]);
     expect(mocks.port.addressEntry).not.toHaveBeenCalled();
     expect(ownerSend).not.toHaveBeenCalled();
   });
 
-  // T-981 (Owner 12-10): a note saved under an old project on a now-standalone PDF has no stored
+  // a note saved under an old project on a now-standalone PDF has no stored
   // route of its own any more: like every note on the file it goes to the file's owner (exact id)
   // plus whom it mentions, through the file's current delivery. The ask bar goes to the owner.
   it("a historical project note on a standalone PDF goes to the file owner plus whom it mentions; the ask bar goes to the owner", async () => {
@@ -1292,7 +1292,7 @@ describe("Unified PDF Editor mounted suite", () => {
         makeSuggestion({ id: "SUG-A", summary: "Tighten SLA" }),
         makeSuggestion({
           id: "SUG-B",
-          author: "pulse",
+          author: "pilot",
           kind: "note",
           summary: "Clarify failover window",
           after_text: "Clarify 15s failover",
@@ -1324,7 +1324,7 @@ describe("Unified PDF Editor mounted suite", () => {
     });
 
     // 3. Reject SUG-B -> syncs rejection to SQLite
-    fireEvent.click(screen.getByRole("button", { name: "Reject @pulse suggestion" }));
+    fireEvent.click(screen.getByRole("button", { name: "Reject @pilot suggestion" }));
     await waitFor(() => {
       expect(h.reviewApi.suggestionSetStatus).toHaveBeenCalledWith({
         path: h.path,
@@ -1422,7 +1422,7 @@ describe("Unified PDF Editor mounted suite", () => {
       expect(screen.getByText("1 AI pending")).toBeTruthy();
     });
 
-    // Accept AI suggestion on v1 and save -> creates v2 with kind: "ai_accepted"
+    // Accept AI suggestion on revision 1 and save -> creates revision 2 with kind: "ai_accepted"
     fireEvent.click(screen.getByRole("button", { name: "Accept @triage suggestion" }));
     await waitFor(() => expect(screen.queryByText(/AI pending/)).toBeNull());
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -1432,7 +1432,7 @@ describe("Unified PDF Editor mounted suite", () => {
       expect(screen.getByText("v2")).toBeTruthy();
     });
 
-    // Two quick manual saves -> merge into v3 with merged_count = 2
+    // Two quick manual saves -> merge into revision 3 with merged_count = 2
     fireEvent.click(screen.getByRole("button", { name: "Insert blank page" }));
     await waitFor(() => expect(screen.getByText("Pages · 2")).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -1450,13 +1450,13 @@ describe("Unified PDF Editor mounted suite", () => {
       expect(h.reviewApi.recordSave).toHaveBeenCalledTimes(3);
     });
 
-    // Open History drawer -> verifies merged count + AI accepted badge + v1 Restore
+    // Open History drawer -> verifies merged count + AI accepted badge + revision 1 Restore
     fireEvent.click(screen.getByRole("button", { name: /History/i }));
     const drawer = screen.getByRole("complementary", { name: "History and unified undo" });
     expect(within(drawer).getByText("2 quick saves merged")).toBeTruthy();
     expect(within(drawer).getByText("AI accepted")).toBeTruthy();
 
-    // Restore v1 (1 page) -> loads v1 bytes back into viewer and pushes onto unified undo stack
+    // Restore revision 1 (1 page) -> loads revision 1 bytes back into viewer and pushes onto unified undo stack
     fireEvent.click(within(drawer).getByRole("button", { name: "Restore v1" }));
     await waitFor(() => {
       expect(h.reviewApi.restoreVersion).toHaveBeenCalledWith(h.path, 1);
@@ -1497,8 +1497,8 @@ describe("Unified PDF Editor mounted suite", () => {
     fireEvent.click(restoreBtn);
     const threadCard = screen.getByRole("dialog", { name: "Comment thread 1" });
 
-    // Make a manual edit so PDF is dirty, then reply with @triage: the reply is saved, and the
-    // Send island saves the PDF before the batch goes out (T-1035 slice 1).
+    // Make a manual edit so PDF is dirty, then reply with @manager: the reply is saved, and the
+    // Send island saves the PDF before the batch goes out (slice 1).
     fireEvent.click(screen.getByRole("button", { name: "Insert blank page" }));
     await waitFor(() => expect(screen.getByText("Pages · 2")).toBeTruthy());
 
@@ -1765,7 +1765,7 @@ describe("Unified PDF Editor mounted suite", () => {
     });
     expect(screen.queryByText(/Preview is out of date with the file on disk/i)).toBeNull();
 
-    // Now restore v1 (1-page PDF differing from current 3-page disk baseline) and Save cleanly
+    // Now restore revision 1 (1-page PDF differing from current 3-page disk baseline) and Save cleanly
     fireEvent.click(screen.getByRole("button", { name: /History/i }));
     fireEvent.click(screen.getByRole("button", { name: "Restore v1" }));
 
@@ -1933,7 +1933,7 @@ describe("Unified PDF Editor mounted suite", () => {
     fireEvent.click(screen.getByRole("button", { name: "Unlock" }));
     await screen.findByText("Pages · 2");
 
-    // Restoring unencrypted v1 is refused
+    // Restoring unencrypted revision 1 is refused
     fireEvent.click(screen.getByRole("button", { name: /History/i }));
     fireEvent.click(screen.getByRole("button", { name: "Restore v1" }));
     await screen.findByText(/Cannot replace a password-protected PDF with an unencrypted revision/i);
@@ -2438,7 +2438,7 @@ describe("Unified PDF Editor mounted suite", () => {
           thread_id: id,
           number: 1,
           kind: "note",
-          author: { type: "user", id: "owner", label: "Owner" },
+          author: { type: "user", id: "host", label: "Host" },
           source: "local_user",
           relay: null,
           body,
@@ -2460,7 +2460,7 @@ describe("Unified PDF Editor mounted suite", () => {
     const makeInboxRow = (key: string, ref: string, page: number, markNum: number, body: string, when: number) =>
       rowInboxItems({
         key,
-        body: `<nexus from="Owner" kind="human" scope="dm" id="m_${key}">${JSON.stringify({
+        body: `<nexus from="Host" kind="human" scope="dm" id="m_${key}">${JSON.stringify({
           type: "message-thread",
           source: "file-reader",
           payload: {
@@ -2473,7 +2473,7 @@ describe("Unified PDF Editor mounted suite", () => {
         })}</nexus>`,
         mine: true,
         sessionId: "s_triage",
-        author: "Owner",
+        author: "Host",
         authorKind: "human",
         when,
       })[0]!;
@@ -2682,7 +2682,7 @@ describe("Unified PDF Editor mounted suite", () => {
           thread_id: id,
           number: 1,
           kind: "note",
-          author: { type: "user", id: "owner", label: "Owner" },
+          author: { type: "user", id: "host", label: "Host" },
           source: "local_user",
           relay: null,
           body,
@@ -2779,7 +2779,7 @@ describe("Unified PDF Editor mounted suite", () => {
     ) =>
       rowInboxItems({
         key,
-        body: `<nexus from="Owner" kind="human" scope="dm" id="m_${key}">${JSON.stringify({
+        body: `<nexus from="Host" kind="human" scope="dm" id="m_${key}">${JSON.stringify({
           type: "message-thread",
           source: "file-reader",
           payload: {
@@ -2792,7 +2792,7 @@ describe("Unified PDF Editor mounted suite", () => {
         })}</nexus>`,
         mine: true,
         sessionId: "s_triage",
-        author: "Owner",
+        author: "Host",
         authorKind: "human",
         when,
       })[0]!;

@@ -1,10 +1,10 @@
 """Mechanical duplicate ticket sweep, pausable weekly schedule (PAUSED by default),
-batched Decision cards, and transactional outcome executor (T-1335).
+batched Decision cards, and transactional outcome executor.
 
 Zero LLM calls: clustering, canonical selection, and evidence generation are
 100% deterministic. The weekly schedule ships paused by default until explicitly
 resumed; manual runs work anytime via UI button, CLI, or IPC. No ticket is ever
-modified by a sweep until Owner answers the Decision card; answering executes the
+modified by a sweep until Operator answers the Decision card; answering executes the
 chosen action atomically inside the Decision answer transaction.
 """
 from __future__ import annotations

@@ -1,4 +1,4 @@
-"""End-to-end tests for T-1757: core Lens local semantic search for tickets."""
+"""End-to-end tests for core Lens local semantic search for tickets."""
 from __future__ import annotations
 
 import asyncio
@@ -205,7 +205,7 @@ def test_semantic_paraphrase_exact_ref_and_command_layer_updates(env: dict[str, 
             ActionItemUpdateAddArgs(
                 item_id=t_chat.id,
                 body="Verified pty terminal socket attaching timeout is unrelated.",
-                author="vector",
+                author="validator",
                 kind="note",
             ),
             _FakeHandle(),
@@ -222,7 +222,7 @@ def test_semantic_paraphrase_exact_ref_and_command_layer_updates(env: dict[str, 
     # 5. Archive hides from default search, restore brings back, delete purges permanently.
     _run(
         action_item_archive_impl(
-            ActionItemArchiveArgs(id=t_chat.id, reason="Duplicate resolved cleanly", actor="vector"),
+            ActionItemArchiveArgs(id=t_chat.id, reason="Duplicate resolved cleanly", actor="validator"),
             _FakeHandle(),
         )
     )
@@ -242,7 +242,7 @@ def test_semantic_paraphrase_exact_ref_and_command_layer_updates(env: dict[str, 
     )
     assert any(m.itemId == t_chat.id for m in with_arch.matches)
 
-    _run(action_item_restore_impl(ActionItemRestoreArgs(id=t_chat.id, actor="vector"), _FakeHandle()))
+    _run(action_item_restore_impl(ActionItemRestoreArgs(id=t_chat.id, actor="validator"), _FakeHandle()))
     _run(action_item_delete_impl(ActionItemDeleteArgs(id=t_chat.id), _FakeHandle()))
     after_del = _run(
         action_items_search_impl(
@@ -392,7 +392,7 @@ def test_lexical_fallback_mcp_dedupe_and_allowlist(env: dict[str, Any], monkeypa
     from lens_action_board import backend as mcp_backend
     from lens.plugin.tool_permissions import PluginToolCaller
 
-    caller = PluginToolCaller(agent_id="a_vector", name="vector", project_id=proj, session_id="s_1")
+    caller = PluginToolCaller(agent_id="a_validator", name="validator", project_id=proj, session_id="s_1")
     mcp_res = _run(
         mcp_backend._list_items(
             {"projectId": proj, "query": "mobile thing blocking mic composer", "limit": 5},

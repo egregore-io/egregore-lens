@@ -49,7 +49,7 @@ export interface ToolCallChip {
   // Observation ending without an authoritative result is not success.
   status: "running" | "done" | "error" | "unknown";
   result?: unknown;
-  /** True when rendered from paint-only local cache; full args/result load on demand (T-1909). */
+  /** True when rendered from paint-only local cache; full args/result load on demand. */
   detailsOmitted?: boolean;
   error?: string;
   durationMs?: number | null;

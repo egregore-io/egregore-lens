@@ -1,4 +1,4 @@
-/* T-1773: Edit an element (edit-element-v1). Geometry and type follow the mock-up; every colour
+/* Edit an element (edit-element design). Geometry and type follow the mock-up; every colour
    and radius is a Lens token. The inspector takes the Notes panel's place on the right (option 1). */
 
 .ee-b {
@@ -254,7 +254,7 @@
 .ee-dirtywrap.is-phone { top: auto; bottom: 66px; }
 .ee-dirtywrap.is-phone .ee-dirty { min-height: 44px; }
 
-/* The run's layout with the inspector: it overlays a narrow pane (edit-element-v1 2c). */
+/* The run's layout with the inspector: it overlays a narrow pane (edit-element design 2c). */
 @container run (max-width: 885px) {
   .ee-insp { position: absolute; inset: 0 46px 0 auto; width: min(300px, 88%); box-shadow: -10px 0 28px color-mix(in srgb, var(--lens-bg-primary) 50%, transparent); }
   .dr-body:has(.ee-insp) .dr-bottom { inset-inline-end: calc(min(300px, 88%) + 58px); }
@@ -270,12 +270,12 @@
 .ee-navtext small { font-size: 0.65625rem; color: var(--lens-text-muted); }
 .ee-new { font-size: 0.625rem; font-weight: 650; padding: 2px 6px; border-radius: var(--lens-radius-sm); background: var(--lens-text-primary); color: var(--lens-bg-primary); flex: none; }
 
-/* A docked note's actions: Reply, Edit element and Resolve on one line (edit-element-v1 1b). */
+/* A docked note's actions: Reply, Edit element and Resolve on one line (edit-element design 1b). */
 .dr-note > .dr-between:last-child:has([data-act="edit-element"]) { justify-content: flex-start; gap: 4px; }
 .dr-note > .dr-between:last-child:has([data-act="edit-element"]) .dr-link { white-space: nowrap; flex: none; padding-inline: 5px; }
 .dr-note > .dr-between:last-child:has([data-act="edit-element"]) [data-act="resolve"] { margin-left: auto; }
 
-/* Phone: every target in the sheet is at least 44 px (edit-element-v1 7). */
+/* Phone: every target in the sheet is at least 44 px (edit-element design 7). */
 .ee-pbody .ee-ic, .ee-pbody .ee-chgd .ee-b { width: 44px; height: 44px; }
 .ee-pbody .ee-chgd .ee-b svg { width: 16px; height: 16px; }
 

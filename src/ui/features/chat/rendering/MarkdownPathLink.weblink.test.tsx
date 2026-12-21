@@ -55,7 +55,7 @@ describe("MarkdownPathLink web links (popover Open in Browser uses system defaul
 
   it("non-http(s) links stay plain anchors", () => {
     const { container } = render(
-      <MarkdownPathLink href="mailto:owner@example.com">mail</MarkdownPathLink>,
+      <MarkdownPathLink href="mailto:host@example.com">mail</MarkdownPathLink>,
     );
     fireEvent.click(screen.getByText("mail"));
     expect(requestBrowserUrlOpenMock).not.toHaveBeenCalled();

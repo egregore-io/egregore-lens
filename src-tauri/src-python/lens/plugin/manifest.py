@@ -91,11 +91,11 @@ def load_manifest(plugin_dir: Path) -> PluginManifest:
             first["msg"],
             "Match the manifest schema in src/plugin/schema",
         ) from err
-    # T-1170: lane declarations and uses are gated here, with the exact fix.
+    # lane declarations and uses are gated here, with the exact fix.
     from lens.bus.declarations import parse_manifest_lanes
 
     parse_manifest_lanes(manifest.id, manifest.lanes, manifest.lane_uses)
-    # T-1326 / C24: plugin data declarations are gated here with the same contract.
+    # C24: plugin data declarations are gated here with the same contract.
     if manifest.data is not None:
         from lens.plugin.data.declarations import parse_manifest_data
 

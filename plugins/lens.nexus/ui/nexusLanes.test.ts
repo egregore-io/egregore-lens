@@ -57,7 +57,7 @@ describe("Nexus plugin lanes", () => {
     expect(close).toHaveBeenCalled();
   });
 
-  it("a transcripts gap re-reads the observed sessions' transcripts; other gaps refresh the fleet (nel B1 N2)", () => {
+  it("a transcripts gap re-reads the observed sessions' transcripts; other gaps refresh the fleet (mentor B1 N2)", () => {
     const refreshFleet = vi.fn();
     const resyncTranscripts = vi.fn();
     routeNexusLaneGap(NEXUS_TRANSCRIPTS_LANE, { refreshFleet, resyncTranscripts });
@@ -86,5 +86,27 @@ describe("roster change stream", () => {
     routeNexusLaneGap("lens.nexus/agents", actions);
     expect(actions.peerLinksChanged).toHaveBeenCalledTimes(1);
     expect(actions.refreshFleet).toHaveBeenCalledTimes(2);
+  });
+
+  it("routes mcp-grants and mcp-tools keys to mcpHubChanged without refreshing the fleet roster", () => {
+    const refreshFleet = vi.fn();
+    const peerLinksChanged = vi.fn();
+    const mcpHubChanged = vi.fn();
+    expect(
+      routeRosterChanged(
+        { kind: "roster_changed", keys: ["mcp-grants"] },
+        { refreshFleet, peerLinksChanged, mcpHubChanged },
+      ),
+    ).toBe(true);
+    expect(refreshFleet).not.toHaveBeenCalled();
+    expect(peerLinksChanged).not.toHaveBeenCalled();
+    expect(mcpHubChanged).toHaveBeenCalledWith({ keys: ["mcp-grants"], resync: false });
+
+    routeRosterChanged(
+      { kind: "roster_changed", keys: ["mcp-tools"] },
+      { refreshFleet, peerLinksChanged, mcpHubChanged },
+    );
+    expect(refreshFleet).not.toHaveBeenCalled();
+    expect(mcpHubChanged).toHaveBeenCalledTimes(2);
   });
 });

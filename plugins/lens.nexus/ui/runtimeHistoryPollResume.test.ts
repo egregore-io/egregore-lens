@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-1003 (2026-12-04): Owner's chat for triage's session lost one turn's third tool call and reply
+// Operator's chat for manager's session lost one turn's third tool call and reply
 // live, while the Gateway recording held both. The chat draws live rows and fills any live gap
 // from the saved history it polls every 2 s per open lane, so a lane whose poll stops never gets
 // its lost rows back. These cases keep that poll alive without changing the reviewed pause on a
@@ -11,8 +11,8 @@ import type { PluginContext } from "./plugin-api";
 import { NexusUi } from "./runtime";
 
 const gateway = "http://127.0.0.1:4100";
-const primaryAgent = { agentId: "a_s_triage", sessionId: "s_triage" };
-const peerAgent = { agentId: "a_s_prism", sessionId: "s_prism" };
+const primaryAgent = { agentId: "a_s_planner", sessionId: "s_planner" };
+const peerAgent = { agentId: "a_s_auditor", sessionId: "s_auditor" };
 const instances: NexusUi[] = [];
 afterEach(() => {
   instances.splice(0).forEach((ui) => ui.dispose());
@@ -54,8 +54,8 @@ function setup() {
     if (verb === "status") return { configured: true, connected: true, gatewayUrl: gateway, recordingMode: "gateway" };
     if (verb === "members") {
       return { members: [
-        { name: "triage", ...primaryAgent, agent: "claude", presence: "online" },
-        { name: "prism", ...peerAgent, agent: "codex", presence: "online" },
+        { name: "planner", ...primaryAgent, agent: "claude", presence: "online" },
+        { name: "auditor", ...peerAgent, agent: "codex", presence: "online" },
       ] };
     }
     if (verb === "threads") return { threads: [] };
@@ -124,15 +124,15 @@ async function advance(ms: number) {
 }
 
 const bodies = (ui: NexusUi, name: string, binding: { agentId: string; sessionId: string }) =>
-  ui.sessionConversationRows(name, "Owner", binding).map((row) => (row.tool ? `tool:${row.tool.id}` : row.body));
+  ui.sessionConversationRows(name, "Supervisor", binding).map((row) => (row.tool ? `tool:${row.tool.id}` : row.body));
 
 it("an anchored delta whose cursor another read moved meanwhile is re-read quietly, not paused", async () => {
   vi.useFakeTimers();
   const { ui, fail, replies, pushTranscript, reads } = setup();
   replies.set(primaryAgent.sessionId, page(primaryAgent, lostTurn.slice(0, 1), 1, "c1"));
   await ui.store.refresh();
-  const release = await openLane(ui, primaryAgent, "triage");
-  const key = ui.sessionLaneKey("triage", primaryAgent);
+  const release = await openLane(ui, primaryAgent, "planner");
+  const key = ui.sessionLaneKey("planner", primaryAgent);
   const stream = (ui as unknown as { sessionStream: {
     getSnapshot(key: string): { afterCursor: { rowId: string } | null };
     appendPage(key: string, rows: unknown[], meta: Record<string, unknown>): boolean;
@@ -142,7 +142,7 @@ it("an anchored delta whose cursor another read moved meanwhile is re-read quiet
     // The push-driven held read was sent from c1 (a valid anchored "after" request)...
     let answer!: (value: unknown) => void;
     replies.set(primaryAgent.sessionId, () => new Promise((resolve) => { answer = resolve; }));
-    await pushTranscript("triage", primaryAgent);
+    await pushTranscript("planner", primaryAgent);
     const held = reads(primaryAgent.sessionId);
     // ...while another read of the same lane committed and moved the cursor to c2.
     expect(stream.appendPage(key, lostTurn.slice(1, 2), {
@@ -158,7 +158,7 @@ it("an anchored delta whose cursor another read moved meanwhile is re-read quiet
     // Not a failure and not paused: the queued catch-up re-reads and the lost reply lands.
     expect(fail).not.toHaveBeenCalled();
     expect(reads(primaryAgent.sessionId)).toBeGreaterThan(held);
-    const shown = bodies(ui, "triage", primaryAgent);
+    const shown = bodies(ui, "planner", primaryAgent);
     expect(shown).toContain("tool:tool-c");
     expect(shown).toContain("Lens already has the start of this");
   } finally {
@@ -171,14 +171,14 @@ it("an unanchored append is still a visible failure that pauses the lane", async
   const { ui, fail, replies, pushTranscript, reads } = setup();
   replies.set(primaryAgent.sessionId, page(primaryAgent, [], 0));
   await ui.store.refresh();
-  const release = await openLane(ui, primaryAgent, "triage");
+  const release = await openLane(ui, primaryAgent, "planner");
   try {
     // The backend answers append only to an anchored request it proved held; this one has none.
     replies.set(primaryAgent.sessionId, { ...page(primaryAgent, lostTurn.slice(1), 4), mode: "append" });
-    await pushTranscript("triage", primaryAgent);
+    await pushTranscript("planner", primaryAgent);
     expect(fail).toHaveBeenCalledTimes(1);
     const paused = reads(primaryAgent.sessionId);
-    await pushTranscript("triage", primaryAgent);
+    await pushTranscript("planner", primaryAgent);
     await advance(10_000);
     expect(reads(primaryAgent.sessionId)).toBe(paused);
   } finally {
@@ -192,18 +192,18 @@ it("one hung saved-history read does not stop push-driven catch-up for the other
   replies.set(primaryAgent.sessionId, page(primaryAgent, [], 0));
   replies.set(peerAgent.sessionId, page(peerAgent, [], 0));
   await ui.store.refresh();
-  const releasePrimaryAgent = await openLane(ui, primaryAgent, "triage");
-  const releasePeerAgent = await openLane(ui, peerAgent, "prism");
+  const releasePrimaryAgent = await openLane(ui, primaryAgent, "planner");
+  const releasePeerAgent = await openLane(ui, peerAgent, "auditor");
   try {
     replies.set(primaryAgent.sessionId, "hang");
-    await pushTranscript("triage", primaryAgent);
+    await pushTranscript("planner", primaryAgent);
     const primaryAgentReadsWhileHung = reads(primaryAgent.sessionId);
     const peerAgentReadsBefore = reads(peerAgent.sessionId);
     for (let i = 0; i < 3; i += 1) {
-      await pushTranscript("triage", primaryAgent);
-      await pushTranscript("prism", peerAgent);
+      await pushTranscript("planner", primaryAgent);
+      await pushTranscript("auditor", peerAgent);
     }
-    // Prism's lane keeps catching up on push; triage's lane is not read again while its own read is pending.
+    // Auditor's lane keeps catching up on push; planner's lane is not read again while its own read is pending.
     expect(reads(peerAgent.sessionId)).toBeGreaterThan(peerAgentReadsBefore + 2);
     expect(reads(primaryAgent.sessionId)).toBe(primaryAgentReadsWhileHung);
   } finally {

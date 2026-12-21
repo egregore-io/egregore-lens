@@ -80,7 +80,7 @@ export default function CodeMirrorViewer({
   dirty?: boolean;
   /** Transfer focus when editing opens, only if the initiating control still has it. */
   focusFrom?: RefObject<HTMLElement | null>;
-  /** Jump selection and scroll to a 1-based line number when requested (T-1480). */
+  /** Jump selection and scroll to a 1-based line number when requested. */
   focusLine?: { line: number; nonce: number } | null;
   onChange?: (contents: string) => void;
   onClose?: (force?: boolean) => void;

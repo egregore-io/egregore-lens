@@ -17,7 +17,7 @@ describe("Tool & API secrets", () => {
       secrets: [
         { ref: "secret://transcription", label: "Transcription", linked: true, usedBy: [], agents: [] },
         { ref: "secret://workspace_tools", label: "Workspace tools", linked: true, usedBy: [{ kind: "tool", label: "Tools" }],
-          agents: [{ agentId: "a_timber", name: "Timber", project: "Lens" }, { agentId: "a_rover", name: "Rover", project: "Nexus" }] },
+          agents: [{ agentId: "a_designer", name: "Designer", project: "Lens" }, { agentId: "a_reviewer", name: "Reviewer", project: "Nexus" }] },
       ],
     });
     const onOpenProfile = vi.fn();
@@ -30,8 +30,8 @@ describe("Tool & API secrets", () => {
     expect(screen.queryByText("Not reported by this Gateway yet")).toBeNull();
     fireEvent.click(tools);
     const agents = screen.getByTestId("nexus-secret-agents");
-    fireEvent.click(within(agents).getByText("Rover"));
-    expect(onOpenProfile).toHaveBeenCalledWith("a_rover");
+    fireEvent.click(within(agents).getByText("Reviewer"));
+    expect(onOpenProfile).toHaveBeenCalledWith("a_reviewer");
   });
 
   it("keeps its own voice references and the not-reported row when the Gateway refuses", async () => {

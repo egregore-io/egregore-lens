@@ -7,7 +7,7 @@ import type { NexusMember, NexusRuntime } from "./model";
 import type { PluginContext } from "./plugin-api";
 import { NexusUi } from "./runtime";
 
-// agent-brief-v7: one brief page; queries read inside it.
+// agent-brief design: one brief page; queries read inside it.
 const screen = new Proxy(rtlScreen, {
   get(target, prop, receiver) {
     const root = typeof document === "undefined" ? null : document.querySelector<HTMLElement>('[data-testid="nexus-agent-brief"]');
@@ -119,7 +119,7 @@ async function makeLocalWatchUi(options: {
         emit("runtime-snapshot", {
           watchId,
           gatewayUrl: "http://nexus",
-          agentId: "a_harbor",
+          agentId: "a_integrator",
           connectionGeneration: 1,
           subscriptionId: "sub-1",
           kind: "connecting",
@@ -127,14 +127,14 @@ async function makeLocalWatchUi(options: {
         emit("runtime-snapshot", {
           watchId,
           gatewayUrl: "http://nexus",
-          agentId: "a_harbor",
+          agentId: "a_integrator",
           connectionGeneration: 1,
           subscriptionId: "sub-1",
           kind: "frame",
           frame: {
             t: "runtime.snapshot",
             subscriptionId: "sub-1",
-            agentId: "a_harbor",
+            agentId: "a_integrator",
             sequence: 1,
             runtimes,
           },
@@ -196,21 +196,21 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
   it("projects remote brief live online presence and lastSeen from fleetRuntime without calling local runtime endpoints", async () => {
     const now = Date.now();
     const remoteMember: NexusMember = {
-      agentId: "a_vertex",
-      identity: "nexus-identity-vertex",
-      name: "Vertex@agent-box",
-      sessionId: "s_vertex",
+      agentId: "a_visitor",
+      identity: "nexus-identity-visitor",
+      name: "Visitor@agent-box",
+      sessionId: "s_visitor",
       agent: "claude",
       role: "builder",
       presence: "offline",
       currentWork: null,
       remote: true,
       node: "agent-box",
-      remoteName: "Vertex",
+      remoteName: "Visitor",
     };
     const remoteFleetRuntime: NexusRuntime = {
-      agentId: "a_vertex",
-      runtimeId: "s_vertex",
+      agentId: "a_visitor",
+      runtimeId: "s_visitor",
       active: true,
       presence: "online",
       harness: "claude",
@@ -230,8 +230,8 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
     const rendered = render(
       <AgentBrief
         ui={ui}
-        name="Vertex@agent-box"
-        authority={{ agentId: "a_vertex", sessionId: "s_vertex", node: "agent-box" }}
+        name="Visitor@agent-box"
+        authority={{ agentId: "a_visitor", sessionId: "s_visitor", node: "agent-box" }}
         gatewayUrl="http://nexus"
       />,
     );
@@ -258,14 +258,14 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
     const remoteMember: NexusMember = {
       agentId: "a_codex",
       identity: "nexus-identity-codex",
-      name: "BuildboxCodex@remote-builder",
+      name: "BuildboxCodex@buildbox-1",
       sessionId: "s_codex",
       agent: "codex",
       role: "reviewer",
       presence: "online",
       currentWork: null,
       remote: true,
-      node: "remote-builder",
+      node: "buildbox-1",
       remoteName: "BuildboxCodex",
     };
     const remoteFleetRuntime: NexusRuntime = {
@@ -279,7 +279,7 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
       startedAt: now - 300_000,
       lastHeartbeat: now - 15_000,
       remote: true,
-      node: "remote-builder",
+      node: "buildbox-1",
       modelReport: {
         backend: "codex",
         reportRevision: 3,
@@ -346,7 +346,7 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
     const rendered = render(
       <AgentBrief
         ui={ui}
-        name="BuildboxCodex@remote-builder"
+        name="BuildboxCodex@buildbox-1"
         gatewayUrl="http://nexus"
       />,
     );
@@ -357,18 +357,18 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
       expect(within(screen.getByTestId("nexus-agent-brief-context")).getByText("20%")).toBeTruthy();
       expect(screen.getByText("40k of 200k tokens")).toBeTruthy();
       expect(sessionModelSpy).toHaveBeenCalledWith(
-        "BuildboxCodex@remote-builder",
+        "BuildboxCodex@buildbox-1",
         expect.objectContaining({
           agentId: "a_codex",
           sessionId: "s_codex",
-          node: "remote-builder",
+          node: "buildbox-1",
         }),
       );
       tab("Session");
       expect(screen.getByRole("button", { name: "Codex harness · status" })).toBeTruthy();
       expect(screen.queryByText(/other harness/i)).toBeNull();
       expect(kvValue("Model", "nexus-agent-brief-configuration")).toMatch(/gpt-6\.2-sol/);
-      expect(kvValue("Interface", "nexus-agent-brief-runtime")).toBe("Headed · remote-builder");
+      expect(kvValue("Interface", "nexus-agent-brief-runtime")).toBe("Headed · buildbox-1");
     } finally {
       rendered.unmount();
       ui.dispose();
@@ -378,21 +378,21 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
   it("reflects stopped remote fleetRuntime accurately on AgentBrief", async () => {
     const now = Date.now();
     const remoteMember: NexusMember = {
-      agentId: "a_vertex",
-      identity: "nexus-identity-vertex",
-      name: "Vertex@agent-box",
-      sessionId: "s_vertex",
+      agentId: "a_visitor",
+      identity: "nexus-identity-visitor",
+      name: "Visitor@agent-box",
+      sessionId: "s_visitor",
       agent: "claude",
       role: "builder",
       presence: "online",
       currentWork: null,
       remote: true,
       node: "agent-box",
-      remoteName: "Vertex",
+      remoteName: "Visitor",
     };
     const stoppedFleetRuntime: NexusRuntime = {
-      agentId: "a_vertex",
-      runtimeId: "s_vertex",
+      agentId: "a_visitor",
+      runtimeId: "s_visitor",
       active: false,
       stoppedAt: now - 5_000,
       presence: "offline",
@@ -410,8 +410,8 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
     const rendered = render(
       <AgentBrief
         ui={ui}
-        name="Vertex@agent-box"
-        authority={{ agentId: "a_vertex", sessionId: "s_vertex", node: "agent-box" }}
+        name="Visitor@agent-box"
+        authority={{ agentId: "a_visitor", sessionId: "s_visitor", node: "agent-box" }}
         gatewayUrl="http://nexus"
       />,
     );
@@ -429,20 +429,20 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
   it("reflects live fleetRuntime presence on AgentDetailsPeek for remote agents without calling runtime_watch", async () => {
     const now = Date.now();
     const remoteMember: NexusMember = {
-      agentId: "a_vertex",
-      name: "Vertex@agent-box",
-      sessionId: "s_vertex",
+      agentId: "a_visitor",
+      name: "Visitor@agent-box",
+      sessionId: "s_visitor",
       agent: "claude",
       role: "builder",
       presence: "offline",
       currentWork: null,
       remote: true,
       node: "agent-box",
-      remoteName: "Vertex",
+      remoteName: "Visitor",
     };
     const remoteFleetRuntime: NexusRuntime = {
-      agentId: "a_vertex",
-      runtimeId: "s_vertex",
+      agentId: "a_visitor",
+      runtimeId: "s_visitor",
       active: true,
       presence: "online",
       harness: "claude",
@@ -465,15 +465,15 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
         ctx={ui.ctx}
         sourceEpoch={1}
       >
-        <button type="button">Vox@agent-box</button>
+        <button type="button">Visitor@agent-box</button>
       </AgentDetailsPeek>,
     );
     try {
-      fireEvent.focus(screen.getByRole("button", { name: "Vertex@agent-box" }));
+      fireEvent.focus(screen.getByRole("button", { name: "Visitor@agent-box" }));
       await act(async () => {});
       expect(invoke.mock.calls.some(([verb]) => verb === "runtime_watch")).toBe(false);
       const peek = screen.getByTestId("nexus-agent-details-peek");
-      // v5: a live, not-busy agent reads Idle.
+      // a live, not-busy agent reads Idle.
       expect(peek.textContent).toContain("Idle");
       expect(peek.textContent).not.toContain("Offline");
     } finally {
@@ -485,21 +485,21 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
   it("does not borrow live successor B heartbeat, startedAt, capabilities, presence, or operatorStopped on remote AgentBrief or AgentDetailsPeek for old session A", async () => {
     const now = Date.now();
     const remoteOldMember: NexusMember = {
-      agentId: "a_vertex",
-      identity: "nexus-identity-vertex",
-      name: "Vertex@agent-box",
-      sessionId: "s_vertex_old",
+      agentId: "a_visitor",
+      identity: "nexus-identity-visitor",
+      name: "Visitor@agent-box",
+      sessionId: "s_visitor_old",
       agent: "claude",
       role: "builder",
       presence: "offline",
       currentWork: null,
       remote: true,
       node: "agent-box",
-      remoteName: "Vertex",
+      remoteName: "Visitor",
     };
     const liveSuccessorRuntime: NexusRuntime = {
-      agentId: "a_vertex",
-      runtimeId: "s_vertex_new",
+      agentId: "a_visitor",
+      runtimeId: "s_visitor_new",
       active: true,
       presence: "online",
       harness: "claude",
@@ -519,8 +519,8 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
     const rendered = render(
       <AgentBrief
         ui={ui}
-        name="Vertex@agent-box"
-        authority={{ agentId: "a_vertex", sessionId: "s_vertex_old", node: "agent-box" }}
+        name="Visitor@agent-box"
+        authority={{ agentId: "a_visitor", sessionId: "s_visitor_old", node: "agent-box" }}
         gatewayUrl="http://nexus"
       />,
     );
@@ -544,7 +544,7 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
     // Also when old session A is completely absent from members and only live successor B exists in members + runtimes.
     const remoteLiveSuccessorMember: NexusMember = {
       ...remoteOldMember,
-      sessionId: "s_vertex_new",
+      sessionId: "s_visitor_new",
       presence: "online",
     };
     const absentUi = await makeRemoteUi({
@@ -554,8 +554,8 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
     const absentRendered = render(
       <AgentBrief
         ui={absentUi.ui}
-        name="Vertex@agent-box"
-        authority={{ agentId: "a_vertex", sessionId: "s_vertex_old", node: "agent-box" }}
+        name="Visitor@agent-box"
+        authority={{ agentId: "a_visitor", sessionId: "s_visitor_old", node: "agent-box" }}
         gatewayUrl="http://nexus"
       />,
     );
@@ -579,11 +579,11 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
         ctx={ui.ctx}
         sourceEpoch={1}
       >
-        <button type="button">Vox@agent-box</button>
+        <button type="button">Visitor@agent-box</button>
       </AgentDetailsPeek>,
     );
     try {
-      fireEvent.focus(screen.getByRole("button", { name: "Vertex@agent-box" }));
+      fireEvent.focus(screen.getByRole("button", { name: "Visitor@agent-box" }));
       await act(async () => {});
       const peek = screen.getByTestId("nexus-agent-details-peek");
       expect(peek.textContent).toContain("Offline");
@@ -598,21 +598,21 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
   it("does not borrow stopped (operatorStopped) successor B operatorStopped or timestamps on remote AgentBrief or AgentDetailsPeek for old session A", async () => {
     const now = Date.now();
     const remoteOldMember: NexusMember = {
-      agentId: "a_vertex",
-      identity: "nexus-identity-vertex",
-      name: "Vertex@agent-box",
-      sessionId: "s_vertex_old",
+      agentId: "a_visitor",
+      identity: "nexus-identity-visitor",
+      name: "Visitor@agent-box",
+      sessionId: "s_visitor_old",
       agent: "claude",
       role: "builder",
       presence: "offline",
       currentWork: null,
       remote: true,
       node: "agent-box",
-      remoteName: "Vertex",
+      remoteName: "Visitor",
     };
     const operatorStoppedSuccessorRuntime: NexusRuntime = {
-      agentId: "a_vertex",
-      runtimeId: "s_vertex_new",
+      agentId: "a_visitor",
+      runtimeId: "s_visitor_new",
       active: false,
       stoppedAt: now - 5_000,
       presence: "offline",
@@ -633,8 +633,8 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
     const rendered = render(
       <AgentBrief
         ui={ui}
-        name="Vertex@agent-box"
-        authority={{ agentId: "a_vertex", sessionId: "s_vertex_old", node: "agent-box" }}
+        name="Visitor@agent-box"
+        authority={{ agentId: "a_visitor", sessionId: "s_visitor_old", node: "agent-box" }}
         gatewayUrl="http://nexus"
       />,
     );
@@ -653,7 +653,7 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
     // Also when old session A is completely absent from members and only stopped successor B exists in members + runtimes.
     const remoteStoppedSuccessorMember: NexusMember = {
       ...remoteOldMember,
-      sessionId: "s_vertex_new",
+      sessionId: "s_visitor_new",
       presence: "offline",
     };
     const absentUi = await makeRemoteUi({
@@ -663,8 +663,8 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
     const absentRendered = render(
       <AgentBrief
         ui={absentUi.ui}
-        name="Vertex@agent-box"
-        authority={{ agentId: "a_vertex", sessionId: "s_vertex_old", node: "agent-box" }}
+        name="Visitor@agent-box"
+        authority={{ agentId: "a_visitor", sessionId: "s_visitor_old", node: "agent-box" }}
         gatewayUrl="http://nexus"
       />,
     );
@@ -688,11 +688,11 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
         ctx={ui.ctx}
         sourceEpoch={1}
       >
-        <button type="button">Vox@agent-box</button>
+        <button type="button">Visitor@agent-box</button>
       </AgentDetailsPeek>,
     );
     try {
-      fireEvent.focus(screen.getByRole("button", { name: "Vertex@agent-box" }));
+      fireEvent.focus(screen.getByRole("button", { name: "Visitor@agent-box" }));
       await act(async () => {});
       const peek = screen.getByTestId("nexus-agent-details-peek");
       expect(peek.textContent).not.toContain("Last seen");
@@ -704,18 +704,18 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
 
   it("refuses runtime_watch, terminal attach, and Kill/Evict lifecycle dispatch for successor B on a mounted old pinned local AgentBrief A", async () => {
     const memberB: NexusMember = {
-      agentId: "a_harbor",
-      identity: "nexus-identity-harbor",
-      name: "harbor",
-      sessionId: "s_harbor_new",
+      agentId: "a_integrator",
+      identity: "nexus-identity-integrator",
+      name: "integrator",
+      sessionId: "s_integrator_new",
       agent: "claude",
       role: "builder",
       presence: "online",
       currentWork: null,
     };
     const runtimeB: NexusRuntime = {
-      agentId: "a_harbor",
-      runtimeId: "s_harbor_new",
+      agentId: "a_integrator",
+      runtimeId: "s_integrator_new",
       active: true,
       presence: "online",
       harness: "claude",
@@ -730,11 +730,11 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
     });
     invoke.mockClear();
 
-    const authorityA = { agentId: "a_harbor", sessionId: "s_harbor_old" };
+    const authorityA = { agentId: "a_integrator", sessionId: "s_integrator_old" };
     const rendered = render(
       <AgentBrief
         ui={ui}
-        name="harbor"
+        name="integrator"
         authority={authorityA}
         gatewayUrl="http://nexus"
       />,
@@ -751,7 +751,7 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
 
       await dispatchAgentBriefLifecycle({
         ui,
-        name: "harbor",
+        name: "integrator",
         verb: "kill_agent",
         authority: authorityA,
         member: null,
@@ -760,7 +760,7 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
       });
       await dispatchAgentBriefLifecycle({
         ui,
-        name: "harbor",
+        name: "integrator",
         verb: "evict_agent",
         authority: authorityA,
         member: null,
@@ -772,24 +772,24 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
       expect(
         invoke.mock.calls.some(([verb]) => verb === "kill_agent" || verb === "evict_agent" || verb === "delete_agent"),
       ).toBe(false);
-      expect(fail).toHaveBeenCalledWith("nexus.kill_agent(harbor)", expect.any(Error));
-      expect(fail).toHaveBeenCalledWith("nexus.evict_agent(harbor)", expect.any(Error));
+      expect(fail).toHaveBeenCalledWith("nexus.kill_agent(integrator)", expect.any(Error));
+      expect(fail).toHaveBeenCalledWith("nexus.evict_agent(integrator)", expect.any(Error));
 
       // Also verify that when A WAS mounted and then replaced by B, Open terminal disappears and Kill/Evict stay absent + refused.
       rendered.unmount();
       const memberA: NexusMember = {
-        agentId: "a_harbor",
-        identity: "nexus-identity-harbor",
-        name: "harbor",
-        sessionId: "s_harbor_old",
+        agentId: "a_integrator",
+        identity: "nexus-identity-integrator",
+        name: "integrator",
+        sessionId: "s_integrator_old",
         agent: "claude",
         role: "builder",
         presence: "online",
         currentWork: null,
       };
       const runtimeA: NexusRuntime = {
-        agentId: "a_harbor",
-        runtimeId: "s_harbor_old",
+        agentId: "a_integrator",
+        runtimeId: "s_integrator_old",
         active: true,
         presence: "online",
         harness: "claude",
@@ -807,7 +807,7 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
       const reboundRendered = render(
         <AgentBrief
           ui={ui}
-          name="harbor"
+          name="integrator"
           authority={authorityA}
           gatewayUrl="http://nexus"
         />,
@@ -834,7 +834,7 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
 
         await dispatchAgentBriefLifecycle({
           ui,
-          name: "harbor",
+          name: "integrator",
           verb: "kill_agent",
           authority: authorityA,
           member: memberA,
@@ -843,7 +843,7 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
         });
         await dispatchAgentBriefLifecycle({
           ui,
-          name: "harbor",
+          name: "integrator",
           verb: "evict_agent",
           authority: authorityA,
           member: memberA,
@@ -865,18 +865,18 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
   it("suppresses and refuses agent-wide Kill/Evict writes on mounted pinned local AgentBrief A when roster retains offline A plus live B", async () => {
     const now = Date.now();
     const liveA: NexusMember = {
-      agentId: "a_harbor",
-      identity: "nexus-identity-harbor",
-      name: "harbor",
-      sessionId: "s_harbor_old",
+      agentId: "a_integrator",
+      identity: "nexus-identity-integrator",
+      name: "integrator",
+      sessionId: "s_integrator_old",
       agent: "claude",
       role: "builder",
       presence: "online",
       currentWork: null,
     };
     const runtimeA: NexusRuntime = {
-      agentId: "a_harbor",
-      runtimeId: "s_harbor_old",
+      agentId: "a_integrator",
+      runtimeId: "s_integrator_old",
       active: true,
       presence: "online",
       harness: "claude",
@@ -889,11 +889,11 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
       initialMembers: [liveA],
       initialRuntimes: [runtimeA],
     });
-    const authorityA = { agentId: "a_harbor", sessionId: "s_harbor_old" };
+    const authorityA = { agentId: "a_integrator", sessionId: "s_integrator_old" };
     const rendered = render(
       <AgentBrief
         ui={ui}
-        name="harbor"
+        name="integrator"
         authority={authorityA}
         gatewayUrl="http://nexus"
       />,
@@ -905,21 +905,21 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
       expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
       expect(screen.queryByRole("button", { name: "Evict" })).toBeNull();
 
-      // Roster now retains offline A alongside relaunched live B sharing agentId a_harbor.
+      // Roster now retains offline A alongside relaunched live B sharing agentId a_integrator.
       const offlineA: NexusMember = { ...liveA, presence: "offline" };
       const liveB: NexusMember = {
-        agentId: "a_harbor",
-        identity: "nexus-identity-harbor",
-        name: "harbor",
-        sessionId: "s_harbor_new",
+        agentId: "a_integrator",
+        identity: "nexus-identity-integrator",
+        name: "integrator",
+        sessionId: "s_integrator_new",
         agent: "claude",
         role: "builder",
         presence: "online",
         currentWork: null,
       };
       const runtimeB: NexusRuntime = {
-        agentId: "a_harbor",
-        runtimeId: "s_harbor_new",
+        agentId: "a_integrator",
+        runtimeId: "s_integrator_new",
         active: true,
         presence: "online",
         harness: "claude",
@@ -938,7 +938,7 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
       });
 
       // memberForAgent still finds retained offline A, but pinned Brief must emit zero agent-wide writes.
-      expect(ui.memberForAgent("harbor", authorityA)?.sessionId).toBe("s_harbor_old");
+      expect(ui.memberForAgent("integrator", authorityA)?.sessionId).toBe("s_integrator_old");
       expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
       expect(screen.queryByRole("button", { name: "Evict" })).toBeNull();
       expect(screen.queryByRole("button", { name: "Open terminal" })).toBeNull();
@@ -946,7 +946,7 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
 
       await dispatchAgentBriefLifecycle({
         ui,
-        name: "harbor",
+        name: "integrator",
         verb: "kill_agent",
         authority: authorityA,
         member: offlineA,
@@ -955,7 +955,7 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
       });
       await dispatchAgentBriefLifecycle({
         ui,
-        name: "harbor",
+        name: "integrator",
         verb: "evict_agent",
         authority: authorityA,
         member: offlineA,
@@ -967,8 +967,8 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
       expect(
         invoke.mock.calls.some(([verb]) => verb === "kill_agent" || verb === "evict_agent" || verb === "delete_agent"),
       ).toBe(false);
-      expect(fail).toHaveBeenCalledWith("nexus.kill_agent(harbor)", expect.any(Error));
-      expect(fail).toHaveBeenCalledWith("nexus.evict_agent(harbor)", expect.any(Error));
+      expect(fail).toHaveBeenCalledWith("nexus.kill_agent(integrator)", expect.any(Error));
+      expect(fail).toHaveBeenCalledWith("nexus.evict_agent(integrator)", expect.any(Error));
     } finally {
       rendered.unmount();
       ui.dispose();
@@ -979,18 +979,18 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
     const now = Date.now();
     // Stale roster snapshot still holds A as online even though daemon has already relaunched B.
     const staleLiveA: NexusMember = {
-      agentId: "a_harbor",
-      identity: "nexus-identity-harbor",
-      name: "harbor",
-      sessionId: "s_harbor_old",
+      agentId: "a_integrator",
+      identity: "nexus-identity-integrator",
+      name: "integrator",
+      sessionId: "s_integrator_old",
       agent: "claude",
       role: "builder",
       presence: "online",
       currentWork: null,
     };
     const relaunchedRuntimeB: NexusRuntime = {
-      agentId: "a_harbor",
-      runtimeId: "s_harbor_new",
+      agentId: "a_integrator",
+      runtimeId: "s_integrator_new",
       active: true,
       presence: "online",
       harness: "claude",
@@ -1005,11 +1005,11 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
     });
     invoke.mockClear();
 
-    const authorityA = { agentId: "a_harbor", sessionId: "s_harbor_old" };
+    const authorityA = { agentId: "a_integrator", sessionId: "s_integrator_old" };
     const rendered = render(
       <AgentBrief
         ui={ui}
-        name="harbor"
+        name="integrator"
         authority={authorityA}
         gatewayUrl="http://nexus"
       />,
@@ -1018,13 +1018,13 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
       await act(async () => {});
       tab("Session");
 
-      expect(ui.memberForAgent("harbor", authorityA)?.presence).toBe("online");
+      expect(ui.memberForAgent("integrator", authorityA)?.presence).toBe("online");
       expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
       expect(screen.queryByRole("button", { name: "Evict" })).toBeNull();
 
       await dispatchAgentBriefLifecycle({
         ui,
-        name: "harbor",
+        name: "integrator",
         verb: "kill_agent",
         authority: authorityA,
         member: staleLiveA,
@@ -1033,7 +1033,7 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
       });
       await dispatchAgentBriefLifecycle({
         ui,
-        name: "harbor",
+        name: "integrator",
         verb: "evict_agent",
         authority: authorityA,
         member: staleLiveA,
@@ -1045,8 +1045,8 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
       expect(
         invoke.mock.calls.some(([verb]) => verb === "kill_agent" || verb === "evict_agent" || verb === "delete_agent"),
       ).toBe(false);
-      expect(fail).toHaveBeenCalledWith("nexus.kill_agent(harbor)", expect.any(Error));
-      expect(fail).toHaveBeenCalledWith("nexus.evict_agent(harbor)", expect.any(Error));
+      expect(fail).toHaveBeenCalledWith("nexus.kill_agent(integrator)", expect.any(Error));
+      expect(fail).toHaveBeenCalledWith("nexus.evict_agent(integrator)", expect.any(Error));
     } finally {
       rendered.unmount();
       ui.dispose();

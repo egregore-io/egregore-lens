@@ -29,6 +29,8 @@ export function useWorkspaceDock(items: DockItem[], sections: DockItem[]) {
 
   return {
     ...prefs.visible,
+    availableSections: prefs.available.sections,
+    saveSections: (ids?: string[]) => prefs.save("sections", ids),
     editSections: () => open("sections"),
     editTabs: () => open("tabs"),
     dialogs: (

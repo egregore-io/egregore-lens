@@ -32,7 +32,7 @@ HEADINGS = {
     "runbook": (("Run", "Undo", "Verify"), ()),
     "note": ((), ()),
 }
-# Each identifier names a reviewed renderer. The unversioned form means v1.
+# Each identifier names a reviewed renderer. The unversioned form means revision 1.
 PROPS = {
     "BottomLine": {"text"}, "StageTrack": {"stages", "current"}, "WhatChanged": {"title"},
     "Flowchart": set(), "Timeline": set(), "Diff": set(),
@@ -206,8 +206,7 @@ _PRESERVED_WORDS = frozenset({
     "Claude", "Codex", "Whisper", "Kokoro", "WebSocket", "WebSockets", "TTS", "BGM",
     "PR", "PRs", "DB", "CPU", "IPC", "CDP", "E2E", "UUID", "TTL", "TOFU", "Ed25519",
     "OAuth", "WebAuthn", "OOM", "ACL", "SDK", "PM", "RCA", "RCAs", "RC", "YAML", "TOML",
-    "Earl", "Bob", "Theo", "Trisha", "Rudy", "Vega", "Rook", "Kalman", "Milan", "Vox",
-    "PA", "BEA", "Pliny", "Iris", "Orin", "Directory", "Overview",
+    "PA", "Directory", "Overview",
 })
 _PRESERVED_LOWER = {w.lower(): w for w in _PRESERVED_WORDS}
 _PRESERVED_PHRASES = (
@@ -608,7 +607,7 @@ def _plugin_handle(tag: str):
 
 
 def _plugin_block(lines, number, plugins, allowed, nested):
-    """Check inert v1 scalars only. The installed manifest and grants belong to the host."""
+    """Check inert revision 1 scalars only. The installed manifest and grants belong to the host."""
     tag = lines[number - 1].strip()[3:]
     provider = _plugin_handle(tag)
     problem = None
@@ -665,7 +664,7 @@ def _local_text(value: str) -> bool:
 
 
 def _local_component(lines, number, tag, definitions, allowed, nested):
-    """Validate a local v1 composition without evaluating or expanding it."""
+    """Validate a local revision 1 composition without evaluating or expanding it."""
     end = number
     if tag == "PageComponent":
         # Skip the entire definition, including any invalid nested action.

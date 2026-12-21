@@ -1,13 +1,13 @@
 // @vitest-environment jsdom
-// Repro for reopened T-1082 (base: main c5e4e95a6):
+// Repro for reopened (base: main c5e4e95a6):
 // Restored linked session pane on cold boot / page reload races Conversation's
 // private localStatus against NexusStore.snapshot.status (null until members/threads
 // finish), causing:
-//   (1) With T-1159 cached fleet members hydrated while snapshot.status === null:
+// (1) With cached fleet members hydrated while snapshot.status === null:
 //       bootstrapSession hits cached memberForAgent, skips store.refresh(), and
 //       rejects at laneSourceCurrent() with "This conversation is linked on another
 //       Gateway", permanently showing the red banner and never calling observe_tail.
-//   (2) With or without T-1159 cache: retainSessionObserver() fires while
+// (2) With or without cache: retainSessionObserver fires while
 //       snapshot.status === null, returns a no-op cleanup, and its useEffect deps
 //       never re-run once snapshot.status connects — leaving sessionObserverRefs
 //       empty and the 2s Gateway history poll permanently dead.
@@ -32,12 +32,12 @@ vi.mock("@/stores/ai/providers", () => ({
 
 const GW = "http://127.0.0.1:4100";
 const AGENT_IDS = {
-  agentId: "a_s_0123456777b3191ca1fbe08d84b9d3eb",
-  sessionId: "s_012345670fe458c16a759e6e76591338",
+  agentId: "a_s_2222222200025865b5f9a91c2944b4f4",
+  sessionId: "s_01234567000362983e6b3eff47989095",
 };
 const RESTORED_PARAMS = {
   mode: "session",
-  target: "triage",
+  target: "planner",
   ...AGENT_IDS,
   gatewayUrl: GW,
 };
@@ -47,12 +47,12 @@ const STATUS_CONNECTED = {
   writeAuthenticated: true,
   gatewayUrl: GW,
   recordingMode: "gateway" as const,
-  localOperatorName: "Owner",
+  localOperatorName: "Supervisor",
   localOperatorProject: "egregore",
-  sourceGeneration: "gen-t1082-repro",
+  sourceGeneration: "gen-reload",
 };
 const AGENT_MEMBER = {
-  name: "triage",
+  name: "planner",
   ...AGENT_IDS,
   agent: "claude",
   role: "agent",
@@ -117,7 +117,7 @@ function makeHarness() {
     if (verb === "session_transcript_cached") return null;
     if (verb === "queue_snapshot") {
       return {
-        target: "triage",
+        target: "planner",
         sessionId: AGENT_IDS.sessionId,
         commands: [],
         seq: 0,
@@ -132,7 +132,7 @@ function makeHarness() {
             id: "live-reply-1",
             role: "agent",
             when: 1000,
-            text: "Latest live reply from triage",
+            text: "Latest live reply from planner",
             sourceSeq: "100",
             settled: true,
           },
@@ -187,7 +187,7 @@ function makeHarness() {
 
 describe("restored linked session pane on cold boot / page reload", () => {
   it("with fleet cache populated: must not show 'linked on another Gateway' banner and must start observe_tail + retain observer once store connects", async () => {
-    // Seed T-1159 localStorage fleet cache (exact state after normal session before reload/restart).
+    // Seed localStorage fleet cache (exact state after normal session before reload/restart).
     writeCachedFleetStatus(
       GW,
       { members: [AGENT_MEMBER], threads: [], runtimes: [] },
@@ -199,14 +199,14 @@ describe("restored linked session pane on cold boot / page reload", () => {
     const { ui, invoke, completeInitialRoster } = makeHarness();
     const Conversation = makeConversation(ui);
 
-    // Start store refresh (status resolves, T-1159 hydrates cached members while snapshot.status is still null).
+    // Start store refresh (status resolves, hydrates cached members while snapshot.status is still null).
     const refreshPromise = ui.store.refresh();
     await act(async () => {
       await Promise.resolve();
       await Promise.resolve();
     });
 
-    // Mount restored triage pane while snapshot.status is still null and members came from T-1159 cache.
+    // Mount restored planner pane while snapshot.status is still null and members came from the local cache.
     render(<Conversation params={RESTORED_PARAMS} active updateParams={() => {}} />);
     await act(async () => {
       await Promise.resolve();
@@ -222,7 +222,7 @@ describe("restored linked session pane on cold boot / page reload", () => {
       await Promise.resolve();
     });
 
-    const laneKey = ui.sessionLaneKey("triage", {
+    const laneKey = ui.sessionLaneKey("planner", {
       ...AGENT_IDS,
       gatewayUrl: GW,
     });
@@ -238,7 +238,7 @@ describe("restored linked session pane on cold boot / page reload", () => {
       banner: null,
       observeTailStarted: true,
       laneObserved: true,
-      activeLaneTarget: "triage",
+      activeLaneTarget: "planner",
     });
   });
 
@@ -253,7 +253,7 @@ describe("restored linked session pane on cold boot / page reload", () => {
       await Promise.resolve();
     });
 
-    // Mount restored triage pane: private localStatus resolves connected while store.snapshot.status is still null.
+    // Mount restored planner pane: private localStatus resolves connected while store.snapshot.status is still null.
     render(<Conversation params={RESTORED_PARAMS} active updateParams={() => {}} />);
     await act(async () => {
       await Promise.resolve();
@@ -269,7 +269,7 @@ describe("restored linked session pane on cold boot / page reload", () => {
       await Promise.resolve();
     });
 
-    const laneKey = ui.sessionLaneKey("triage", {
+    const laneKey = ui.sessionLaneKey("planner", {
       ...AGENT_IDS,
       gatewayUrl: GW,
     });
@@ -285,7 +285,7 @@ describe("restored linked session pane on cold boot / page reload", () => {
       banner: null,
       observeTailStarted: true,
       laneObserved: true,
-      activeLaneTarget: "triage",
+      activeLaneTarget: "planner",
     });
   });
 
@@ -307,7 +307,7 @@ describe("restored linked session pane on cold boot / page reload", () => {
     expect(ui.store.getSnapshot().status).toBeNull();
     expect(ui.store.getSnapshot().members.length).toBeGreaterThan(0);
 
-    const bootstrapPromise = ui.bootstrapSession("triage", AGENT_IDS.sessionId, true, {
+    const bootstrapPromise = ui.bootstrapSession("planner", AGENT_IDS.sessionId, true, {
       ...AGENT_IDS,
       gatewayUrl: GW,
     });

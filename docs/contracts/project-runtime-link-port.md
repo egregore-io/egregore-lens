@@ -1044,7 +1044,7 @@ an open thread on an open ticket addresses the person and they have not
 answered since. Missing sources give a lower bound. The queue and header
 exclude the same pending actions throughout their Undo interval.
 Overview initially shows five pending entries, retaining Undo receipts.
-The full Needs you tab has no preview cap. Ready and Ready for Owner
+The full Needs you tab has no preview cap. Ready and Ready for Operator
 are operator handoffs even with an agent assignee. Ready for PM is not.
 Only an operator-ready ticket offers Accept. Home counts separate Ready
 from ordinary review. Overview uses the assignee and time in status,
@@ -1349,7 +1349,7 @@ and Projects still imports no Action Board or Nexus code.
      actively working on an assigned in-progress/waiting project ticket; idle,
      offline, unavailable, unresolved and concierge members are never shown).
      Each row shows the member's avatar (identicon), name (with subagent glyph
-     for child/worker sessions), live state (`working` or `waiting on Owner`),
+     for child/worker sessions), live state (`working` or `waiting on Operator`),
      and the ticket chip (`T-<n>`) where the Action Board store knows it
      (clicking the chip opens the ticket in the right rail via `openTaskTab`;
      clicking the row opens the session or linked agent). When nobody is
@@ -1385,7 +1385,7 @@ and Projects still imports no Action Board or Nexus code.
 
 ## Native agent sessions in more than one project (T-33)
 
-Ruling 1 (Owner, 2026-12-02): one agent session may belong to several
+Ruling 1 (Operator, 2026-12-02): one agent session may belong to several
 projects, and linking never moves it. A native Lens session keeps its one
 home (`session_ui.project_id`, changed only by Move to project / Remove from
 project). Every further project membership is a runtime link written by the

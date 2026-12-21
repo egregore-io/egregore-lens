@@ -1,4 +1,4 @@
-"""T-529 tests: BoundSession.fork_session and BoundSession.rewind_session."""
+"""tests: BoundSession.fork_session and BoundSession.rewind_session."""
 
 from __future__ import annotations
 

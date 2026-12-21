@@ -206,6 +206,7 @@ from lens_nexus_plugin.agent_skills import (
     is_local_gateway_url,
     normalize_harness,
 )
+from lens_nexus_plugin import daemon_ipc as _daemon_ipc
 from lens_nexus_plugin.custom_mcp_tools import (
     CustomMcpToolCache,
     discover_custom_mcp_tools,
@@ -242,6 +243,9 @@ from lens_nexus_plugin.bridge_models import (
     NexusAgentConfigSetProjectMemberArgs,
     NexusAgentConfigSetScopeArgs,
     NexusAgentArgs,
+    NexusAgentDoctorArgs,
+    NexusAgentDoctorEntry,
+    NexusAgentDoctorResult,
     NexusAgentRuntimesArgs,
     NexusAgentShowResult,
     NexusAgentLaunchArgs,
@@ -297,16 +301,24 @@ from lens_nexus_plugin.bridge_models import (
     NexusAgentMemorySettingsGetArgs,
     NexusAgentMemorySettingsResult,
     NexusAgentMemorySettingsSetArgs,
+    NexusVoiceCleanupArgs,
+    NexusVoiceCleanupResult,
     NexusMcpGrantAuditResult,
     NexusMcpGrantEffectiveResult,
+    NexusMcpGrantGlobalMutationResult,
+    NexusMcpGrantGlobalResult,
     NexusMcpGrantListResult,
     NexusMcpGrantMutationResult,
     NexusMcpGrantResetResult,
     NexusMcpGrantsAuditArgs,
     NexusMcpGrantsEffectiveArgs,
+    NexusMcpGrantsGlobalArgs,
     NexusMcpGrantsListArgs,
     NexusMcpGrantsResetArgs,
     NexusMcpGrantsSetArgs,
+    NexusMcpGrantsSetGlobalArgs,
+    NexusAgentToolRequirementsArgs,
+    NexusAgentToolRequirementsResult,
     NexusExpectedViewer,
     NexusSetAgentAvatarArgs,
     NexusSetAgentAvatarResult,
@@ -359,6 +371,8 @@ from lens_nexus_plugin.bridge_models import (
     NexusSubmissionRecoveryArgs,
     NexusQueueDismissArgs,
     NexusQueueDismissResult,
+    NexusDlqArgs,
+    NexusDlqMutationResult,
     NexusQueueSnapshotResult,
     NexusRailSeenArgs,
     NexusRailSeenResult,
@@ -472,10 +486,13 @@ def _member_has_nature(member: NexusMember, nature: str) -> bool:
 
 
 _TIMEOUT_S = 5.0
-# T-1811: login start waits for the vendor CLI to print its sign-in URL or
+# login start waits for the vendor CLI to print its sign-in URL or
 # device code (the Gateway allows up to 12s), so it gets a longer budget.
 _LOGIN_START_PATH = "/api/v1/accounts/login/start"
 _LOGIN_START_TIMEOUT_S = 30.0
+# Composer dictation cleanup: the Gateway hard-times out at 3s; Lens gives up at 4s.
+_VOICE_CLEANUP_PATH = "/api/v1/voice/cleanup"
+_VOICE_CLEANUP_TIMEOUT_S = 4.0
 _LAUNCH_TIMEOUT_S = 15.0
 _REMOTE_PEER_RPC_TIMEOUT_S = 20.0
 _REMOTE_COMPACT_TIMEOUT_S = _REMOTE_PEER_RPC_TIMEOUT_S
@@ -558,7 +575,7 @@ _LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1", "[::1]")
 
 def _assert_loopback(url: str) -> None:
     """The manifest declares network:localhost ONLY — a remote gateway needs
-    network:internet declared instead (beatrice's audit: make the declared
+    network:internet declared instead (reviewer's audit: make the declared
     capability actually bound what the code can reach)."""
     host = httpx.URL(url).host
     if host not in _LOOPBACK_HOSTS:
@@ -587,14 +604,14 @@ def _gateway_discovery() -> dict[str, Any]:
     return record if isinstance(record, dict) else {}
 
 
-# -- gateway resolution contract (C6, ratified 2026-07-05) --------------------
+# -- gateway resolution contract (C6, ratified) --------------------
 # docs/contracts/gateway-resolution.md — env (unprobed) → live manual storage
 # → discovery in $NEXUS_HOME (pid-alive + healthy) → legacy (health-gated).
 # Never adopt a gateway failing /capabilities; nothing healthy = fail loud
 # naming every candidate tried.
 
 _HEALTH_PATH = "/api/v1/health"
-# 2.0s bit Owner live 2026-07-10: under SwiftShader the renderer starved the
+# 2.0s bit the operator during use under SwiftShader the renderer starved the
 # whole process for >2s, one false ConnectTimeout poisoned the cache, and
 # every command in the window failed "no healthy nexus gateway" while the
 # gateway answered in ~2ms. A loopback gateway either answers in milliseconds
@@ -720,7 +737,7 @@ async def resolve_gateway_url(
             " or store"
             " gatewayUrl in the plugin settings"
         )
-        # T-1755: During a Gateway restart on single-source auto-discovery,
+        # During a Gateway restart on single-source auto-discovery,
         # gateway.json can be briefly absent while the replacement starts.
         if (
             previous_discovery_url
@@ -736,7 +753,7 @@ async def resolve_gateway_url(
     # caller supplies it only for the same configuration and discovery record.
     if previous_selection and (*previous_selection, "failed health") in tried:
         raise _GatewayOffline(message, previous_selection[0], kind="config")
-    # T-1755: During a Gateway restart on single-source auto-discovery, the old
+    # During a Gateway restart on single-source auto-discovery, the old
     # Gateway PID exits ("stale — pid not alive") or a replacement PID/instanceId
     # at the same URL is still starting ("failed health") before passing /health.
     if (
@@ -1090,7 +1107,7 @@ def _hrana_value(value: object) -> object | None:
 TERMINAL_EVENT = "nexus:terminal"
 
 #: Every subscribed reserved `sys.*` developer event is routed onto the
-#: plugin's bus lanes (T-1170 B1, lanes.py). The subscription list is
+#: plugin's bus lanes (B1, lanes.py). The subscription list is
 #: `_BUS_TOPICS`; adding a topic is a one-line append.
 from lens_nexus_plugin.lanes import route_fleet_event, route_session_mutation
 
@@ -1098,7 +1115,7 @@ from lens_nexus_plugin.lanes import route_fleet_event, route_session_mutation
 #: progress is read through Gateway history; live projection is separate.
 SESSION_STREAM_EVENT = "nexus:session-stream"
 
-#: Dedicated quiet channel for structured Action Board ticket updates (T-278).
+#: Dedicated quiet channel for structured Action Board ticket updates.
 #: Never uses operator DMs; suppressed from unread marks, notifications, and inbox.
 TICKET_UPDATES_CHANNEL = "ticket-updates"
 TICKET_UPDATES_TOPIC = f"sys.message.thread.{TICKET_UPDATES_CHANNEL}"
@@ -1106,7 +1123,7 @@ _TICKET_UPDATES_SYNC_LIMIT = 50
 
 #: Reserved topics the plugin subscribes to. sys.fleet.status carries
 #: agent_lifecycle events (rail presence); sys.agent.lifecycle delivers
-#: command/projection lifecycle progress pushes (T-1159/T-1161);
+#: command/projection lifecycle progress pushes;
 #: sys.message.thread.ticket-updates delivers quiet Action Board updates.
 _BUS_TOPICS = (FLEET_STATUS_TOPIC, AGENT_LIFECYCLE_TOPIC, TICKET_UPDATES_TOPIC)
 
@@ -1287,7 +1304,7 @@ _ACCOUNT_ADMIN_PATCH_RE = re.compile(
     r"|identities/[A-Za-z0-9][A-Za-z0-9_-]*/proxy"
     r")$"
 )
-# T-1811: an operator sign-in's status is read over the admin transport.
+# an operator sign-in's status is read over the admin transport.
 _ACCOUNT_ADMIN_GET_RE = re.compile(
     r"^/api/v1/accounts/login/[A-Za-z0-9][A-Za-z0-9_-]*$"
 )
@@ -1299,6 +1316,7 @@ _ACCOUNT_ADMIN_POST_RE = re.compile(
     r"|identities/[A-Za-z0-9][A-Za-z0-9_-]*/accounts/attach"
     r")$"
 )
+_VOICE_CLEANUP_RE = re.compile(r"/api/v1/voice/cleanup")
 _ACCOUNT_ADMIN_DELETE_RE = re.compile(
     r"^/api/v1/identities/[A-Za-z0-9][A-Za-z0-9_-]*/accounts/[A-Za-z0-9][A-Za-z0-9_-]*$"
 )
@@ -1309,6 +1327,7 @@ _MCP_GRANTS_ADMIN_GET_PATHS = frozenset(
         "/api/v1/mcp/grants",
         "/api/v1/mcp/grants/effective",
         "/api/v1/mcp/grants/audit",
+        "/api/v1/mcp/grants/global",
     }
 )
 _MCP_GRANTS_ADMIN_POST_PATHS = frozenset(
@@ -1316,6 +1335,7 @@ _MCP_GRANTS_ADMIN_POST_PATHS = frozenset(
         "/api/v1/mcp/grants/grant",
         "/api/v1/mcp/grants/revoke",
         "/api/v1/mcp/grants/reset",
+        "/api/v1/mcp/grants/global",
     }
 )
 
@@ -1341,6 +1361,8 @@ def _is_link_admin_path(normalized: str, method: str = "GET") -> bool:
     if method == "PATCH" and _ACCOUNT_ADMIN_PATCH_RE.fullmatch(normalized):
         return True
     if method == "POST" and _ACCOUNT_ADMIN_POST_RE.fullmatch(normalized):
+        return True
+    if method == "POST" and _VOICE_CLEANUP_RE.fullmatch(normalized):
         return True
     if method == "DELETE" and _ACCOUNT_ADMIN_DELETE_RE.fullmatch(normalized):
         return True
@@ -1518,7 +1540,13 @@ class _LinkAdminTransport:
             async with httpx.AsyncClient(
                 base_url=self._gateway,
                 headers=headers,
-                timeout=_LOGIN_START_TIMEOUT_S if path == _LOGIN_START_PATH else _TIMEOUT_S,
+                timeout=(
+                    _LOGIN_START_TIMEOUT_S
+                    if path == _LOGIN_START_PATH
+                    else _VOICE_CLEANUP_TIMEOUT_S
+                    if path == _VOICE_CLEANUP_PATH
+                    else _TIMEOUT_S
+                ),
                 trust_env=False,
                 follow_redirects=False,
                 event_hooks={"request": [_on_request]},
@@ -1667,6 +1695,10 @@ class NexusBackend:
         self._control_auth_retry_failures = 0
         self._control_auth_retry_after = 0.0
         self._control_auth_retry_epoch = 0
+        self._control_auth_last_boot_id: str | None = None
+        self._control_auth_backoff_boot_id: str | None = None
+        self._control_auth_rejected_bearer: tuple[RecordingAuthScope, str] | None = None
+        self._gateway_unready_for_auth = False
         self._link_auth = LinkAdminAuth(
             login_in_progress=lambda: getattr(self, "_login_in_progress", 0) > 0
         )
@@ -1677,10 +1709,10 @@ class NexusBackend:
         # channel's latest time and the stored anchor are unchanged. Bounded.
         self._rail_cache: OrderedDict[tuple[str, str], tuple[str, dict]] = OrderedDict()
         # Single-flight coalescer for concurrent GET /api/v1/threads calls on the
-        # exact same (gateway, auth, generation) scope (T-1825).
+        # exact same (gateway, auth, generation) scope.
         self._threads_list_inflight: dict[tuple[Any, ...], asyncio.Task[Any]] = {}
         # Event-invalidated per-scope cache for GET /api/v1/agents/:id/metadata
-        # affordances (T-1902): eliminates the 24x metadata fanout on every members read.
+        # affordances: eliminates the 24x metadata fanout on every members read.
         self._affordance_cache: OrderedDict[tuple[str, str, str], tuple[float, dict[str, Any]]] = OrderedDict()
         self._affordance_inflight: dict[tuple[str, str, str], asyncio.Task[dict[str, Any]]] = {}
         self._affordance_global_gen: int = 0
@@ -1688,7 +1720,7 @@ class NexusBackend:
         self._affordance_cache_ttl_s: float = 300.0
         self._affordance_cache_max: int = 512
         # Event-invalidated, generation-fenced, single-flight caches for
-        # GET /api/v1/members and GET /api/v1/runtimes (T-1902): active only
+        # GET /api/v1/members and GET /api/v1/runtimes: active only
         # while the Gateway /api/v1/members/events push stream is live.
         self._roster_cache_lock = threading.Lock()
         self._members_cache: OrderedDict[tuple[str, str], tuple[float, NexusMembersResult]] = OrderedDict()
@@ -1699,7 +1731,7 @@ class NexusBackend:
         self._runtimes_inflight: dict[tuple[str, str], asyncio.Task[NexusRuntimesResult]] = {}
         self._runtimes_cache_gen: int = 0
         self._runtimes_cache_ttl_s: float = 15.0
-        # Per-scope TTL + single-flight cache for live MCP Hub provider probes (T-1902
+        # Per-scope TTL + single-flight cache for live MCP Hub provider probes (
         # bridge latency tail: prevents 3.1s agent_config_library stalls on repeated opens).
         self._hub_providers_cache: OrderedDict[tuple[str, str, str], tuple[float, float, dict[str, dict[str, Any]], bool]] = OrderedDict()
         self._hub_providers_inflight: dict[tuple[str, str, str], asyncio.Task[tuple[dict[str, dict[str, Any]], bool]]] = {}
@@ -1789,6 +1821,11 @@ class NexusBackend:
         for client in getattr(self, "_portable_clients", {}).values():
             client.sessions.invalidate()
         self._portable_clients = {}
+        retiring_streams = getattr(self, "_retiring_session_streams", None)
+        if retiring_streams:
+            for stream in tuple(retiring_streams):
+                stream.invalidate()
+            retiring_streams.clear()
         self._portable_scope = None
         self._clear_http_pool()
         if retire_control and hasattr(self, "_recording_auth"):
@@ -1801,6 +1838,9 @@ class NexusBackend:
             self._control_auth_stopped = False
             self._last_control_bearer = None
             self._last_control_proof = None
+            self._control_auth_rejected_bearer = None
+            self._control_auth_last_boot_id = None
+            self._gateway_unready_for_auth = False
             self._reset_control_auth_retry()
         if retire_control and hasattr(self, "_link_auth"):
             self._link_auth.invalidate()
@@ -1842,7 +1882,7 @@ class NexusBackend:
     def _rotate_local_operator_clients(self, url: str, bearer: str, *, renewal=None) -> None:
         """Rotate short-lived local-operator bearer credentials on the same
         authority without silently tearing down active ObserveReaders or leaving
-        TopicEventReader on the revoked token (T-1082)."""
+        TopicEventReader on the revoked token."""
         cache = getattr(self, "_operator_lifecycle_auth_cache", None)
         if isinstance(cache, dict):
             cache.clear()
@@ -1850,8 +1890,20 @@ class NexusBackend:
         self._portable_control_proof = None
         if hasattr(self, "_runtime_watches"):
             self._runtime_watches.invalidate_all()
+        retiring_streams = getattr(self, "_retiring_session_streams", None)
+        if retiring_streams is None:
+            retiring_streams = set()
+            self._retiring_session_streams = retiring_streams
         for client in getattr(self, "_portable_clients", {}).values():
-            client.sessions.invalidate()
+            retire = getattr(client.sessions, "retire_for_auth_rotation", None)
+            if callable(retire):
+                for stream in retire(new_bearer=bearer):
+                    retiring_streams.add(stream)
+            else:
+                client.sessions.invalidate()
+        retiring_streams.difference_update(
+            {stream for stream in tuple(retiring_streams) if getattr(stream, "closed", True)}
+        )
         self._portable_clients = {}
         self._portable_scope = None
         self._clear_http_pool()
@@ -1949,7 +2001,14 @@ class NexusBackend:
                     return
             else:
                 last = getattr(self, "_last_control_bearer", None)
-                if last is None or last[0] != scope or last[1] != rejected_bearer:
+                rejected_last = getattr(self, "_control_auth_rejected_bearer", None)
+                matches_last = last is not None and last[0] == scope and last[1] == rejected_bearer
+                matches_rejected = (
+                    rejected_last is not None
+                    and rejected_last[0] == scope
+                    and rejected_last[1] == rejected_bearer
+                )
+                if not matches_last and not matches_rejected:
                     return
             await self._ensure_local_operator_auth(
                 (scope.gateway, scope.source), force_refresh=True
@@ -2002,7 +2061,7 @@ class NexusBackend:
         lead_ms: int = 120_000,
     ) -> None:
         """Schedule a single proactive bearer rotation before expiry so active
-        ObserveReaders refresh in-band instead of dropping with 401 (T-1342, T-1518)."""
+        ObserveReaders refresh in-band instead of dropping with 401."""
         self._cancel_proactive_control_auth_refresh()
         if (
             self._has_explicit_credentials()
@@ -2305,35 +2364,43 @@ class NexusBackend:
         if (
             self._fleet is not None
             and self._fleet.base_url == url
-            and self._fleet.topics == desired_topics
             and getattr(self, "_fleet_reader_source_generation", None) == self._session_source_generation
         ):
-            if self._fleet_headers != headers:
-                # T-1519: rotate credentials in place on the live TopicEventReader
-                # instead of tearing it down (which resets afterSeq to 0, replays
-                # full message history, and aborts /api/v1/members/events).
-                update_headers = getattr(self._fleet, "update_headers", None)
-                if callable(update_headers):
-                    update_headers(dict(headers))
-                    self._fleet_headers = dict(headers)
-                else:
-                    # Fallback for test doubles without update_headers.
-                    self._fleet.stop()
-                    self._fleet = None
-            if self._fleet is not None:
-                if getattr(self._fleet, "push_unsupported", False):
-                    self._route_fleet(
-                        url,
-                        {
-                            "kind": "gateway_push_capability",
-                            "gatewayUrl": url,
-                            "topic": AGENT_LIFECYCLE_TOPIC,
-                            "supported": False,
-                            "error": getattr(self._fleet, "push_unsupported_error", None)
-                            or "sys.agent.lifecycle unsupported",
-                        },
-                    )
-                return
+            current_topics = tuple(getattr(self._fleet, "topics", ()))
+            can_reuse_topics = current_topics == desired_topics or (
+                set(current_topics).issubset(desired_topics)
+                and callable(getattr(self._fleet, "add_topics", None))
+            )
+            if can_reuse_topics:
+                if current_topics != desired_topics:
+                    new_topics = tuple(t for t in desired_topics if t not in current_topics)
+                    self._fleet.add_topics(new_topics)
+                if self._fleet_headers != headers:
+                    # rotate credentials in place on the live TopicEventReader
+                    # instead of tearing it down (which resets afterSeq to 0, replays
+                    # full message history, and aborts /api/v1/members/events).
+                    update_headers = getattr(self._fleet, "update_headers", None)
+                    if callable(update_headers):
+                        update_headers(dict(headers))
+                        self._fleet_headers = dict(headers)
+                    else:
+                        # Fallback for test doubles without update_headers.
+                        self._fleet.stop()
+                        self._fleet = None
+                if self._fleet is not None:
+                    if getattr(self._fleet, "push_unsupported", False):
+                        self._route_fleet(
+                            url,
+                            {
+                                "kind": "gateway_push_capability",
+                                "gatewayUrl": url,
+                                "topic": AGENT_LIFECYCLE_TOPIC,
+                                "supported": False,
+                                "error": getattr(self._fleet, "push_unsupported_error", None)
+                                or "sys.agent.lifecycle unsupported",
+                            },
+                        )
+                    return
         prev_after_seq: dict[str, int] | None = None
         prev_stream_epoch: str | None = None
         if self._fleet is not None:
@@ -2359,7 +2426,7 @@ class NexusBackend:
             if _is_ticket_updates_event(event):
                 await self._handle_ticket_updates_event(url, event, app_handle)
                 return
-            # T-1902: keep the per-agent metadata affordance cache and event-backed
+            # keep the per-agent metadata affordance cache and event-backed
             # members/runtimes caches consistent with Gateway events.
             ev_kind = event.get("kind")
             if ev_kind == "roster_changed":
@@ -2396,7 +2463,12 @@ class NexusBackend:
                         runtimes=runtimes_changed,
                         reason="resync" if is_resync else "roster_changed",
                     )
-                if is_resync or "permissions" in ev_keys:
+                if (
+                    is_resync
+                    or "permissions" in ev_keys
+                    or "mcp-grants" in ev_keys
+                    or "mcp-tools" in ev_keys
+                ):
                     self._invalidate_hub_providers_cache(reason="roster_changed")
                 if is_resync or "account-roster" in ev_keys or "accounts" in ev_keys:
                     accounts_mgr = getattr(self, "_accounts_mgr", None)
@@ -2404,6 +2476,8 @@ class NexusBackend:
                         accounts_mgr.invalidate_cache(
                             reason="resync" if is_resync else "roster_changed:account-roster"
                         )
+            elif ev_kind == "mcp_hub_changed":
+                self._invalidate_hub_providers_cache(reason="mcp_hub.changed")
             elif ev_kind == "agent_lifecycle":
                 self._invalidate_roster_cache(
                     gateway=url,
@@ -2418,7 +2492,7 @@ class NexusBackend:
                         self._invalidate_affordance_cache(gateway=url, agent_ref=ref.strip(), reason=f"lifecycle:{event.get('lifecycle')}")
                     else:
                         self._invalidate_affordance_cache(gateway=url, reason=f"lifecycle:{event.get('lifecycle')}")
-            # T-1170 B1: into the plugin's own lanes on the Lens bus.
+            # B1: into the plugin's own lanes on the Lens bus.
             self._route_fleet(url, event)
 
         if prev_after_seq or prev_stream_epoch:
@@ -2643,7 +2717,7 @@ class NexusBackend:
 
     def _configured_bearer(self, url: str) -> str | None:
         """The bearer ONLY if its provenance binds it to the gateway at
-        `url` (Prism, dm m_d893c97e): an env bearer belongs to the env-
+        `url` (Maintainer, dm m_d893c97e): an env bearer belongs to the env-
         configured gateway, a stored bearer to its stored bearerGatewayUrl,
         a legacy-config bearer to the legacy gatewayUrl. A bearer with no
         recorded gateway cannot prove where it belongs — fail closed, zero
@@ -2696,7 +2770,30 @@ class NexusBackend:
     def _reset_control_auth_retry(self) -> None:
         self._control_auth_retry_failures = 0
         self._control_auth_retry_after = 0.0
+        self._control_auth_backoff_boot_id = None
         self._control_auth_retry_epoch = getattr(self, "_control_auth_retry_epoch", 0) + 1
+
+    def _defer_control_auth_retry(
+        self,
+        detail: str | None,
+        *,
+        attempt_epoch: int | None = None,
+        boot_id: str | None = None,
+    ) -> tuple[int, float] | None:
+        current_epoch = getattr(self, "_control_auth_retry_epoch", 0)
+        if attempt_epoch is not None and current_epoch != attempt_epoch:
+            return None
+        self._control_auth_retry_epoch = current_epoch + 1
+        failures = getattr(self, "_control_auth_retry_failures", 0) + 1
+        delay = min(
+            _CONTROL_AUTH_RETRY_BASE_S * (2 ** min(failures - 1, 30)),
+            _CONTROL_AUTH_RETRY_MAX_S,
+        )
+        self._control_auth_retry_failures = failures
+        self._control_auth_retry_after = self._control_auth._monotonic() + delay
+        self._control_auth_backoff_boot_id = boot_id
+        self._control_auth_error = detail
+        return failures, delay
 
     async def _ensure_local_operator_auth(
         self,
@@ -2704,6 +2801,8 @@ class NexusBackend:
         *,
         force_refresh: bool = False,
     ) -> None:
+        from lens_nexus_plugin import daemon_ipc
+
         existing_loop = getattr(self, "_control_auth_loop", None)
         if existing_loop is None or existing_loop.is_closed() or not existing_loop.is_running():
             try:
@@ -2719,6 +2818,8 @@ class NexusBackend:
                 self._control_auth_stopped = False
                 self._last_control_bearer = None
                 self._last_control_proof = None
+                self._control_auth_rejected_bearer = None
+                self._control_auth_last_boot_id = None
                 self._reset_control_auth_retry()
             return
         scope = await self._recording_auth_scope()
@@ -2732,6 +2833,22 @@ class NexusBackend:
         self._control_scope = scope
         if self._control_auth_stopped:
             return
+        current_boot_id = daemon_ipc.peek_daemon_boot_id()
+        last_boot_id = getattr(self, "_control_auth_last_boot_id", None)
+        backoff_boot_id = getattr(self, "_control_auth_backoff_boot_id", None)
+        if current_boot_id is not None and (
+            (last_boot_id is not None and current_boot_id != last_boot_id)
+            or (backoff_boot_id is not None and current_boot_id != backoff_boot_id)
+        ):
+            # Daemon restarted with a new boot ID: drop stale cached operator token
+            # and clear backoff immediately so the first request after ready succeeds.
+            daemon_ipc.invalidate_operator_token()
+            self._reset_control_auth_retry()
+            if last_boot_id is not None and current_boot_id != last_boot_id:
+                self._control_auth.invalidate()
+                self._control_auth_last_boot_id = None
+        if force_refresh and getattr(self, "_control_auth_retry_after", 0.0) > 0.0:
+            self._reset_control_auth_retry()
         retry_after = getattr(self, "_control_auth_retry_after", 0.0)
         if retry_after > 0.0 and self._control_auth._monotonic() < retry_after:
             return
@@ -2762,19 +2879,14 @@ class NexusBackend:
                 raise
             detail = str(error).replace("recording", "control")
             if isinstance(error, (LocalOperatorUnavailable, TransientAuthError)):
-                if getattr(self, "_control_auth_retry_epoch", 0) != attempt_epoch:
+                deferred = self._defer_control_auth_retry(
+                    None if isinstance(error, LocalOperatorUnavailable) else detail,
+                    attempt_epoch=attempt_epoch,
+                    boot_id=current_boot_id,
+                )
+                if deferred is None:
                     return
-                self._control_auth_retry_epoch = attempt_epoch + 1
-                failures = getattr(self, "_control_auth_retry_failures", 0) + 1
-                delay = min(
-                    _CONTROL_AUTH_RETRY_BASE_S * (2 ** min(failures - 1, 30)),
-                    _CONTROL_AUTH_RETRY_MAX_S,
-                )
-                self._control_auth_retry_failures = failures
-                self._control_auth_retry_after = self._control_auth._monotonic() + delay
-                self._control_auth_error = (
-                    None if isinstance(error, LocalOperatorUnavailable) else detail
-                )
+                failures, delay = deferred
                 logger.warning(
                     "local-operator control auth bootstrap failed (attempt %d, retry in %.1fs): %s",
                     failures,
@@ -2794,6 +2906,9 @@ class NexusBackend:
             )
         self._reset_control_auth_retry()
         self._control_auth_error = None
+        self._control_auth_rejected_bearer = None
+        self._gateway_unready_for_auth = False
+        self._control_auth_last_boot_id = current_boot_id or daemon_ipc.peek_daemon_boot_id()
         new_bearer = self._control_auth.bearer(scope)
         if new_bearer and await is_current():
             current_last = getattr(self, "_last_control_bearer", None)
@@ -2822,14 +2937,36 @@ class NexusBackend:
             raise PluginCommandError("Gateway control scope changed before dispatch", kind="user")
 
     def _reject_control_auth(self, status: int) -> None:
+        from lens_nexus_plugin import daemon_ipc
+
         self._cancel_proactive_control_auth_refresh()
         self._control_auth.invalidate()
+        daemon_ipc.invalidate_operator_token()
+        self._control_auth_rejected_bearer = getattr(self, "_last_control_bearer", None)
         self._last_control_bearer = None
         self._last_control_proof = None
         self._invalidate_session_sources(retire_control=False)
+        detail = f"Gateway control authentication unavailable: HTTP {status}"
+        if status in (401, 503):
+            # A transient 401/503 (e.g. daemon/Gateway restart, migrating startup,
+            # or transient DB contention) must never permanently latch
+            # _control_auth_stopped: retire the stale bearer, back off briefly,
+            # and re-acquire automatically when ready.
+            self._control_auth_stopped = False
+            deferred = self._defer_control_auth_retry(
+                detail,
+                boot_id=daemon_ipc.peek_daemon_boot_id(),
+            )
+            delay = deferred[1] if deferred is not None else _CONTROL_AUTH_RETRY_BASE_S
+            logger.warning(
+                "local-operator control auth rejected: HTTP %s (will re-acquire in %.1fs or on ready)",
+                status,
+                delay,
+            )
+            return
         self._control_auth_stopped = True
         self._reset_control_auth_retry()
-        self._control_auth_error = f"Gateway control authentication unavailable: HTTP {status}"
+        self._control_auth_error = detail
         logger.warning("local-operator control auth rejected: HTTP %s", status)
 
     def _emit_backend_log(
@@ -2856,7 +2993,15 @@ class NexusBackend:
             pass
 
     def _reject_link_auth(self, status: int) -> None:
+        from lens_nexus_plugin import daemon_ipc
+
         self._link_auth.invalidate()
+        daemon_ipc.invalidate_operator_token()
+        if status in (401, 503):
+            self._link_auth_stopped = False
+            self._link_auth_error = None
+            logger.warning("local-operator link auth rejected: HTTP %s (will re-acquire on next call)", status)
+            return
         self._link_auth_stopped = True
         self._link_auth_error = f"Gateway link admin authentication unavailable: HTTP {status}"
         logger.error("[auth.link_admin.stopped] local-operator link auth rejected: HTTP %s", status)
@@ -2960,19 +3105,18 @@ class NexusBackend:
                             data={"reason": "cancelled"},
                         )
                     raise
-                except LocalOperatorUnavailable as error:
+                except (LocalOperatorUnavailable, TransientAuthError) as error:
                     self._check_link_login_in_progress()
                     if self._session_source_generation != generation:
                         raise PluginCommandError("Gateway link scope changed before authentication", kind="user") from None
-                    self._link_auth_stopped = True
-                    self._link_auth_error = None
-                    logger.warning("[auth.link_admin.stopped] local operator unavailable: %s", error)
-                    self._emit_backend_log(
-                        event="auth.link_admin.stopped",
-                        level="error",
-                        summary=f"link admin auth stopped: local operator unavailable ({error})",
-                        data={"reason": "local_operator_unavailable"},
+                    # Transient daemon IPC / 503 failure must never permanently latch
+                    # _link_auth_stopped; leave stopped=False so next call recovers.
+                    self._link_auth_error = (
+                        None
+                        if isinstance(error, LocalOperatorUnavailable)
+                        else str(error).replace("recording", "link admin")
                     )
+                    logger.warning("local-operator link auth temporarily unavailable: %s", error)
                 except RecordingAuthError as error:
                     self._check_link_login_in_progress()
                     if not await is_current():
@@ -2986,6 +3130,8 @@ class NexusBackend:
                         summary=f"link admin auth stopped: {self._link_auth_error}",
                         data={"reason": "auth_error"},
                     )
+                else:
+                    self._link_auth_error = None
 
             self._check_link_login_in_progress()
             if self._session_source_generation != generation:
@@ -3065,6 +3211,10 @@ class NexusBackend:
                     if response.request is not None
                     else None
                 )
+                if response.status_code == 503:
+                    # Transient Gateway unavailability (migrating or auth store timeout)
+                    # must never reject or permanently stop local-operator auth.
+                    self._gateway_unready_for_auth = True
                 if response.status_code == 401:
                     if sent_auth != "Bearer " + bearer:
                         await response.aread()
@@ -3074,7 +3224,7 @@ class NexusBackend:
                     raise PluginCommandError(
                         f"Gateway control request unavailable: HTTP {response.status_code}", kind="user")
                 if response.status_code == 403:
-                    # T-1000: a 403 can be the Gateway's (or a linked peer's)
+                    # a 403 can be the Gateway's (or a linked peer's)
                     # typed refusal. Keep its code and message so callers show
                     # the real reason instead of a bare status.
                     await response.aread()
@@ -3322,7 +3472,7 @@ class NexusBackend:
             client.headers.pop("x-nexus-csrf", None)
         # ACTUAL auth of the outgoing request — recorded truthfully in lab
         # provenance so anonymous/view-as reads can never masquerade as
-        # canonical evidence (Prism m_9e074404 point 3).
+        # canonical evidence (Maintainer m_9e074404 point 3).
         authed = (not anonymous) and bool(
             client.headers.get("Authorization") or client.headers.get("Cookie")
         )
@@ -3387,7 +3537,7 @@ class NexusBackend:
         self._record_rest_provenance(path, payload, authenticated=authed)
         return payload
 
-    # Evidence allowlist (Prism m_9e074404): exactly the reads the ocular
+    # Evidence allowlist (Maintainer m_9e074404): exactly the reads the ocular
     # driver consumes instead of anonymous gateway fetches. Nothing else
     # ever records.
     _REST_PROVENANCE_EXACT = ("/api/v1/whoami", "/api/v1/members", "/api/v1/threads")
@@ -3415,7 +3565,7 @@ class NexusBackend:
             lab_root = os.environ.get("NEXUS_LAB_ROOT")
             if not lab_root or not self._rest_provenance_allowed(path):
                 return
-            # Run-binding hard gate (Prism re-verdict m_aa26bfb5): writes
+            # Run-binding hard gate (Maintainer re-verdict m_aa26bfb5): writes
             # require a nonempty run id + valid 64-hex readiness sha,
             # checked BEFORE count/write so foreign/unbound traffic can
             # never exhaust the budget.
@@ -3522,7 +3672,7 @@ class NexusBackend:
         manual->auto switches and unhealthy-stored->discovery fall-throughs
         where the effective URL changes with no storage write. A pre-scoping
         legacy pair (no stamp) cannot prove its minting gateway and is
-        fail-closed: one re-login re-arms it (Prism, dm m_92fba26d)."""
+        fail-closed: one re-login re-arms it (Maintainer, dm m_92fba26d)."""
         if self._host.storage.get("authGatewayUrl") != url:
             return None, None
         return (
@@ -3536,7 +3686,7 @@ class NexusBackend:
         bearer. A half-pair (stale cookie, no CSRF twin) is NOT send-ready.
         This — never the renderer's identity echo — is the sign-in signal:
         the gateway's member list can legitimately show the same human while
-        this backend still has no minted credentials for it (Owner's candidate
+        this backend still has no minted credentials for it (Operator's candidate
         repro, thread m_dce1533b)."""
         cookie, csrf = self._scoped_pair(url)
         return bool((cookie and csrf) or self._scoped_bearer(url))
@@ -3675,12 +3825,26 @@ class NexusBackend:
             url, _source = await self._resolve_gateway()
             portable = await (await self._nexus()).status()
         except PluginCommandError as err:
+            self._gateway_unready_for_auth = True
             return NexusStatusResult(
                 configured=False, connected=False,
                 error=str(err),
                 offlineGatewayUrl=err.offline_gateway_url if isinstance(err, _GatewayOffline) else None,
                 writeAuthenticated=False,
             )
+        if not portable.connected:
+            self._gateway_unready_for_auth = True
+        elif getattr(self, "_gateway_unready_for_auth", False):
+            # Gateway just transitioned from offline/migrating/unready to ready:
+            # immediately clear any transient auth backoff and re-acquire local-operator auth.
+            self._gateway_unready_for_auth = False
+            if (
+                not self._has_explicit_credentials()
+                and not self._control_auth_stopped
+                and not self._write_authenticated(url)
+            ):
+                self._reset_control_auth_retry()
+                await self._ensure_local_operator_auth((url, _source))
         write_auth = self._write_authenticated(url)
         lifecycle_authorized = (
             await self._resolve_operator_lifecycle_authority(url)
@@ -3721,7 +3885,7 @@ class NexusBackend:
     async def set_gateway_url(
         self, body: NexusSetGatewayUrlArgs, app_handle: "AppHandle"
     ) -> dict[str, Any]:
-        """Manual gateway override (operator affordance, Owner): auto-detect
+        """Manual gateway override (operator affordance, Operator): auto-detect
         stays the default; a manually entered URL is health-probed BEFORE it
         persists so a typo can never wedge the stored candidate, and url=None
         clears back to auto-detect. Supports future peer-to-peer gateways on
@@ -3784,7 +3948,7 @@ class NexusBackend:
         client: NexusClient,
         scope_key: tuple[Any, ...] | None,
     ):
-        """Coalesce concurrent GET /api/v1/threads reads for one captured scope (T-1825)."""
+        """Coalesce concurrent GET /api/v1/threads reads for one captured scope."""
         if scope_key is None:
             return await client.threads.list()
         inflight = getattr(self, "_threads_list_inflight", None)
@@ -3841,7 +4005,7 @@ class NexusBackend:
     async def chat_cache_read(
         self, body: NexusChatCacheReadArgs, app_handle: "AppHandle"
     ) -> dict[str, Any] | None:
-        """Read Lens's derived local chat cache without contacting the Gateway (T-1755)."""
+        """Read Lens's derived local chat cache without contacting the Gateway."""
         gateway = body.expected_gateway_url.strip()
         if not gateway:
             return None
@@ -3917,7 +4081,7 @@ class NexusBackend:
     async def chat_cache_write(
         self, body: NexusChatCacheWriteArgs, app_handle: "AppHandle"
     ) -> dict[str, Any]:
-        """Update Lens's derived local chat cache for the currently proved viewer (T-1755)."""
+        """Update Lens's derived local chat cache for the currently proved viewer."""
         gateway = body.expected_gateway_url.strip()
         identity = self._channel_history_identity(gateway)
         if identity is None:
@@ -3990,7 +4154,7 @@ class NexusBackend:
         """The newest ``limit`` messages of Lens's kept copy of a channel, only
         when the copy already holds the channel list's latest message (an
         open channel's copy is kept up to date as messages arrive); else None
-        and the caller reads the Gateway (T-200)."""
+        and the caller reads the Gateway."""
         viewer = self._channel_history_viewer(gateway)
         if viewer is None or not isinstance(last_at, int):
             return None
@@ -4006,7 +4170,7 @@ class NexusBackend:
         self, body: NexusThreadHistoryCachedArgs, app_handle: "AppHandle"
     ) -> NexusHistoryResult:
         """Lens's kept copy of a channel on the captured Gateway, for the
-        proved operator (T-200). Never contacts the Gateway; empty when the
+        proved operator. Never contacts the Gateway; empty when the
         operator is unproved or nothing is kept."""
         _client, gateway, auth = await self._captured_source(body.expected_gateway_url)
         generation = self._session_source_generation
@@ -4041,7 +4205,7 @@ class NexusBackend:
     async def _thread_history_sync(
         self, body: NexusThreadHistoryArgs, app_handle: "AppHandle"
     ) -> NexusHistoryResult:
-        """Bring Lens's copy of a channel up to date (T-200).
+        """Bring Lens's copy of a channel up to date.
 
         With an ``anchor`` (the newest message the renderer holds) only what
         is NEWER is asked for, by the Gateway's exact forward cursor, and is
@@ -4132,7 +4296,7 @@ class NexusBackend:
         URL and auth, and the read itself is fenced (`_source_client`).
         Without it: the legacy ambient path, unchanged.
 
-        Lens's kept channel (T-200), on a captured Gateway only: ``keep``
+        Lens's kept channel, on a captured Gateway only: ``keep``
         brings the copy up to date (`_thread_history_sync`: only what is newer
         than ``anchor``), ``beforeAnchor`` reads one older page."""
         if body.expected_gateway_url is not None and body.before_anchor is not None:
@@ -4237,7 +4401,7 @@ class NexusBackend:
         session_id: str | None = None,
         gateway_url: str | None = None,
     ) -> None:
-        """Best-effort auto-clear of open conversation Needs-you items after operator reply (T-1638/T-1648)."""
+        """Best-effort auto-clear of open conversation Needs-you items after operator reply."""
         try:
             from lens.domains.projects.needs_you import needs_you_clear_for_reply_sync
             from lens.schemas import NeedsYouClearForReplyArgs
@@ -4534,8 +4698,8 @@ class NexusBackend:
                     # NEVER fabricate an agent id from the session id: a durable a_*
                     # id keeps the FIRST session's suffix, so a_<currentSession> is
                     # wrong for any re-registered agent — the daemon hard-rejects
-                    # prompts carrying it ("agent id does not exist"; bit Owner live
-                    # 2026-07-10, "hello pylon"). The gateway now returns the real
+                    # prompts carrying it ("agent id does not exist"; bit the operator during use
+                    # "hello moderator"). The gateway now returns the real
                     # sessions.agent_id; when it's absent, leave it absent.
                     # Nameless (staged) agents arrive as name:"" — surface the REAL
                     # a_* handle as the name so rows render and clicks resolve
@@ -4786,11 +4950,11 @@ class NexusBackend:
                 value = lens.get(key)
                 if isinstance(value, str) and value.strip():
                     out[key] = value.strip()
-        # Neutral role key shared with Gateway MCP ACL (T-646).
+        # Neutral role key shared with Gateway MCP ACL.
         top_role = metadata.get("role")
         if isinstance(top_role, str) and top_role.strip():
             out["jobRole"] = top_role.strip()
-        # Optional static Nexus identity avatar metadata (D-118a, T-1615).
+        # Optional static Nexus identity avatar metadata (D-118a).
         parsed_avatar = parse_agent_avatar_safe(metadata.get("avatar"))
         if parsed_avatar is not None:
             out["avatar"] = parsed_avatar
@@ -4958,6 +5122,73 @@ class NexusBackend:
             page.model_dump(by_alias=True)
         )
 
+    async def agent_doctor(
+        self, body: NexusAgentDoctorArgs, app_handle: "AppHandle"
+    ) -> NexusAgentDoctorResult:
+        """Read live `agent.doctor` state from the local Nexus daemon IPC."""
+        gateway_url = body.expected_gateway_url
+        if not gateway_url:
+            try:
+                gateway_url, _ = await self._resolve_gateway()
+            except Exception:
+                gateway_url = None
+        if gateway_url and not is_local_gateway_url(gateway_url):
+            return NexusAgentDoctorResult(available=False, reason="remote_gateway")
+        selector = (
+            (body.session_id or "").strip()
+            or (body.agent_id or "").strip()
+            or (body.name or "").strip()
+            or None
+        )
+        try:
+            payload = await _daemon_ipc.query_agents_doctor(
+                name=selector,
+                include_stopped=body.include_stopped,
+            )
+        except _daemon_ipc.DaemonIpcUnavailable:
+            return NexusAgentDoctorResult(
+                available=False, reason="daemon_ipc_unavailable"
+            )
+        raw_agents = payload.get("agents")
+        entries: list[NexusAgentDoctorEntry] = []
+        if isinstance(raw_agents, list):
+            for item in raw_agents:
+                if isinstance(item, dict):
+                    entries.append(NexusAgentDoctorEntry.model_validate(item))
+        matched: NexusAgentDoctorEntry | None = None
+        wanted_session = (body.session_id or "").strip()
+        wanted_agent = (body.agent_id or "").strip()
+        if wanted_session:
+            matched = next(
+                (e for e in entries if e.session_id == wanted_session), None
+            )
+        elif wanted_agent:
+            matched = next((e for e in entries if e.agent_id == wanted_agent), None)
+        elif len(entries) == 1:
+            matched = entries[0]
+        checked_at = payload.get("checkedAtMs")
+        checked_at_ms = (
+            checked_at
+            if isinstance(checked_at, int) and not isinstance(checked_at, bool)
+            else None
+        )
+        overall_healthy = (
+            matched.healthy
+            if matched is not None
+            else (
+                payload.get("healthy")
+                if isinstance(payload.get("healthy"), bool)
+                else None
+            )
+        )
+        return NexusAgentDoctorResult(
+            available=True,
+            checked_at_ms=checked_at_ms,
+            healthy=overall_healthy,
+            agent=matched,
+            agents=entries,
+        )
+
     async def _hook_source(self, body):
         self._host.require_capability("events:hook-requests")
         _, gateway, auth = await self._captured_source(body.gateway_url, mismatch="Hook request Gateway changed")
@@ -4966,7 +5197,7 @@ class NexusBackend:
         return gateway, auth
 
     def _asks_ledger(self) -> AsksLedger | None:
-        """T-1170 B2: the asks table (and lens.nexus/asks), opened on first use.
+        """B2: the asks table (and lens.nexus/asks), opened on first use.
 
         Serialized with a per-backend lock so off-loop callers (``asks_list``,
         ``hook_requests_watch``) never double-open the ledger.
@@ -5000,7 +5231,7 @@ class NexusBackend:
         """First load or resume of the asks table (plan section 7).
 
         Runs synchronous SQLite initialization, pruning, and reads off the
-        asyncio event loop via ``asyncio.to_thread`` (T-1896 r1).
+        asyncio event loop via ``asyncio.to_thread``.
         """
         self._host.require_capability("events:hook-requests")
 
@@ -5234,7 +5465,7 @@ class NexusBackend:
             # Always the raw pty arm — NO per-harness backend shims. Headed
             # hermes currently errors here ("requires the tmux gateway
             # bridge"): that is a DAEMON bug (hermes was supposed to be
-            # decoupled from tmux — Owner 2026-07-10, report filed); Lens
+            # decoupled from tmux —, report filed); Lens
             # surfaces it loudly rather than papering over it.
             "backend": "pty",
         }
@@ -5346,7 +5577,7 @@ class NexusBackend:
             if value
         }
         if lens_tags:
-            # Lens project AND role are METADATA (Owner 2026-07-10: nexus has
+            # Lens project AND role are METADATA (nexus has
             # no first-class projects; roles are also metadata). Daemon
             # Gateway metadata.set route: opaque JSON, authenticated and
             # attributed through the same selected Gateway as the launch.
@@ -5508,7 +5739,7 @@ class NexusBackend:
         the scoped nexus_human + nexus_csrf pair (double-submit). Anything
         else (foreign pair, unbound bearer, no auth at all) can only die or
         mis-attribute server-side — fail loud here with a typed error and
-        ZERO requests instead (Prism, dm m_2df3aeb6). Reads may stay
+        ZERO requests instead (Maintainer, dm m_2df3aeb6). Reads may stay
         unauthenticated; writes may not."""
         if self._scoped_bearer(url):
             return
@@ -5724,7 +5955,7 @@ class NexusBackend:
         return response.json() if response.content else {}
 
     async def _mcp_call(self, tool: str, arguments: dict[str, Any]) -> Any:
-        """Write path (harbor's seam): the authed gateway network MCP —
+        """Write path (editor's seam): the authed gateway network MCP —
         POST /api/mcp, JSON-RPC tools/call. Exact framing re-verified against
         the live gateway when it deploys; regression-tested against this
         shape meanwhile."""
@@ -5803,7 +6034,7 @@ class NexusBackend:
             # THIS effective URL (readiness + request/WS dispatch are scoped).
             self._host.storage.set("authGatewayUrl", url)
             login_succeeded = True
-            # Canonical human identity echo (Prism m_9e074404 point 1): the
+            # Canonical human identity echo (Maintainer m_9e074404 point 1): the
             # authenticated /members roster holds agents only — the human
             # principal is answered by /api/v1/whoami. Read it on the product
             # path right after the visible login so lab provenance carries it.
@@ -5930,7 +6161,7 @@ class NexusBackend:
     ) -> NexusOkResult | NexusDmAgentResult:
         """Post to a thread as the operator.  wire: nexus.post
 
-        Live route (re-pinned 2026-07-03, felix probe): POST /api/v1/messages
+        Live route (re-pinned collaborator probe): POST /api/v1/messages
         {to: {verb: "post", thread}, body}. The /api/mcp write path from the
         parked contract was never deployed. With `expectedGatewayUrl` the post
         is fenced to that Gateway (`_source_client`); an uncertain outcome is
@@ -6045,7 +6276,7 @@ class NexusBackend:
             except lane_history.IpcPayloadTooLargeError as exc:
                 raise PluginCommandError(str(exc), kind="user") from exc
         store, lane, current, check_source = source
-        # T-1605: PACT is the single authoritative transcript store.
+        # PACT is the single authoritative transcript store.
         # Cold opens/refreshes (without a held `after` anchor) read Gateway PACT
         # directly with zero SQLite reads and never splice stale lane_copy rows
         # into the response; SQLite is mirrored best-effort as a disposable cache.
@@ -6065,7 +6296,7 @@ class NexusBackend:
             await check_source()
             if not current():
                 raise PluginCommandError("Gateway or operator changed; discard stale lane read", kind="user")
-            # T-1823: SQLite lane-history is a backup copy only; mirror off the
+            # SQLite lane-history is a backup copy only; mirror off the
             # hot PACT head return path so open/switch latency never waits on disk.
             page_cuts = page.get("_cuts") or {}
 
@@ -6151,7 +6382,7 @@ class NexusBackend:
                     result = lane_history.fit_ipc_window(page, "replace")
             except lane_history.IpcPayloadTooLargeError as exc:
                 raise PluginCommandError(str(exc), kind="user") from exc
-            # T-1823: mirror warm incremental PACT updates into backup SQLite
+            # mirror warm incremental PACT updates into backup SQLite
             # in the background so warm switch-back never blocks on disk I/O.
             page_cuts = page.get("_cuts") or {}
             anchor_row_id = body.anchor_row_id
@@ -6406,6 +6637,44 @@ class NexusBackend:
             # than publishing an oversized or bridge-truncated cached window.
             return None
 
+    async def session_transcript_recording(
+        self, body: NexusSessionTranscriptArgs, app_handle: "AppHandle"
+    ) -> dict:
+        """Read-only fallback when Gateway saved history fails: the same page
+        from the session's PACT recording on this desktop (recording_fallback)."""
+        from lens_nexus_plugin import recording_fallback
+
+        if body.node:
+            raise PluginCommandError("A remote session's recording is on its own machine", kind="unavailable")
+        if not body.agent_id or not body.session_id or not body.expected_gateway_url:
+            raise PluginCommandError("Saved recording read requires exact gateway, agentId and sessionId", kind="config")
+        gateway, _source = await self._resolve_gateway()
+        if gateway != body.expected_gateway_url or not self._channel_history_viewer(gateway):
+            raise PluginCommandError("Saved recording read refused: this lane is not on the signed-in Gateway", kind="user")
+        binding = {"gateway": gateway, "agentId": body.agent_id, "sessionId": body.session_id}
+        # A latest read is always a fresh newest window; paging keeps its cursor.
+        cursor, direction, mode = (
+            (None, "before", "replace") if body.sync_latest else (body.anchor_row_id, body.direction, None)
+        )
+
+        async def read(page_cursor, limit):
+            return await recording_fallback.read_recorded_history(
+                binding, cursor=page_cursor, direction=direction, limit=limit
+            )
+
+        try:
+            page = await lane_history.read_page_adaptive(read, cursor, min(max(1, body.limit), 200))
+            result = lane_history.fit_ipc_window(page, mode)
+        except recording_fallback.RecordingFallbackUnavailable as exc:
+            raise PluginCommandError(str(exc), kind="unavailable") from exc
+        except lane_history.IpcPayloadTooLargeError as exc:
+            raise PluginCommandError(str(exc), kind="user") from exc
+        except ValueError as exc:
+            raise PluginCommandError(f"saved recording page invalid: {exc}", kind="unavailable") from exc
+        if gateway != (await self._resolve_gateway())[0]:
+            raise PluginCommandError("Gateway or operator changed; discard stale lane read", kind="user")
+        return {**result, "history_source": "recording"}
+
     async def _recording_auth_scope(self) -> RecordingAuthScope:
         gateway, source = await self._resolve_gateway()
         cookie, csrf = self._scoped_pair(gateway)
@@ -6436,7 +6705,7 @@ class NexusBackend:
     _GATEWAY_HISTORY_MAX_CONCURRENT = 4
 
     def _gateway_history_semaphore(self) -> asyncio.Semaphore:
-        """Process-wide concurrency cap on Gateway /history reads (T-1902).
+        """Process-wide concurrency cap on Gateway /history reads.
 
         Prevents rail_unread + inbox_times + active transcript pushes from
         fanning out past Gateway's concurrent reader cap (recording/service.ts:226)
@@ -6529,11 +6798,67 @@ class NexusBackend:
     def _route_fleet(self, gateway: str, event: dict[str, Any]) -> None:
         route_fleet_event(self._lanes(), gateway, event)
 
+    def _forward_delivery_status_to_streams(self, payload: dict[str, Any]) -> None:
+        """Forward live ObserveReader delivery_status events to matching in-flight SessionStreams."""
+        if not isinstance(payload, dict) or payload.get("op") != "delivery_status":
+            return
+        delivery = payload.get("delivery")
+        if not isinstance(delivery, dict):
+            return
+        gateway_raw = payload.get("gateway")
+        gateway = (
+            gateway_raw.rstrip("/")
+            if isinstance(gateway_raw, str) and gateway_raw.strip()
+            else None
+        )
+        agent_id = (
+            payload.get("agentId").strip()
+            if isinstance(payload.get("agentId"), str) and payload["agentId"].strip()
+            else None
+        )
+        session_id = (
+            payload.get("runtimeSessionId").strip()
+            if isinstance(payload.get("runtimeSessionId"), str)
+            and payload["runtimeSessionId"].strip()
+            else None
+        )
+        streams: list[Any] = []
+        for client in tuple(getattr(self, "_portable_clients", {}).values()):
+            sessions_res = getattr(client, "sessions", None)
+            active_fn = getattr(sessions_res, "active_streams", None)
+            if callable(active_fn):
+                streams.extend(active_fn())
+        retiring = getattr(self, "_retiring_session_streams", None)
+        if retiring:
+            for stream in tuple(retiring):
+                if getattr(stream, "closed", True):
+                    retiring.discard(stream)
+                else:
+                    streams.append(stream)
+        for stream in streams:
+            target = getattr(stream, "target", None)
+            if target is None:
+                continue
+            if gateway and getattr(target, "gateway", "").rstrip("/") != gateway:
+                continue
+            if agent_id and getattr(target, "agent_id", None) != agent_id:
+                continue
+            observe_fn = getattr(stream, "observe_delivery_status", None)
+            if callable(observe_fn):
+                try:
+                    observe_fn(delivery, session_id=session_id)
+                except Exception:  # noqa: BLE001 — never disrupt UI stream delivery
+                    logger.debug(
+                        "Failed to forward delivery_status to SessionStream",
+                        exc_info=True,
+                    )
+
     def _bind_session_stream_emitter(self, app_handle: "AppHandle") -> None:
         """Bind live ObserveReader mutations to the latest desktop handle."""
 
         def notify(payload: dict[str, Any]) -> None:
-            # T-1170 B1: transcript heads ride lens.nexus/transcripts.
+            self._forward_delivery_status_to_streams(payload)
+            # B1: transcript heads ride lens.nexus/transcripts.
             if route_session_mutation(self._lanes(), payload):
                 return
             app_handle.emit(SESSION_STREAM_EVENT, payload)
@@ -6606,8 +6931,11 @@ class NexusBackend:
                 runtime_id=body.runtime_id, revision=body.revision, model_id=body.model_id,
                 config_id=body.config_id, effort=body.effort, native_binding_id=body.native_binding_id,
             )
-        except NexusModelConfigureRefused:
-            return NexusConfigureModelResult(status="rejected", method=None, errorCode=-32602)
+        except NexusModelConfigureRefused as exc:
+            return NexusConfigureModelResult(
+                status="rejected", method=None, errorCode=-32602,
+                refusalReason="catalog_changed" if exc.catalog_changed else None,
+            )
         except RuntimeError as error:
             raise PluginCommandError(
                 "Native model configuration outcome is unknown", kind="upstream"
@@ -6640,8 +6968,11 @@ class NexusBackend:
                 runtime_id=body.runtime_id, revision=body.revision,
                 config_id=body.config_id, value=body.value,
             )
-        except NexusModelConfigureRefused:
-            return NexusConfigureModelResult(status="rejected", method=None, errorCode=-32602)
+        except NexusModelConfigureRefused as exc:
+            return NexusConfigureModelResult(
+                status="rejected", method=None, errorCode=-32602,
+                refusalReason="catalog_changed" if exc.catalog_changed else None,
+            )
         except RuntimeError as error:
             raise PluginCommandError(
                 "Native option configuration outcome is unknown", kind="upstream"
@@ -6653,7 +6984,7 @@ class NexusBackend:
     async def fork_session(
         self, body: NexusForkSessionArgs, app_handle: "AppHandle"
     ) -> NexusSessionHistoryResult:
-        """Non-destructively fork an exact Nexus session via ACP `session/fork` (T-529)."""
+        """Non-destructively fork an exact Nexus session via ACP `session/fork` ."""
         client = (
             await self._source_client(body.expected_gateway_url)
             if body.expected_gateway_url
@@ -6682,7 +7013,7 @@ class NexusBackend:
     async def rewind_session(
         self, body: NexusRewindSessionArgs, app_handle: "AppHandle"
     ) -> NexusSessionHistoryResult:
-        """Rewind an exact Nexus session via `_nexus/session/rewind` (always forks, T-529)."""
+        """Rewind an exact Nexus session via `_nexus/session/rewind` (always forks)."""
         client = (
             await self._source_client(body.expected_gateway_url)
             if body.expected_gateway_url
@@ -6936,11 +7267,11 @@ class NexusBackend:
         # Writable WS: inbound frames (input, command) are authed mutations.
         # Two lanes, in order: (1) the full nexus_human + nexus_csrf pair
         # MINTED BY this gateway (gateway-scoped — a foreign pair never rides
-        # the handshake; zero ensure on mismatch, Prism dm m_3d674045) —
+        # the handshake; zero ensure on mismatch, Maintainer dm m_3d674045) —
         # browsers can't set custom WS headers, so the CSRF twin rides as the
         # "nexus-csrf.<token>" subprotocol; (2) bearer-only local operator,
         # cookie-free — a stale nexus_human without its CSRF twin must NOT
-        # select the browser-cookie lane (Prism, dm m_6284e5cc).
+        # select the browser-cookie lane (Maintainer, dm m_6284e5cc).
         url, headers, protocols, bearer, cookie, csrf = await self._gateway_ws_auth(
             expected_gateway_url
         )
@@ -7090,7 +7421,7 @@ class NexusBackend:
                 journal = SubmissionJournal(self._host.storage_dir, host_data=self._host_data())
                 fresh = journal.capture(scope, gateway, body.agent_id, body.session_id,
                                         body.name, client_message_id, "prompt", body.message,
-                                        now=int(time.time() * 1000))
+                                        now=int(time.time() * 1000), allow_retry=body.retry)
                 if not fresh:
                     # The first process may have died before OR after enqueue.
                     # Neither case permits replaying the stored request.
@@ -7127,6 +7458,7 @@ class NexusBackend:
                 body.message,
                 client_message_id=client_message_id,
                 model_selection=selection,
+                **({"retry": True} if body.retry else {}),
                 **body.voice_options(),
             )
         except RuntimeError as err:
@@ -7134,6 +7466,13 @@ class NexusBackend:
                 f"Nexus session prompt was rejected: {err}",
                 kind="upstream",
             ) from err
+        finally:
+            close_bound = getattr(bound, "close", None)
+            if callable(close_bound):
+                try:
+                    await close_bound()
+                except Exception:  # noqa: BLE001
+                    pass
         payload = (
             receipt.model_dump(by_alias=True)
             if hasattr(receipt, "model_dump")
@@ -7227,6 +7566,41 @@ class NexusBackend:
         return NexusQueueDismissResult(sourceGeneration=generation,
             sessionId=body.session_id, dismissed=[selector])
 
+    async def _dlq_mutation(self, body: NexusDlqArgs, action: str) -> NexusDlqMutationResult:
+        portable = await self._nexus()
+        gateway = portable.configured_gateway
+        generation = portable.sessions.source_generation
+        if gateway != body.gateway.rstrip("/") or generation != body.source_generation:
+            raise PluginCommandError("Dead-letter source changed", kind="stale")
+        self._require_portable_session_write_auth(gateway)
+        client = await self._source_client(body.gateway, expected_source_generation=body.source_generation)
+        try:
+            if action == "retry":
+                outcome = await client.dlq.retry(body.in_flight_id)
+            else:
+                outcome = await client.dlq.discard(body.in_flight_id)
+        except NexusError as error:
+            raise PluginCommandError(str(error) or f"Dead-letter {action} failed", kind=error.kind) from error
+        if outcome["inFlightIds"] and body.in_flight_id not in outcome["inFlightIds"]:
+            raise PluginCommandError("Nexus acknowledged a different dead-letter entry", kind="upstream")
+        return NexusDlqMutationResult(sourceGeneration=generation, sessionId=body.session_id,
+            inFlightId=body.in_flight_id, count=outcome["count"],
+            unsupported=outcome.get("unsupported") is True)
+
+    async def dlq_retry(
+        self, body: NexusDlqArgs, app_handle: "AppHandle"
+    ) -> NexusDlqMutationResult:
+        """Requeue one dead-lettered prompt/steer under its original command id.
+        wire: nexus.dlq_retry -> POST /api/v1/dlq/:inFlightId/retry"""
+        return await self._dlq_mutation(body, "retry")
+
+    async def dlq_discard(
+        self, body: NexusDlqArgs, app_handle: "AppHandle"
+    ) -> NexusDlqMutationResult:
+        """Discard one dead-lettered prompt/steer at the source.
+        wire: nexus.dlq_discard -> DELETE /api/v1/dlq/:inFlightId"""
+        return await self._dlq_mutation(body, "discard")
+
     # -- rail unread marks (C35 rail rows) ---------------------------------------
     _RAIL_CACHE_CAPACITY = 256
     _RAIL_CONCURRENCY = 3
@@ -7274,7 +7648,7 @@ class NexusBackend:
         """Unread marks for the rail's linked conversations on ONE Gateway.
 
         The Gateway has no unread feed. Lens keeps what the operator was last
-        shown (``rail_seen``) and works each mark out here (T-1825):
+        shown (``rail_seen``) and works each mark out here:
         - persisted + in-memory mark cache keyed by ``(viewer, key, signal)``
           so unchanged channels cost zero Gateway history reads even across
           restarts;
@@ -7367,7 +7741,7 @@ class NexusBackend:
                     mark = rail_marks.unknown("saved history unreadable")
             return {"kind": "agent", "agentId": agent_id, "sessionId": session_id, **mark}
 
-        # Run threads.list() concurrently with all agent transcript checks (T-1825).
+        # Run threads.list concurrently with all agent transcript checks.
         listed_task = asyncio.create_task(_load_listed())
         agent_tasks = [
             asyncio.create_task(_check_agent(agent_id, session_id, key))
@@ -7414,7 +7788,7 @@ class NexusBackend:
                             and type(newest_when) is int
                             and newest_when > 0
                         ):
-                            # Incremental forward-cursor sync (T-1825): fetch only newer messages.
+                            # Incremental forward-cursor sync: fetch only newer messages.
                             page = await client.threads.history(
                                 name,
                                 limit=rail_marks.THREAD_PAGE_LIMIT,
@@ -7525,7 +7899,7 @@ class NexusBackend:
     async def banner_silence_get(
         self, body: NexusEmptyArgs, app_handle: "AppHandle"
     ) -> NexusBannerSilenceResult:
-        """T-1758: the Lens-wide banner silence record every client of this
+        """the Lens-wide banner silence record every client of this
         host reads (desktop windows and the phone via the mobile peer)."""
         storage_dir = getattr(getattr(self, "_host", None), "storage_dir", None)
         if storage_dir is None:
@@ -7536,7 +7910,7 @@ class NexusBackend:
     async def banner_silence_set(
         self, body: NexusBannerSilenceSetArgs, app_handle: "AppHandle"
     ) -> NexusBannerSilenceResult:
-        """T-1758: merge silences/unsilences into the record; per kind the
+        """merge silences/unsilences into the record; per kind the
         newer ``updatedAt`` wins. Returns the merged record."""
         storage_dir = getattr(getattr(self, "_host", None), "storage_dir", None)
         if storage_dir is None:
@@ -7592,7 +7966,7 @@ class NexusBackend:
     async def inbox_marks(
         self, body: NexusInboxMarksArgs, app_handle: "AppHandle"
     ) -> NexusInboxMarksResult:
-        """The lane inbox's read state for one agent chat (card T-248), kept
+        """The lane inbox's read state for one agent chat (card), kept
         beside the rail marks for the same viewer: the captured Gateway and
         the proved local operator. The first ask records the inbox's first
         sight of the chat (what arrived before it is not new). No Gateway
@@ -7645,7 +8019,7 @@ class NexusBackend:
     async def inbox_times(
         self, body: NexusInboxTimesArgs, app_handle: "AppHandle"
     ) -> NexusInboxTimesResult:
-        """The Gateway's creation time of lane inbox items (card T-248). The
+        """The Gateway's creation time of lane inbox items (card). The
         transcript carries none a restart can trust (a replayed live lane is
         stamped when Lens received it), so each id is dated once from the
         Gateway and kept beside the rail marks. Small updates read the missing
@@ -8016,7 +8390,7 @@ class NexusBackend:
     ) -> NexusInterruptResult:
         """Stop the active turn (visible session Stop). One frame; success
         requires BOTH the interrupt.ack and the completed caller-bound
-        command.receipt — they race in either order (Bravo m_f4fe3621), the
+        command.receipt — they race in either order (Reviewer m_f4fe3621), the
         receipt correlates by its clientId echo of our clientMessageId, and
         only state == "completed" is terminal success."""
         self._bind_session_stream_emitter(app_handle)
@@ -8197,7 +8571,7 @@ class NexusBackend:
     async def stop_diag(
         self, body: NexusStopDiagArgs, app_handle: "AppHandle"
     ) -> NexusStopDiagResult:
-        """Diagnostic-only T-937 UI turnActive clear marker. Never throws."""
+        """Diagnostic-only UI turnActive clear marker. Never throws."""
         has_owner = (
             body.has_observation_owner
             if body.has_observation_owner is not None
@@ -8289,7 +8663,7 @@ class NexusBackend:
         self, body: NexusObserveArgs, app_handle: "AppHandle"
     ) -> NexusCommandCatalogResult:
         """Discover a session's structured command catalog over the websocket.
-        wire: nexus.commands (SPEC-ws-full-command-access v1 §2). A gateway
+        wire: nexus.commands (SPEC-ws-full-command-access revision 1 §2). A gateway
         that predates the command surface never answers — that times out here
         and the composer stays pure passthrough (§13.6)."""
         self._bind_session_stream_emitter(app_handle)
@@ -8302,7 +8676,7 @@ class NexusBackend:
         with _lease_reader(reader, self._observers):
             cached = reader.catalog()
             if cached is not None:
-                # v1 catalog is static per harness — the first answer stays right.
+                # revision 1 catalog is static per harness — the first answer stays right.
                 return NexusCommandCatalogResult.model_validate(cached)
             reader.send_commands_list()
             deadline = time.monotonic() + 5.0
@@ -8386,7 +8760,7 @@ class NexusBackend:
         self, body: NexusCommandArgs, app_handle: "AppHandle"
     ) -> NexusOkResult:
         """Invoke one catalog command and wait for its terminal frame.
-        wire: nexus.command (SPEC-ws-full-command-access v1 §3/§13.5).
+        wire: nexus.command (SPEC-ws-full-command-access revision 1 §3/§13.5).
         command.err raises; command.done ok=false raises; ok=true returns."""
         self._bind_session_stream_emitter(app_handle)
         if body.command != "send_now":
@@ -9840,7 +10214,7 @@ class NexusBackend:
     async def set_agent_avatar(
         self, body: NexusSetAgentAvatarArgs, app_handle: "AppHandle"
     ) -> NexusSetAgentAvatarResult:
-        """Persist or clear optional custom avatar metadata on static Nexus agent identity (D-118a, T-1615)."""
+        """Persist or clear optional custom avatar metadata on static Nexus agent identity (D-118a)."""
         target_ref = body.agent_ref.strip()
         if not target_ref:
             raise PluginCommandError("agentRef must not be empty", kind="user")
@@ -10033,7 +10407,7 @@ class NexusBackend:
     async def mcp_grants_list(
         self, body: NexusMcpGrantsListArgs, app_handle: "AppHandle"
     ) -> NexusMcpGrantListResult:
-        """List Nexus-owned MCP Hub access grants (T-921 / T-1156).
+        """List Nexus-owned MCP Hub access grants.
         wire: nexus.mcp_grants_list -> GET /api/v1/mcp/grants"""
         self._check_lifecycle_source_fence(body.expected_source_generation)
         client = await self._link_client(body.expected_gateway_url)
@@ -10054,14 +10428,14 @@ class NexusBackend:
     async def mcp_grants_grant(
         self, body: NexusMcpGrantsSetArgs, app_handle: "AppHandle"
     ) -> NexusMcpGrantMutationResult:
-        """Grant an agent access to a Nexus MCP Hub provider or tool (T-921 / T-1156).
+        """Grant an agent access to a Nexus MCP Hub provider or tool.
         wire: nexus.mcp_grants_grant -> POST /api/v1/mcp/grants/grant"""
         return await self._mcp_grants_mutate("/api/v1/mcp/grants/grant", body)
 
     async def mcp_grants_revoke(
         self, body: NexusMcpGrantsSetArgs, app_handle: "AppHandle"
     ) -> NexusMcpGrantMutationResult:
-        """Revoke (deny) an agent's access to a Nexus MCP Hub provider or tool (T-921 / T-1156).
+        """Revoke (deny) an agent's access to a Nexus MCP Hub provider or tool.
         wire: nexus.mcp_grants_revoke -> POST /api/v1/mcp/grants/revoke"""
         return await self._mcp_grants_mutate("/api/v1/mcp/grants/revoke", body)
 
@@ -10091,7 +10465,7 @@ class NexusBackend:
     async def mcp_grants_reset(
         self, body: NexusMcpGrantsResetArgs, app_handle: "AppHandle"
     ) -> NexusMcpGrantResetResult:
-        """Reset one or all per-agent MCP Hub grant overrides back to default policy (T-921 / T-1156).
+        """Reset one or all per-agent MCP Hub grant overrides back to default policy.
         wire: nexus.mcp_grants_reset -> POST /api/v1/mcp/grants/reset"""
         agent = body.agent.strip()
         if not agent:
@@ -10115,7 +10489,7 @@ class NexusBackend:
     async def mcp_grants_effective(
         self, body: NexusMcpGrantsEffectiveArgs, app_handle: "AppHandle"
     ) -> NexusMcpGrantEffectiveResult:
-        """Explain effective MCP Hub provider/tool access for one agent (T-921 / T-1156).
+        """Explain effective MCP Hub provider/tool access for one agent.
         wire: nexus.mcp_grants_effective -> GET /api/v1/mcp/grants/effective"""
         agent = body.agent.strip()
         if not agent:
@@ -10134,7 +10508,7 @@ class NexusBackend:
     async def mcp_grants_audit(
         self, body: NexusMcpGrantsAuditArgs, app_handle: "AppHandle"
     ) -> NexusMcpGrantAuditResult:
-        """Read recent Nexus-owned MCP Hub grant audit entries (T-921 / T-1156).
+        """Read recent Nexus-owned MCP Hub grant audit entries.
         wire: nexus.mcp_grants_audit -> GET /api/v1/mcp/grants/audit"""
         self._check_lifecycle_source_fence(body.expected_source_generation)
         client = await self._link_client(body.expected_gateway_url)
@@ -10148,10 +10522,88 @@ class NexusBackend:
         self._check_lifecycle_source_fence(body.expected_source_generation)
         return NexusMcpGrantAuditResult.model_validate(payload)
 
+    async def mcp_grants_global(
+        self, body: NexusMcpGrantsGlobalArgs, app_handle: "AppHandle"
+    ) -> NexusMcpGrantGlobalResult:
+        """Read global MCP Hub provider/tool enablement switches.
+        wire: nexus.mcp_grants_global -> GET /api/v1/mcp/grants/global"""
+        self._check_lifecycle_source_fence(body.expected_source_generation)
+        client = await self._link_client(body.expected_gateway_url)
+        try:
+            payload = await (await client._transport()).get(
+                "/api/v1/mcp/grants/global"
+            )
+        except (NexusError, PluginCommandError) as error:
+            self._raise_link_error(error)
+        self._check_lifecycle_source_fence(body.expected_source_generation)
+        return NexusMcpGrantGlobalResult.model_validate(payload)
+
+    async def mcp_grants_set_global(
+        self, body: NexusMcpGrantsSetGlobalArgs, app_handle: "AppHandle"
+    ) -> NexusMcpGrantGlobalMutationResult:
+        """Enable or disable a Hub provider or tool globally.
+        wire: nexus.mcp_grants_set_global -> POST /api/v1/mcp/grants/global"""
+        target = body.target.strip()
+        if not target or target == "*":
+            raise PluginCommandError(
+                "target must be a provider or provider/tool (never '*')",
+                kind="user",
+            )
+        self._check_lifecycle_source_fence(body.expected_source_generation)
+        client = await self._link_client(body.expected_gateway_url)
+        request_body: dict[str, Any] = {
+            "target": target,
+            "enabled": body.enabled,
+        }
+        if body.note is not None and body.note.strip():
+            request_body["note"] = body.note.strip()
+        if body.expected_revision is not None:
+            request_body["expectedRevision"] = body.expected_revision
+        try:
+            payload = await (await client._transport()).post(
+                "/api/v1/mcp/grants/global", request_body
+            )
+        except (NexusError, PluginCommandError) as error:
+            self._raise_link_error(error)
+        self._check_lifecycle_source_fence(body.expected_source_generation)
+        return NexusMcpGrantGlobalMutationResult.model_validate(payload)
+
+    async def agent_tool_requirements(
+        self, body: NexusAgentToolRequirementsArgs, app_handle: "AppHandle"
+    ) -> NexusAgentToolRequirementsResult:
+        """Read-only advisory tool/provider requirements for one agent from its
+        effective roles and enabled skills. Never writes or enforces grants."""
+        store = self._require_agent_config_store()
+        effective_gateway_url = self._effective_local_skills_gateway(
+            body.expected_gateway_url
+        )
+        discovered_skills: list[dict[str, Any]] = []
+        if is_local_gateway_url(effective_gateway_url):
+            try:
+                discovered_skills = await asyncio.to_thread(
+                    discover_agent_skills,
+                    body.harness or "claude",
+                    body.cwd,
+                    effective_gateway_url,
+                )
+            except Exception:
+                discovered_skills = []
+        try:
+            result = store.compute_agent_tool_requirements(
+                agent_id=body.agent_id,
+                project_id=body.project_id,
+                harness=body.harness,
+                role=body.role,
+                discovered_skills=discovered_skills,
+            )
+        except ValueError as error:
+            raise PluginCommandError(str(error), kind="user") from error
+        return NexusAgentToolRequirementsResult.model_validate(result)
+
     async def agent_memory_settings_get(
         self, body: NexusAgentMemorySettingsGetArgs, app_handle: "AppHandle"
     ) -> NexusAgentMemorySettingsResult:
-        """Read T-661 per-agent/per-harness memory limits from the connected Gateway.
+        """Read per-agent/per-harness memory limits from the connected Gateway.
         wire: nexus.agent_memory_settings_get -> GET /api/v1/admin/settings/agent-memory"""
         self._check_lifecycle_source_fence(body.expected_source_generation)
         # /api/v1/admin/settings/* requires admin:*, which the control credential deliberately
@@ -10169,7 +10621,7 @@ class NexusBackend:
     async def agent_memory_settings_set(
         self, body: NexusAgentMemorySettingsSetArgs, app_handle: "AppHandle"
     ) -> NexusAgentMemorySettingsResult:
-        """Persist T-661 per-agent/per-harness memory limits on the connected Gateway.
+        """Persist per-agent/per-harness memory limits on the connected Gateway.
         wire: nexus.agent_memory_settings_set -> PUT /api/v1/admin/settings/agent-memory"""
         self._check_lifecycle_source_fence(body.expected_source_generation)
         # Admin-scoped link client, as in agent_memory_settings_get.
@@ -10193,6 +10645,28 @@ class NexusBackend:
             self._raise_link_error(error)
         self._check_lifecycle_source_fence(body.expected_source_generation)
         return NexusAgentMemorySettingsResult.model_validate(payload)
+
+    async def voice_cleanup(
+        self, body: NexusVoiceCleanupArgs, app_handle: "AppHandle"
+    ) -> NexusVoiceCleanupResult:
+        """Tidy a dictated transcript once dictation stops (the composer replaces only that span).
+        wire: nexus.voice_cleanup -> POST /api/v1/voice/cleanup
+
+        The route takes a human operator (or admin) caller, which the control credential is not;
+        it goes over the local-operator link transport. Provider credentials stay in the Gateway.
+        The Gateway fails open (200, skipped, raw text); any error here surfaces and the composer
+        keeps the raw transcript."""
+        client = await self._link_client(None)
+        payload: dict[str, Any] = {"transcript": body.transcript}
+        if body.context is not None:
+            context = body.context.model_dump(by_alias=True, exclude_none=True)
+            if context:
+                payload["context"] = context
+        try:
+            result = await (await client._transport()).post(_VOICE_CLEANUP_PATH, payload)
+        except (NexusError, PluginCommandError) as error:
+            self._raise_link_error(error)
+        return NexusVoiceCleanupResult.model_validate(result)
 
     async def agent_lifecycle_submit(
         self, body: NexusAgentLifecycleSubmitArgs, app_handle: "AppHandle"
@@ -10304,7 +10778,7 @@ class NexusBackend:
         group_ids: list[str] | None = None,
         agent_id: str | None = None,
     ) -> dict[str, Any] | None:
-        """Resolve bounded per-agent `launchConfig` v1 from plugin storage (T-1103 + Roles D-115/D-116)."""
+        """Resolve bounded per-agent `launchConfig` revision 1 from plugin storage (+ Roles D-115/D-116)."""
         store = self._agent_config_store()
         if store is not None:
             return store.resolve_launch_config(
@@ -10342,7 +10816,7 @@ class NexusBackend:
         from the connected Nexus Gateway (`POST /api/mcp` `tools/list` + optional
         `GET /api/v1/mcp/grants/effective`). Runs both probes concurrently with bounded
         timeouts and caches per (gateway, source_generation, agent_id) to eliminate the
-        3.1s agent_config_library bridge latency tail (T-1902)."""
+        3.1s agent_config_library bridge latency tail."""
         configured = self._configured_gateway()
         if expected_gateway_url and configured:
             if expected_gateway_url.rstrip("/") != configured.rstrip("/"):
@@ -10475,7 +10949,7 @@ class NexusBackend:
                     eff_body = None
                 except Exception:
                     eff_body = None
-                # Skip legacy fallback when the primary v1 route timed out (avoids 2x timeout stall).
+                # Skip legacy fallback when the primary revision 1 route timed out (avoids 2x timeout stall).
                 if eff_body is None and not timed_out:
                     try:
                         eff_resp = await client.get(
@@ -10613,7 +11087,7 @@ class NexusBackend:
         harness: str | None,
         expected_gateway_url: str | None = None,
     ) -> dict[str, Any] | None:
-        """Best-effort, source-fenced read of one agent's attached account metadata (T-1644).
+        """Best-effort, source-fenced read of one agent's attached account metadata.
 
         Routes through the narrow control client (`accounts:read`, never `admin:*`) and
         returns strictly projected metadata (never secrets/tokens/files), or `None` when
@@ -10652,7 +11126,7 @@ class NexusBackend:
     async def agent_config_read(
         self, body: NexusAgentConfigReadArgs, app_handle: "AppHandle"
     ) -> NexusAgentConfigReadResult:
-        """Read plugin-owned hierarchical agent config store (v2) and resolved effective view (T-1103 + T-1610 + T-1612 + T-1644)."""
+        """Read plugin-owned hierarchical agent config store (revision 2) and resolved effective view."""
         store = self._require_agent_config_store()
         effective_gateway_url = self._effective_local_skills_gateway(
             body.expected_gateway_url
@@ -10714,7 +11188,7 @@ class NexusBackend:
     ) -> NexusAgentConfigLibraryResult:
         """Return the full available library of skills, Hub MCP providers, and custom MCP
         servers (with secret-free summaries, probed tool lists on local Gateways, and
-        `locked: true` on `nexus-bus`) for the Project Team and Nexus Profile UIs (T-1612 + T-1646)."""
+        `locked: true` on `nexus-bus`) for the Project Team and Nexus Profile UIs."""
         store = self._require_agent_config_store()
         effective_gateway_url = self._effective_local_skills_gateway(
             body.expected_gateway_url
@@ -10877,7 +11351,7 @@ class NexusBackend:
         self, body: NexusAgentAccessSummaryArgs, app_handle: "AppHandle"
     ) -> NexusAgentAccessSummaryResult:
         """Return honest, read-only folder access, permission flags, and Nexus bridge hooks
-        actually enforced for one agent's harness (D-119a, T-1613)."""
+        actually enforced for one agent's harness (D-119a)."""
         configured = self._configured_gateway()
         gateway_matches = not (
             body.expected_gateway_url
@@ -10925,7 +11399,7 @@ class NexusBackend:
                             chosen_runtime = rt
                             break
                 if chosen_runtime is None and dict_runtimes:
-                    # Prefer ACP transport and newest timestamp over older stopped legacy rows (T-1659).
+                    # Prefer ACP transport and newest timestamp over older stopped legacy rows.
                     chosen_runtime = max(
                         dict_runtimes,
                         key=lambda rt: (
@@ -11042,7 +11516,7 @@ class NexusBackend:
     async def agent_config_set_groups(
         self, body: NexusAgentConfigSetGroupsArgs, app_handle: "AppHandle"
     ) -> NexusAgentConfigMutationResult:
-        """Manage config groups, `multiGroupMode`, and per-agent group assignments (T-1103)."""
+        """Manage config groups, `multiGroupMode`, and per-agent group assignments."""
         store = self._require_agent_config_store()
         try:
             if body.multi_group_mode is not None:
@@ -11068,7 +11542,7 @@ class NexusBackend:
     async def agent_config_set_project_member(
         self, body: NexusAgentConfigSetProjectMemberArgs, app_handle: "AppHandle"
     ) -> NexusAgentConfigMutationResult:
-        """Assign, update, or remove one agent's per-project role membership (T-1610, T-1770)."""
+        """Assign, update, or remove one agent's per-project role membership."""
         from .agent_config import ProjectMemberRoleConflict
 
         store = self._require_agent_config_store()
@@ -11357,6 +11831,7 @@ class NexusBackend:
                 queue=queue_payload,
                 deliveryEpoch=delivery_epoch,
                 deliveryEvents=delivery_events or None,
+                streamError=_stream_error_of(reader),
                 sourceGeneration=client.sessions.source_generation,
             )
 
@@ -11411,7 +11886,7 @@ class NexusBackend:
     async def reconcile_native_queued(
         self, body: NexusReconcileNativeQueuedArgs, app_handle: "AppHandle"
     ) -> NexusReconcileNativeQueuedResult:
-        """Return locally cached native-delivery proofs without scanning Gateway history (T-1897).
+        """Return locally cached native-delivery proofs without scanning Gateway history.
 
         Delivery confirmation is driven strictly by Nexus ``delivery_status`` events;
         full-history polling rescans via Gateway recordings are permanently removed.
@@ -11594,6 +12069,33 @@ class NexusBackend:
         release_fn = getattr(self._observers, "release_client", None)
         if callable(release_fn):
             release_fn(body.observer_client_id)
+        return NexusOkResult()
+
+    async def observe_retry(
+        self, body: NexusObserveArgs, app_handle: "AppHandle"
+    ) -> NexusOkResult:
+        """Manual Retry for a lane parked on a repeating observe stream error.
+
+        Restarts that reader's connection once; a no-op when nothing is parked.
+        wire: nexus.observe_retry
+        """
+        generation = self._session_source_generation
+        if body.source_generation is not None and body.source_generation != generation:
+            return NexusOkResult()
+        gateway = body.gateway or body.expected_gateway_url
+        if not gateway:
+            gateway = (await self._nexus()).configured_gateway
+        lookup = getattr(self._observers, "lookup", None)
+        if not (body.session_id and body.agent_id and gateway and callable(lookup)):
+            return NexusOkResult()
+        reader = (
+            lookup(gateway, body.agent_id, body.session_id, body.node)
+            if body.node is not None
+            else lookup(gateway, body.agent_id, body.session_id)
+        )
+        retry = getattr(reader, "retry_stream", None)
+        if callable(retry):
+            retry()
         return NexusOkResult()
 
     async def observe_stop(
@@ -12019,7 +12521,7 @@ class NexusBackend:
             self._raise_link_error(error)
         return NexusSessionHitlStatusResult.model_validate(result.model_dump(by_alias=True))
 
-    # -- owner devices & per-node remote access (T-956 / T-957) ---------------
+    # -- owner devices & per-node remote access ---------------
 
     async def devices_overview(
         self, body: NexusDevicesOverviewArgs, app_handle: "AppHandle"
@@ -12330,6 +12832,12 @@ def _dm_refused(reason: str) -> NexusDmAgentResult:
     return NexusDmAgentResult(status="refused", reason=reason)
 
 
+def _stream_error_of(reader: Any) -> dict[str, Any] | None:
+    value = getattr(type(reader), "stream_error", None)
+    error = reader.stream_error if isinstance(value, property) else None
+    return error if isinstance(error, dict) else None
+
+
 def _dm_gateway_error_detail(error: PluginCommandError | NexusUpstreamError) -> str:
     raw_message = getattr(error, "error_message", None)
     if isinstance(raw_message, str) and raw_message.strip():
@@ -12404,7 +12912,7 @@ def _dm_outcome_for_error(error: PluginCommandError | NexusUpstreamError) -> Nex
 
 
 def _control_refusal(prefix: str, response: httpx.Response, *, kind: str) -> PluginCommandError:
-    """A control-lane 403 with the Gateway's typed reason attached (T-1000).
+    """A control-lane 403 with the Gateway's typed reason attached.
 
     Only the Gateway's typed envelope {"error": {"code", "message"}} is shown;
     any other body (free text, a bare error string) is never echoed."""
@@ -12542,7 +13050,7 @@ async def _fetch_known_loop_agent_ids(backend: Any) -> set[str] | None:
 
 
 def _verify_needs_you_pending_install(item: Any) -> Any:
-    """Read-only Needs-you Done verifier for pending-install action items (T-1639/T-1649)."""
+    """Read-only Needs-you Done verifier for pending-install action items."""
     import time as _time
 
     from lens.schemas import NeedsYouVerificationResult
@@ -12568,7 +13076,7 @@ def register(host: BackendHost) -> None:
     except Exception:
         logger.debug("needs_you pending-installs verifier registration skipped", exc_info=True)
     backend = NexusBackend(host)
-    # T-1170 B2 / T-1896: bind lens.nexus/asks to its canonical BackendHost.data
+    # B2 / bind lens.nexus/asks to its canonical BackendHost.data
     # store before any window can subscribe (matching AsksLedger so there is never
     # a store_rebind conflict against legacy asks.sqlite3).
     lanes = getattr(host, "lanes", None)
@@ -12621,6 +13129,7 @@ def register(host: BackendHost) -> None:
     host.command(backend.channel_roster)
     host.command(backend.agent_show)
     host.command(backend.agent_runtimes)
+    host.command(backend.agent_doctor)
     host.command(backend.agent_auto_approve_get)
     host.command(backend.agent_auto_approve_set)
     host.command(backend.hook_requests_watch)
@@ -12658,6 +13167,8 @@ def register(host: BackendHost) -> None:
     host.command(backend.prompt)
     host.command(backend.submission_recovery)
     host.command(backend.queue_dismiss)
+    host.command(backend.dlq_retry)
+    host.command(backend.dlq_discard)
     host.command(backend.rail_unread)
     host.command(backend.rail_seen)
     host.command(backend.banner_silence_get)
@@ -12689,12 +13200,16 @@ def register(host: BackendHost) -> None:
     host.command(backend.agent_lifecycle_status)
     host.command(backend.agent_memory_settings_get)
     host.command(backend.agent_memory_settings_set)
+    host.command(backend.voice_cleanup)
     host.command(backend.mcp_grants_list)
     host.command(backend.mcp_grants_grant)
     host.command(backend.mcp_grants_revoke)
     host.command(backend.mcp_grants_reset)
     host.command(backend.mcp_grants_effective)
     host.command(backend.mcp_grants_audit)
+    host.command(backend.mcp_grants_global)
+    host.command(backend.mcp_grants_set_global)
+    host.command(backend.agent_tool_requirements)
     host.command(backend.agent_config_read)
     host.command(backend.agent_config_library)
     host.command(backend.agent_access_summary)
@@ -12705,6 +13220,7 @@ def register(host: BackendHost) -> None:
     host.command(backend.session_artifacts)
     host.command(backend.session_transcript)
     host.command(backend.session_transcript_cached)
+    host.command(backend.session_transcript_recording)
     host.command(backend.read_message)
     host.command(backend.dm_history)
     host.command(backend.dm)
@@ -12714,6 +13230,7 @@ def register(host: BackendHost) -> None:
     host.command(backend.list_active_agents)
     host.command(backend.observe_park)
     host.command(backend.observe_stop)
+    host.command(backend.observe_retry)
     host.command(backend.observe_release_client)
     host.command(backend.links_list)
     host.command(backend.link_detail)

@@ -23,9 +23,9 @@ const RAW_TOOL_CALL_EVIDENCE = [
   "Saved evidence · tool_call · agent hook observation; Core storage and outcome not inferred",
   JSON.stringify({
     binding: {
-      agentId: "a_rover",
-      runtimeId: "s_0123456733d4799359fe1525173f4e7f",
-      sessionId: "s_0123456733d4799359fe1525173f4e7f",
+      agentId: "a_scout",
+      runtimeId: "s_01234567008f2db411d777182ef90753",
+      sessionId: "s_01234567008f2db411d777182ef90753",
     },
     document: {
       data: {
@@ -45,7 +45,7 @@ const RAW_TEXT_HOOK = JSON.stringify({
   protocol: "nexus.agent-hook/v1",
   document: {
     kind: "text",
-    data: { text: "Checked **T-621** with @prism in &Nexus" },
+    data: { text: "Checked **T-621** with @peer in &Nexus" },
   },
 });
 
@@ -64,7 +64,7 @@ describe("peekMessageContent decoder", () => {
     expect(
       decodePeekMessageText('{"protocol":"nexus.agent-hook/v1","document":{"kind":"tool_call","data":{"tool":"bash"'),
     ).toBeNull();
-    expect(decodePeekMessageText(RAW_TEXT_HOOK)).toBe("Checked **T-621** with @prism in &Nexus");
+    expect(decodePeekMessageText(RAW_TEXT_HOOK)).toBe("Checked **T-621** with @peer in &Nexus");
     expect(
       decodePeekMessageText(
         JSON.stringify({
@@ -119,7 +119,7 @@ describe("rich message rendering in AgentPeekCard and ChannelPeekCard", () => {
     );
 
     const agentSessionState: AgentPeekLiveState = {
-      name: "rover",
+      name: "scout",
       harness: "Antigravity",
       state: "online",
       work: null,
@@ -128,7 +128,7 @@ describe("rich message rendering in AgentPeekCard and ChannelPeekCard", () => {
         {
           id: "ev-1",
           mine: false,
-          author: "rover",
+          author: "scout",
           body: RAW_TOOL_CALL_EVIDENCE,
           when: 1700000001,
           streaming: false,
@@ -136,7 +136,7 @@ describe("rich message rendering in AgentPeekCard and ChannelPeekCard", () => {
         {
           id: "msg-1",
           mine: false,
-          author: "rover",
+          author: "scout",
           body: RAW_TEXT_HOOK,
           when: 1700000002,
           streaming: false,
@@ -144,8 +144,8 @@ describe("rich message rendering in AgentPeekCard and ChannelPeekCard", () => {
         {
           id: "msg-2",
           mine: true,
-          author: "owner",
-          body: "Thanks @prism, see T-621",
+          author: "host",
+          body: "Thanks @peer, see T-621",
           when: 1700000003,
           streaming: false,
         },
@@ -161,14 +161,14 @@ describe("rich message rendering in AgentPeekCard and ChannelPeekCard", () => {
       members: 3,
       messages: [
         {
-          from: "rover",
+          from: "scout",
           when: 1700000001,
           text: RAW_TOOL_CALL_EVIDENCE,
         },
         {
-          from: "prism",
+          from: "peer",
           when: 1700000002,
-          text: "Merged **fix** for T-621 — ping @rover in &Nexus\n\n```ts\nconst ok = true;\n```",
+          text: "Merged **fix** for T-621 — ping @scout in &Nexus\n\n```ts\nconst ok = true;\n```",
         },
       ],
       canSend: true,
@@ -182,8 +182,8 @@ describe("rich message rendering in AgentPeekCard and ChannelPeekCard", () => {
         provider: {
           index: () =>
             new Map([
-              ["rover", { id: "a_rover", label: "rover" }],
-              ["prism", { id: "a_prism", label: "prism" }],
+              ["scout", { id: "a_scout", label: "scout" }],
+              ["peer", { id: "a_peer", label: "peer" }],
             ]),
           confirm: (token) => ({ target: token }),
           openPeekSession: () => ({
@@ -235,8 +235,8 @@ describe("rich message rendering in AgentPeekCard and ChannelPeekCard", () => {
         target={{
           kind: "scoped",
           style: "agent",
-          reference: { kind: "t.nexus/agent", text: "@rover", value: "rover" },
-          entry: { id: "a_rover", label: "rover" },
+          reference: { kind: "t.nexus/agent", text: "@scout", value: "scout" },
+          entry: { id: "a_scout", label: "scout" },
           scope: SCOPE,
         }}
         actions={{ open: vi.fn() }}
@@ -246,7 +246,7 @@ describe("rich message rendering in AgentPeekCard and ChannelPeekCard", () => {
     );
 
     // Wait for lazy StreamdownMarkdown inside AssistantMarkdown to render.
-    const log = await screen.findByRole("log", { name: "Conversation with rover" });
+    const log = await screen.findByRole("log", { name: "Conversation with scout" });
     await waitFor(() => {
       expect(log.querySelector("strong")?.textContent).toBe("T-621");
     });
@@ -264,13 +264,13 @@ describe("rich message rendering in AgentPeekCard and ChannelPeekCard", () => {
 
     // Clicking an @agent chip inside the peek navigates directly.
     fireEvent.click(log.querySelector<HTMLElement>(".lens-refchip--agent")!);
-    expect(openedScoped).toContainEqual({ target: "prism" });
+    expect(openedScoped).toContainEqual({ target: "peer" });
 
     // Copy chat affordance copies decoded message text.
     const copyButtons = screen.getAllByRole("button", { name: "Copy message" });
     expect(copyButtons.length).toBe(2);
     fireEvent.click(copyButtons[0]!);
-    expect(writeText).toHaveBeenCalledWith("Checked **T-621** with @prism in &Nexus");
+    expect(writeText).toHaveBeenCalledWith("Checked **T-621** with @peer in &Nexus");
   });
 
   it("collapsed AgentPeekCard keeps plain snippet inside the expand button with no nested buttons", async () => {
@@ -279,8 +279,8 @@ describe("rich message rendering in AgentPeekCard and ChannelPeekCard", () => {
         target={{
           kind: "scoped",
           style: "agent",
-          reference: { kind: "t.nexus/agent", text: "@rover", value: "rover" },
-          entry: { id: "a_rover", label: "rover" },
+          reference: { kind: "t.nexus/agent", text: "@scout", value: "scout" },
+          entry: { id: "a_scout", label: "scout" },
           scope: SCOPE,
         }}
         actions={{ open: vi.fn() }}
@@ -290,7 +290,7 @@ describe("rich message rendering in AgentPeekCard and ChannelPeekCard", () => {
     );
 
     const latestBtn = await screen.findByTitle("Latest message. Expand for the conversation.");
-    expect(latestBtn.textContent).toContain("Thanks @prism, see T-621");
+    expect(latestBtn.textContent).toContain("Thanks @peer, see T-621");
     expect(latestBtn.textContent).not.toContain("nexus.agent-hook/v1");
     expect(latestBtn.querySelectorAll("button")).toHaveLength(0);
   });
@@ -330,20 +330,20 @@ describe("rich message rendering in AgentPeekCard and ChannelPeekCard", () => {
         target={{
           kind: "scoped",
           style: "agent",
-          reference: { kind: "t.nexus/agent", text: "@rover", value: "rover" },
-          entry: { id: "a_rover", label: "rover" },
+          reference: { kind: "t.nexus/agent", text: "@scout", value: "scout" },
+          entry: { id: "a_scout", label: "scout" },
           scope: SCOPE,
         }}
         actions={{ open: vi.fn() }}
-        label="rover preview"
+        label="scout preview"
         expandOnClick
       >
-        <button type="button">@rook</button>
+        <button type="button">@scout</button>
       </ReferencePeek>,
     );
 
-    act(() => screen.getByRole("button", { name: "@rover" }).focus());
-    const dialog = await screen.findByRole("dialog", { name: "rover preview" }, { timeout: 2000 });
+    act(() => screen.getByRole("button", { name: "@scout" }).focus());
+    const dialog = await screen.findByRole("dialog", { name: "scout preview" }, { timeout: 2000 });
     await waitFor(() => {
       expect(dialog.querySelector(".lens-refchip--agent")).toBeTruthy();
     });
@@ -389,7 +389,7 @@ describe("rich message rendering in AgentPeekCard and ChannelPeekCard", () => {
   it("isolates quote cards inside peeks so they never reveal rows in the host transcript", () => {
     const hostReveal = vi.fn();
     const quoted = [
-      '<!-- lens-quote: {"id":"row-42","author":"Bravo","authorKind":"agent"} -->',
+      '<!-- lens-quote: {"id":"row-42","author":"Bot","authorKind":"agent"} -->',
       "> Quoted line from another lane",
       "",
       "Reply body here.",

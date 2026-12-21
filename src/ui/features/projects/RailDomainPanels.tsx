@@ -15,7 +15,7 @@ import type { ProjectRailSurfaceEntry } from "./projectRailSlots";
 // icon, not a collapsible group inside a shared column.
 
 /** ◯ Agents — the profile/scaffold LIBRARIES. This panel is for SETTING
- * profiles and scaffold definitions (Owner 2026-07-05); a running session's
+ * profiles and scaffold definitions; a running session's
  * effective profile/scaffold state is the session brief's job, never here. */
 export function AgentsDomainPanel({
   profilesActive,

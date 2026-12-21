@@ -36,7 +36,7 @@ export type PageComponentRenderProps = Readonly<{
 export type PageComponentDefinition = Readonly<{
   /**
    * Stable id, plugin-namespaced (e.g. "action-board.ticket-close"). Matches the future
-   * manifest `contributes.pageComponents[].id` (vector's contract note); defaults to
+   * manifest `contributes.pageComponents[].id` (worker's contract note); defaults to
    * `${provider}.${tag}` (see pageComponentId).
    */
   id?: string;
@@ -70,7 +70,7 @@ export type PageComponentDefinition = Readonly<{
 export const PAGE_CORE_PROVIDER = "lens-core";
 
 /**
- * Names Owner sees for the plugin ids a page's `plugins:` line uses. An id not listed
+ * Names Operator sees for the plugin ids a page's `plugins:` line uses. An id not listed
  * here shows as written. Part B's manifest contributions can add to it.
  */
 const PAGE_PLUGIN_LABELS: Record<string, string> = {
@@ -109,7 +109,7 @@ type JsonSchema = Record<string, unknown>;
  * The component's props as a JSON Schema (Draft 2020-12, additionalProperties: false),
  * the shape the future manifest `propsSchema` takes. Values on a page are strings, so
  * each type is a string with a pattern or enum; `ticket-ref`/`decision-ref` match
- * T-123 / D-123.
+ * D-123.
  */
 export function pagePropsJsonSchema(props: readonly PageComponentPropDescriptor[]): JsonSchema {
   const properties: Record<string, JsonSchema> = {};

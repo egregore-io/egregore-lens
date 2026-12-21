@@ -1,4 +1,4 @@
-"""Board split (a), Bravo 2026-11-24: the feature changed how deleting a track
+"""Board split (a),: the feature changed how deleting a track
 detaches its tasks (a field patch of the stored item). The detach writes only
 the track and the update time: the status (a column id), the completion, the
 story parent and every unrelated stored byte, a key this version does not

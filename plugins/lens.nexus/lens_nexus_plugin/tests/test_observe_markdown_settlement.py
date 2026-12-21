@@ -115,12 +115,12 @@ def test_mid_turn_bus_steer_only_marks_final_row_on_run_finished():
     reader._separate_recording = True
     boot = "boot-A"
 
-    # Single open turn: RUN_STARTED -> text1 -> T-1085 mid-turn bus input -> text2 -> RUN_FINISHED.
+    # Single open turn: RUN_STARTED -> text1 -> mid-turn bus input -> text2 -> RUN_FINISHED.
     steer_frames = [
         {**ev, "role": "user"}
         for ev in frames(
             105,
-            '<nexus-batch><nexus id="m_1" from="triage" kind="agent" scope="dm">ping</nexus></nexus-batch>',
+            '<nexus-batch><nexus id="m_1" from="coordinator" kind="agent" scope="dm">ping</nexus></nexus-batch>',
             native="m-steer-1",
             terminal=False,
             boot=boot,
@@ -240,7 +240,7 @@ def test_run_error_foreign_boot_and_stale_run_finished_do_not_mark_turn_ended():
 def test_lane_history_observed_row_never_clobbers_updated_tool_or_unstamped_rows():
     from lens_nexus_plugin.lane_history import observed_row
 
-    # 1) Bravo P1 control: cached unstamped tool carrying turnEnded, then same tool ID
+    # 1) Reviewer P1 control: cached unstamped tool carrying turnEnded, then same tool ID
     # arrives with a different status/result. Must keep the new tool bytes and not
     # carry stale turnEnded.
     cached_unstamped_tool = {
@@ -327,7 +327,7 @@ def test_lane_history_observed_row_never_clobbers_updated_tool_or_unstamped_rows
     assert merged_exact["tool"] == stamped_old_tool["tool"]
     assert merged_exact.get("turnEnded") is True
 
-    # 5) Bravo P2 control: timestamp-less exact replay crossing a waiting request's
+    # 5) Reviewer P2 control: timestamp-less exact replay crossing a waiting request's
     # opening time (opened_at_ms = 150) preserves original pre-request `when` (100)
     # and terminal `turnEnded=True`, so waitingRequestContext keeps the reply in
     # pre-request context (when <= opened_at_ms). Also when previous had when=0,

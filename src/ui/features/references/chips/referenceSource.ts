@@ -49,7 +49,7 @@ let landing = 0;
  * The menu or peek that asked is still closing: it hands focus back to the
  * chip, inside the surface it was clicked in (an agent's lane in the centre),
  * and that pane takes the centre back. Navigating before that settles moved
- * only the left sidebar on the first try (hand check 2026-11-25). Wait one
+ * only the left sidebar on the first try (hand check). Wait one
  * frame and a task, then go.
  */
 function afterClosing(): Promise<void> {
@@ -92,7 +92,7 @@ export function openFileInApp(
   line?: number,
 ): void {
   routeFileOpen(path, () => {
-    // T-1806 (T-910 story 4): open only in another window's Files tab: that window comes forward.
+    // (story 4): open only in another window's Files tab: that window comes forward.
     if (openFileInOtherWindow(path)) return;
     const activatedSurfaceId = requestPaneActivation(FILES_SURFACE_ID, { reveal: true, filesMode: "edit" });
     const targetSurfaceId =

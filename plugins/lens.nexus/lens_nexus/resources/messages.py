@@ -128,7 +128,7 @@ class MessagesResource(Resource):
         return HistoryPage(entries=[HistoryEntry.model_validate(row) for row in rows])
 
     async def dm_recency_peers(self, me: str) -> list[dict[str, Any]]:
-        """One receipt-free read returning the full T-1829 peer recency records:
+        """One receipt-free read returning the full peer recency records:
         ``{name, agentId, when, messageId, fromMe}`` ordered descending by
         ``(when, messageId)``. Tolerates older Gateways omitting optional fields."""
         transport = await self._transport()

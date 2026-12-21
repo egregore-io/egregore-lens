@@ -81,10 +81,12 @@ type Entry = {
   writing: number;
   /** A read dropped because it was issued during a write carried data: read again once writes settle. */
   deferred: boolean;
+  /** Coalesce refresh events arriving while a listColumns read is already in flight. */
+  pendingRefresh?: boolean;
 };
 
 /**
- * One runtime installation's columns (board split (a), Bravo 2026-11-24): the
+ * One runtime installation's columns (board split (a)): the
  * source it reads and writes and, per scope, its entries and how many mounted
  * surfaces show them. A new installation is a new visit, the same runtime
  * installed again included (A to B to A): a former visit's late answer, read
@@ -174,9 +176,19 @@ function publish(owner: Visit, entry: Entry, ticket: number, result: ActionColum
 function read(owner: Visit, scope: string) {
   if (!live(owner)) return;
   const entry = entryOf(owner, scope);
+  if (entry.reading !== undefined) {
+    entry.pendingRefresh = true;
+    return;
+  }
   const ticket = ++entry.issued;
   const duringWrite = entry.writing > 0;
   entry.reading = ticket;
+  entry.pendingRefresh = false;
+  const drainPending = () => {
+    if (entry.reading !== undefined || !entry.pendingRefresh || !live(owner)) return;
+    entry.pendingRefresh = false;
+    read(owner, scope);
+  };
   Promise.resolve(owner.source.listColumns(scope)).then(
     (result) => {
       if (entry.reading === ticket) entry.reading = undefined;
@@ -186,15 +198,23 @@ function read(owner: Visit, scope: string) {
         if (entry.writing === 0) settle(owner, scope, entry);
         return;
       }
-      if (!result || !Array.isArray(result.columns)) return;
+      if (!result || !Array.isArray(result.columns)) {
+        drainPending();
+        return;
+      }
       publish(owner, entry, ticket, result);
+      drainPending();
     },
     () => {
       if (entry.reading === ticket) entry.reading = undefined;
-      if (!live(owner) || duringWrite || ticket <= entry.shown) return;
+      if (!live(owner) || duringWrite || ticket <= entry.shown) {
+        drainPending();
+        return;
+      }
       entry.shown = ticket;
       entry.state = "unavailable";
       changed();
+      drainPending();
     },
   );
 }
@@ -247,7 +267,11 @@ export function itemScope(item: { egregoreProjectId?: string | null }): string {
 
 /** The column a ticket is in (its scope's), or null when the scope does not know it. */
 export function actionColumnOf(item: { status: string; egregoreProjectId?: string | null }): ActionColumn | null {
-  return columnsFor(itemScope(item)).columns.find((column) => column.id === item.status) ?? null;
+  const status = item.status;
+  const columns = columnsFor(itemScope(item)).columns;
+  return columns.find(column => column.id === status)
+    ?? (status === "oversight_ready" ? columns.find(column => column.id === "ready") : null)
+    ?? null;
 }
 
 /**
@@ -256,9 +280,11 @@ export function actionColumnOf(item: { status: string; egregoreProjectId?: strin
  */
 export function knownItemKind(item: { status: string; egregoreProjectId?: string | null }): ActionColumnKind | null {
   const scope = itemScope(item);
-  if (columnsState(scope) !== "loaded") return BUILT_IN_KIND.get(item.status) ?? null;
+  if (columnsState(scope) !== "loaded") {
+    return item.status === "oversight_ready" ? "review" : BUILT_IN_KIND.get(item.status) ?? null;
+  }
   const board = columnsFor(scope);
-  const column = board.columns.find((entry) => entry.id === item.status)
+  const column = actionColumnOf(item)
     ?? board.columns.find((entry) => entry.id === board.fallback_id);
   return column?.kind ?? null;
 }

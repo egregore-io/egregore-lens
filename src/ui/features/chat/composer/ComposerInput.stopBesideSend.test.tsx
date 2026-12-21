@@ -71,7 +71,7 @@ function composerButtons() {
 describe("ComposerInput single Stop/Send button switches with draft", () => {
   afterEach(cleanup);
 
-  // T-1277: one button in the send slot — Stop while working with an empty box,
+  // one button in the send slot — Stop while working with an empty box,
   // Send once there is text, switching back to Stop when cleared.
   it(
     "switches a single button between Stop (empty) and Send (with text) while busy, never rendering both",

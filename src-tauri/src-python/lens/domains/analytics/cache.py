@@ -1,4 +1,4 @@
-"""Derived, bounded, rebuildable local SQLite cache for Lens analytics (T-1780 / T-1790).
+"""Derived, bounded, rebuildable local SQLite cache for Lens analytics.
 
 Stores strictly body-free derived source caches in `<LENS_DATA_HOME>/analytics-cache.sqlite3`:
 1. Parsed Codex rollout token-count rows keyed by `realpath` with `(mtime_ns, size,

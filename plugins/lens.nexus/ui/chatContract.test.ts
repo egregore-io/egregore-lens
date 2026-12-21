@@ -23,9 +23,9 @@ import telemetryFixture from "../tests/fixtures/runtime.telemetry.json";
 const ROWS = [
   {
     key: "1",
-    author: "harbor",
+    author: "integrator",
     authorKind: "claude",
-    sessionId: "s_harbor",
+    sessionId: "s_integrator",
     mine: false,
     when: 1000,
     summary: "deploying",
@@ -33,7 +33,7 @@ const ROWS = [
     presence: "online",
     currentWork: "deploy",
     model: "claude-opus-4.8",
-    replies: { count: 2, repliers: ["cara", "liv"], lastAt: 900 },
+    replies: { count: 2, repliers: ["caretaker", "lookout"], lastAt: 900 },
   },
 ] as const;
 
@@ -59,7 +59,7 @@ describe("buildNexusChatContract", () => {
       rows: NexusConversationRow[],
       options: Partial<Pick<Parameters<typeof buildNexusChatContract>[0], "mode" | "claudeSession" | "inFlight">> = {},
     ) => buildNexusChatContract({
-      chatPlane, mode: "session", target: "harbor", operatorName: "owner", rows,
+      chatPlane, mode: "session", target: "integrator", operatorName: "principal", rows,
       inFlight: false, claudeSession: true, onSubmit: async () => {}, ...options,
     }).core.transcript;
 
@@ -117,7 +117,7 @@ describe("buildNexusChatContract", () => {
     "only the channel opts into whole-message Reply (%s)",
     (mode, messageAction) => {
       const contract = buildNexusChatContract({
-        chatPlane, mode, target: "harbor", operatorName: "owner", rows: [],
+        chatPlane, mode, target: "integrator", operatorName: "principal", rows: [],
         inFlight: false, onSubmit: async () => {},
       });
       expect(contract.core.identity.messageAction).toBe(messageAction);
@@ -130,7 +130,7 @@ describe("buildNexusChatContract", () => {
     { mine: false, channel: "reasoning" as const, body: "considering the next step" },
     { mine: false, channel: null, body: "" },
   ])("preserves live message content verbatim with provenance outside the body (%j)", input => {
-    const contract = buildNexusChatContract({ chatPlane, mode: "session", target: "harbor",
+    const contract = buildNexusChatContract({ chatPlane, mode: "session", target: "integrator",
       operatorName: "me", inFlight: false, onSubmit: async () => {},
       rows: [{ ...ROWS[0], ...input, projection: "live-aggregate" }] });
     expect(contract.core.transcript.messages[0]).toMatchObject({ content: input.body,
@@ -140,7 +140,7 @@ describe("buildNexusChatContract", () => {
 
   it.each(["running", "done", "error", "unknown"] as const)(
     "preserves live tool identity, provenance, output and %s outcome", status => {
-      const contract = buildNexusChatContract({ chatPlane, mode: "session", target: "harbor",
+      const contract = buildNexusChatContract({ chatPlane, mode: "session", target: "integrator",
         operatorName: "me", inFlight: false, onSubmit: async () => {}, rows: [
           { ...ROWS[0], projection: "live-aggregate", tool: {
             id: "native-tool", name: "bash", args: '{"command":"false"}', result: "retained output", status,
@@ -154,7 +154,7 @@ describe("buildNexusChatContract", () => {
   );
 
   it("keeps reasoning separate and never turns an unknown tool outcome into success", () => {
-    const contract = buildNexusChatContract({ chatPlane, mode: "session", target: "harbor",
+    const contract = buildNexusChatContract({ chatPlane, mode: "session", target: "integrator",
       operatorName: "me", inFlight: false, onSubmit: async () => {}, rows: [
         { ...ROWS[0], key: "thought", channel: "reasoning", body: "same" },
         { ...ROWS[0], key: "reply", body: "same" },
@@ -196,7 +196,7 @@ describe("buildNexusChatContract", () => {
       status: "observed",
       capability: "supported",
       observation: {
-        modelId: "gemini-4-neon",
+        modelId: "gemini-4-maintainer",
         source: "antigravity.statusline",
         observedAt: 100,
       },
@@ -217,7 +217,7 @@ describe("buildNexusChatContract", () => {
       readSnapshot: () => EMPTY_SESSION_MODEL_SNAPSHOT,
       setDesired: vi.fn(),
     });
-    expect(profile.activeModel?.provider).toBe("gemini-4-neon");
+    expect(profile.activeModel?.provider).toBe("gemini-4-maintainer");
     expect(profile.activeModelDescription).toBe("configured");
   });
 
@@ -331,7 +331,7 @@ describe("buildNexusChatContract", () => {
       chatPlane,
       mode: "session",
       target: "duplicate",
-      operatorName: "Operator",
+      operatorName: "Principal One",
       rows: [],
       inFlight: false,
       identity: exactIdentity,
@@ -355,10 +355,10 @@ describe("buildNexusChatContract", () => {
     ).deriveNexusConversationIdentity;
     expect(derive).toBeTypeOf("function");
     if (!derive) return;
-    expect(derive({ mode: "session", target: "harbor" })).toEqual({
-      chatId: "nexus:session:harbor",
-      sessionId: "nexus:harbor",
-      surfaceId: "nexus-conversation:harbor",
+    expect(derive({ mode: "session", target: "integrator" })).toEqual({
+      chatId: "nexus:session:integrator",
+      sessionId: "nexus:integrator",
+      surfaceId: "nexus-conversation:integrator",
     });
   });
 
@@ -369,8 +369,8 @@ describe("buildNexusChatContract", () => {
       const contract = buildNexusChatContract({
         chatPlane: createChatPlaneContract(),
         mode,
-        target: "harbor",
-        operatorName: "owner",
+        target: "integrator",
+        operatorName: "principal",
         rows: [],
         inFlight: true,
         onSubmit,
@@ -400,8 +400,8 @@ describe("buildNexusChatContract", () => {
       buildNexusChatContract({
         chatPlane: createChatPlaneContract(),
         mode,
-        target: "harbor",
-        operatorName: "owner",
+        target: "integrator",
+        operatorName: "principal",
         rows: [],
         inFlight: true,
         profile,
@@ -419,9 +419,9 @@ describe("buildNexusChatContract", () => {
   it("normalizes only target-returned model ids and updates desired state without provider authority", async () => {
     const snapshot = {
       catalog: {
-        agentId: "a_harbor",
-        sessionId: "s_harbor",
-        runtimeId: "runtime-harbor",
+        agentId: "a_integrator",
+        sessionId: "s_integrator",
+        runtimeId: "runtime-integrator",
         adapterGeneration: "adapter-1",
         catalogRevision: "catalog-1",
         availability: "selectable" as const,
@@ -492,7 +492,7 @@ describe("buildNexusChatContract", () => {
       chatPlane,
       mode: "thread",
       target: "core-leads",
-      operatorName: "Operator",
+      operatorName: "Principal One",
       rows: ROWS,
       inFlight: false,
       ...baseOptions(),
@@ -507,7 +507,7 @@ describe("buildNexusChatContract", () => {
     });
     expect(contract.core.transcript.messages[0]?.metadata).toMatchObject({
       author: {
-        name: "harbor",
+        name: "integrator",
         harness: "claude",
         model: "claude-opus-4.8",
         currentWork: "deploy",
@@ -516,7 +516,7 @@ describe("buildNexusChatContract", () => {
       nexus: {
         mode: "thread",
         target: "core-leads",
-        replies: { count: 2, repliers: ["cara", "liv"], lastAt: 900 },
+        replies: { count: 2, repliers: ["caretaker", "lookout"], lastAt: 900 },
       },
     });
   });
@@ -526,7 +526,7 @@ describe("buildNexusChatContract", () => {
       chatPlane,
       mode: "thread",
       target: "core-leads",
-      operatorName: "Operator",
+      operatorName: "Principal One",
       rows: [{ ...ROWS[0], key: "message:m_1", messageId: "m_1" }],
       inFlight: false,
       ...baseOptions(),
@@ -539,14 +539,14 @@ describe("buildNexusChatContract", () => {
     });
   });
 
-  // T-910 story 2: a chat tab owns its chat wherever it sits, so a row
+  // story 2: a chat tab owns its chat wherever it sits, so a row
   // carries no placement role (the retired "side" stamp); mode and lane only.
   it("stamps row context without any placement role", () => {
     const contract = buildNexusChatContract({
       chatPlane,
       mode: "thread",
       target: "core-leads",
-      operatorName: "Operator",
+      operatorName: "Principal One",
       rows: ROWS,
       inFlight: false,
       ...baseOptions(),
@@ -563,12 +563,12 @@ describe("buildNexusChatContract", () => {
       chatPlane,
       mode: "thread",
       target: "core-leads",
-      operatorName: "Operator",
+      operatorName: "Principal One",
       rows: [
         { ...ROWS[0], authorKind: "claude" },
         {
           key: "2",
-          author: "Operator",
+          author: "Principal One",
           authorKind: "human",
           sessionId: null,
           mine: true,
@@ -597,7 +597,7 @@ describe("buildNexusChatContract", () => {
       chatPlane,
       mode: "thread",
       target: "core-leads",
-      operatorName: "Operator",
+      operatorName: "Principal One",
       rows: ROWS,
       inFlight: false,
       ...baseOptions(),
@@ -622,7 +622,7 @@ describe("buildNexusChatContract", () => {
       chatPlane,
       mode: "thread",
       target: "fresh",
-      operatorName: "Operator",
+      operatorName: "Principal One",
       rows: [],
       inFlight: false,
       ...baseOptions(),
@@ -670,7 +670,7 @@ describe("buildNexusChatContract", () => {
   it("formats non-image file attachments (audio .m4a and PDF) with type and size", async () => {
     const onSubmit = vi.fn();
     const contract = buildNexusChatContract({
-      chatPlane, mode: "thread", target: "team", operatorName: "Owner", rows: [],
+      chatPlane, mode: "thread", target: "team", operatorName: "Principal", rows: [],
       inFlight: false, ...baseOptions(), onSubmit,
     });
     await contract.core.composer.submit({
@@ -713,10 +713,10 @@ describe("buildNexusChatContract", () => {
     const contract = buildNexusChatContract({
       chatPlane, mode, target: "team", operatorName: "me", rows: [], inFlight: false, ...baseOptions(), onSubmit,
     });
-    const text = "> @quoted\n@alice";
-    await contract.core.composer.submit({ text, mentionText: "@alice", sourceKey: "source" });
+    const text = "> @quoted\n@approver";
+    await contract.core.composer.submit({ text, mentionText: "@approver", sourceKey: "source" });
     expect(onSubmit.mock.calls[0]).toEqual(mode === "session"
-      ? [text, undefined, "source"] : [text, undefined, "source", "@alice"]);
+      ? [text, undefined, "source"] : [text, undefined, "source", "@approver"]);
   });
 
   it.each(["thread", "dm", "session"] as const)("passes dictation context only on the originating %s submission", async mode => {
@@ -744,7 +744,7 @@ describe("buildNexusChatContract", () => {
       chatPlane,
       mode: "thread",
       target: "core-leads",
-      operatorName: "Operator",
+      operatorName: "Principal One",
       rows: [],
       inFlight: false,
       ...baseOptions(),
@@ -756,8 +756,8 @@ describe("buildNexusChatContract", () => {
       text: "please inspect",
       attachments: [
         {
-          path: "/home/developer/Pictures/wire.png",
-          original_path: "/home/developer/Pictures/wire.png",
+          path: "/home/localuser/Pictures/wire.png",
+          original_path: "/home/localuser/Pictures/wire.png",
           thumb_path: "/tmp/lens-image-attachments/wire-thumb.jpg",
           media_kind: "image",
           mime_type: "image/png",
@@ -770,7 +770,7 @@ describe("buildNexusChatContract", () => {
       "please inspect",
       "",
       "Attachments:",
-      "- wire.png: /home/developer/Pictures/wire.png",
+      "- wire.png: /home/localuser/Pictures/wire.png",
       "  thumbnail: /tmp/lens-image-attachments/wire-thumb.jpg",
     ].join("\n");
     expect(prepareSubmit).toHaveBeenCalledWith(
@@ -781,7 +781,7 @@ describe("buildNexusChatContract", () => {
     expect(parseNexusAttachmentRefs(body)).toEqual([
       {
         label: "wire.png",
-        path: "/home/developer/Pictures/wire.png",
+        path: "/home/localuser/Pictures/wire.png",
         thumbPath: "/tmp/lens-image-attachments/wire-thumb.jpg",
       },
     ]);
@@ -792,8 +792,8 @@ describe("buildNexusChatContract", () => {
     const contract = buildNexusChatContract({
       chatPlane,
       mode: "session",
-      target: "harbor",
-      operatorName: "Operator",
+      target: "integrator",
+      operatorName: "Principal One",
       rows: ROWS,
       inFlight: false,
       ...baseOptions(),
@@ -810,7 +810,7 @@ describe("buildNexusChatContract", () => {
   });
 });
 
-// --- union coverage: cara's session-lane suite over the chatPlane path -------
+// --- union coverage: caretaker's session-lane suite over the chatPlane path -------
 
 describe("buildNexusChatContract (session-lane suite)", () => {
   const chatPlane2 = createChatPlaneContract();
@@ -819,8 +819,8 @@ describe("buildNexusChatContract (session-lane suite)", () => {
     const contract = buildNexusChatContract({
       chatPlane: chatPlane2,
       mode: "dm",
-      target: "harbor",
-      operatorName: "cara",
+      target: "integrator",
+      operatorName: "caretaker",
       rows: ROWS,
       inFlight: false,
       ...baseOptions(),
@@ -834,19 +834,19 @@ describe("buildNexusChatContract (session-lane suite)", () => {
     });
   });
 
-  // T-248 and review L3: only a delivered turn (input that IS the daemon's
+  // and review L3: only a delivered turn (input that IS the daemon's
   // envelope) leaves the conversation, as a trace; an agent's own text that
   // contains a nexus tag stays whole as written.
   it("an agent's session row containing a <nexus> block stays whole, as written", () => {
     const contract = buildNexusChatContract({
       chatPlane: chatPlane2,
       mode: "session",
-      target: "harbor",
-      operatorName: "cara",
+      target: "integrator",
+      operatorName: "caretaker",
       rows: [
         {
           ...ROWS[0],
-          body: '<nexus from="liv" kind="agent">status?</nexus>',
+          body: '<nexus from="lookout" kind="agent">status?</nexus>',
         },
       ],
       inFlight: false,
@@ -854,7 +854,7 @@ describe("buildNexusChatContract (session-lane suite)", () => {
       onSubmit: async () => {},
     });
     const row = contract.core.transcript.rows[0];
-    expect(row).toMatchObject({ kind: "message", content: '<nexus from="liv" kind="agent">status?</nexus>' });
+    expect(row).toMatchObject({ kind: "message", content: '<nexus from="lookout" kind="agent">status?</nexus>' });
     expect(row).not.toHaveProperty("renderKind");
   });
 
@@ -862,16 +862,16 @@ describe("buildNexusChatContract (session-lane suite)", () => {
     const contract = buildNexusChatContract({
       chatPlane: chatPlane2,
       mode: "session",
-      target: "prism",
-      operatorName: "Owner",
+      target: "inspector",
+      operatorName: "Principal",
       rows: [
         {
           ...ROWS[0],
           mine: true,
           body: [
-            '<nexus-batch dms="1" thread="1" total="2" receiver="s_prism">',
-            '  <nexus from="Bravo" kind="agent" scope="dm" id="m_dm" target="dm:s_prism" receiver="s_prism">DM update</nexus>',
-            '  <nexus from="Bravo" kind="agent" scope="thread" id="m_thread" target="thread:Lens Team Updated" receiver="s_prism" thread="Lens Team Updated">Thread update</nexus>',
+            '<nexus-batch dms="1" thread="1" total="2" receiver="s_inspector">',
+            '  <nexus from="Implementer" kind="agent" scope="dm" id="m_dm" target="dm:s_inspector" receiver="s_inspector">DM update</nexus>',
+            '  <nexus from="Implementer" kind="agent" scope="thread" id="m_thread" target="thread:Lens Team Updated" receiver="s_inspector" thread="Lens Team Updated">Thread update</nexus>',
             "</nexus-batch>",
           ].join("\n"),
         },
@@ -905,8 +905,8 @@ describe("buildNexusChatContract (session-lane suite)", () => {
       const contract = buildNexusChatContract({
         chatPlane,
         mode: "session",
-        target: "harbor",
-        operatorName: "Owner",
+        target: "integrator",
+        operatorName: "Principal",
         rows: [
           toolRow(1),
           ...(separated ? [{ ...ROWS[0], key: "between-tools" }] : []),
@@ -941,8 +941,8 @@ describe("buildNexusChatContract (session-lane suite)", () => {
     const contract = buildNexusChatContract({
       chatPlane: chatPlane2,
       mode: "session",
-      target: "harbor",
-      operatorName: "cara",
+      target: "integrator",
+      operatorName: "caretaker",
       rows: [toolRow("t1"), toolRow("t2")],
       inFlight: false,
       ...baseOptions(),
@@ -964,8 +964,8 @@ describe("buildNexusChatContract (session-lane suite)", () => {
       const contract = buildNexusChatContract({
         chatPlane: chatPlane2,
         mode,
-        target: mode === "thread" ? "core-leads" : "harbor",
-        operatorName: "cara",
+        target: mode === "thread" ? "core-leads" : "integrator",
+        operatorName: "caretaker",
         rows: ROWS,
         inFlight: false,
         ...baseOptions(),
@@ -1001,7 +1001,7 @@ describe("buildNexusChatContract (session-lane suite)", () => {
     const contract = buildNexusChatContract({
       chatPlane: chatPlane2,
       mode: "session",
-      target: "harbor",
+      target: "integrator",
       operatorName: "me",
       inFlight: false,
       onSubmit: async () => {},
@@ -1070,7 +1070,7 @@ describe("buildNexusChatContract (session-lane suite)", () => {
     const contract = buildNexusChatContract({
       chatPlane: chatPlane2,
       mode: "session",
-      target: "harbor",
+      target: "integrator",
       operatorName: "me",
       inFlight: false,
       onSubmit: async () => {},
@@ -1097,7 +1097,7 @@ describe("buildNexusChatContract (session-lane suite)", () => {
       const contract = buildNexusChatContract({
         chatPlane: chatPlane2,
         mode,
-        target: mode === "thread" ? "core-leads" : "harbor",
+        target: mode === "thread" ? "core-leads" : "integrator",
         operatorName: "me",
         inFlight: false,
         onSubmit: async () => {},
@@ -1126,7 +1126,7 @@ describe("buildNexusChatContract (session-lane suite)", () => {
       const contract = buildNexusChatContract({
         chatPlane: chatPlane2,
         mode: "session",
-        target: "harbor",
+        target: "integrator",
         operatorName: "me",
         inFlight: false,
         onSubmit: async () => {},
@@ -1177,7 +1177,7 @@ describe("buildNexusChatContract (session-lane suite)", () => {
     it("preserves real nexus-bus/dm tool names and resolves nexusMessage metadata", () => {
       const resolveMessage = vi.fn(() => ({
         id: "m_0123456789abcdef0123",
-        from: "bravo",
+        from: "implementer",
         scope: "dm",
         thread: null,
         body: "check PR",
@@ -1188,7 +1188,7 @@ describe("buildNexusChatContract (session-lane suite)", () => {
           id: "call-nexus-1",
           name: "nexus-bus/dm",
           status: "done",
-          args: '{"to":"harbor"}',
+          args: '{"to":"integrator"}',
           result: "sent m_0123456789abcdef0123 (fanout 1)",
         },
         resolveMessage,
@@ -1196,10 +1196,10 @@ describe("buildNexusChatContract (session-lane suite)", () => {
       expect(chip.name).toBe("nexus-bus/dm");
       expect(resolveMessage).toHaveBeenCalledWith("m_0123456789abcdef0123");
       expect(chip.params).toMatchObject({
-        to: "harbor",
+        to: "integrator",
         nexusMessage: {
           id: "m_0123456789abcdef0123",
-          from: "bravo",
+          from: "implementer",
           scope: "dm",
           thread: null,
           body: "check PR",
@@ -1230,14 +1230,14 @@ describe("buildNexusChatContract (session-lane suite)", () => {
       baseRow(key, {
         mine: true,
         authorKind: "human",
-        body: `<nexus-batch>  <nexus id="${id}" from="triage" kind="agent" scope="dm">${text}</nexus>\n</nexus-batch>`,
+        body: `<nexus-batch>  <nexus id="${id}" from="coordinator" kind="agent" scope="dm">${text}</nexus>\n</nexus-batch>`,
       });
 
     const pastedBus = (key: string, id: string, text: string) =>
       baseRow(key, {
         mine: true,
         authorKind: "human",
-        body: `\n\n<pasted_content id="7be1">\n<nexus-batch>  <nexus id="${id}" from="triage" kind="agent" scope="dm">${text}</nexus>\n</nexus-batch>\n</pasted_content id="7be1">`,
+        body: `\n\n<pasted_content id="7be1">\n<nexus-batch>  <nexus id="${id}" from="coordinator" kind="agent" scope="dm">${text}</nexus>\n</nexus-batch>\n</pasted_content id="7be1">`,
       });
 
     const buildSession = (
@@ -1247,7 +1247,7 @@ describe("buildNexusChatContract (session-lane suite)", () => {
       buildNexusChatContract({
         chatPlane: chatPlane2,
         mode: "session",
-        target: "triage",
+        target: "coordinator",
         operatorName: "me",
         inFlight: false,
         claudeSession: true,

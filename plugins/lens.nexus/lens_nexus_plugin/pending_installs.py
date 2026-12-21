@@ -1,4 +1,4 @@
-"""Read-only pending-install detector and Needs-you sync job (T-1639).
+"""Read-only pending-install detector and Needs-you sync job.
 
 Compares staged installers and merged builds against what is installed on this
 machine:
@@ -7,11 +7,11 @@ machine:
   3. ``egregore-lens`` ``main`` vs the running Lens build
 
 Raises one Needs-you ``action`` item (with exact command) per pending install
-and resolves it idempotently once installed, using the T-1638 Needs-you Unix
-socket contract (``<LENS_DATA_HOME>/comment-reply/reply.sock``, protocol v1).
+and resolves it idempotently once installed, using the Needs-you Unix
+socket contract (``<LENS_DATA_HOME>/comment-reply/reply.sock``, protocol revision 1).
 
 Pure Python stdlib so the deployed script runs standalone under ``python3 -I``
-inside the Jobs SDK scheduler (T-1415). Strictly read-only: never executes any
+inside the Jobs SDK scheduler. Strictly read-only: never executes any
 installer script and never opens ``ui-cache.sqlite3`` directly.
 """
 from __future__ import annotations
@@ -42,7 +42,7 @@ DEDUPE_KEY_LENS = "pending_install:lens"
 PENDING_INSTALLS_JOB_NAME = "Check pending installs"
 PENDING_INSTALLS_JOB_SCHEDULE = "Every 30 minutes"
 BUILTIN_SEED_FILENAME = ".builtin-jobs.json"
-DEPLOYED_SCRIPT_NAME = "pending-installs-v1.py"
+DEPLOYED_SCRIPT_NAME = "pending-installs.py"
 
 MAX_INSTALLER_HEADER_BYTES = 16 * 1024
 MAX_UNIT_FILE_BYTES = 16 * 1024
@@ -146,7 +146,7 @@ def resolve_lens_data_home(
 
 
 class NeedsYouSocketClient:
-    """Pure-stdlib 0600 Unix-socket client for the T-1638 Needs-you backend."""
+    """Pure-stdlib 0600 Unix-socket client for the Needs-you backend."""
 
     def __init__(self, data_home: Path | None = None, *, timeout: float = 10.0) -> None:
         resolved_home = resolve_lens_data_home() if data_home is None else Path(os.path.abspath(Path(data_home).expanduser()))
@@ -907,7 +907,7 @@ def check_lens_install(
     main_short = main_sha[:8]
 
     active_state, exec_argv = _systemd_show_unit(lens_unit, runner=runner)
-    resolved_launcher = launcher_path or (user_home / ".local" / "state" / "lens-lane-tools" / "start-earl-lens-release.sh")
+    resolved_launcher = launcher_path or (user_home / ".local" / "state" / "lens-lane-tools" / "start-lens-release.sh")
     checkout = lens_checkout
     running_dist: Path | None = None
     running_key: str | None = None
@@ -1136,7 +1136,7 @@ def verify_pending_install_item(
     runner: CommandRunner | None = None,
     env: Mapping[str, str] | None = None,
 ) -> dict[str, Any] | None:
-    """Re-run the read-only pending-install detector for one Needs-you action item (T-1649).
+    """Re-run the read-only pending-install detector for one Needs-you action item.
 
     Returns ``None`` when ``item`` is not a pending-install action item so other verifiers
     or the default ``unverified`` fallback can handle it.
@@ -1346,7 +1346,7 @@ def ensure_pending_installs_job(
 ) -> dict[str, Any]:
     """Idempotently register the recurring pending-installs job in the Jobs SDK.
 
-    Deploys ``pending-installs-v1.py`` beside the portable loop manifests so
+    Deploys ``pending-installs.py`` beside the portable loop manifests so
     moving or deleting a worktree never breaks scheduled execution. Tracks first
     seeding in ``.builtin-jobs.json`` so operator pauses, edits, or deletions
     are permanently respected.

@@ -8,7 +8,7 @@ export function fakeJiraDoor() {
   const now = Date.now();
   const state = {
     connections: [
-      { connectionId: "c1", label: "egregore.atlassian.net", siteUrl: "https://egregore.atlassian.net", email: "earl@example.com",
+      { connectionId: "c1", label: "egregore.atlassian.net", siteUrl: "https://egregore.atlassian.net", email: "host@example.com",
         tokenSet: true, authState: "ok", tokenRejected: false, polling: true, lastSyncAt: now - 120_000, linkedProjectsCount: 2,
         pushedCount: 0, pulledCount: 0, linkedCount: 3 },
       { connectionId: "c2", label: "studio.atlassian.net", siteUrl: "https://studio.atlassian.net", email: "ops@example.com",

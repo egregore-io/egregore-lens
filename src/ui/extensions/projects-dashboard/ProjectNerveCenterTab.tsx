@@ -1,5 +1,5 @@
 import { CoverageDoor } from "../project-wiki/CoverageDoor";
-// The Control Center's Nerve Center tab (v23 C-004, iteration 6 C-028 to
+// The Control Center's Nerve Center tab (C-004, iteration 6 C-028 to
 // C-041): the project's pages home, one section's landing, and, when a page is
 // opened, its page, all inside the tab. "Open in its own tab" still gives a
 // page a tab of its own. Sections and templates and Create a page open as
@@ -97,7 +97,7 @@ function NerveCenterTab({
   onOpenDocumentTab(page: NerveCenterPage): void;
   onOpenFolder(): void;
   /** Plans with progress (the status digest); null when unavailable. They
-   *  moved here from Overview (Plank, 2 Dec: reading widgets, C-011). */
+   * moved here from Overview (Visitor, 2 Dec: reading widgets, C-011). */
   trackers?: readonly ProjectTracker[] | null;
   /** Restored reader location (sectioned mode + active section) for `page`. */
   initialReaderLocation?: DocumentReaderLocation | null;
@@ -286,7 +286,7 @@ function NerveCenterTab({
   }
 
   // At narrow widths the left bar is only the spine, so the sections ride
-  // along the top of the tab (Plank: at 736 the section rail is the spine).
+  // along the top of the tab (Visitor: at 736 the section rail is the spine).
   const sectionStrip = (
     <nav className="lens-nerve-strip" aria-label="Nerve Center sections">
       <button

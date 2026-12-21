@@ -1,4 +1,4 @@
-"""T-1648 regression tests: AskUser question set + gatewayUrl on Needs-you conversation items."""
+"""regression tests: AskUser question set + gatewayUrl on Needs-you conversation items."""
 from __future__ import annotations
 
 import asyncio
@@ -103,9 +103,9 @@ def test_conversation_item_stores_and_projects_ask_user_set_and_gateway_url(env:
         NeedsYouRequestArgs(
             type="conversation",
             reason="Need your pick on deploy target",
-            agent_id="a_vector",
-            agent_name="vector",
-            session_id="s_vector_1",
+            agent_id="a_validator",
+            agent_name="validator",
+            session_id="s_validator_1",
             message_id="m_100",
             gateway_url="http://127.0.0.1:4551/",
             ask_user=_sample_ask_user_camel(),
@@ -147,9 +147,9 @@ def test_conversation_item_supports_set_id_reference_only_and_rejects_bad_inputs
         NeedsYouRequestArgs(
             type="conversation",
             reason="Question waiting in chat",
-            agent_id="a_orbit",
-            agent_name="Orbit",
-            session_id="s_orbit_1",
+            agent_id="a_maintainer",
+            agent_name="Maintainer",
+            session_id="s_maintainer_1",
             gateway_url="https://remote-gw.example:8443",
             ask_user_set_id="ask_ref_001",
         ),
@@ -167,7 +167,7 @@ def test_conversation_item_supports_set_id_reference_only_and_rejects_bad_inputs
             NeedsYouRequestArgs(
                 type="action",
                 reason="Install build",
-                agent_id="a_vector",
+                agent_id="a_validator",
                 command="./install.sh",
                 ask_user=_sample_ask_user_camel(),
             ),
@@ -182,7 +182,7 @@ def test_conversation_item_supports_set_id_reference_only_and_rejects_bad_inputs
             NeedsYouRequestArgs(
                 type="conversation",
                 reason="Bad html",
-                agent_id="a_vector",
+                agent_id="a_validator",
                 ask_user=bad_ask,
             ),
             now_fn=clock,
@@ -194,7 +194,7 @@ def test_conversation_item_supports_set_id_reference_only_and_rejects_bad_inputs
             NeedsYouRequestArgs(
                 type="conversation",
                 reason="Bad gateway",
-                agent_id="a_vector",
+                agent_id="a_validator",
                 gateway_url="file:///etc/passwd",
             ),
             now_fn=clock,
@@ -258,7 +258,7 @@ def test_legacy_needs_you_table_reads_cleanly_and_migrates_additively(env: dict[
         NeedsYouRequestArgs(
             type="conversation",
             reason="New question",
-            agent_id="a_vector",
+            agent_id="a_validator",
             gateway_url="http://127.0.0.1:4551",
             ask_user_set_id="ask_new_1",
         )
@@ -281,9 +281,9 @@ def test_clear_for_reply_respects_gateway_url_and_mcp_auto_captures_caller_gatew
     registry = PluginToolRegistry(PluginToolPermissionStore(env["tmp_path"] / "tool-perms.sqlite3"))
     load_bundled_plugins(tool_registry=registry)
     caller = PluginToolCaller(
-        agent_id="a_vector",
-        name="vector",
-        session_id="s_vector_9",
+        agent_id="a_validator",
+        name="validator",
+        session_id="s_validator_9",
         origin="local",
         gateway_url="http://127.0.0.1:4551",
     )
@@ -309,8 +309,8 @@ def test_clear_for_reply_respects_gateway_url_and_mcp_auto_captures_caller_gatew
     # Reply on a DIFFERENT gateway must NOT clear this conversation item
     wrong_gw = needs_you_clear_for_reply_sync(
         NeedsYouClearForReplyArgs(
-            agent_id="a_vector",
-            session_id="s_vector_9",
+            agent_id="a_validator",
+            session_id="s_validator_9",
             gateway_url="https://other-gateway.example:9000",
             replied_at_ms=replied_at_ms,
         ),
@@ -320,8 +320,8 @@ def test_clear_for_reply_respects_gateway_url_and_mcp_auto_captures_caller_gatew
     # Reply on the MATCHING gateway clears it
     right_gw = needs_you_clear_for_reply_sync(
         NeedsYouClearForReplyArgs(
-            agent_id="a_vector",
-            session_id="s_vector_9",
+            agent_id="a_validator",
+            session_id="s_validator_9",
             gateway_url="http://127.0.0.1:4551/",
             replied_at_ms=replied_at_ms,
         ),

@@ -132,15 +132,15 @@ describe("the general header: same controls in every placement, by policy", () =
     const rows = [...document.querySelectorAll<HTMLElement>('[data-surface-frame-row="split"]')];
     expect(rows).toHaveLength(2);
     // The root chat is locked (close greyed in the menu, not drawn); its copy closes.
-    // v23 capsule order: split right, expand, pop out, ⋯, close.
+    // capsule order: split right, expand, pop out, ⋯, close.
     // The locked main lane cannot float (no Pop out) and has no Close.
     expect(rows.map(generalLabels)).toEqual([["split-right", "expand", "more"], ["split-right", "expand", "pop-out", "more", "close"]]);
   });
 
-  // T-910 (main-v3; replaces "alone in main, the tile draws no row: the app header seat
+  // (main design; replaces "alone in main, the tile draws no row: the app header seat
   // draws it"): every work-area pane draws its own tab strip and then its own row, alone
   // or split. The general controls stay the same by policy.
-  // T-910 r2 (Owner: "by default tabs don't show on main"): alone in main the
+  // (Operator: "by default tabs don't show on main"): alone in main the
   // pane shows its one thing: no tab strip, its own row first.
   it("alone in main, the tile draws no tab strip, only its own row, with the same general controls", () => {
     const { state } = layoutWith();
@@ -185,7 +185,7 @@ describe("the general header: same controls in every placement, by policy", () =
         <SurfaceFrameRailSeat surface={railSurface} port={port} />
       </>,
     );
-    // v23 B-074: the tab strip is the rail's header; the pane draws no second row.
+    // B-074: the tab strip is the rail's header; the pane draws no second row.
     expect(document.querySelector('[data-surface-frame="rail"] [data-surface-frame-row]')).toBeNull();
     const row = document.querySelector<HTMLElement>('[data-seat="rail-strip"]')!;
     expect(row.dataset.surfaceFrameRow).toBe("rail");
@@ -366,7 +366,7 @@ describe("the individual part: declared items render in every placement", () => 
     }
   });
 
-  // T-910 story 1 retired the app header seat (SurfaceFrameHeaderSeat): the
+  // story 1 retired the app header seat (SurfaceFrameHeaderSeat): the
   // pane draws its own row, and the shell's row extras (identity fallback,
   // right-zone controls) reach it through TileRowExtrasContext. Same two
   // properties, re-targeted to the pane row.
@@ -543,7 +543,7 @@ describe("general controls: the v23 corner capsule (folded dots at rest, opened 
   });
 });
 
-// --- T-1799: every pop-out keeps a visible × (desktop, narrow, phone, centre zone)
+// --- every pop-out keeps a visible × (desktop, narrow, phone, centre zone)
 
 /** A surface that declares a centre zone (the row wraps its right side). */
 function CenterSurface({ id }: { id: string }) {

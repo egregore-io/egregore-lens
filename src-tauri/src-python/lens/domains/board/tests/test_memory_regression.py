@@ -1,4 +1,4 @@
-"""Focused regression tests for T-1874 Lens memory budget fixes."""
+"""Focused regression tests for Lens memory budget fixes."""
 from __future__ import annotations
 
 import json

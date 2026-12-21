@@ -70,10 +70,10 @@ def _git(cwd: Path, *args: str) -> str:
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
         "HOME": str(cwd),
         "GIT_CONFIG_NOSYSTEM": "1",
-        "GIT_AUTHOR_NAME": "Alpha Lovelace",
-        "GIT_AUTHOR_EMAIL": "alpha@example.invalid",
-        "GIT_COMMITTER_NAME": "Alpha Lovelace",
-        "GIT_COMMITTER_EMAIL": "alpha@example.invalid",
+        "GIT_AUTHOR_NAME": "Analyst Lovelace",
+        "GIT_AUTHOR_EMAIL": "analyst@example.invalid",
+        "GIT_COMMITTER_NAME": "Analyst Lovelace",
+        "GIT_COMMITTER_EMAIL": "analyst@example.invalid",
         "GIT_AUTHOR_DATE": f"{_clock[0]} +0000",
         "GIT_COMMITTER_DATE": f"{_clock[0]} +0000",
     }
@@ -116,7 +116,7 @@ def _link(project_id: str, path: Path) -> str:
     return result.resource.id
 
 
-def _agent(project_id: str, target: str = "a_alpha", label: str | None = "alpha") -> str:
+def _agent(project_id: str, target: str = "a_analyst", label: str | None = "analyst") -> str:
     from lens.domains.projects.crud import add_project_runtime_link_impl
     from lens.schemas import AddProjectRuntimeLinkArgs
 
@@ -287,9 +287,9 @@ def test_hostile_branch_names_are_listed_verbatim_and_never_read_as_options(even
 
 def test_worktrees_show_without_being_linked_and_a_linked_one_is_the_same_row(events, tmp_path: Path):
     repo = _repo(tmp_path)
-    _git(repo, "branch", "agent/falcon")
-    feature = tmp_path / "lens-falcon"
-    _git(repo, "worktree", "add", "-q", str(feature), "agent/falcon")
+    _git(repo, "branch", "agent/editor")
+    feature = tmp_path / "lens-editor"
+    _git(repo, "worktree", "add", "-q", str(feature), "agent/editor")
     detached = tmp_path / "lens-detached"
     _git(repo, "worktree", "add", "-q", "--detach", str(detached), "main")
     project_id = _project()
@@ -306,7 +306,7 @@ def test_worktrees_show_without_being_linked_and_a_linked_one_is_the_same_row(ev
     loose = by_path(first)[os.path.realpath(detached)]
     assert (main.is_main, main.is_self, main.branch, main.resource_id) == (True, True, "main", repo_id)
     assert (peer_worktree.is_main, peer_worktree.branch, peer_worktree.name, peer_worktree.detached, peer_worktree.resource_id) == (
-        False, "agent/falcon", "lens-falcon", False, None,
+        False, "agent/editor", "lens-editor", False, None,
     )
     assert loose.branch is None and loose.detached is True and loose.commit
     assert first.worktree_of is None
@@ -321,7 +321,7 @@ def test_worktrees_show_without_being_linked_and_a_linked_one_is_the_same_row(ev
     own = _read(project_id, feature_id)
     assert own.worktree_of is not None
     assert (own.worktree_of.resource_id, own.worktree_of.label) == (repo_id, "lens")
-    assert own.head_branch == "agent/falcon"
+    assert own.head_branch == "agent/editor"
     assert [p for p, w in by_path(own).items() if w.is_self] == [os.path.realpath(feature)]
 
 
@@ -341,7 +341,7 @@ def test_a_linked_separate_clone_is_shown_with_its_checked_out_branch(events, tm
     repo = _repo(tmp_path)
     clone = tmp_path / "lens-clone"
     _git(tmp_path, "clone", "-q", str(repo), str(clone))
-    _git(clone, "checkout", "-q", "-b", "agent/plank")
+    _git(clone, "checkout", "-q", "-b", "agent/recorder")
     unrelated = _repo(tmp_path, name="other")
     project_id = _project()
     repo_id = _link(project_id, repo)
@@ -349,7 +349,7 @@ def test_a_linked_separate_clone_is_shown_with_its_checked_out_branch(events, tm
     clone_id = _link(project_id, clone)
     _link(project_id, unrelated)
     result = _read(project_id, repo_id)
-    assert [(c.resource_id, c.name, c.branch) for c in result.clones] == [(clone_id, "lens-clone", "agent/plank")]
+    assert [(c.resource_id, c.name, c.branch) for c in result.clones] == [(clone_id, "lens-clone", "agent/recorder")]
     # The clone's own read sees the repo it was cloned from.
     assert [c.name for c in _read(project_id, clone_id).clones] == ["lens"]
 
@@ -508,27 +508,27 @@ def test_runs_only_read_only_git_with_a_scrubbed_environment_and_writes_nothing(
 
 def test_assigning_an_agent_shows_it_on_the_worktree_and_survives_a_reload(events, tmp_path: Path):
     repo = _repo(tmp_path)
-    feature = tmp_path / "lens-alpha"
-    _git(repo, "worktree", "add", "-q", "-b", "agent/alpha", str(feature))
+    feature = tmp_path / "lens-analyst"
+    _git(repo, "worktree", "add", "-q", "-b", "agent/analyst", str(feature))
     project_id = _project()
     repo_id = _link(project_id, repo)
     feature_id = _link(project_id, feature)
     link_id = _agent(project_id)
 
-    result = _assign(project_id, feature_id, link_id, name="Alpha")
+    result = _assign(project_id, feature_id, link_id, name="Analyst")
     assert result.status == "assigned"
     assert result.assigned is not None
-    assert (result.assigned.name, result.assigned.target_id, result.assigned.link_id) == ("Alpha", "a_alpha", link_id)
+    assert (result.assigned.name, result.assigned.target_id, result.assigned.link_id) == ("Analyst", "a_analyst", link_id)
     assert result.resource.metadata["assigned_agent"]["link_kind"] == "nexus-agent"
     assert events == [("projects_changed", {"id": project_id, "resource_updated": feature_id})]
 
     for _ in range(2):  # a fresh read each time: it is stored, not cached
         entry = next(w for w in _read(project_id, repo_id).worktrees if os.path.realpath(w.path) == os.path.realpath(feature))
         assert entry.assigned is not None and entry.assigned.link_id == link_id
-        assert entry.assigned.name == "Alpha"
+        assert entry.assigned.name == "Analyst"
 
     events.clear()
-    assert _assign(project_id, feature_id, link_id, name="Alpha").status == "unchanged"
+    assert _assign(project_id, feature_id, link_id, name="Analyst").status == "unchanged"
     assert events == []
 
     cleared = _assign(project_id, feature_id, None)
@@ -550,7 +550,7 @@ def test_an_assignment_whose_agent_is_no_longer_linked_reads_as_stale(events, tm
     assert _read(project_id, repo_id).assigned.link_id == link_id
     _unlink_agent(project_id, link_id)
     stale = _read(project_id, repo_id).assigned
-    assert stale is not None and stale.link_id is None and stale.name == "alpha"
+    assert stale is not None and stale.link_id is None and stale.name == "analyst"
     # Linking the same agent again revives it under the new link id.
     again = _agent(project_id)
     assert _read(project_id, repo_id).assigned.link_id == again
@@ -565,9 +565,9 @@ def test_assignment_name_defaults_and_bounds_and_keeps_other_metadata(events, tm
     project_id = _project()
     folder_id = _link(project_id, folder)
     _run(update_project_resource_impl(UpdateProjectResourceArgs(resource_id=folder_id, metadata={"keep": 1}), _FakeHandle()))
-    labelled = _agent(project_id, target="a_bravo", label="bravo")
+    labelled = _agent(project_id, target="a_builder", label="builder")
     unlabelled = _agent(project_id, target="a_" + "x" * 120, label=None)
-    assert _assign(project_id, folder_id, labelled).assigned.name == "bravo"
+    assert _assign(project_id, folder_id, labelled).assigned.name == "builder"
     result = _assign(project_id, folder_id, unlabelled)
     assert result.assigned.name == ("a_" + "x" * 120)[:80]
     assert result.resource.metadata["keep"] == 1

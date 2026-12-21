@@ -1,4 +1,4 @@
-// Real Chromium layout check for T-278 Stage 2 (Updates section on tickets,
+// Real Chromium layout check for Stage 2 (Updates section on tickets,
 // closed-row latest-update kind mark, board-card kind mark, and single-line
 // empty Discussion collapse) at 360px, 630px, and 1400px.
 //
@@ -83,7 +83,7 @@ try {
       });
 
       await page.goto(`${ORIGIN}/index.html`);
-      await page.getByText("Round 2 sent to prism").waitFor({ state: "visible" });
+      await page.getByText("Round 2 sent to proctor").waitFor({ state: "visible" });
       await page.getByText("No questions").waitFor({ state: "visible" });
 
       const initial = await page.evaluate(() => {

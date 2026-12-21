@@ -1,6 +1,6 @@
 /**
  * @lens/plugin — the single dev-facing import for Lens plugins. Source: the
- * frozen contract at `internal/design/plugin-contracts-v1.md`. Versioned with
+ * frozen contract at the design notes. Versioned with
  * the kernel major; changing this barrel is a versioned kernel-API change.
  *
  * Types, frozen constants and pure presentation primitives only (no ctx,

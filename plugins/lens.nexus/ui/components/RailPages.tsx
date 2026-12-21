@@ -1,4 +1,4 @@
-// v5 rail pages and sheets: Filter agents, channel actions, and linked
+// rail pages and sheets: Filter agents, channel actions, and linked
 // machine actions. Real rail state (shared prefs), real thread and link ops.
 import { useState } from "react";
 import {
@@ -21,7 +21,7 @@ import {
   harnessKind,
   harnessLabel,
   remoteNodeOf,
-  visibleMembers,
+  agentMembers,
   type AgentRailFilter,
   type NexusMember,
 } from "../model";
@@ -64,7 +64,7 @@ export function FilterAgentsView({ ui }: { ui: NexusUi }) {
   const offline = Boolean(snapshot.gatewayOffline);
   const [filter, update] = useAgentRailFilter(ui.ctx.storage);
   const [remotePrefs, updateRemote] = useRemoteRailPrefs(ui.ctx.storage);
-  const members = visibleMembers(snapshot.members);
+  const members = agentMembers(snapshot.members, snapshot.runtimes);
   const harnesses: string[] = [
     ...new Set<string>(
       members
@@ -240,7 +240,7 @@ export function FilterAgentsView({ ui }: { ui: NexusUi }) {
   );
 }
 
-/** #channel actions (v5 channel-menu): open, members, rename, archive. */
+/** #channel actions (channel-menu): open, members, rename, archive. */
 export function ChannelActionsSheet({
   ui,
   name,
@@ -355,7 +355,7 @@ export function ChannelActionsSheet({
   );
 }
 
-/** Linked machine actions (v5 remote-menu): view, message, manage, disconnect. */
+/** Linked machine actions (remote-menu): view, message, manage, disconnect. */
 export function MachineActionsSheet({
   ui,
   node,

@@ -1,6 +1,6 @@
 // Nerve Center search (iteration 6, C-029): the interface the home calls.
 //
-// TODO(T-327): cross-Nexus search is its own ticket (triage's ruling). Without a
+// TODO: cross-Nexus search is its own ticket (manager's ruling). Without a
 // backend this filters the client index already read for the Nerve band (title,
 // slug, category), the same match the old wiki search used. With one (A2's
 // `searchProjectDocs`, title and page text including ticket IDs, one project), the

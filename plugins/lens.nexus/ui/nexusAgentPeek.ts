@@ -1,4 +1,4 @@
-// Live agent peek session bridge for Nexus @agent references (T-481).
+// Live agent peek session bridge for Nexus @agent references.
 // Projects real sessionStream rows, running tool calls, hookRequests, and
 // exact-session prompt/open actions with zero fabricated state.
 import { extractControlCommandPreview } from "@/ui/features/chat/controlRequestFormat";
@@ -103,7 +103,7 @@ export type NexusAgentPeekRuntime = {
     target: string | undefined,
     authority?: { agentId: string; sessionId: string; node?: string },
   ): void;
-  /** T-965: the peek's "Open in right rail" moves THIS session's chat into
+  /** the peek's "Open in right rail" moves THIS session's chat into
    *  the rail (from main or floating too), never only refocusing it elsewhere. */
   openAgentSessionInRail?(
     target: string | undefined,
@@ -489,7 +489,7 @@ export function createNexusAgentPeekSession(
       if (!decoded) continue;
       const body = decoded.trim();
       if (!body) continue;
-      // T-958 r2: dedupe strictly by positive message identity (key/occurrenceId/
+      // dedupe strictly by positive message identity (key/occurrenceId/
       // messageId/clientMessageId), never by text + time proximity.
       const duplicateByIdentity =
         seenIds.has(row.key) ||

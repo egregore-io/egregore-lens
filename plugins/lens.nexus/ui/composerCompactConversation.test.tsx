@@ -1465,23 +1465,23 @@ it("suppresses spinning transcript pills while active, shows one completed marke
     apply({
       op: "compaction_state",
       state: "active",
-      compaction: { operationId: "cmp-beacon-live", phase: "started", source: "claude", trigger: "manual" },
+      compaction: { operationId: "cmp-helper-live", phase: "started", source: "claude", trigger: "manual" },
     });
     apply({
       op: "upsert",
       row: {
-        id: "compaction:claude:cmp-beacon-live",
+        id: "compaction:claude:cmp-helper-live",
         role: "system",
         channel: "compaction",
         when: 100,
         text: "",
-        compaction: { operationId: "cmp-beacon-live", phase: "started", source: "claude", trigger: "manual" },
+        compaction: { operationId: "cmp-helper-live", phase: "started", source: "claude", trigger: "manual" },
       },
     });
 
     // While active, no spinning "Compacting…" pill renders inside the transcript above the composer cue.
     expect(screen.queryByTestId("nexus-compaction-marker")).toBeNull();
-    expect(document.querySelector('[data-chat-row-id="compaction:claude:cmp-beacon-live"]')).toBeNull();
+    expect(document.querySelector('[data-chat-row-id="compaction:claude:cmp-helper-live"]')).toBeNull();
     expect(screen.getByTestId("nexus-compacting-composer-cue")).toBeTruthy();
     expect(screen.getByTestId("nexus-compacting-strip").getAttribute("data-state")).toBe("active");
 
@@ -1499,22 +1499,22 @@ it("suppresses spinning transcript pills while active, shows one completed marke
     apply({
       op: "compaction_state",
       state: "active",
-      compaction: { operationId: "cmp-beacon-done", phase: "started", source: "claude", trigger: "manual" },
+      compaction: { operationId: "cmp-helper-done", phase: "started", source: "claude", trigger: "manual" },
     });
     apply({
       op: "compaction_state",
       state: "completed",
-      compaction: { operationId: "cmp-beacon-done", phase: "ended", source: "claude", trigger: "manual" },
+      compaction: { operationId: "cmp-helper-done", phase: "ended", source: "claude", trigger: "manual" },
     });
     apply({
       op: "upsert",
       row: {
-        id: "compaction:claude:cmp-beacon-done",
+        id: "compaction:claude:cmp-helper-done",
         role: "system",
         channel: "compaction",
         when: 200,
         text: "",
-        compaction: { operationId: "cmp-beacon-done", phase: "ended", source: "claude", trigger: "manual" },
+        compaction: { operationId: "cmp-helper-done", phase: "ended", source: "claude", trigger: "manual" },
       },
     });
     expect(screen.queryByTestId("nexus-compacting-composer-cue")).toBeNull();

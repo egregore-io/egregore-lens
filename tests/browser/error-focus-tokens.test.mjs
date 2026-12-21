@@ -1,4 +1,4 @@
-// T-1717: error labels and the PDF Find focus ring read foundation tokens that
+// error labels and the PDF Find focus ring read foundation tokens that
 // once had no definition, so they silently fell back to body ink and no ring.
 // Load the real foundation and component stylesheets into Chromium and check
 // the computed styles in both palettes.

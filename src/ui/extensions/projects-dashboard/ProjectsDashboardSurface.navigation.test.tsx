@@ -532,7 +532,7 @@ describe("ProjectsDashboardSurface navigation", () => {
     const decisionsTab = screen.getByRole("tab", { name: "Decisions, 3 open" });
     expect(decisionsTab.textContent).toBe("Decisions3");
     expect(owners).toHaveLength(1);
-    // On the Overview the open decisions are Actionables rows (one "needs you", Owner 2026-11-25);
+    // On the Overview the open decisions are Actionables rows (one "needs you");
     // the decisions panel is off the Overview by default.
     expect(await screen.findByRole("button", { name: /^Open D-3 Ship the rail fix\?: decide$/ })).toBeTruthy();
     expect(screen.queryByRole("region", { name: "Open decisions" })).toBeNull();
@@ -561,7 +561,7 @@ describe("ProjectsDashboardSurface navigation", () => {
   });
 
   // A decision reference (D-3 clicked in a chat or a document) opens this
-  // project's Decisions tab and lands on that decision (Owner 2026-11-25).
+  // project's Decisions tab and lands on that decision.
   // Under StrictMode React runs mount effects twice (the tab reset runs again
   // after the landing); found by hand in the review copy, opening the page from
   // a channel landed on Overview.
@@ -823,7 +823,7 @@ describe("ProjectsDashboardSurface navigation", () => {
     fireEvent.click(screen.getByRole("button", { name: "All" }));
     expect(rows()).toHaveLength(3);
     expect(tab.textContent).toBe("Threads2");
-    // A row expands in place, on the Threads tab, at its own thread (Owner 2026-11-25).
+    // A row expands in place, on the Threads tab, at its own thread.
     fireEvent.click(within(rows()[1]).getByRole("button", { name: "T-113 Ship it" }));
     expect(tab.getAttribute("aria-selected")).toBe("true");
     const panel = screen.getByRole("region", { name: "T-113 Ship it" });
@@ -1222,7 +1222,7 @@ describe("ProjectsDashboardSurface navigation", () => {
     const overviewTab = screen.getByRole("tab", { name: "Overview" });
     const row = await screen.findByRole("button", { name: "Open Ship it" });
     fireEvent.click(row);
-    // The ticket opens in the right rail (Owner 2026-11-25); the row stays a
+    // The ticket opens in the right rail; the row stays a
     // row, outlined: the Overview stays, nothing expands, nothing navigates.
     expect(overviewTab.getAttribute("aria-selected")).toBe("true");
     expect(screen.queryByTestId("board-view")).toBeNull();
@@ -1621,7 +1621,7 @@ describe("ProjectsDashboardSurface navigation", () => {
     it("uses the live local turn in both counts, retires it on refresh and rejects earlier project visits", async () => {
       inspectWidgets = false;
       mockGetProject.mockImplementation(async (id: string) => ({ project: { ...arrangedProject, id }, resources: [], runtime_links: [], sessions: [] }));
-      const local = session("local", { agent_name: "Alpha", is_running: true, active_task_id: "send:current", awaiting_assistant: true });
+      const local = session("local", { agent_name: "Ace", is_running: true, active_task_id: "send:current", awaiting_assistant: true });
       mockListSessions.mockResolvedValueOnce({ sessions: [local, { ...local, id: "archived", archived_at: 9 }, { ...local, id: "other", project_id: "project-2" }] });
       const view = renderProject();
       await screen.findByRole("group", { name: "Project counts" });
@@ -1629,7 +1629,7 @@ describe("ProjectsDashboardSurface navigation", () => {
       // Working now is folded into the Active agents tile (names under the count).
       const workers = () => within(screen.getByRole("group", { name: "Project counts" }));
       expect(await counts().findByLabelText("1 agents active")).toBeTruthy();
-      fireEvent.click(workers().getByRole("button", { name: /Ada/ }));
+      fireEvent.click(workers().getByRole("button", { name: /Ace/ }));
       expect(mockTo).toHaveBeenLastCalledWith({ kind: "session", sessionId: "local" });
       expect(mockListSessions).toHaveBeenCalledWith({ fallback: false });
       const rosterReads = mockListSessions.mock.calls.length;
@@ -1642,7 +1642,7 @@ describe("ProjectsDashboardSurface navigation", () => {
       mockListSessions.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
       act(() => window.dispatchEvent(new CustomEvent("lens:sessions-refresh", { detail: { id: "local", turn_changed: true } })));
       expect(counts().getByLabelText("active agents unavailable")).toBeTruthy();
-      expect(workers().queryByRole("button", { name: /Ada/ })).toBeNull();
+      expect(workers().queryByRole("button", { name: /Ace/ })).toBeNull();
       expect(mockGetProject).toHaveBeenCalledTimes(detailReads);
 
       mockListSessions.mockResolvedValueOnce({ sessions: [] }).mockRejectedValueOnce(new Error("lost runtime"));
@@ -1653,10 +1653,10 @@ describe("ProjectsDashboardSurface navigation", () => {
       await act(async () => finish({ sessions: [local] }));
       await screen.findByRole("group", { name: "Project counts" });
       expect(counts().getByLabelText("active agents unavailable")).toBeTruthy();
-      expect(workers().queryByRole("button", { name: /Ada/ })).toBeNull();
+      expect(workers().queryByRole("button", { name: /Ace/ })).toBeNull();
       mockListSessions.mockResolvedValueOnce({ sessions: [{ ...local, is_running: false, active_task_id: null }] });
       act(() => window.dispatchEvent(new CustomEvent("lens:sessions-refresh")));
-      // Alpha now waits on Owner: not working, but still named with the waiting dot (Plank, 2 Dec)
+      // Developer now waits on Operator: not working, but still named with the waiting dot (Visitor, 2 Dec)
       // and, since gate 2 fix 2, counted as an active agent like the bar's Fleet shows her.
       expect(await counts().findByLabelText("1 agents active")).toBeTruthy();
       expect(workers().getByLabelText("waiting on you")).toBeTruthy();
@@ -1749,12 +1749,12 @@ describe("ProjectsDashboardSurface navigation", () => {
     it("uses the sidebar session roster for Metrics and Activity even when project detail omits sessions", async () => {
       mockGetProject.mockResolvedValue({ project: arrangedProject, resources: [], runtime_links: [], sessions: [] });
       mockListSessions.mockResolvedValue({ sessions: [
-        session("s1", { agent_name: "Prism", awaiting_assistant: true }),
+        session("s1", { agent_name: "Peer", awaiting_assistant: true }),
         session("archived", { archived_at: 123 }),
         session("elsewhere", { project_id: "project-2" }),
       ] });
       renderProject();
-      expect(await screen.findByRole("button", { name: /^Paul,/ })).toBeTruthy();
+      expect(await screen.findByRole("button", { name: /^Peer,/ })).toBeTruthy();
       // Return to the saved arrangement to inspect its Metrics summary.
       fireEvent.click(screen.getByRole("button", { name: "At a glance" }));
       expect(screen.getByText("24-hour token usage unavailable for 1 project session")).toBeTruthy();
@@ -1791,11 +1791,11 @@ describe("ProjectsDashboardSurface navigation", () => {
     it("preserves in-flight observations for roster members from hosts with populated project detail", async () => {
       mockGetProject.mockResolvedValue({
         project, resources: [], runtime_links: [],
-        sessions: [session("s1", { agent_name: "Prism", is_running: true })],
+        sessions: [session("s1", { agent_name: "Peer", is_running: true })],
       });
       mockListSessions.mockResolvedValue({ sessions: [session("s1", { is_running: false })] });
       renderProject();
-      expect(await screen.findByRole("button", { name: /^Paul,/ })).toBeTruthy();
+      expect(await screen.findByRole("button", { name: /^Peer,/ })).toBeTruthy();
       const stats = screen.getByRole("region", { name: "Stats" });
       expect(statPairs(stats)[0]).toEqual(["1", "Running sessions"]);
     });
@@ -1803,13 +1803,13 @@ describe("ProjectsDashboardSurface navigation", () => {
     it("uses the runtime digest for running sessions beyond its bounded list of named rows", async () => {
       mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [] });
       mockListSessions.mockResolvedValue({ sessions: [
-        session("s1", { agent_name: "Prism" }), session("s2"),
+        session("s1", { agent_name: "Peer" }), session("s2"),
       ] });
       vi.mocked(projectStatusDigest).mockResolvedValueOnce(digest({
         running_sessions: 2, sessions: [{ id: "s1", status: "running" }],
       }) as never);
       renderProject();
-      expect(await screen.findByRole("button", { name: /^Paul,/ })).toBeTruthy();
+      expect(await screen.findByRole("button", { name: /^Peer,/ })).toBeTruthy();
       const stats = screen.getByRole("region", { name: "Stats" });
       expect(statPairs(stats)[0]).toEqual(["2", "Running sessions"]);
       vi.mocked(projectStatusDigest).mockResolvedValueOnce(digest() as never);
@@ -2175,9 +2175,9 @@ describe("ProjectsDashboardSurface navigation", () => {
         resources: [],
         runtime_links: [],
         sessions: [
-          session("s1", { updated_at: fiveMinutesAgo, agent_name: "prism", title: "Fix the gateway hang", is_running: true }),
+          session("s1", { updated_at: fiveMinutesAgo, agent_name: "peer", title: "Fix the gateway hang", is_running: true }),
           session("s2", { updated_at: fiveMinutesAgo, agent_name: "triage", title: "Idle work" }),
-          session("s3", { updated_at: fiveMinutesAgo, agent_name: "Bravo", title: "Review the port", awaiting_assistant: true }),
+          session("s3", { updated_at: fiveMinutesAgo, agent_name: "Bot", title: "Review the port", awaiting_assistant: true }),
           session("s4", { updated_at: fiveMinutesAgo, agent_name: "worker-1", title: "Grep the logs", is_running: true, parent_id: "s1" }),
         ],
       });
@@ -2188,9 +2188,9 @@ describe("ProjectsDashboardSurface navigation", () => {
         .getAllByRole("button")
         .map((row) => row.getAttribute("aria-label"));
       expect(names).toEqual([
-        "prism, Fix the gateway hang, 5m",
+        "peer, Fix the gateway hang, 5m",
         "worker-1 (subagent), Grep the logs, 5m",
-        "Bravo, Review the port, 5m",
+        "Bot, Review the port, 5m",
       ]);
       expect(activity.textContent).not.toContain("triage");
       // Each row is the agent's avatar, name, what and since when.
@@ -2212,12 +2212,12 @@ describe("ProjectsDashboardSurface navigation", () => {
         project,
         resources: [],
         runtime_links: [],
-        sessions: [session("s1", { agent_name: "prism", is_running: true })],
+        sessions: [session("s1", { agent_name: "peer", is_running: true })],
       });
       act(() => {
         window.dispatchEvent(new CustomEvent("lens:sessions-refresh"));
       });
-      expect(await within(activity).findByRole("button", { name: /^paul,/ })).toBeTruthy();
+      expect(await within(activity).findByRole("button", { name: /^peer,/ })).toBeTruthy();
     });
 
     it("shows metrics only as reported numbers: a muted dash for each until the runtime reports them", async () => {
@@ -2603,7 +2603,7 @@ describe("ProjectsDashboardSurface navigation", () => {
       status: "blocked",
       project: "Egregore",
       egregoreProjectId: "project-1",
-      assignee: { type: "user", id: "owner" },
+      assignee: { type: "user", id: "operator" },
       metadata: {},
       updatedAt: 20,
     };
@@ -2655,19 +2655,19 @@ describe("ProjectsDashboardSurface navigation", () => {
 
   it("lists the person's unscoped To do tickets with Now, Left and Open but not Ready-only Done", async () => {
     mockActionSourceRefresh.mockResolvedValue([{
-      id: "owner-install",
+      id: "host-install",
       ref: "T-541",
-      title: "Owner: test the r8g build",
-      description: "Now: READY. Lens-only.\nLeft:\n1. Owner runs it.\n2. triage verifies.\n\nWhat it is: a test.",
+      title: "Host: test the r8g build",
+      description: "Now: READY. Lens-only.\nLeft:\n1. Host runs it.\n2. triage verifies.\n\nWhat it is: a test.",
       status: "todo",
       project: "",
       egregoreProjectId: "",
-      assignee: { type: "user", id: "owner" },
+      assignee: { type: "user", id: "operator" },
       metadata: {},
       updatedAt: 20,
     }, {
       id: "someone-else",
-      title: "Not Owner's ticket",
+      title: "Not Host's ticket",
       description: "",
       status: "todo",
       project: "",
@@ -2687,12 +2687,12 @@ describe("ProjectsDashboardSurface navigation", () => {
       },
     });
     render(homeSurface());
-    const row = await screen.findByRole("button", { name: /Action Board, Earl: test the r8g build/ });
-    expect(screen.queryByText("Not Owner's ticket")).toBeNull();
+    const row = await screen.findByRole("button", { name: /Action Board, Host: test the r8g build/ });
+    expect(screen.queryByText("Not Host's ticket")).toBeNull();
     fireEvent.click(row);
     const brief = await screen.findByTestId("project-need-brief");
     expect(brief.textContent).toContain("READY. Lens-only.");
-    expect(within(brief).getAllByRole("listitem").map((item) => item.textContent)).toEqual(["Owner runs it.", "triage verifies."]);
+    expect(within(brief).getAllByRole("listitem").map((item) => item.textContent)).toEqual(["Host runs it.", "triage verifies."]);
     expect(screen.queryByRole("button", { name: "Done" })).toBeNull();
     expect(screen.getByRole("button", { name: "Open" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Send back" })).toBeNull();
@@ -2700,14 +2700,14 @@ describe("ProjectsDashboardSurface navigation", () => {
 
   it("offers Go and Later rather than ordinary Done for dated unscoped install requests", async () => {
     mockActionSourceRefresh.mockResolvedValue([{
-      id: "owner-dated-install",
+      id: "host-dated-install",
       ref: "T-542",
-      title: "Owner: install r8g package",
+      title: "Host: install r8g package",
       description: "Context.\n\nNow (2026-11-29 ~13:00): Install r8g package\nLeft:\n1. Verify version.",
       status: "todo",
       project: "",
       egregoreProjectId: "",
-      assignee: { type: "user", id: "owner" },
+      assignee: { type: "user", id: "operator" },
       scheduledStart: "2026-11-29T13:00",
       metadata: {},
       updatedAt: 20,
@@ -2723,7 +2723,7 @@ describe("ProjectsDashboardSurface navigation", () => {
       },
     });
     render(homeSurface());
-    const row = await screen.findByRole("button", { name: /Action Board, Earl: install r8g package/ });
+    const row = await screen.findByRole("button", { name: /Action Board, Host: install r8g package/ });
     fireEvent.click(row);
     expect(await screen.findByRole("button", { name: "Go" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Later" })).toBeTruthy();
@@ -2781,19 +2781,19 @@ describe("ProjectsDashboardSurface navigation", () => {
 
     stale = false;
     items = [{
-      id: "owner-recovered",
+      id: "host-recovered",
       ref: "T-548",
-      title: "Owner: recovered ticket",
+      title: "Host: recovered ticket",
       description: "Now: READY.",
       status: "todo",
       project: "",
       egregoreProjectId: "",
-      assignee: { type: "user", id: "owner" },
+      assignee: { type: "user", id: "operator" },
       metadata: {},
       updatedAt: 30,
     }];
     act(() => listeners.forEach((fn) => fn()));
-    expect(await screen.findByRole("button", { name: /Action Board, Earl: recovered ticket/ })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: /Action Board, Host: recovered ticket/ })).toBeTruthy();
   });
 
   it("drops global project provenance and retained openLane projectId while project inventory refresh is pending or fails", async () => {
@@ -2804,11 +2804,11 @@ describe("ProjectsDashboardSurface navigation", () => {
       title: "Which strategy",
       openedAtMs: 1000,
       projectId: null,
-      runtimeLink: { kind: "nexus-agent", source: "http://gw", targetId: "a_plank" },
-      agent: { name: "Plank", harnessLabel: "Claude" },
+      runtimeLink: { kind: "nexus-agent", source: "http://gw", targetId: "a_planner" },
+      agent: { name: "Planner", harnessLabel: "Claude" },
       openLane,
       control: {
-        id: "inv-q1", key: "inv-q1", purpose: "elicitation_form", targetId: "plank", sessionId: "s_plank",
+        id: "inv-q1", key: "inv-q1", purpose: "elicitation_form", targetId: "planner", sessionId: "s_planner",
         audience: "user", instructions: "Which strategy", placement: "dock", allowedActions: ["accept"],
         metadata: {}, resolution: null, respond: vi.fn(async () => {}),
       },
@@ -2824,7 +2824,7 @@ describe("ProjectsDashboardSurface navigation", () => {
       project: { id, name: id === "project-1" ? "Project A" : "Project B", description: "", trust_policy: { default_resource_trust: "trusted" } },
       resources: [],
       runtime_links: [{
-        id: `link-${id}`, project_id: id, kind: "nexus-agent", source: "http://gw", target_id: "a_plank",
+        id: `link-${id}`, project_id: id, kind: "nexus-agent", source: "http://gw", target_id: "a_planner",
         role: "member", metadata: {}, created_at: 1, updated_at: 1,
       }],
       sessions: [],
@@ -2875,11 +2875,11 @@ describe("ProjectsDashboardSurface navigation", () => {
       title: "Which provider",
       openedAtMs: 1000,
       projectId: null,
-      runtimeLink: { kind: "nexus-agent", source: "http://gw", targetId: "a_plank" },
-      agent: { name: "Plank", harnessLabel: "Claude" },
+      runtimeLink: { kind: "nexus-agent", source: "http://gw", targetId: "a_planner" },
+      agent: { name: "Planner", harnessLabel: "Claude" },
       openLane,
       control: {
-        id: "prov-q1", key: "prov-q1", purpose: "elicitation_form", targetId: "plank", sessionId: "s_plank",
+        id: "prov-q1", key: "prov-q1", purpose: "elicitation_form", targetId: "planner", sessionId: "s_planner",
         audience: "user", instructions: "Which provider", placement: "dock", allowedActions: ["accept"],
         metadata: {}, resolution: null, respond: vi.fn(async () => {}),
       },
@@ -2895,7 +2895,7 @@ describe("ProjectsDashboardSurface navigation", () => {
       project: { id, name: id === "project-1" ? "Project A" : "Project B", description: "", trust_policy: { default_resource_trust: "trusted" } },
       resources: [],
       runtime_links: [{
-        id: `link-${id}`, project_id: id, kind: "nexus-agent", source: "http://gw", target_id: "a_plank",
+        id: `link-${id}`, project_id: id, kind: "nexus-agent", source: "http://gw", target_id: "a_planner",
         role: "member", metadata: {}, created_at: 1, updated_at: 1,
       }],
       sessions: [],
@@ -2958,7 +2958,7 @@ describe("ProjectsDashboardSurface navigation", () => {
       status: "blocked",
       project: "Egregore",
       egregoreProjectId: "project-1",
-      assignee: { type: "user", id: "owner" },
+      assignee: { type: "user", id: "operator" },
       metadata: {},
       updatedAt: 20,
     };
@@ -3468,8 +3468,8 @@ describe("ProjectsDashboardSurface runtime link door", () => {
   });
 
   it("chooses the PM by linked row from the Nexus menu and clears the stale mark after unlink", async () => {
-    const row = { ...link("agent-link", "project-1"), kind: "nexus-agent", target_id: "alpha-id",
-      metadata: { label: "Alpha" } };
+    const row = { ...link("agent-link", "project-1"), kind: "nexus-agent", target_id: "ace-id",
+      metadata: { label: "Ace" } };
     const thread = link("thread-link", "project-1");
     const foreign = { ...row, id: "foreign-link", provider_id: "another.provider", target_id: "other", metadata: { label: "Other" } };
     let links = [row, thread, foreign];
@@ -3492,7 +3492,7 @@ describe("ProjectsDashboardSurface runtime link door", () => {
     );
     const snapshot = {
       status: { configured: true, connected: true, gatewayUrl: row.source },
-      members: [{ name: "Alpha", agentId: row.target_id, sessionId: "s-alpha", agent: "codex",
+      members: [{ name: "Ace", agentId: row.target_id, sessionId: "s-ace", agent: "codex",
         currentWork: null, presence: "online", role: null }],
       threads: [{ name: thread.target_id, members: [], lastAt: 0 }],
       runtimes: [], avatars: new Map(), conversationRevisions: {}, errors: {}, loading: false,
@@ -3507,7 +3507,7 @@ describe("ProjectsDashboardSurface runtime link door", () => {
     const header = within(widget.querySelector("header")!);
     expect(header.getByRole("button", { name: "Link an agent or channel" })).toBeTruthy();
     expect(header.queryByText("PM")).toBeNull();
-    const specialist = within((await within(widget).findByText("Alpha")).closest("li")!);
+    const specialist = within((await within(widget).findByText("Ace")).closest("li")!);
     const foreignRow = within(within(widget).getByText("Other").closest("li")!);
     expect(foreignRow.queryByRole("button", { name: /actions/i })).toBeNull();
     const openSpecialistMenu = () =>
@@ -3891,10 +3891,10 @@ describe("ProjectsDashboardSurface runtime link door", () => {
       openedAtMs: 1000,
       projectId: null,
       runtimeLink: { kind: "nexus-thread", source: "http://127.0.0.1:8765", targetId: "ops" },
-      agent: { name: "Plank", harnessLabel: "Claude" },
+      agent: { name: "Planner", harnessLabel: "Claude" },
       openLane,
       control: {
-        id: "pending-q1", key: "pending-q1", purpose: "elicitation_form", targetId: "plank", sessionId: "s_plank",
+        id: "pending-q1", key: "pending-q1", purpose: "elicitation_form", targetId: "planner", sessionId: "s_planner",
         audience: "user", instructions: "Choose strategy", placement: "dock", allowedActions: ["accept"],
         metadata: {}, resolution: null, respond: vi.fn(async () => {}),
       },
@@ -3946,10 +3946,10 @@ describe("ProjectsDashboardSurface runtime link door", () => {
       openedAtMs: 1000,
       projectId: null,
       runtimeLink: { kind: "nexus-thread", source: "http://127.0.0.1:8765", targetId: "ops" },
-      agent: { name: "Plank", harnessLabel: "Claude" },
+      agent: { name: "Planner", harnessLabel: "Claude" },
       openLane,
       control: {
-        id: "b-q1", key: "b-q1", purpose: "elicitation_form", targetId: "plank", sessionId: "s_plank",
+        id: "b-q1", key: "b-q1", purpose: "elicitation_form", targetId: "planner", sessionId: "s_planner",
         audience: "user", instructions: "Choose strategy B", placement: "dock", allowedActions: ["accept"],
         metadata: {}, resolution: null, respond: vi.fn(async () => {}),
       },

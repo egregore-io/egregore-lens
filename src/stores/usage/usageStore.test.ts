@@ -176,7 +176,7 @@ it.each([true, false])("returns cancelSignIn in_flight=%s status from transport"
 
 it("preserves available vs unavailable active-agent inventory across success, empty, malformed, rejected, and missing transport", async () => {
   const agents = [
-    { name: "quartz", agentId: "a_quartz", sessionId: "s_quartz", presence: "online", project: "lens" },
+    { name: "scribe", agentId: "a_scribe", sessionId: "s_scribe", presence: "online", project: "lens" },
     { name: "sage", agentId: "a_sage", sessionId: "s_sage", presence: "busy", project: "" },
   ];
   const api = {

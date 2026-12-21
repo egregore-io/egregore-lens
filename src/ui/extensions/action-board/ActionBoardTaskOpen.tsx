@@ -77,7 +77,7 @@ export function TaskOwnerMark({ id }: { id: string }) {
 
 /**
  * A task's owner as its avatar that peeks at the owner (subtask rows, related tickets): the
- * name through the owner resolver (T-981 r2.1); an unknown agent's id only on hover.
+ * name through the owner resolver; an unknown agent's id only on hover.
  */
 export function TaskOwnerPeek({ id, projectId, role }: { id: string; projectId: string | null; role: string }) {
   const owner = useTicketOwnerDisplay()(projectId, id);
@@ -127,7 +127,7 @@ export function TaskMetaLine({
   const type = typeMark(item);
   const ownerId = item.assignee.id;
   const phoneDetail = usePhoneBoard() && metadata != null;
-  // T-981 r2/r2.1: an agent owner is stored by its exact id and shown by its name, through
+  // r2.1: an agent owner is stored by its exact id and shown by its name, through
   // the one owner resolver; an unknown agent's id only on hover.
   const shownOwner = useTicketOwnerDisplay()(item.egregoreProjectId, ownerId);
   const ownerName = shownOwner.name;
@@ -151,7 +151,7 @@ export function TaskMetaLine({
   ) : undefined;
   const ownerPicker = owner && (owner.candidates.length > 0 || Boolean(ownerId)) ? (
     <DropdownMenu>
-      {/* The owner menu keeps its click; hovering it peeks at the owner (Owner: every chip peeks). */}
+      {/* The owner menu keeps its click; hovering it peeks at the owner (Operator: every chip peeks). */}
       <PeekFor anchor="inline" {...(ownerId ? { person: { name: shownOwner.unknown ? ownerId : ownerName, role: "Owner of this task", projectId: item.egregoreProjectId || null } } : {})}>
         <DropdownMenuTrigger asChild>
           <button type="button" className="lens-task-chip lens-task-chip-action" disabled={owner.busy || busy}
@@ -285,7 +285,7 @@ export function TaskPath({ path, onOpen, progress = null, position = null }: {
   /** The story's own subtasks done out of total, at the end of the line (the mock-up, screen 10). */
   progress?: { done: number; total: number } | null;
   /**
-   * This ticket's place among its story's subtasks (v27's story strip, C-120):
+   * This ticket's place among its story's subtasks ('s story strip, C-120):
    * the line reads "Subtask of <story>" and ends with "2 of 5".
    */
   position?: { index: number; total: number } | null;

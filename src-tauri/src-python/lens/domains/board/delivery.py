@@ -1,4 +1,4 @@
-"""Outgoing notification delivery and live runtime-fact queries via lens.nexus (T-1297).
+"""Outgoing notification delivery and live runtime-fact queries via lens.nexus.
 
 Only rendered notifications leave Lens through ``lens.nexus``; Nexus has no item,
 project, or role model. Runtime facts fail closed (``fresh=False``) when Nexus is

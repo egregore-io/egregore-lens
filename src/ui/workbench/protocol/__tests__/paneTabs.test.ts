@@ -1,5 +1,5 @@
-// T-910 story 1: panes, tabs and one instance per thing, in the work area.
-// Placement follows the approved main-v3 mock-up: the top pane holds the chat
+// story 1: panes, tabs and one instance per thing, in the work area.
+// Placement follows the approved main design mock-up: the top pane holds the chat
 // and takes the Files tab, tickets and pages; the Browser tab and terminals go
 // into the bottom split, created if absent; nothing opens to the right.
 import { describe, expect, it } from "vitest";
@@ -69,7 +69,7 @@ function mainTree(state: WorkbenchLayoutState) {
 }
 
 describe("the default placement table (main-v3)", () => {
-  // T-910 railfix (Owner, 2026-12-10; replaces "puts chat, files, tickets, pages and plugin
+  // railfix (replaces "puts chat, files, tickets, pages and plugin
   // views in the top pane; terminals and the browser in the bottom split; nothing right"):
   // the window's static Files and Browser tabs default to the right rail.
   it("puts chat, tickets, pages and plugin views in the top pane; terminals in the bottom split; Files and the Browser in the right rail; nothing to the right pane", () => {
@@ -104,18 +104,18 @@ describe("the default placement table (main-v3)", () => {
     expect(Object.values(again.state.surfaces).filter((surface) => surface.kind === "files")).toHaveLength(1);
   });
 
-  // T-910 r2 (Owner: "by default tabs don't show on main"): a chat, a ticket
+  // (Operator: "by default tabs don't show on main"): a chat, a ticket
   // and a page each replace main's one thing (was: each added a tab to the
   // chat's pane); the replaced thing leaves the layout. The Files tab, a
   // window's static tab, joins as a tab and stays.
   it("opens a chat, a ticket and a page in main, each replacing main's one thing; the Files tab joins and stays", () => {
     let { state, ids } = mk();
     const rootChat = state.regions.main.activeSurfaceId!;
-    const chat = openTab(state, nexusChat("timber"), ids);
+    const chat = openTab(state, nexusChat("tech"), ids);
     state = chat.state;
     expect(leafTabIds(treeLeaves(mainTree(state))[0]!)).toEqual([chat.surfaceId]);
     expect(state.surfaces[rootChat]).toBeUndefined();
-    // T-910 railfix: Files defaults to the rail; brought into main by name (as "Open as
+    // railfix: Files defaults to the rail; brought into main by name (as "Open as
     // tab in main" does), it joins as a tab and stays (was: the default open).
     const files = openTab(state, { kind: "files", title: "Editor" }, ids, { target: "main" });
     state = files.state;
@@ -137,7 +137,7 @@ describe("the default placement table (main-v3)", () => {
 
   it("a named pane tabs in deliberately: main keeps both, and the new tab is marked", () => {
     let { state, ids } = mk();
-    const chat = openTab(state, nexusChat("timber"), ids);
+    const chat = openTab(state, nexusChat("tech"), ids);
     state = chat.state;
     const files = openTab(state, { kind: "files", title: "Editor" }, ids, { target: "current" });
     state = files.state;
@@ -147,11 +147,11 @@ describe("the default placement table (main-v3)", () => {
 
   it("opens the Browser tab in a new bottom split that spans the whole work area, and the next terminal joins it", () => {
     let { state, ids } = mk();
-    state = openTab(state, nexusChat("timber"), ids, { target: "right" }).state;
+    state = openTab(state, nexusChat("tech"), ids, { target: "right" }).state;
     const before = mainTree(state);
     expect(before.type).toBe("split");
 
-    // T-910 railfix: the Browser defaults to the rail; named to the bottom split it
+    // railfix: the Browser defaults to the rail; named to the bottom split it
     // makes the same work-area-wide split (was: the default open).
     const browser = openTab(state, { kind: "browser", title: "Browser" }, ids, { target: "bottom" });
     state = browser.state;
@@ -170,9 +170,9 @@ describe("the default placement table (main-v3)", () => {
 
   it("a chat opened from the bottom split still goes to the top (main) pane", () => {
     let { state, ids } = mk();
-    const shell = openTab(state, terminal("timber-shell"), ids);
+    const shell = openTab(state, terminal("tech-shell"), ids);
     state = focusSurface(shell.state, shell.surfaceId);
-    const chat = openTab(state, nexusChat("bravo"), ids);
+    const chat = openTab(state, nexusChat("bot"), ids);
     state = chat.state;
     expect(leafHoldingSurface(mainTree(state), chat.surfaceId)?.id).toBe(mainPaneLeaf(state)?.id);
     expect(bottomPaneLeaf(mainTree(state))?.surfaceId).toBe(shell.surfaceId);
@@ -191,11 +191,11 @@ describe("the default placement table (main-v3)", () => {
 describe("one instance per thing", () => {
   it("opening an open chat focuses its tab where it lives (another pane) and reports a jump, with no second tab", () => {
     let { state, ids } = mk();
-    const architect = openTab(state, nexusChat("timber"), ids, { target: "right" });
-    state = openTab(architect.state, nexusChat("bravo"), ids).state;
+    const architect = openTab(state, nexusChat("tech"), ids, { target: "right" });
+    state = openTab(architect.state, nexusChat("bot"), ids).state;
     const surfacesBefore = Object.keys(state.surfaces).length;
 
-    const again = openTab(state, nexusChat("timber"), ids);
+    const again = openTab(state, nexusChat("tech"), ids);
     expect(again.jumped).toBe(true);
     expect(again.surfaceId).toBe(architect.surfaceId);
     expect(Object.keys(again.state.surfaces)).toHaveLength(surfacesBefore);
@@ -229,9 +229,9 @@ describe("one instance per thing", () => {
     expect(findSurfaceRegion(jump.state, railTicket.surfaceId)).toBe("right");
     expect(jump.state.regions.right.activeSurfaceId).toBe(railTicket.surfaceId);
 
-    const chat = openTab(jump.state, nexusChat("plank"), ids);
+    const chat = openTab(jump.state, nexusChat("planner"), ids);
     const floated = floatSurface(chat.state, chat.surfaceId, ids);
-    const again = openTab(floated, nexusChat("plank"), ids);
+    const again = openTab(floated, nexusChat("planner"), ids);
     expect(again).toMatchObject({ jumped: true, surfaceId: chat.surfaceId });
     expect(again.state.floating.map((overlay) => overlay.ref.surfaceId)).toContain(chat.surfaceId);
   });
@@ -266,7 +266,7 @@ describe("one instance per thing", () => {
   });
 });
 
-// T-910 reuse: "the same thing" is the match every open already uses
+// reuse: "the same thing" is the match every open already uses
 // (surfaceMatchesOpenInput). These were the tabIdentity cases; the only rule
 // story 1 adds to the matcher is that an app page is its contribution.
 describe("findOpenTab (the existing open matcher)", () => {
@@ -353,15 +353,15 @@ describe("findOpenTab (the existing open matcher)", () => {
 });
 
 describe("replaceRegionSurface(main) in the work area (old: collapsed main to one leaf)", () => {
-  // T-910 r2: a page opened through replaceRegionSurface("main") replaces
+  // a page opened through replaceRegionSurface("main") replaces
   // main's one thing (was: added a tab beside it). r2.1: in a tabbed main
   // that is the tab being shown; the set's other tabs stay, and the page
   // takes over the slot's deliberate mark.
   it("opens a page in place of main's shown tab, keeping the set's other tabs", () => {
     let { state, ids } = mk();
-    const chat = openTab(state, nexusChat("timber"), ids);
+    const chat = openTab(state, nexusChat("tech"), ids);
     state = chat.state;
-    const deliberate = openTab(state, nexusChat("bravo"), ids, { target: "current" });
+    const deliberate = openTab(state, nexusChat("bot"), ids, { target: "current" });
     state = deliberate.state;
     const replaced = replaceRegionSurface(
       state,
@@ -377,7 +377,7 @@ describe("replaceRegionSurface(main) in the work area (old: collapsed main to on
 
   it("still lets a takeover (exclusive claim) replace the whole region", () => {
     let { state, ids } = mk();
-    state = openTab(state, nexusChat("timber"), ids).state;
+    state = openTab(state, nexusChat("tech"), ids).state;
     const takeover = replaceRegionSurface(
       state,
       "main",
@@ -403,7 +403,7 @@ describe("moveTab (drag a tab to a strip or a pane edge)", () => {
   it("reorders tabs inside one pane", () => {
     let { state, ids } = mk();
     const root = state.regions.main.activeSurfaceId!;
-    // T-910 r2: tabs in main are tabbed in deliberately (a named pane).
+    // tabs in main are tabbed in deliberately (a named pane).
     const a = openTab(state, page("a"), ids, { target: "current" });
     const b = openTab(a.state, page("b"), ids, { target: "current" });
     state = b.state;
@@ -414,9 +414,9 @@ describe("moveTab (drag a tab to a strip or a pane edge)", () => {
 
   it("splits a pane when a tab is dropped on its edge, keeping the same surface (state moves with it)", () => {
     let { state, ids } = mk();
-    // T-910 r2: tabbed in beside the root chat (a named pane), so it can be
+    // tabbed in beside the root chat (a named pane), so it can be
     // split off its pane.
-    const chat = openTab(state, nexusChat("timber"), ids, { target: "current" });
+    const chat = openTab(state, nexusChat("tech"), ids, { target: "current" });
     state = chat.state;
     const surfaceBefore = state.surfaces[chat.surfaceId];
     const leaf = treeLeaves(mainTree(state))[0]!;

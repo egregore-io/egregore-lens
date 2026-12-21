@@ -35,7 +35,7 @@ export function Composer({
   noticeBand?: ReactNode;
   allowMentions?: boolean;
 } = {}) {
-  // T-969 / T-910 story 2: without a draft store from its owner, the
+  // story 2: without a draft store from its owner, the
   // composer takes its chat's draft from the one draft registry
   // (ComposerDraft.ts): one draft per session, so a host that retargets
   // without remounting (the main pane following the selected chat) never

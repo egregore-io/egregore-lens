@@ -1,4 +1,4 @@
-// The story strip above a subtask (v27 ticket dialog and rail tab, C-120):
+// The story strip above a subtask (ticket dialog and rail tab, C-120):
 // "Subtask of <story ref> <title>", the story's progress, and this ticket's
 // place among the story's subtasks ("2 of 5", in the order the story lists
 // them). It reads the board's items for the siblings; the path itself comes

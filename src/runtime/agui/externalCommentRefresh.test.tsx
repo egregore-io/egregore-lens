@@ -37,7 +37,7 @@ it("refreshes the open thread and card via bus events and visibilitychange with 
   const pollCount = () => backend.state.calls.filter((call) => call.command === "comments.latest_entry_id").length;
 
   const reply = (body: string) => backend.comments.storeEntry(thread.id, {
-    kind: "reply", author: { type: "agent", id: "Alpha", label: "Alpha" }, body, source: "local_script",
+    kind: "reply", author: { type: "agent", id: "Ace", label: "Ace" }, body, source: "local_script",
   });
   // No interval polling runs in the background.
   reply("Ready for review");
@@ -51,7 +51,7 @@ it("refreshes the open thread and card via bus events and visibilitychange with 
     }));
   });
   expect(screen.getByText("Ready for review")).toBeTruthy();
-  expect(screen.getByRole("img", { name: /2 messages.*Last from Ada/ })).toBeTruthy();
+  expect(screen.getByRole("img", { name: /2 messages.*Last from Ace/ })).toBeTruthy();
 
   const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
   reply("One more detail");
@@ -61,7 +61,7 @@ it("refreshes the open thread and card via bus events and visibilitychange with 
   await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
   expect(pollCount()).toBe(1);
   expect(screen.getByText("One more detail")).toBeTruthy();
-  expect(screen.getByRole("img", { name: /3 messages.*Last from Ada/ })).toBeTruthy();
+  expect(screen.getByRole("img", { name: /3 messages.*Last from Ace/ })).toBeTruthy();
 
   view.unmount();
   const pollsAtUnmount = pollCount();
@@ -109,7 +109,7 @@ it("refreshes a thread already on screen beyond the store's 50-thread read limit
   for (let i = 0; i < 5; i++) await act(() => result.current.loadOlderThreads());
   expect(result.current.state.threads.at(-1)?.thread.id).toBe(oldest.id);
   backend.comments.storeEntry(oldest.id, {
-    kind: "reply", source: "local_script", author: { type: "agent", id: "Alpha", label: "Alpha" }, body: "Reviewed",
+    kind: "reply", source: "local_script", author: { type: "agent", id: "Ace", label: "Ace" }, body: "Reviewed",
   });
   await act(async () => {
     window.dispatchEvent(new CustomEvent(LENS_COMMENT_THREADS_REFRESH_EVENT, {

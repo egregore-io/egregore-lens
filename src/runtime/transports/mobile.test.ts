@@ -37,7 +37,7 @@ beforeEach(async () => {
   Socket.instances = [];
   vi.stubGlobal("WebSocket", Socket);
   vi.stubGlobal("window", { location: new URL("https://owner.example:1234/lens/?q=ignored#ignored"), open: vi.fn() });
-  // Mid-range jitter: retry delays land exactly on 1s, 2s, 4s… (T-1810).
+  // Mid-range jitter: retry delays land exactly on 1s, 2s, 4s….
   vi.spyOn(Math, "random").mockReturnValue(0.5);
   mobile = await import("./mobile");
 });
@@ -224,7 +224,33 @@ describe("mobile transport", () => {
     await expect(extra).resolves.toBe("extra");
   });
 
-  it("refuses over-capacity sends explicitly and never replays uncertain sends after reconnect", async () => {
+  it("admits DLQ Retry and X from the phone as untraced sends, never replayed after a reconnect", async () => {
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    try {
+      const socket = await connect();
+      const reads = Promise.allSettled(Array.from({ length: 48 }, () => invokeBackend("nexus.members", {})));
+      const args = { name: "helper", commandId: "cmd_1", inFlightId: "dlq_cmd_1" };
+      const retry = invokeBackend("nexus.dlq_retry", args);
+      const discard = invokeBackend("nexus.dlq_discard", args);
+      const frames = socket.sent.slice(48);
+      expect(frames.map(frame => frame.command)).toEqual(["nexus.dlq_retry", "nexus.dlq_discard"]);
+      expect(frames.every(frame => !("traceId" in frame))).toBe(true);
+      socket.result(frames[0].id, { count: 1 });
+      await expect(retry).resolves.toEqual({ count: 1 });
+      socket.close();
+      await expect(discard).rejects.toMatchObject({ sent: true });
+      await reads;
+      expect(info.mock.calls.some(call => call[0] === "lens-send")).toBe(false);
+      await vi.advanceTimersByTimeAsync(1000);
+      Socket.instances[1].open();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(Socket.instances[1].sent).toEqual([]);
+    } finally {
+      info.mockRestore();
+    }
+  });
+
+  it("refuses over-capacity sends explicitly and never replays uncertain non-prompt sends after reconnect", async () => {
     const socket = await connect();
     const sends = Array.from({ length: 16 }, () => invokeBackend("nexus.dm", { name: "triage" }));
     const results = Promise.allSettled(sends);
@@ -317,7 +343,7 @@ describe("mobile transport", () => {
     expect(next.sent.slice(1)).toEqual([{ type: "subscribe", event: "token" }]);
   });
 
-  it("survives a desktop restart during login: resubscribes, refreshes status, never replays sends", async () => {
+  it("survives a desktop restart during login: resubscribes, refreshes status, never replays non-prompt sends", async () => {
     const gaps: string[] = [];
     const { subscribeLane } = await import("../lanes/laneChannel");
     const first = await connect();
@@ -703,7 +729,7 @@ describe("mobile transport", () => {
 
   it("shares subscriptions, rejects interrupted mutations, restores only live listeners and ignores stale frames", async () => {
     const changes: string[] = [];
-    // T-1810: listeners also hear countdown updates; record status changes only.
+    // listeners also hear countdown updates; record status changes only.
     const stop = mobile.subscribeMobileConnection(() => {
       const next = mobile.getMobileConnectionStatus();
       if (changes[changes.length - 1] !== next) changes.push(next);
@@ -1088,6 +1114,208 @@ describe("mobile transport", () => {
     const before = Socket.instances.length;
     await vi.advanceTimersByTimeAsync(120_000);
     expect(Socket.instances).toHaveLength(before);
+  });
+
+  // Phone link taps change 's rule: an in-flight
+  // session prompt is resent ONCE after a proved reconnect with its original
+  // frame (same clientMessageId); everything else is still never replayed.
+  const promptFrames = (socket: Socket) => socket.sent.filter(f => f.command === "nexus.prompt");
+
+  it("resends an in-flight prompt exactly once after a proved reconnect, with the same clientMessageId", async () => {
+    const first = await connect();
+    const prompt = invokeBackend("nexus.prompt", { clientMessageId: "input_drop1", message: "hello" });
+    const original = promptFrames(first)[0]!;
+    first.close(1006);
+    // Held for the reconnect, not Check delivery.
+    expect(mobile.hasInterruptedSend()).toBe(false);
+    await vi.advanceTimersByTimeAsync(1000);
+    const second = Socket.instances[1]!;
+    second.open();
+    await vi.advanceTimersByTimeAsync(0);
+    const resent = promptFrames(second);
+    expect(resent).toHaveLength(1);
+    expect(resent[0]).toEqual(original);
+    expect((resent[0]!.args as { clientMessageId: string }).clientMessageId).toBe("input_drop1");
+    second.result(resent[0]!.id, { disposition: "acknowledged", clientMessageId: "input_drop1" });
+    await expect(prompt).resolves.toEqual({ disposition: "acknowledged", clientMessageId: "input_drop1" });
+    expect(mobile.hasInterruptedSend()).toBe(false);
+    // A later drop and reconnect never sends it again.
+    second.close(1006);
+    await vi.advanceTimersByTimeAsync(1000);
+    Socket.instances[2]!.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(promptFrames(Socket.instances[2]!)).toEqual([]);
+  });
+
+  it("a resent prompt lost again lands in Check delivery and is never sent a third time", async () => {
+    const first = await connect();
+    const prompt = invokeBackend("nexus.prompt", { clientMessageId: "input_drop2", message: "hello" });
+    first.close(1006);
+    await vi.advanceTimersByTimeAsync(1000);
+    const second = Socket.instances[1]!;
+    second.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(promptFrames(second)).toHaveLength(1);
+    second.close(1006);
+    await expect(prompt).rejects.toMatchObject({ code: "LENS_DISCONNECTED", sent: true });
+    expect(mobile.hasInterruptedSend()).toBe(true);
+    await vi.advanceTimersByTimeAsync(2000);
+    const third = Socket.instances[2]!;
+    third.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(promptFrames(third)).toEqual([]);
+  });
+
+  it("a held prompt with no reconnect, or a refusal, lands in Check delivery without a resend", async () => {
+    const first = await connect();
+    const slow = invokeBackend("nexus.prompt", { clientMessageId: "input_slow", message: "a" });
+    first.close(1006);
+    const settled = vi.fn();
+    void slow.catch(settled);
+    await vi.advanceTimersByTimeAsync(59_000);
+    expect(settled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(settled).toHaveBeenCalledWith(expect.objectContaining({ code: "LENS_DISCONNECTED", sent: true }));
+    expect(mobile.hasInterruptedSend()).toBe(true);
+    expect(Socket.instances.slice(1).every(socket => promptFrames(socket).length === 0)).toBe(true);
+  });
+
+  it("a refusal fails a held prompt at once", async () => {
+    const first = await connect();
+    const prompt = invokeBackend("nexus.prompt", { clientMessageId: "input_refused", message: "a" });
+    first.close(1006);
+    await vi.advanceTimersByTimeAsync(1000);
+    Socket.instances[1]!.close(4403);
+    await expect(prompt).rejects.toMatchObject({ code: "LENS_DISCONNECTED", sent: true });
+    expect(mobile.hasInterruptedSend()).toBe(true);
+  });
+
+  // the rule: Lens never holds a send. A prompt made while the link is down
+  // waits on the phone, in order, behind any held prompt, and goes out once.
+  const promptIds = (socket: Socket) =>
+    promptFrames(socket).map(frame => (frame.args as { clientMessageId: string }).clientMessageId);
+
+  it("queues two quick prompts made offline and delivers them in order, exactly once, after reconnect", async () => {
+    const first = await connect();
+    first.close(1006);
+    const b = invokeBackend("nexus.prompt", { clientMessageId: "input_b", message: "B" });
+    const c = invokeBackend("nexus.prompt", { clientMessageId: "input_c", message: "C" });
+    const settled = vi.fn();
+    void Promise.allSettled([b, c]).then(settled);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1000);
+    const second = Socket.instances[1]!;
+    second.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(promptIds(second)).toEqual(["input_b", "input_c"]);
+    for (const frame of promptFrames(second)) second.result(frame.id, { disposition: "acknowledged" });
+    await expect(b).resolves.toEqual({ disposition: "acknowledged" });
+    await expect(c).resolves.toEqual({ disposition: "acknowledged" });
+    second.close(1006);
+    await vi.advanceTimersByTimeAsync(1000);
+    Socket.instances[2]!.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(promptFrames(Socket.instances[2]!)).toEqual([]);
+  });
+
+  it("keeps later prompts behind one in its resend hold, even before the link is proved", async () => {
+    const first = await connect();
+    const a = invokeBackend("nexus.prompt", { clientMessageId: "input_a", message: "A" });
+    const original = promptFrames(first)[0]!;
+    first.close(1006);
+    const b = invokeBackend("nexus.prompt", { clientMessageId: "input_b", message: "B" });
+    await vi.advanceTimersByTimeAsync(1000);
+    const second = Socket.instances[1]!;
+    second.open(false);
+    // Upgraded but not proved yet: nothing goes out, a new prompt still queues.
+    const c = invokeBackend("nexus.prompt", { clientMessageId: "input_c", message: "C" });
+    expect(promptFrames(second)).toEqual([]);
+    second.sent.shift();
+    second.frame({ type: "pong" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(promptIds(second)).toEqual(["input_a", "input_b", "input_c"]);
+    expect(promptFrames(second)[0]).toEqual(original);
+    for (const frame of promptFrames(second)) second.result(frame.id, "ok");
+    await expect(Promise.all([a, b, c])).resolves.toEqual(["ok", "ok", "ok"]);
+    expect(mobile.hasInterruptedSend()).toBe(false);
+  });
+
+  it("sends held resends and queued prompts before telling listeners it is connected", async () => {
+    const first = await connect();
+    const a = invokeBackend("nexus.prompt", { clientMessageId: "input_a", message: "A" });
+    first.close(1006);
+    const b = invokeBackend("nexus.prompt", { clientMessageId: "input_b", message: "B" });
+    const stop = mobile.subscribeMobileConnection(() => {
+      if (mobile.getMobileConnectionStatus() === "connected") void invokeBackend("nexus.dm", { name: "triage" }).catch(() => {});
+    });
+    await vi.advanceTimersByTimeAsync(1000);
+    const second = Socket.instances[1]!;
+    second.open();
+    await vi.advanceTimersByTimeAsync(0);
+    stop();
+    expect(second.sent.map(f => f.command === "nexus.prompt" ? (f.args as { clientMessageId: string }).clientMessageId : f.command))
+      .toEqual(["input_a", "input_b", "nexus.dm"]);
+    for (const frame of promptFrames(second)) second.result(frame.id, "ok");
+    await expect(Promise.all([a, b])).resolves.toEqual(["ok", "ok"]);
+  });
+
+  it("flushes the outbox one at a time: one that cannot leave keeps everything behind it queued", async () => {
+    const first = await connect();
+    first.close(1006);
+    const sends = ["input_b", "input_c", "input_d"].map(id => invokeBackend("nexus.prompt", { clientMessageId: id, message: id }));
+    await vi.advanceTimersByTimeAsync(1000);
+    const second = Socket.instances[1]!;
+    let jammed = true;
+    const deliver = second.send.bind(second);
+    second.send = (data: string) => {
+      if (jammed && (JSON.parse(data).args?.clientMessageId === "input_c")) throw new Error("socket backed up");
+      deliver(data);
+    };
+    second.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(promptIds(second)).toEqual(["input_b"]);
+    jammed = false;
+    // The next reply resumes the flush, still in order.
+    second.result(promptFrames(second)[0]!.id, "ok");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(promptIds(second)).toEqual(["input_b", "input_c", "input_d"]);
+    for (const frame of promptFrames(second).slice(1)) second.result(frame.id, "ok");
+    await expect(Promise.all(sends)).resolves.toEqual(["ok", "ok", "ok"]);
+  });
+
+  it("fails a queued prompt as unsent on a refusal, never sending it", async () => {
+    const first = await connect();
+    first.close(1006);
+    const b = invokeBackend("nexus.prompt", { clientMessageId: "input_refused_b", message: "B" });
+    await vi.advanceTimersByTimeAsync(1000);
+    Socket.instances[1]!.close(4403);
+    await expect(b).rejects.toMatchObject({ code: "LENS_DISCONNECTED", sent: false });
+    expect(Socket.instances.flatMap(promptIds)).toEqual([]);
+  });
+
+  it("never resends non-prompt sends, nor a prompt without a clientMessageId", async () => {
+    const first = await connect();
+    const sends = [
+      invokeBackend("nexus.dm", { name: "triage", idempotencyKey: "k1" }),
+      invokeBackend("nexus.post", { thread: "general", clientMessageId: "post_1" }),
+      invokeBackend("nexus.steer", { clientMessageId: "redirect_1" }),
+      invokeBackend("nexus.send_now", { clientMessageId: "now_1" }),
+      invokeBackend("nexus.command", { clientMessageId: "cmd_1" }),
+      invokeBackend("sessions.send_message", { clientMessageId: "native_1" }),
+      invokeBackend("sessions.stop_send", {}),
+      invokeBackend("nexus.prompt", { message: "no id" }),
+    ];
+    expect(first.sent).toHaveLength(sends.length);
+    first.close(1006);
+    const results = await Promise.allSettled(sends);
+    expect(results.every(r => r.status === "rejected" && r.reason.sent === true)).toBe(true);
+    expect(mobile.hasInterruptedSend()).toBe(true);
+    await vi.advanceTimersByTimeAsync(1000);
+    const second = Socket.instances[1]!;
+    second.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(second.sent).toEqual([]);
   });
 
   it("reconnects immediately on foreground, focus, or visible network change and retires a stalled handshake on network change", async () => {

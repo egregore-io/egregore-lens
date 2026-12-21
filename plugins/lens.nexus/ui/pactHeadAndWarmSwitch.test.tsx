@@ -37,13 +37,13 @@ vi.mock("@/ui/features/chat/ChatPanel", () => ({
 
 const GW = "http://127.0.0.1:4100";
 const AUTH_A: NexusSessionLaneAuthority = {
-  agentId: "a_triage",
-  sessionId: "s_triage",
+  agentId: "a_planner",
+  sessionId: "s_planner",
   gatewayUrl: GW,
 };
 const AUTH_B: NexusSessionLaneAuthority = {
-  agentId: "a_kernel",
-  sessionId: "s_kernel",
+  agentId: "a_tracker",
+  sessionId: "s_tracker",
   gatewayUrl: GW,
 };
 
@@ -74,7 +74,7 @@ function pactRow(
   text: string,
   ids: { messageId: string; clientMessageId?: string },
   authority: NexusSessionLaneAuthority = AUTH_A,
-  file = "pact-t1823-file",
+  file = "pact-head-file",
 ): NexusStreamRow {
   const tsMs = 1_797_552_300_000 + revision * 1_000;
   const createdAtNs = tsMs * 1_000_000;
@@ -208,14 +208,14 @@ describe("PACT head open, 1-2 unrecorded live-tail catch-up, backup-only checkpo
           writeAuthenticated: true,
           gatewayUrl: GW,
           recordingMode: "gateway",
-          localOperatorName: "owner",
+          localOperatorName: "supervisor",
           localOperatorProject: "egregore",
         };
       }
       if (verb === "members") {
         return {
           members: [
-            { name: "triage", kind: "agent", agentId: AUTH_A.agentId, sessionId: AUTH_A.sessionId, presence: "idle" },
+            { name: "planner", kind: "agent", agentId: AUTH_A.agentId, sessionId: AUTH_A.sessionId, presence: "idle" },
           ],
         };
       }
@@ -232,18 +232,18 @@ describe("PACT head open, 1-2 unrecorded live-tail catch-up, backup-only checkpo
             has_before: true,
             has_after: false,
             cursors: { before: { row_id: "2:1" }, after: { row_id: "2:2" } },
-            head: { root_id: "pact-t1823-file", revision: 2 },
+            head: { root_id: "pact-head-file", revision: 2 },
           };
         }
         expect(args.direction).toBe("after");
-        expect(args.anchorRootId).toBe("pact-t1823-file");
+        expect(args.anchorRootId).toBe("pact-head-file");
         return {
           mode: "append",
           events: pactCatchup,
           has_before: true,
           has_after: false,
           cursors: { before: { row_id: "4:1" }, after: { row_id: "4:4" } },
-          head: { root_id: "pact-t1823-file", revision: 4 },
+          head: { root_id: "pact-head-file", revision: 4 },
         };
       }
       return {};
@@ -252,8 +252,8 @@ describe("PACT head open, 1-2 unrecorded live-tail catch-up, backup-only checkpo
     const ui = new NexusUi(ctx);
     try {
       await ui.store.refresh();
-      const release = ui.retainSessionObserver("triage", AUTH_A.sessionId, AUTH_A);
-      await ui.bootstrapSession("triage", AUTH_A.sessionId, false, AUTH_A);
+      const release = ui.retainSessionObserver("planner", AUTH_A.sessionId, AUTH_A);
+      await ui.bootstrapSession("planner", AUTH_A.sessionId, false, AUTH_A);
 
       // Cold open must request the bounded PACT head (limit: 40), not 80.
       const firstTranscriptCall = invoke.mock.calls.find(([v]) => v === "session_transcript");
@@ -263,12 +263,12 @@ describe("PACT head open, 1-2 unrecorded live-tail catch-up, backup-only checkpo
         syncLatest: true,
       });
 
-      const beforeRows = ui.sessionConversationRows("triage", "owner", AUTH_A);
+      const beforeRows = ui.sessionConversationRows("planner", "supervisor", AUTH_A);
       expect(beforeRows.map((r) => [r.author, r.body])).toEqual([
-        ["owner", "Earlier question"],
-        ["triage", "Earlier answer"],
-        ["owner", "Unrecorded follow-up"],
-        ["triage", "Unrecorded reply"],
+        ["supervisor", "Earlier question"],
+        ["planner", "Earlier answer"],
+        ["supervisor", "Unrecorded follow-up"],
+        ["planner", "Unrecorded reply"],
       ]);
       // First 2 rows are already recorded in PACT; last 2 are live tail rows not yet recorded.
       expect(beforeRows[0]?.rowSource).toBe("pact");
@@ -278,9 +278,9 @@ describe("PACT head open, 1-2 unrecorded live-tail catch-up, backup-only checkpo
 
       // Now PACT catches up and records revisions 3 and 4.
       pactCaughtUp = true;
-      await ui.refreshSessionDelta("triage", AUTH_A);
+      await ui.refreshSessionDelta("planner", AUTH_A);
 
-      const afterRows = ui.sessionConversationRows("triage", "owner", AUTH_A);
+      const afterRows = ui.sessionConversationRows("planner", "supervisor", AUTH_A);
       // View is identical in count, order, and body — zero duplicates, zero reordering!
       expect(afterRows.map((r) => [r.author, r.body])).toEqual(
         beforeRows.map((r) => [r.author, r.body]),
@@ -295,12 +295,12 @@ describe("PACT head open, 1-2 unrecorded live-tail catch-up, backup-only checkpo
 
   it("opens cold session directly from PACT without reloading disk checkpoint, and switches back to warm chat instantly", async () => {
     const firstLaneEvents = [
-      pactRow(1, "user_input", "Hello triage", { messageId: "t-1", clientMessageId: "cm-t1" }, AUTH_A, "file-triage"),
-      pactRow(2, "text", "Hi Owner from triage", { messageId: "t-2" }, AUTH_A, "file-triage"),
+      pactRow(1, "user_input", "Hello planner", { messageId: "t-1", clientMessageId: "cm-t1" }, AUTH_A, "file-planner"),
+      pactRow(2, "text", "Hi Supervisor from planner", { messageId: "t-2" }, AUTH_A, "file-planner"),
     ];
     const secondLaneEvents = [
-      pactRow(1, "user_input", "Hello kernel", { messageId: "k-1", clientMessageId: "cm-k1" }, AUTH_B, "file-kernel"),
-      pactRow(2, "text", "Hi Owner from kernel", { messageId: "k-2" }, AUTH_B, "file-kernel"),
+      pactRow(1, "user_input", "Hello tracker", { messageId: "k-1", clientMessageId: "cm-k1" }, AUTH_B, "file-tracker"),
+      pactRow(2, "text", "Hi Supervisor from tracker", { messageId: "k-2" }, AUTH_B, "file-tracker"),
     ];
 
     let holdFirstLaneReturn: Promise<void> | null = null;
@@ -313,7 +313,7 @@ describe("PACT head open, 1-2 unrecorded live-tail catch-up, backup-only checkpo
           writeAuthenticated: true,
           gatewayUrl: GW,
           recordingMode: "gateway",
-          localOperatorName: "owner",
+          localOperatorName: "supervisor",
           localOperatorProject: "egregore",
           sourceGeneration: "gen-1",
         };
@@ -321,8 +321,8 @@ describe("PACT head open, 1-2 unrecorded live-tail catch-up, backup-only checkpo
       if (verb === "members") {
         return {
           members: [
-            { name: "triage", kind: "agent", agentId: AUTH_A.agentId, sessionId: AUTH_A.sessionId, presence: "idle", gatewayUrl: GW },
-            { name: "kernel", kind: "agent", agentId: AUTH_B.agentId, sessionId: AUTH_B.sessionId, presence: "idle", gatewayUrl: GW },
+            { name: "planner", kind: "agent", agentId: AUTH_A.agentId, sessionId: AUTH_A.sessionId, presence: "idle", gatewayUrl: GW },
+            { name: "tracker", kind: "agent", agentId: AUTH_B.agentId, sessionId: AUTH_B.sessionId, presence: "idle", gatewayUrl: GW },
           ],
         };
       }
@@ -345,7 +345,7 @@ describe("PACT head open, 1-2 unrecorded live-tail catch-up, backup-only checkpo
               has_before: false,
               has_after: false,
               cursors: { before: { row_id: "2:1" }, after: { row_id: "2:2" } },
-              head: { root_id: "file-triage", revision: 2 },
+              head: { root_id: "file-planner", revision: 2 },
             };
           }
           return {
@@ -354,7 +354,7 @@ describe("PACT head open, 1-2 unrecorded live-tail catch-up, backup-only checkpo
             has_before: false,
             has_after: false,
             cursors: { before: { row_id: "2:1" }, after: { row_id: "2:2" } },
-            head: { root_id: "file-triage", revision: 2 },
+            head: { root_id: "file-planner", revision: 2 },
           };
         }
         return {
@@ -363,7 +363,7 @@ describe("PACT head open, 1-2 unrecorded live-tail catch-up, backup-only checkpo
           has_before: false,
           has_after: false,
           cursors: { before: { row_id: "2:1" }, after: { row_id: "2:2" } },
-          head: { root_id: "file-kernel", revision: 2 },
+          head: { root_id: "file-tracker", revision: 2 },
         };
       }
       return {};
@@ -375,12 +375,12 @@ describe("PACT head open, 1-2 unrecorded live-tail catch-up, backup-only checkpo
       await ui.store.refresh();
       const Conversation = makeConversation(ui);
 
-      // 1. Cold open triage -> reads PACT head directly, never reloads disk checkpoint cache.
+      // 1. Cold open planner -> reads PACT head directly, never reloads disk checkpoint cache.
       const view = render(
         <Conversation
           params={{
             mode: "session",
-            target: "triage",
+            target: "planner",
             agentId: AUTH_A.agentId,
             sessionId: AUTH_A.sessionId,
             gatewayUrl: GW,
@@ -390,19 +390,19 @@ describe("PACT head open, 1-2 unrecorded live-tail catch-up, backup-only checkpo
         />,
       );
       await waitFor(() => {
-        expect(screen.getByText("Hi Owner from triage")).toBeTruthy();
+        expect(screen.getByText("Hi Supervisor from planner")).toBeTruthy();
       });
       expect(readLocalCacheSpy).not.toHaveBeenCalled();
       expect(
         invoke.mock.calls.filter(([v]) => v === "session_transcript_cached"),
       ).toHaveLength(0);
 
-      // 2. Switch to kernel -> triage stays warm in memory.
+      // 2. Switch to tracker -> planner stays warm in memory.
       view.rerender(
         <Conversation
           params={{
             mode: "session",
-            target: "kernel",
+            target: "tracker",
             agentId: AUTH_B.agentId,
             sessionId: AUTH_B.sessionId,
             gatewayUrl: GW,
@@ -412,11 +412,11 @@ describe("PACT head open, 1-2 unrecorded live-tail catch-up, backup-only checkpo
         />,
       );
       await waitFor(() => {
-        expect(screen.getByText("Hi Owner from kernel")).toBeTruthy();
+        expect(screen.getByText("Hi Supervisor from tracker")).toBeTruthy();
       });
 
-      // 3. Hold triage's background incremental delta in flight and switch BACK to triage:
-      // Frame 0 MUST paint triage immediately from memory with zero blank frames and zero checkpoint reload!
+      // 3. Hold planner's background incremental delta in flight and switch BACK to planner:
+      // Frame 0 MUST paint planner immediately from memory with zero blank frames and zero checkpoint reload!
       renderLog.counts = [];
       let releaseReturn!: () => void;
       holdFirstLaneReturn = new Promise<void>((resolve) => {
@@ -426,7 +426,7 @@ describe("PACT head open, 1-2 unrecorded live-tail catch-up, backup-only checkpo
         <Conversation
           params={{
             mode: "session",
-            target: "triage",
+            target: "planner",
             agentId: AUTH_A.agentId,
             sessionId: AUTH_A.sessionId,
             gatewayUrl: GW,
@@ -437,7 +437,7 @@ describe("PACT head open, 1-2 unrecorded live-tail catch-up, backup-only checkpo
       );
 
       // Immediate synchronous paint on switch-back (while network delta is still held!).
-      expect(screen.getByText("Hi Owner from triage")).toBeTruthy();
+      expect(screen.getByText("Hi Supervisor from planner")).toBeTruthy();
       expect(renderLog.counts.length).toBeGreaterThan(0);
       expect(renderLog.counts.every((count) => count > 0)).toBe(true);
       expect(readLocalCacheSpy).not.toHaveBeenCalled();
@@ -448,7 +448,7 @@ describe("PACT head open, 1-2 unrecorded live-tail catch-up, backup-only checkpo
       );
       expect(firstLaneTranscriptCalls.at(-1)?.[1]).toMatchObject({
         direction: "after",
-        anchorRootId: "file-triage",
+        anchorRootId: "file-planner",
         anchorSeq: 2,
       });
 
@@ -469,9 +469,9 @@ describe("PACT head open, 1-2 unrecorded live-tail catch-up, backup-only checkpo
       entryTs: Record<string, unknown>,
       recordTs: Record<string, unknown> = {},
     ): NexusStreamRow => ({
-      id: `pact-t1834:${revision}:0`,
-      occurrenceId: `m-t1834-${revision}`,
-      messageId: `m-t1834-${revision}`,
+      id: `pact-wire-time:${revision}:0`,
+      occurrenceId: `m-wire-time-${revision}`,
+      messageId: `m-wire-time-${revision}`,
       role: "evidence",
       when: 0,
       source: "pact",
@@ -486,7 +486,7 @@ describe("PACT head open, 1-2 unrecorded live-tail catch-up, backup-only checkpo
         nativeVersion: null,
         kind: "hook",
         label: "hook",
-        position: { fileIdentity: "pact-t1834-file", branchId: "main" },
+        position: { fileIdentity: "pact-wire-time-file", branchId: "main" },
         entry: {
           branch_id: "main",
           revision,
@@ -495,7 +495,7 @@ describe("PACT head open, 1-2 unrecorded live-tail catch-up, backup-only checkpo
           record: {
             schema: "nexus.recording.hook.v1",
             kind: "nexus.recording.hook.v1",
-            record_id: `rec-t1834-${revision}`,
+            record_id: `rec-wire-time-${revision}`,
             ...recordTs,
             payload: {
               version: 1,
@@ -507,7 +507,7 @@ describe("PACT head open, 1-2 unrecorded live-tail catch-up, backup-only checkpo
               },
               event: {
                 protocol: "hook.v1",
-                invocationId: `inv-t1834-${revision}`,
+                invocationId: `inv-wire-time-${revision}`,
                 binding: {
                   gateway: GW,
                   agentId: AUTH_A.agentId,
@@ -515,7 +515,7 @@ describe("PACT head open, 1-2 unrecorded live-tail catch-up, backup-only checkpo
                 },
                 document: {
                   kind: "user_input",
-                  data: { id: `m-t1834-${revision}`, clientMessageId: `cm-t1834-${revision}`, text },
+                  data: { id: `m-wire-time-${revision}`, clientMessageId: `cm-wire-time-${revision}`, text },
                 },
               },
             },
@@ -543,14 +543,14 @@ describe("PACT head open, 1-2 unrecorded live-tail catch-up, backup-only checkpo
           writeAuthenticated: true,
           gatewayUrl: GW,
           recordingMode: "gateway",
-          localOperatorName: "owner",
+          localOperatorName: "supervisor",
           localOperatorProject: "egregore",
         };
       }
       if (verb === "members") {
         return {
           members: [
-            { name: "triage", kind: "agent", agentId: AUTH_A.agentId, sessionId: AUTH_A.sessionId, presence: "idle" },
+            { name: "planner", kind: "agent", agentId: AUTH_A.agentId, sessionId: AUTH_A.sessionId, presence: "idle" },
           ],
         };
       }
@@ -564,7 +564,7 @@ describe("PACT head open, 1-2 unrecorded live-tail catch-up, backup-only checkpo
           has_before: false,
           has_after: false,
           cursors: { before: { row_id: "4:1" }, after: { row_id: "4:4" } },
-          head: { root_id: "pact-t1834-file", revision: 4 },
+          head: { root_id: "pact-wire-time-file", revision: 4 },
         };
       }
       return {};
@@ -573,10 +573,10 @@ describe("PACT head open, 1-2 unrecorded live-tail catch-up, backup-only checkpo
     const ui = new NexusUi(ctx);
     try {
       await ui.store.refresh();
-      const release = ui.retainSessionObserver("triage", AUTH_A.sessionId, AUTH_A);
-      await ui.bootstrapSession("triage", AUTH_A.sessionId, false, AUTH_A);
+      const release = ui.retainSessionObserver("planner", AUTH_A.sessionId, AUTH_A);
+      await ui.bootstrapSession("planner", AUTH_A.sessionId, false, AUTH_A);
 
-      const rows = ui.sessionConversationRows("triage", "owner", AUTH_A);
+      const rows = ui.sessionConversationRows("planner", "supervisor", AUTH_A);
       expect(rows.map((r) => [r.body, r.when])).toEqual([
         ["ms row", 1_797_552_352_586],
         ["string ns row", 1_797_552_353_999],

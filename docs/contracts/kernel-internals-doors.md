@@ -1,8 +1,8 @@
 # Kernel Internals Doors (C25)
 
-**Status:** 🟠 IN BUILD · **Spec:** enzo (Owner directive 2026-07-11) · **Build:** enzo
+**Status:** 🟠 IN BUILD · **Spec:** designer (Operator directive 2026-07-11) · **Build:** designer
 
-Plugins DO legitimately need kernel machinery (Owner: "being able to use lens
+Plugins DO legitimately need kernel machinery (Operator: "being able to use lens
 internals" is one of the three things that need a contract). The contract:
 that access happens ONLY through a **declared `kernel:*` capability backed by
 a typed door on `host.kernel`** — never by importing `lens.*` modules. One
@@ -34,7 +34,7 @@ capability ↔ one door ↔ one auditable grant.
 | `kernel:terminal` | terminal provider seam | terminal endpoints |
 | `kernel:pact:read` (NEW) | `host.kernel.pact` | read-only PACT projection: `project_session(root, session_key)` + `artifact_groups(tool_rows, query, limit)` — for plugins projecting THEIR OWN recordings (C23 spaces) through the same reader the kernel briefs use |
 
-## Forbidden (the never-touch list, Owner 2026-07-11)
+## Forbidden (the never-touch list, Operator 2026-07-11)
 
 - Any `lens.*` import in shipped plugin backend code — the doors are the
   whole surface. (Enforcement: AST import scan at plugin load is the planned
@@ -51,5 +51,5 @@ capability ↔ one door ↔ one auditable grant.
 
 - plugin-contracts-v1 §3.2 — `KernelReads` is this contract's seed.
 - C23 folder space / C24 database — the storage-side siblings; together with
-  C25 these are the three declared lanes Owner set (database, storage,
+  C25 these are the three declared lanes Operator set (database, storage,
   internals).

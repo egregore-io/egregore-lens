@@ -1,4 +1,4 @@
-"""Bounded, read-only SQLite data readers for Lens unified analytics (T-1631).
+"""Bounded, read-only SQLite data readers for Lens unified analytics.
 
 Every query reads strictly counts, timestamps, status transitions, and opaque
 identifiers — NEVER prompt text, response bodies, message content, or secrets.
@@ -507,7 +507,7 @@ def read_proxy_usage_events(
                 pass
 
         # Full newest-first read so if a long window exceeds the per-query raw-event cap,
-        # recent days remain intact while older days are served by daily rollups (T-1662).
+        # recent days remain intact while older days are served by daily rollups.
         floor_since_ms = since_ms - (since_ms % 3_600_000) if (use_cache and since_ms > 0) else since_ms
         query_since = floor_since_ms if use_cache else since_ms
         covered_to_tip = False

@@ -1,4 +1,4 @@
-"""Regression tests for Action Board list speed, parity, watermark caching, and wire fast-path (T-373)."""
+"""Regression tests for Action Board list speed, parity, watermark caching, and wire fast-path."""
 from __future__ import annotations
 
 import asyncio
@@ -32,7 +32,7 @@ def _setup_isolated_db(tmp_path: Path, monkeypatch: Any) -> Path:
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
     board_service._clear_lens_board_list_cache()
     with scaffold_cache._connect_ui_cache_db() as conn:
-        board_store.ensure_board_v2_schema(conn)
+        board_store.ensure_board_schema(conn)
     return tmp_path / "cache" / "ui-cache.sqlite3"
 
 
@@ -102,8 +102,8 @@ def test_direct_lens_list_exact_parity_and_watermark_cache(tmp_path: Path, monke
         conn.execute(
             """
             INSERT INTO action_item_updates (id, item_id, kind, body, author, source, auto, created_at, last_seq)
-            VALUES ('upd-1', ?, 'note', 'First update', 'vector', 'ui', 0, ?, 1),
-                   ('upd-2', ?, 'note', 'Second update', 'vector', 'ui', 0, ?, 2)
+            VALUES ('upd-1', ?, 'note', 'First update', 'validator', 'ui', 0, ?, 1),
+                   ('upd-2', ?, 'note', 'Second update', 'validator', 'ui', 0, ?, 2)
             """,
             (created_a.id, int(now * 1000) - 1000, created_a.id, int(now * 1000)),
         )
@@ -113,7 +113,7 @@ def test_direct_lens_list_exact_parity_and_watermark_cache(tmp_path: Path, monke
                 required_role, project_id, track_id, turn_over_when_json, labels_json, metadata_json,
                 decision_json, item_json, status_changed_at, completed_at, revision, last_seq,
                 created_at, updated_at)
-            VALUES ('board-only-1', 'ticket', '', 'Board only ticket', 'Only in board_items', 'todo', 'medium', 'orbit',
+            VALUES ('board-only-1', 'ticket', '', 'Board only ticket', 'Only in board_items', 'todo', 'medium', 'maintainer',
                 'eng', 'proj-1', NULL, '[]', '["perf"]', '{}', NULL, '{}', ?, NULL, 1, 1, ?, ?)
             """,
             (now, now, now),
@@ -254,7 +254,7 @@ def test_delta_path_unblocks_dependent_ticket_when_blocker_completes(
         conn.execute(
             """
             INSERT INTO action_item_links (id, source_item_id, target_item_id, kind, created_at, created_by)
-            VALUES ('blk-1', ?, ?, 'blocks', ?, 'vector')
+            VALUES ('blk-1', ?, ?, 'blocks', ?, 'validator')
             """,
             (blocker.id, dependent.id, time.time()),
         )

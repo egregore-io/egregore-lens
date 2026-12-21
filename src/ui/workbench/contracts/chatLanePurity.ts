@@ -6,7 +6,7 @@
  * chat: no custom composer add-ons, no plugin LANE chrome. Only
  * non-conversation presentations ("thread") may carry composer add-ons.
  *
- * AMENDED 2026-07-05 (Owner's D5 ruling, post-dates the original ratification):
+ * AMENDED (Operator's D5 ruling, post-dates the original ratification):
  * per-ROW plugin render kinds ARE permitted in conversation lanes — a session
  * turn carrying <nexus> bus blocks renders as the D5 signal tile. Row
  * decoration is registry-gated (C3: unregistered kinds fall back to default

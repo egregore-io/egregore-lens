@@ -1,5 +1,5 @@
-// External child-runner proof for O13/O14 fixture plumbing (Bravo's read-only
-// review, m_54b544e9; Prism m_4c55667b): helper-level green is not enough — a
+// External child-runner proof for O13/O14 fixture plumbing (Reviewer's read-only
+// review, m_54b544e9; Maintainer m_4c55667b): helper-level green is not enough — a
 // real child `run.mjs --fixture-preflight <O13|O14>` must demonstrate
 //   1. hook -> manifest -> resolve ORDER (fresh lab has no fixtures.json until
 //      the lab-fixture hook writes it),

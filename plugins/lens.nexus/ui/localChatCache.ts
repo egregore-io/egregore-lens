@@ -1,5 +1,5 @@
 /**
- * Derived local chat cache and message reconciler for Lens (T-1755 / T-1909).
+ * Derived local chat cache and message reconciler for Lens.
  *
  * Keeps a bounded paint-only local cache of the last K messages (default K=50)
  * per recently opened conversation (session, thread, or DM), scoped per
@@ -589,7 +589,7 @@ export class LocalChatCache {
     const existing = this.memory.get(memKey)?.entry.messages ?? [];
     // Bound and shallow-strip heavy tool args/results BEFORE worker.postMessage
     // so structured cloning never copies megabytes of raw tool output on the
-    // renderer main thread (T-1909).
+    // renderer main thread.
     const tailSlice =
       job.rows.length > this.limit * 2
         ? job.rows.slice(-this.limit * 2)

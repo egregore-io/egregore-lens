@@ -1,4 +1,4 @@
-"""T-1561 2.1: atomic publication into immutable revision folders (C47 R3)."""
+"""2.1: atomic publication into immutable revision folders (C47 R3)."""
 
 import fcntl
 import json

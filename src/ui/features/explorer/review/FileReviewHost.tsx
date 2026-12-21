@@ -38,7 +38,7 @@ interface HostProps {
   kind: "pdf" | "image" | "html";
   projectRoot: string | null;
   standaloneAgent?: StandaloneFileAgent | null;
-  /** A project file's assigned owner, as the Files view resolved it (T-981 r3, real-app B). */
+  /** A project file's assigned owner, as the Files view resolved it (real-app B). */
   projectFileOwner?: ProjectFileOwner | null;
   requestedThreadFocus?: RequestedFileThreadFocus | null;
 }
@@ -152,7 +152,7 @@ function FileReviewVisit({
     handledThreadFocusNonceRef.current = requestedThreadFocus.nonce;
     setActiveNoteId(matched.thread.id);
   }, [file, path, requestedThreadFocus]);
-  // T-981 (Owner 12-10): every waiting note goes to the file's owner (its exact id) plus the
+  // every waiting note goes to the file's owner (its exact id) plus the
   // agents the note mentions, resolved at Send from the delivery current then.
   const projectOwnerTarget = !fileOwnerMode && projectFileOwner?.path === path ? projectFileOwner.target : null;
   const ownerTarget = fileOwnerMode
@@ -385,14 +385,14 @@ function FileReviewVisit({
             rect: [anchor.x, anchor.y, anchor.width, anchor.height],
             key: anchor.key,
             quote: anchor.quote,
-            // T-981: the owner's @name leads an HTML note unless the text already mentions them.
+            // the owner's @name leads an HTML note unless the text already mentions them.
             body: kind === "html" ? withOwnerLead(body, ownerTarget) : body,
             project_id: project ?? undefined,
           });
           saved(next);
           if (!next.created_thread_id)
             throw new Error("Saved note has no discussion ID.");
-          // T-1035 slice 1: Save never sends; the note waits for the Send island.
+          // slice 1: Save never sends; the note waits for the Send island.
           return next.created_thread_id;
         }}
         onReply={async (id, body) => {
@@ -400,7 +400,7 @@ function FileReviewVisit({
           if (existing.thread.state === "closed")
             await port.reopenThread(id);
           try {
-            // T-1035 slice 1: a reply is saved like a note and waits for Send. T-981 r2 (C40):
+            // slice 1: a reply is saved like a note and waits for Send. (C40):
             // the owner's @name (the chip its composer shows) leads it, as it leads a new note.
             await port.appendComment(id, kind === "html" ? withOwnerLead(body, ownerTarget) : body);
           } finally {
@@ -438,7 +438,7 @@ function FileReviewVisit({
                 throw new Error(latestVersionHint);
               }
             }
-            // T-981 (Owner 12-10): each note to its owner plus whom it mentions, resolved now.
+            // each note to its owner plus whom it mentions, resolved now.
             return await sendWaitingReviewNotes({
               port,
               notes,

@@ -2,7 +2,7 @@ import type { PendingMessage } from "@/ports";
 import type { ChatQueueAddOnCapability } from "@/ui/workbench/contracts/types";
 
 /**
- * T-974 (Owner): bus deliveries from other agents never appear in the composer
+ * (Operator): bus deliveries from other agents never appear in the composer
  * queue bar. They are still delivered to the agent and still show in the
  * transcript (as their signal tiles); the queue bar shows only what the
  * operator queued (own messages, steering, and TUI-typed input).

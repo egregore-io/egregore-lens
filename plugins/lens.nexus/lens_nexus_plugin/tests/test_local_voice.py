@@ -1,4 +1,4 @@
-"""Tests for T-1742: zero-config local desktop STT supervisor and actionable errors."""
+"""Tests for zero-config local desktop STT supervisor and actionable errors."""
 from __future__ import annotations
 
 import asyncio

@@ -111,7 +111,7 @@ describe("Lens GUI and agy TUI queue synchronization", () => {
         },
         {
           index: 2,
-          preview: "bus msg from triage",
+          preview: "bus msg from planner",
           truncated: false,
           sendNow: true,
           origin: "bus",
@@ -173,7 +173,7 @@ describe("Lens GUI and agy TUI queue synchronization", () => {
     expect(proj3.messages.map((m) => [m.content, m.deliveryEvidence, m.queueOrigin, m.queueLocation])).toEqual([
       ["first operator message full text", "native_queued", "operator", "agent_tray"],
       ["second operator message full text", "native_queued", "operator", "agent_tray"],
-      ["bus msg from triage", "native_queued", "bus", "agent_tray"],
+      ["bus msg from planner", "native_queued", "bus", "agent_tray"],
     ]);
     expect(proj3.nativeQueueSummary).toMatchObject({
       trayCount: 3,
@@ -364,7 +364,7 @@ describe("Lens GUI and agy TUI queue synchronization", () => {
             index: 0,
             origin: "bus",
             id: "m_17",
-            from: "pulse",
+            from: "porter",
             preview: "bus overflow #17",
             createdAt: 1700,
           },
@@ -570,7 +570,7 @@ describe("Lens GUI and agy TUI queue synchronization", () => {
             index: 0,
             origin: "bus",
             id: "m_99",
-            from: "triage",
+            from: "planner",
             preview: "overflow during redraw",
             createdAt: 1800,
           },

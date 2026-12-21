@@ -1,7 +1,7 @@
-// Board successor 5 (Bravo 2026-11-24): the plan-comment sync decides what to
+// Board successor 5: the plan-comment sync decides what to
 // write (and whether to write at all) from the LATEST ticket and the columns'
 // kinds after its FINAL await, on the reopen and fallback paths as on the
-// close path. Lane controls beside Bravo's "b252:" witness.
+// close path. Lane controls beside Reviewer's "b252:" witness.
 import { beforeEach, expect, it, vi } from "vitest";
 import type { PersistedActionItem, ProjectDoc } from "@/ui/extensions/host";
 

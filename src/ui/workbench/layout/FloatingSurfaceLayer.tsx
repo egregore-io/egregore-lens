@@ -91,7 +91,7 @@ function FloatingWindow({
   // One pointer-capture drag implementation: pointer events unify mouse/touch/
   // pen, and capturing the pointer on pointerdown means move/up keep firing on
   // THIS element even when the cursor leaves it — no document-level listeners.
-  // T-648: Drag mutates GPU transform: translate3d(...) inside rAF and commits
+  // Drag mutates GPU transform: translate3d(...) inside rAF and commits
   // layout bounds ONCE on pointerup/pointercancel so moving a floating panel
   // causes zero per-pixel LayoutPortContext re-renders or left/top reflows.
   const drag = useRef<{

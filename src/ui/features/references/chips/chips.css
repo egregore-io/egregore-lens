@@ -1,5 +1,5 @@
-/* Reference chips and their peek (Owner 2026-11-25, approved reference-styles
-   mock-ups, direction A: filled, one tint per kind; T-603 Option A crisp `#`
+/* Reference chips and their peek (approved reference-styles
+   mock-ups, direction A: filled, one tint per kind; Option A crisp `#`
    channel tag with soft Nexus-violet wash and hairline border). Kind hues
    come from existing tokens: decision --lens-project-pink, channel
    --lens-tool-nexus, file --lens-md-code; ticket and agent stay neutral
@@ -191,7 +191,7 @@ span.lens-refchip {
   padding-right: 13px;
 }
 
-/* T-1057: one stable colour per peer connection (ReferenceChip peerColour);
+/* one stable colour per peer connection (ReferenceChip peerColour);
    local agent chips have no data-peer-agent and stay exactly as before. The hue
    is an accent only (fill, border, avatar ring, badge edge); text keeps the
    chip's normal ink so it stays readable on Paper and Obsidian. */
@@ -484,7 +484,7 @@ code .lens-refchip.lens-refchip--channel .lens-refchip-mark {
 }
 
 /* A peer mention inside a code span shows its short name and glyph in the code's own
-   ink; the connection colour stays on the avatar ring (T-1057: readable on Paper). */
+   ink; the connection colour stays on the avatar ring (readable on Paper). */
 
 code .lens-refchip--agent[data-peer-agent="true"] .lens-refchip-written {
   font-size: 0;
@@ -552,11 +552,11 @@ code .lens-refchip .lens-refchip-avatar {
 }
 
 /* ---- the peek: the inbox peek's shape and row grammar ---- */
-/* v23 A-107 peek height rule (Owner, 2 Dec): maximum height 60% of window;
+/* A-107 peek height rule (Operator, 2 Dec): maximum height 60% of window;
    short cards stay natural height; tall cards scroll their body inside while
    keeping header and action footer pinned. */
 .lens-hovercard-content.lens-peek {
-  /* T-842: one maximum height for every peek: Owner's 60% of the window
+  /* one maximum height for every peek: Operator's 60% of the window
      (A-107), never more than the room on the side it opens toward (Radix
      measures that room). */
   --peek-max-height: min(60vh, var(--radix-hover-card-content-available-height, 60vh));
@@ -825,7 +825,7 @@ code .lens-refchip .lens-refchip-avatar {
   line-height: 1.3;
 }
 
-/* T-1057: the node badge in a peer's peek carries its connection colour. */
+/* the node badge in a peer's peek carries its connection colour. */
 .lens-agent-peek-node[data-peer-colour] {
   border-color: color-mix(in srgb, var(--refchip-peer-c) 40%, transparent);
   background: color-mix(in srgb, var(--refchip-peer-c) 12%, transparent);
@@ -913,7 +913,7 @@ code .lens-refchip .lens-refchip-avatar {
   mask-image: linear-gradient(to bottom, var(--lens-text-primary) 72%, transparent);
 }
 
-/* Expanded, the whole description flows in the peek's scrolling middle (T-842). */
+/* Expanded, the whole description flows in the peek's scrolling middle. */
 .lens-peek-desc[data-full="true"] {
   max-height: none;
   overflow: visible;
@@ -1406,7 +1406,7 @@ code .lens-refchip .lens-refchip-avatar {
   width: min(500px, calc(100vw - 16px));
 }
 
-/* ---- T-481: v4 agent peek card (one card, small + expanded in place) ---- */
+/* ---- revision 4 agent peek card (one card, small + expanded in place) ---- */
 .lens-hovercard-content.lens-peek[data-peek="agent"],
 .lens-hovercard-content.lens-peek[data-peek="agent"][data-expanded="true"] {
   --agent-peek-width: 23.375rem;
@@ -1789,7 +1789,7 @@ code .lens-refchip .lens-refchip-avatar {
   height: 12px;
 }
 
-/* .lens-peek-row-cont: a message's text in a peek's scrolling middle (T-842). */
+/* .lens-peek-row-cont: a message's text in a peek's scrolling middle. */
 :is(.lens-agent-peek-msg, .lens-peek-row, .lens-peek-row-cont):is(:hover, :focus-within) .lens-peek-msg-copy,
 .lens-peek-msg-copy:focus-visible {
   opacity: 1;
@@ -2244,7 +2244,7 @@ code .lens-refchip .lens-refchip-avatar {
   }
 }
 
-/* ---- T-481: Harness icon in agent peek header (icon only, no text word) ---- */
+/* ---- Harness icon in agent peek header (icon only, no text word) ---- */
 .lens-peek-harness {
   display: inline-flex;
   align-items: center;
@@ -2261,7 +2261,7 @@ code .lens-refchip .lens-refchip-avatar {
   display: block;
 }
 
-/* ---- T-510: Task chip click pop-out card (1:1 approved mockup) ---- */
+/* ---- Task chip click pop-out card (1:1 approved mockup) ---- */
 .lens-refchip[data-state="open"] {
   background: color-mix(in srgb, var(--lens-text-primary) 13%, transparent);
   border-color: var(--lens-border-strong);
@@ -2630,7 +2630,7 @@ code .lens-refchip .lens-refchip-avatar {
 .lens-peek-updated { padding: 8px 15px; }
 .lens-peek-shell .lens-peek-latest-txt { -webkit-line-clamp: 4; }
 .lens-peek-foot:has(> .lens-question-reply) .lens-peek-foot-space { display: none; }
-/* T-1687: a discussion reference's inline Reply (approved v2 Thread peek). The open-thread action stays separate, on the right. */
+/* a discussion reference's inline Reply (approved revision 2 Thread peek). The open-thread action stays separate, on the right. */
 .lens-discussion-reply {
   display: flex;
   align-items: center;
@@ -2728,7 +2728,7 @@ code .lens-refchip .lens-refchip-avatar {
   color: var(--lens-text-primary);
 }
 
-/* T-1300: the chip is unchanged. Only a phone visit replaces the hover frame. */
+/* the chip is unchanged. Only a phone visit replaces the hover frame. */
 html[data-lens-phone] {
   & .lens-phone-sheet .lens-hovercard-content.lens-peek[data-peek] {
     --peek-max-height: max(218px, calc(var(--sheet-height) - var(--sheet-padding) - 29px));
@@ -2788,7 +2788,7 @@ html[data-lens-phone] {
   & .lens-phone-sheet .lens-agent-peek-send { width: 44px; height: 44px; }
 }
 
-/* T-1479: commit details & diff view inside ReferenceOverlayShell */
+/* commit details & diff view inside ReferenceOverlayShell */
 .lens-refoverlay-commit {
   display: flex;
   flex-direction: column;

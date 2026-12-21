@@ -266,6 +266,7 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
       reopenDecision: domain.reopenActionDecision,
       withdrawDecision: domain.withdrawActionDecision,
       listDecisionEvents: domain.listActionDecisionEvents,
+      getNeedsBadgeCount: domain.getProjectsNeedsBadgeCount,
       listNeedsYou: domain.listNeedsYou,
       requestNeedsYou: domain.requestNeedsYou,
       resolveNeedsYou: domain.resolveNeedsYou,

@@ -44,6 +44,12 @@ export type ProjectActionItemsSource = {
    * it is never read as `current`.
    */
   readStatus?(): ProjectActionItemsReadStatus | undefined;
+  /**
+   * When true, the backend pushes the authoritative cross-project badge count
+   * (`projects.needs_badge_count` + `needs_badge.changed`), so the Projects rail
+   * badge never mounts per-project readers when Projects Home is closed.
+   */
+  readonly pushedNeedsBadge?: boolean;
 };
 
 /** Scope of the dashboard's "Needs you" panel. `all`: every open decision, with or without a project. */

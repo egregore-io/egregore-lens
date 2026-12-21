@@ -114,6 +114,8 @@ from lens.schemas import (
     NeedsYouClearForReplyResult,
     NeedsYouListArgs,
     NeedsYouListResult,
+    ProjectsNeedsBadgeCountArgs,
+    ProjectsNeedsBadgeCountResult,
     NeedsYouPushSubscribeArgs,
     NeedsYouPushSubscribeResult,
     NeedsYouPushUnsubscribeArgs,
@@ -274,7 +276,7 @@ class ProjectsService(CommandService):
         from lens.domains.projects.docs import project_doc_index_impl
         return await project_doc_index_impl(body, app_handle)
 
-    # Iteration 6 (T-808): Nerve Center search, sections, templates, create,
+    # Iteration 6: Nerve Center search, sections, templates, create,
     # read receipts and decision backlinks.
     @register_command
     async def project_docs_search(self, body: ProjectDocsSearchArgs, app_handle: "AppHandle") -> ProjectDocsSearchResult:
@@ -1133,7 +1135,7 @@ class ProjectsService(CommandService):
         return await action_decision_events_list_impl(body, app_handle)
 
     # ------------------------------------------------------------------
-    # Needs-you cross-project attention queue (T-1638)
+    # Needs-you cross-project attention queue
     # ------------------------------------------------------------------
 
     @register_command
@@ -1141,6 +1143,14 @@ class ProjectsService(CommandService):
         """wire: projects.needs_you_list"""
         from lens.domains.projects.needs_you import needs_you_list_impl
         return await needs_you_list_impl(body, app_handle)
+
+    @register_command
+    async def needs_badge_count(
+        self, body: ProjectsNeedsBadgeCountArgs, app_handle: "AppHandle"
+    ) -> ProjectsNeedsBadgeCountResult:
+        """wire: projects.needs_badge_count"""
+        from lens.domains.projects.needs_badge import projects_needs_badge_count_impl
+        return await projects_needs_badge_count_impl(body, app_handle)
 
     @register_command
     async def needs_you_request(self, body: NeedsYouRequestArgs, app_handle: "AppHandle") -> NeedsYouRequestResult:

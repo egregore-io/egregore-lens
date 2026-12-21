@@ -7,7 +7,7 @@ the ``current:*`` virtual-profile-ref path is refused — it rides the Phase 6
 execution seam (the same seam ProfileManager.get/apply refuse), not
 session_manager.
 
-NUKED (Owner 2026-06-15): start_agent_test_run is gone. The Action Board now
+NUKED: start_agent_test_run is gone. The Action Board now
 runs its assistant on a dedicated profile (current provider + capture
 instructions + max_tool_hops 0) via new_session(profile_id=...) + send_message;
 the agent editor's Test button is removed too.

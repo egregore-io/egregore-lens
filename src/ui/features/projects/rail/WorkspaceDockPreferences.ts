@@ -6,12 +6,19 @@ export type DockItem = {
   Icon: ComponentType<{ className?: string }>;
   unread?: boolean;
   defaultHidden?: boolean;
+  /** The plugin or area that supplies the item, shown in the Workspace editor. */
+  owner?: string;
 };
 
 type Order = { visible: string[]; hidden: string[] };
 export type Collection = "tabs" | "sections";
 type Preferences = Partial<Record<Collection, Order>>;
 const STORAGE_KEY = "lens.workspace-rail.v1";
+// Sections that no longer exist. A saved layout that names one loads without it.
+const RETIRED: Record<Collection, ReadonlySet<string>> = {
+  tabs: new Set(),
+  sections: new Set(["open"]),
+};
 
 function readPreferences(): Preferences {
   try {
@@ -20,7 +27,8 @@ function readPreferences(): Preferences {
     for (const key of ["tabs", "sections"] as const) {
       const entry = raw?.[key];
       if (Array.isArray(entry?.visible) && Array.isArray(entry?.hidden)) {
-        const strings = (list: unknown[]) => list.filter((id): id is string => typeof id === "string");
+        const strings = (list: unknown[]) =>
+          list.filter((id): id is string => typeof id === "string" && !RETIRED[key].has(id));
         result[key] = { visible: strings(entry.visible), hidden: strings(entry.hidden) };
       }
     }

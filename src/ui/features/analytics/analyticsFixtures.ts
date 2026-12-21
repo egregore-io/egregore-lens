@@ -1,6 +1,6 @@
 /**
  * Sample readings in the exact `analytics.*` shapes, for tests and the
- * fixture screenshots (T-1632). Never used by the running app.
+ * fixture screenshots. Never used by the running app.
  */
 import type {
   AgentBreakdownRow,
@@ -56,13 +56,13 @@ const ZERO: Seed = { inT: 0, outT: 0, cr: 0, cw: 0, req: 0, err: 0, act: 0, cost
 type AgentSeed = Seed & { id: string; name: string; role: string; models: Array<[string, number]>; spark: number[]; project: string };
 
 export const AGENTS: AgentSeed[] = [
-  { id: "a_kalman", name: "analyst", role: "Builder", project: "p_lens", inT: 720e3, outT: 310e3, cr: 11.2e6, cw: 510e3, req: 1610, act: 665, cost: 118.2, models: [["claude-opus-4-8", 0.86], ["gpt-5.5", 0.14]], spark: [12, 15, 9, 4, 17, 19, 8] },
-  { id: "a_orin", name: "Maintainer", role: "UI builder", project: "p_lens", inT: 610e3, outT: 290e3, cr: 9.8e6, cw: 420e3, req: 1380, act: 580, cost: 96.4, models: [["claude-opus-4-8", 0.82], ["gpt-5.5", 0.18]], spark: [9, 12, 11, 3, 14, 16, 13] },
-  { id: "a_trisha", name: "coordinator", role: "Project manager", project: "p_lens", inT: 450e3, outT: 160e3, cr: 7.4e6, cw: 300e3, req: 1020, act: 440, cost: 71.3, models: [["claude-opus-4-8", 1]], spark: [10, 9, 10, 6, 11, 12, 9] },
-  { id: "a_rudy", name: "reviewer", role: "Reviewer", project: "p_lens", inT: 380e3, outT: 120e3, cr: 6.9e6, cw: 230e3, req: 820, act: 310, cost: 64.9, models: [["gpt-5.5", 0.7], ["claude-sonnet-4-6", 0.3]], spark: [6, 8, 7, 2, 9, 11, 10] },
-  { id: "a_bob", name: "Bob", role: "UI builder", project: "p_lens", inT: 340e3, outT: 210e3, cr: 5.1e6, cw: 190e3, req: 690, act: 285, cost: 38.6, models: [["gemini-3-pro", 0.9], ["claude-sonnet-4-6", 0.1]], spark: [4, 6, 5, 1, 7, 6, 6] },
-  { id: "a_neon", name: "discussion", role: "Core builder", project: "p_nexus", inT: 410e3, outT: 230e3, cr: 2.6e6, cw: 120e3, req: 1120, act: 200, cost: 23.4, unpriced: 448, models: [["claude-sonnet-4-6", 0.6], ["qwen3-coder", 0.4]], spark: [5, 4, 6, 2, 5, 6, 4] },
-  { id: "a_paul", name: "paul", role: "Reviewer", project: "p_nexus", inT: 200e3, outT: 80e3, cr: 0.7e6, cw: 40e3, req: 274, err: 2, act: 120, cost: null, models: [["qwen3-coder", 1]], spark: [1, 2, 1, 0, 2, 3, 2] },
+  { id: "a_journalist", name: "journalist", role: "Builder", project: "p_lens", inT: 720e3, outT: 310e3, cr: 11.2e6, cw: 510e3, req: 1610, act: 665, cost: 118.2, models: [["claude-opus-4-8", 0.86], ["gpt-5.5", 0.14]], spark: [12, 15, 9, 4, 17, 19, 8] },
+  { id: "a_orator", name: "Orator", role: "UI builder", project: "p_lens", inT: 610e3, outT: 290e3, cr: 9.8e6, cw: 420e3, req: 1380, act: 580, cost: 96.4, models: [["claude-opus-4-8", 0.82], ["gpt-5.5", 0.18]], spark: [9, 12, 11, 3, 14, 16, 13] },
+  { id: "a_translator", name: "translator", role: "Project manager", project: "p_lens", inT: 450e3, outT: 160e3, cr: 7.4e6, cw: 300e3, req: 1020, act: 440, cost: 71.3, models: [["claude-opus-4-8", 1]], spark: [10, 9, 10, 6, 11, 12, 9] },
+  { id: "a_smith", name: "smith", role: "Reviewer", project: "p_lens", inT: 380e3, outT: 120e3, cr: 6.9e6, cw: 230e3, req: 820, act: 310, cost: 64.9, models: [["gpt-5.5", 0.7], ["claude-sonnet-4-6", 0.3]], spark: [6, 8, 7, 2, 9, 11, 10] },
+  { id: "a_clerk", name: "Clerk", role: "UI builder", project: "p_lens", inT: 340e3, outT: 210e3, cr: 5.1e6, cw: 190e3, req: 690, act: 285, cost: 38.6, models: [["gemini-3-pro", 0.9], ["claude-sonnet-4-6", 0.1]], spark: [4, 6, 5, 1, 7, 6, 6] },
+  { id: "a_moderator", name: "moderator", role: "Core builder", project: "p_nexus", inT: 410e3, outT: 230e3, cr: 2.6e6, cw: 120e3, req: 1120, act: 200, cost: 23.4, unpriced: 448, models: [["claude-sonnet-4-6", 0.6], ["qwen3-coder", 0.4]], spark: [5, 4, 6, 2, 5, 6, 4] },
+  { id: "a_proctor", name: "proctor", role: "Reviewer", project: "p_nexus", inT: 200e3, outT: 80e3, cr: 0.7e6, cw: 40e3, req: 274, err: 2, act: 120, cost: null, models: [["qwen3-coder", 1]], spark: [1, 2, 1, 0, 2, 3, 2] },
 ];
 
 const MODELS: Array<{ id: string; prov: string; tok: number; req: number; cost: number | null }> = [
@@ -190,10 +190,10 @@ function agentRow(a: AgentSeed, k: number): AgentBreakdownRow {
 
 const BUDGETS: BudgetEvaluation[] = [
   { id: "b1", label: "Lens UI", scopeKind: "team", scopeId: "Lens UI", period: "weekly", limitUsd: 120, spentUsd: 135, warnAtPct: 80, utilizationPct: 112.5, status: "exceeded", windowStartMs: dayStart(6), windowEndMs: Date.now() },
-  { id: "b2", label: "reviewer", scopeKind: "agent", scopeId: "a_rudy", period: "daily", limitUsd: 25, spentUsd: 21.8, warnAtPct: 80, utilizationPct: 87.2, status: "warning", windowStartMs: dayStart(0), windowEndMs: Date.now() },
+  { id: "b2", label: "smith", scopeKind: "agent", scopeId: "a_smith", period: "daily", limitUsd: 25, spentUsd: 21.8, warnAtPct: 80, utilizationPct: 87.2, status: "warning", windowStartMs: dayStart(0), windowEndMs: Date.now() },
   { id: "b3", label: "Egregore Lens", scopeKind: "project", scopeId: "p_lens", period: "weekly", limitUsd: 500, spentUsd: 356.2, warnAtPct: 80, utilizationPct: 71.2, status: "ok", windowStartMs: dayStart(6), windowEndMs: Date.now() },
   { id: "b4", label: "Reviewer", scopeKind: "role", scopeId: "Reviewer", period: "daily", limitUsd: 60, spentUsd: 29.1, warnAtPct: 80, utilizationPct: 48.5, status: "ok", windowStartMs: dayStart(0), windowEndMs: Date.now() },
-  { id: "b5", label: "Maintainer", scopeKind: "agent", scopeId: "a_orin", period: "daily", limitUsd: 25, spentUsd: 14.1, warnAtPct: 80, utilizationPct: 56.4, status: "ok", windowStartMs: dayStart(0), windowEndMs: Date.now() },
+  { id: "b5", label: "Orator", scopeKind: "agent", scopeId: "a_orator", period: "daily", limitUsd: 25, spentUsd: 14.1, warnAtPct: 80, utilizationPct: 56.4, status: "ok", windowStartMs: dayStart(0), windowEndMs: Date.now() },
 ];
 
 export type FixtureOptions = {
@@ -253,16 +253,16 @@ export function fixtureSummary(args: AnalyticsSummaryArgs = {}, opts: FixtureOpt
       { role: "Reviewer", agentCount: 2, totals: totalsOf({ inT: 0.58e6, outT: 0.2e6, cr: 7.6e6, cw: 0.27e6, req: 1094, act: 430, cost: 64.9 }, k) },
     ],
     byTicket: [
-      ticketRow("T-1626", "Per-agent and per-ticket analytics from proxy usage", ["analyst", "reviewer", "Maintainer"], "in_progress", 0, 0, { inT: 0.44e6, outT: 0.2e6, cr: 5.9e6, cw: 0.26e6, req: 980, act: 470, cost: 58.1 }, k),
-      ticketRow("T-1580", "Load gallery images at full size before the thumbnail reader", ["Maintainer", "reviewer"], "done", 2, 1, { inT: 0.25e6, outT: 0.11e6, cr: 3.4e6, cw: 0.14e6, req: 560, act: 250, cost: 34.2 }, k),
-      ticketRow("T-1544", "Event bus push lanes and polling removal", ["analyst", "paul"], "in_review", 1, 0, { inT: 0.2e6, outT: 0.09e6, cr: 2.7e6, cw: 0.11e6, req: 470, act: 205, cost: 21.7 }, k),
-      ticketRow("T-1561", "Mock-ups pane compares versions", ["Bob", "reviewer"], "done", 0, 1, { inT: 0.15e6, outT: 0.07e6, cr: 2.09e6, cw: 0.09e6, req: 350, act: 160, cost: 16.9 }, k),
+      ticketRow("T-1626", "Per-agent and per-ticket analytics from proxy usage", ["journalist", "smith", "Orator"], "in_progress", 0, 0, { inT: 0.44e6, outT: 0.2e6, cr: 5.9e6, cw: 0.26e6, req: 980, act: 470, cost: 58.1 }, k),
+      ticketRow("T-1580", "Load gallery images at full size before the thumbnail reader", ["Orator", "smith"], "done", 2, 1, { inT: 0.25e6, outT: 0.11e6, cr: 3.4e6, cw: 0.14e6, req: 560, act: 250, cost: 34.2 }, k),
+      ticketRow("T-1544", "Event bus push lanes and polling removal", ["journalist", "proctor"], "in_review", 1, 0, { inT: 0.2e6, outT: 0.09e6, cr: 2.7e6, cw: 0.11e6, req: 470, act: 205, cost: 21.7 }, k),
+      ticketRow("T-1561", "Mock-ups pane compares versions", ["Clerk", "smith"], "done", 0, 1, { inT: 0.15e6, outT: 0.07e6, cr: 2.09e6, cw: 0.09e6, req: 350, act: 160, cost: 16.9 }, k),
     ],
     byEpisode: [
-      episodeRow("ep_8f2a4c1e", "a_kalman", "analyst", 38, { inT: 0.14e6, outT: 0.06e6, cr: 1.92e6, cw: 0.08e6, req: 330, act: 140, cost: 19.8 }, k),
-      episodeRow("ep_31bd9a07", "a_orin", "Maintainer", 31, { inT: 0.12e6, outT: 0.05e6, cr: 1.66e6, cw: 0.07e6, req: 290, act: 120, cost: 16.4 }, k),
-      episodeRow("ep_77c02d55", "a_paul", "paul", 19, { inT: 0.07e6, outT: 0.03e6, cr: 0.96e6, cw: 0.04e6, req: 160, act: 75, cost: null }, k),
-      episodeRow("ep_0e5961f2", "a_bob", "Bob", 14, { inT: 0.06e6, outT: 0.03e6, cr: 0.78e6, cw: 0.03e6, req: 130, act: 58, cost: 6.2 }, k),
+      episodeRow("ep_8f2a4c1e", "a_journalist", "journalist", 38, { inT: 0.14e6, outT: 0.06e6, cr: 1.92e6, cw: 0.08e6, req: 330, act: 140, cost: 19.8 }, k),
+      episodeRow("ep_31bd9a07", "a_orator", "Orator", 31, { inT: 0.12e6, outT: 0.05e6, cr: 1.66e6, cw: 0.07e6, req: 290, act: 120, cost: 16.4 }, k),
+      episodeRow("ep_77c02d55", "a_proctor", "proctor", 19, { inT: 0.07e6, outT: 0.03e6, cr: 0.96e6, cw: 0.04e6, req: 160, act: 75, cost: null }, k),
+      episodeRow("ep_0e5961f2", "a_clerk", "Clerk", 14, { inT: 0.06e6, outT: 0.03e6, cr: 0.78e6, cw: 0.03e6, req: 130, act: 58, cost: 6.2 }, k),
     ],
     reviewRounds: {
       ticketsWithReviews: 9,
@@ -277,7 +277,7 @@ export function fixtureSummary(args: AnalyticsSummaryArgs = {}, opts: FixtureOpt
     budgets: BUDGETS,
     alerts: [
       { budgetId: "b1", label: "Lens UI", scopeKind: "team", scopeId: "Lens UI", period: "weekly", severity: "exceeded", spentUsd: 135, limitUsd: 120, utilizationPct: 112.5, message: "Lens UI exceeded its weekly budget" },
-      { budgetId: "b2", label: "reviewer", scopeKind: "agent", scopeId: "a_rudy", period: "daily", severity: "warning", spentUsd: 21.8, limitUsd: 25, utilizationPct: 87.2, message: "reviewer reached the daily alert line" },
+      { budgetId: "b2", label: "smith", scopeKind: "agent", scopeId: "a_smith", period: "daily", severity: "warning", spentUsd: 21.8, limitUsd: 25, utilizationPct: 87.2, message: "smith reached the daily alert line" },
     ],
     sources: src,
   };
@@ -358,14 +358,14 @@ export function fixtureTicketUsage(): AnalyticsTicketUsageResult {
     heldRounds: 1,
     passedRounds: 1,
     reviewTimeline: [
-      { roundNumber: 2, verdict: "passed", author: "reviewer", atMs: dayStart(0) },
-      { roundNumber: 1, verdict: "held", author: "reviewer", atMs: dayStart(2) },
+      { roundNumber: 2, verdict: "passed", author: "smith", atMs: dayStart(0) },
+      { roundNumber: 1, verdict: "held", author: "smith", atMs: dayStart(2) },
     ],
     totals: totalsOf({ inT: 0.44e6, outT: 0.2e6, cr: 5.9e6, cw: 0.26e6, req: 980, act: 470, cost: 58.1 }),
     agents: [
-      agent("analyst", "Builder", { inT: 0.27e6, outT: 0.12e6, cr: 3.55e6, cw: 0.16e6, req: 590, act: 286, cost: 39.2 }, 0, ["claude-opus-4-8", "gpt-5.5"]),
-      agent("reviewer", "Reviewer", { inT: 0.12e6, outT: 0.06e6, cr: 1.65e6, cw: 0.07e6, req: 270, act: 118, cost: 12.6 }, 2, ["gpt-5.5", "claude-sonnet-4-6"]),
-      agent("Maintainer", "UI builder", { inT: 0.05e6, outT: 0.02e6, cr: 0.7e6, cw: 0.03e6, req: 120, act: 66, cost: 6.3 }, 0, ["claude-opus-4-8"]),
+      agent("journalist", "Builder", { inT: 0.27e6, outT: 0.12e6, cr: 3.55e6, cw: 0.16e6, req: 590, act: 286, cost: 39.2 }, 0, ["claude-opus-4-8", "gpt-5.5"]),
+      agent("smith", "Reviewer", { inT: 0.12e6, outT: 0.06e6, cr: 1.65e6, cw: 0.07e6, req: 270, act: 118, cost: 12.6 }, 2, ["gpt-5.5", "claude-sonnet-4-6"]),
+      agent("Orator", "UI builder", { inT: 0.05e6, outT: 0.02e6, cr: 0.7e6, cw: 0.03e6, req: 120, act: 66, cost: 6.3 }, 0, ["claude-opus-4-8"]),
     ],
     byModel: [],
     episodes: [],
@@ -374,14 +374,14 @@ export function fixtureTicketUsage(): AnalyticsTicketUsageResult {
 }
 
 const LOG_BASE: Array<[string, string, number, number, number, number, number, number | null, number | null]> = [
-  ["Maintainer", "claude-opus-4-8", 18412, 912, 212880, 0, 4200, 200, 0.62],
-  ["analyst", "claude-opus-4-8", 9120, 2410, 188004, 6120, 7900, 200, 0.73],
-  ["reviewer", "gpt-5.5", 22310, 604, 96112, 0, 3100, 200, 0.17],
-  ["paul", "qwen3-coder", 4210, 388, 0, 0, 1200, 200, null],
-  ["coordinator", "claude-opus-4-8", 6020, 310, 141220, 0, 2800, 200, 0.33],
-  ["Bob", "gemini-3-pro", 15004, 1820, 62110, 0, 5500, 429, 0],
-  ["discussion", "claude-sonnet-4-6", 3310, 2240, 48802, 2410, 6000, 200, 0.07],
-  ["analyst", "gpt-5.5", 11800, 1060, 0, 0, 9400, 529, 0],
+  ["Orator", "claude-opus-4-8", 18412, 912, 212880, 0, 4200, 200, 0.62],
+  ["journalist", "claude-opus-4-8", 9120, 2410, 188004, 6120, 7900, 200, 0.73],
+  ["smith", "gpt-5.5", 22310, 604, 96112, 0, 3100, 200, 0.17],
+  ["proctor", "qwen3-coder", 4210, 388, 0, 0, 1200, 200, null],
+  ["translator", "claude-opus-4-8", 6020, 310, 141220, 0, 2800, 200, 0.33],
+  ["Clerk", "gemini-3-pro", 15004, 1820, 62110, 0, 5500, 429, 0],
+  ["moderator", "claude-sonnet-4-6", 3310, 2240, 48802, 2410, 6000, 200, 0.07],
+  ["journalist", "gpt-5.5", 11800, 1060, 0, 0, 9400, 529, 0],
 ];
 
 const HEX = ["7f3a9c21", "61b0e7d4", "0c9e14aa", "a52d7710", "33f812ce", "be71093f", "19ac40e2", "d4002b9a"];
@@ -439,7 +439,7 @@ export function fixtureConfig(): AnalyticsConfigResult {
     modelPriceOverrides: {},
     budgets: [
       { id: "b1", label: "Lens UI", scopeKind: "team", scopeId: "Lens UI", period: "weekly", limitUsd: 120, warnAtPct: 80, enabled: true },
-      { id: "b2", label: "reviewer", scopeKind: "agent", scopeId: "a_rudy", period: "daily", limitUsd: 25, warnAtPct: 80, enabled: true },
+      { id: "b2", label: "smith", scopeKind: "agent", scopeId: "a_smith", period: "daily", limitUsd: 25, warnAtPct: 80, enabled: true },
       { id: "b3", label: "Egregore Lens", scopeKind: "project", scopeId: "p_lens", period: "weekly", limitUsd: 500, warnAtPct: 80, enabled: true },
     ],
   };
@@ -460,7 +460,7 @@ export function createFixtureAnalytics(opts: FixtureOptions = {}): LensAnalytics
   let config = fixtureConfig();
   return {
     summary: (args = {}) => wait(() => fixtureSummary(args, opts)),
-    agentUsage: (args) => wait(() => fixtureAgentUsage(args.agentId ?? "a_orin", args.window ?? "7d", opts)),
+    agentUsage: (args) => wait(() => fixtureAgentUsage(args.agentId ?? "a_orator", args.window ?? "7d", opts)),
     ticketUsage: () =>
       wait(() =>
         opts.empty || opts.proxyMissing

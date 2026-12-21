@@ -1095,7 +1095,7 @@ describe("registerManifestPlugins", () => {
       const { createChatPlaneContract } = await import("../chat-plane");
 
       const gatewayUrl = "http://127.0.0.1:7777";
-      const specialist = { gatewayUrl, agentId: "a_alpha", sessionId: "s_1" };
+      const specialist = { gatewayUrl, agentId: "a_ace", sessionId: "s_1" };
       const ui = new NexusUi({
         backend: {
           invoke: vi.fn(async (verb: string) => {
@@ -1113,8 +1113,8 @@ describe("registerManifestPlugins", () => {
               return {
                 members: [
                   {
-                    name: "alpha",
-                    agentId: "a_alpha",
+                    name: "ace",
+                    agentId: "a_ace",
                     sessionId: "s_1",
                     agent: "claude",
                     presence: "online",
@@ -1126,7 +1126,7 @@ describe("registerManifestPlugins", () => {
             if (verb === "runtimes") return { runtimes: [] };
             if (verb === "queue_snapshot") {
               return {
-                target: "alpha",
+                target: "ace",
                 sessionId: "s_1",
                 sourceGeneration: "gen-1",
                 turnActive: false,
@@ -1176,7 +1176,7 @@ describe("registerManifestPlugins", () => {
         surface: {
           id: "surf-native-1",
           kind: "extension",
-          title: "alpha",
+          title: "ace",
           closePolicy: "close-leaf",
           regionAffinity: "right",
           extensionId: "lens.testnexus",
@@ -1197,7 +1197,7 @@ describe("registerManifestPlugins", () => {
           extensionId: "lens.testnexus",
           extensionSurfaceId: "home",
         },
-        title: "alpha",
+        title: "ace",
         active: true,
         chrome: {
           regionId: "right",
@@ -1216,7 +1216,7 @@ describe("registerManifestPlugins", () => {
       });
       expect(directContract.actions.canClose).toBe(false);
 
-      const ghostTarget = exactAgentSideChatTarget(specialist, "alpha", "project-7");
+      const ghostTarget = exactAgentSideChatTarget(specialist, "ace", "project-7");
       const base = paneProps({
         params: ghostTarget.params,
         chatBinding: ghostTarget.chatBinding,
@@ -1571,8 +1571,8 @@ describe("registerManifestPlugins", () => {
     const terminalBinding = {
       endpoint: {
         providerId: "lens.plugins.testnexus.terminal",
-        endpointId: "agent:harbor",
-        title: "harbor",
+        endpointId: "agent:helper",
+        title: "helper",
         writable: true,
       },
     };
@@ -1584,7 +1584,7 @@ describe("registerManifestPlugins", () => {
               type="button"
               onClick={() =>
                 ctx.terminal?.open(terminalBinding, {
-                  title: "harbor terminal",
+                  title: "helper terminal",
                   placement: "tab",
                 })
               }
@@ -1630,7 +1630,7 @@ describe("registerManifestPlugins", () => {
     await waitFor(() => expect(terminalSurface()).toBeDefined());
     const surface = terminalSurface()!;
     expect(surface.terminalBinding).toEqual(terminalBinding);
-    expect(surface.title).toBe("harbor terminal");
+    expect(surface.title).toBe("helper terminal");
     // opened into the main region as the active surface (placement: "tab")
     expect(current().layout.state.regions.main.activeSurfaceId).toBe(surface.id);
   });
@@ -1639,8 +1639,8 @@ describe("registerManifestPlugins", () => {
     const terminalBinding = {
       endpoint: {
         providerId: "lens.plugins.testnexus.terminal",
-        endpointId: "agent:harbor",
-        title: "harbor",
+        endpointId: "agent:helper",
+        title: "helper",
         writable: true,
       },
     };
@@ -1692,7 +1692,7 @@ describe("registerManifestPlugins", () => {
     current().navigation.to({
       kind: "terminal",
       terminalBinding,
-      title: "harbor terminal",
+      title: "helper terminal",
     });
     await waitFor(() => expect(activeMain()?.kind).toBe("terminal"));
     expect(activeMain()?.terminalBinding).toEqual(terminalBinding);
@@ -3226,8 +3226,8 @@ describe("project integration open admission (C35)", () => {
   const valid = () => ({
     extensionId: "lens.testnexus",
     surfaceId: "conversation",
-    params: { mode: "session", target: "harbor", projectId: "project-7" },
-    title: "harbor",
+    params: { mode: "session", target: "helper", projectId: "project-7" },
+    title: "helper",
   });
 
   /** A main open result: a target, not an acknowledgement or a refusal. */
@@ -3357,8 +3357,8 @@ describe("project integration open admission (C35)", () => {
         {
           extensionId: changing("extensionId", "lens.testnexus", "lens.other"),
           surfaceId: changing("surfaceId", "conversation", "pane"),
-          params: changing("params", { target: "harbor" }, { target: 9 }),
-          title: changing("title", "harbor", "x".repeat(500)),
+          params: changing("params", { target: "helper" }, { target: 9 }),
+          title: changing("title", "helper", "x".repeat(500)),
         },
       );
 
@@ -3366,8 +3366,8 @@ describe("project integration open admission (C35)", () => {
     expect(result).toEqual({
       extensionId: "lens.testnexus",
       surfaceId: "conversation",
-      params: { target: "harbor" },
-      title: "harbor",
+      params: { target: "helper" },
+      title: "helper",
     });
     expect(reads).toEqual({ extensionId: 1, surfaceId: 1, params: 1, title: 1 });
 
@@ -3604,8 +3604,8 @@ describe("project integration open admission (C35)", () => {
     await readyProvider();
     providerOpen = () => ({ ...valid(), title: `  ${"a".repeat(200)}\u0007 ` });
     expect(mainTarget(contribution().open(INPUT)).title).toBe("a".repeat(120));
-    providerOpen = () => ({ ...valid(), title: "  Harbor\u0000\u0007  ops " });
-    expect(mainTarget(contribution().open(INPUT)).title).toBe("Harbor ops");
+    providerOpen = () => ({ ...valid(), title: "  Helper\u0000\u0007  ops " });
+    expect(mainTarget(contribution().open(INPUT)).title).toBe("Helper ops");
     providerOpen = () => ({ ...valid(), title: 42 });
     expect(contribution().open(INPUT)).not.toHaveProperty("title");
     expect(openReports()).toHaveLength(0);
@@ -3751,8 +3751,8 @@ describe("project integration open admission (C35)", () => {
       kind: "extension-surface",
       extensionId: "lens.testnexus",
       extensionSurfaceId: "conversation",
-      params: { mode: "session", target: "harbor", projectId: "project-7" },
-      title: "harbor",
+      params: { mode: "session", target: "helper", projectId: "project-7" },
+      title: "helper",
     });
     expect(mounted.spies.to.mock.calls[0]![0]).toStrictEqual(projectIntegrationViewRef(raw));
     await waitFor(() => {
@@ -3767,11 +3767,11 @@ describe("project integration open admission (C35)", () => {
     project_id: "project-7",
     kind: "nexus-agent",
     source: "http://127.0.0.1:8765",
-    target_id: "a_harbor",
+    target_id: "a_helper",
     role: "related",
     created_at: 1,
     updated_at: 1,
-    metadata: { label: "harbor" },
+    metadata: { label: "helper" },
     provider_id: "lens.nexus",
     integration_id: "nexus",
   };
@@ -3839,7 +3839,7 @@ describe("project integration open admission (C35)", () => {
 
   // --- C35 side-chat unit: the provider's own right-slot surface ----------
   const SIDE_GATEWAY = "http://127.0.0.1:8765";
-  const sideBinding = (agentId = "a_harbor", label = "harbor", extra: Record<string, unknown> = {}) => ({
+  const sideBinding = (agentId = "a_helper", label = "helper", extra: Record<string, unknown> = {}) => ({
     resolverId: "lens.testnexus.chat",
     target: { mode: "session", gatewayUrl: SIDE_GATEWAY, agentId, sessionId: "s_1" },
     bindingRef: { subject: { kind: "lens.plugins.test.agent", id: agentId, label }, title: label },
@@ -3850,13 +3850,13 @@ describe("project integration open admission (C35)", () => {
     surfaceId: "side-chat",
     params: {
       mode: "session",
-      target: "harbor",
-      agentId: "a_harbor",
+      target: "helper",
+      agentId: "a_helper",
       sessionId: "s_1",
       gatewayUrl: SIDE_GATEWAY,
       projectId: "project-7",
     },
-    title: "harbor",
+    title: "helper",
     chatBinding: sideBinding(),
     ...overrides,
   });
@@ -3890,7 +3890,7 @@ describe("project integration open admission (C35)", () => {
     expect(surface).toMatchObject({
       extensionId: "lens.testnexus",
       extensionSurfaceId: "side-chat",
-      title: "harbor",
+      title: "helper",
       params: sideTarget().params,
       chatBinding: sideBinding(),
     });
@@ -3911,22 +3911,22 @@ describe("project integration open admission (C35)", () => {
     // Renamed: same exact identity, new label and title.
     providerOpen = () =>
       sideTarget({
-        title: "harbor-renamed",
-        params: { ...sideTarget().params, target: "harbor-renamed" },
-        chatBinding: sideBinding("a_harbor", "harbor-renamed"),
+        title: "helper-renamed",
+        params: { ...sideTarget().params, target: "helper-renamed" },
+        chatBinding: sideBinding("a_helper", "helper-renamed"),
       });
     const again = side.open();
     expect(again).toEqual({ status: "refocused", surfaceId: first.surfaceId });
     await waitFor(() =>
-      expect(side.layout().surfaces[first.surfaceId]?.title).toBe("harbor-renamed"),
+      expect(side.layout().surfaces[first.surfaceId]?.title).toBe("helper-renamed"),
     );
     expect(side.rightIds()).toEqual([first.surfaceId]);
 
     providerOpen = () =>
       sideTarget({
-        params: { ...sideTarget().params, agentId: "a_alpha", target: "alpha" },
-        title: "alpha",
-        chatBinding: sideBinding("a_alpha", "alpha"),
+        params: { ...sideTarget().params, agentId: "a_ace", target: "ace" },
+        title: "ace",
+        chatBinding: sideBinding("a_ace", "ace"),
       });
     const other = side.open() as { status: string; surfaceId: string };
     expect(other.status).toBe("opened");
@@ -3955,10 +3955,10 @@ describe("project integration open admission (C35)", () => {
   });
 
   function sizedBinding(bytes: number) {
-    const base = sideBinding("a_harbor", "harbor", { metadata: { pad: "" } });
+    const base = sideBinding("a_helper", "helper", { metadata: { pad: "" } });
     const baseBytes = new TextEncoder().encode(JSON.stringify(base)).length;
     const pad = "x".repeat(bytes - baseBytes);
-    const binding = sideBinding("a_harbor", "harbor", { metadata: { pad } });
+    const binding = sideBinding("a_helper", "helper", { metadata: { pad } });
     expect(new TextEncoder().encode(JSON.stringify(binding)).length).toBe(bytes);
     return binding;
   }
@@ -3975,7 +3975,7 @@ describe("project integration open admission (C35)", () => {
   it("counts UTF-8 bytes, not UTF-16 units", async () => {
     const side = await mountedSide();
     // 2-byte characters: well under 2048 UTF-16 units, over 2048 UTF-8 bytes.
-    const binding = sideBinding("a_harbor", "harbor", { metadata: { pad: "é".repeat(1100) } });
+    const binding = sideBinding("a_helper", "helper", { metadata: { pad: "é".repeat(1100) } });
     expect(JSON.stringify(binding).length).toBeLessThan(2048);
     expect(new TextEncoder().encode(JSON.stringify(binding)).length).toBeGreaterThan(2048);
     providerOpen = () => sideTarget({ chatBinding: binding });
@@ -4220,7 +4220,7 @@ describe("project integration fleet source", () => {
   }
 
   const rows = (links: readonly ProjectIntegrationRuntimeLink[]): ProjectFleetLinkRow[] =>
-    links.map((link) => ({ linkId: link.id, label: "alpha", state: "online" }));
+    links.map((link) => ({ linkId: link.id, label: "ace", state: "online" }));
 
   it("takes PM eligibility only from the manifest and retires a capture on retry", async () => {
     const raw = manifestWithFleet({ kinds: ["agent", "other"], label: "Agent" });
@@ -4436,7 +4436,7 @@ describe("project integration fleet source", () => {
     const workdirs = vi.fn(
       (links: readonly ProjectIntegrationRuntimeLink[]) =>
         new Promise<{ linkId: string; path: string }[]>((resolve) => {
-          settle.push(() => resolve(links.map((link) => ({ linkId: link.id, path: "/work/lens-alpha" }))));
+          settle.push(() => resolve(links.map((link) => ({ linkId: link.id, path: "/work/lens-ace" }))));
         }),
     );
     const plugin: LensPlugin = {
@@ -4462,7 +4462,7 @@ describe("project integration fleet source", () => {
     const first = fleet.workdirs!([FLEET_LINK]);
     await waitFor(() => expect(settle).toHaveLength(1));
     settle[0]!();
-    await expect(first).resolves.toEqual([{ linkId: "link-1", path: "/work/lens-alpha" }]);
+    await expect(first).resolves.toEqual([{ linkId: "link-1", path: "/work/lens-ace" }]);
     expect(workdirs).toHaveBeenCalledWith([FLEET_LINK]);
 
     // A read that outlives its activation returns nothing.
@@ -4476,7 +4476,7 @@ describe("project integration fleet source", () => {
 });
 
 describe("project integration comment delivery", () => {
-  const AGENT_LINK = { ...writerLink("link-agent"), kind: "nexus-agent", target_id: "a_alpha" };
+  const AGENT_LINK = { ...writerLink("link-agent"), kind: "nexus-agent", target_id: "a_ace" };
   const INPUT = { link: AGENT_LINK, message: "[lens] Comment on T-1\nPing", idempotencyKey: "lens-comment:snap-1" };
 
   function manifestWith(fleet: unknown) {
@@ -4566,8 +4566,8 @@ describe("project integration comment delivery", () => {
   });
 
   it("reads file-owner agents only from the current declared Fleet provider and sends to an exact row", async () => {
-    const local = { gatewayUrl: "http://localhost:8080", agentId: "a_alpha", node: null, label: "alpha", state: "offline" };
-    const peer = { ...local, node: "remote", label: "alpha@remote", state: "online" };
+    const local = { gatewayUrl: "http://localhost:8080", agentId: "a_ace", node: null, label: "ace", state: "offline" };
+    const peer = { ...local, node: "remote", label: "ace@remote", state: "online" };
     const duplicate = { ...local, agentId: "a_duplicate" };
     const send = vi.fn(async (_request: unknown) => ({ status: "accepted", messageId: "m_file", privateField: "dropped" }));
     const refresh = vi.fn(async () => undefined);
@@ -5426,7 +5426,7 @@ describe("plugin ctx.nav", () => {
       await board.dispose();
     }
   });
-  // T-910 still governs ordinary references and replacing an existing main ticket.
+  // still governs ordinary references and replacing an existing main ticket.
   it("opens a ticket as a tab in the top pane for references, one tab per ticket, swap in place", async () => {
     const board = registerBundledExtension(ACTION_BOARD_EXTENSION_META, registerActionBoardExtension, { source: "legacy-builtin" });
     try {
@@ -5441,7 +5441,7 @@ describe("plugin ctx.nav", () => {
       expect(shown()).toBe("T-12");
       expect(probe.layout.state.regions.right.mode).not.toBe("open");
       const first = main().activeSurfaceId!;
-      // T-910 r2 (Owner): the ticket replaces main's one thing (was: a tab
+      // (Operator): the ticket replaces main's one thing (was: a tab
       // beside the lane). Opening it again finds the same tab.
       expect(surfaceIdsInTree(main().tree)).toEqual([first]);
       expect(probe.layout.state.surfaces[lane]).toBeUndefined();
@@ -5483,10 +5483,10 @@ describe("plugin ctx.nav", () => {
       await board.dispose();
     }
   });
-  // Hand check 2026-11-25: "Go to source" on a ticket chip while an agent's lane fills the
+  // Hand check "Go to source" on a ticket chip while an agent's lane fills the
   // centre only switched the left sidebar on the first try. It navigates the centre to the
   // project's dashboard, then opens the ticket with the layout the chip was given.
-  // T-910 (main-v3; replaces "... and the ticket in the rail"): the ticket is a tab in the
+  // (main design; replaces "... and the ticket in the rail"): the ticket is a tab in the
   // top pane beside the dashboard's tab and the lane's.
   it("Go to source on a ticket from a lane opens the dashboard and the ticket as tabs in the top pane, first try", async () => {
     const board = registerBundledExtension(ACTION_BOARD_EXTENSION_META, registerActionBoardExtension, { source: "legacy-builtin" });
@@ -5509,7 +5509,7 @@ describe("plugin ctx.nav", () => {
           tickets: Object.values(now.surfaces).filter((s) => s.extensionSurfaceId === "action-board-task").length,
         };
       };
-      // T-910 r2 (Owner): each open replaces main's one thing (was: the
+      // (Operator): each open replaces main's one thing (was: the
       // dashboard and the ticket as tabs beside the lane). First try still
       // shows the ticket.
       expect(await go("T-12", chipLayout)).toEqual({ shown: "T-12", dashboardTab: false, tickets: 1 });
@@ -5606,9 +5606,9 @@ describe("plugin ctx.nav", () => {
                   "conversation",
                   {
                     mode: "session",
-                    target: "harbor",
+                    target: "helper",
                   },
-                  { title: "harbor" },
+                  { title: "helper" },
                 )
               }
             >
@@ -5672,10 +5672,10 @@ describe("plugin ctx.nav", () => {
     await waitFor(() =>
       expect(activeMainSurface()?.params).toEqual({
         mode: "session",
-        target: "harbor",
+        target: "helper",
       }),
     );
-    expect(activeMainSurface()?.title).toBe("harbor");
+    expect(activeMainSurface()?.title).toBe("helper");
 
     expect(current().navigation.canGoBack).toBe(true);
     current().navigation.back();
@@ -5960,7 +5960,7 @@ describe("backend-only agentTools companion manifests", () => {
       "get_item",
       "create_item",
       "update_item",
-      // T-1745: impact labels.
+      // impact labels.
       "label_item",
       "close_item",
       "comment_item",
@@ -5997,7 +5997,7 @@ describe("backend-only agentTools companion manifests", () => {
 describe("project integration operator forwarding", () => {
   it("sanitizes, normalizes, and bounds operator source while preserving referential stability", async () => {
     let current: { name: string; source?: string | null } | null = {
-      name: "Owner\u0007 ",
+      name: "Host\u0007 ",
       source: "  http://gateway-b:4100///  ",
     };
     const listeners = new Set<() => void>();
@@ -6038,30 +6038,30 @@ describe("project integration operator forwarding", () => {
     await waitFor(() => expect(contribution.activation!.getSnapshot().status).toBe("ready"));
 
     const first = contribution.operator!.getSnapshot();
-    expect(first).toEqual({ name: "Owner", source: "http://gateway-b:4100" });
+    expect(first).toEqual({ name: "Host", source: "http://gateway-b:4100" });
     expect(Object.isFrozen(first)).toBe(true);
 
     // Unchanged normalized values preserve referential stability
-    current = { name: "Owner", source: "http://gateway-b:4100" };
+    current = { name: "Host", source: "http://gateway-b:4100" };
     expect(contribution.operator!.getSnapshot()).toBe(first);
 
     // Changing source updates the snapshot
-    current = { name: "Owner", source: "http://gateway-a:4100/" };
+    current = { name: "Host", source: "http://gateway-a:4100/" };
     const second = contribution.operator!.getSnapshot();
-    expect(second).toEqual({ name: "Owner", source: "http://gateway-a:4100" });
+    expect(second).toEqual({ name: "Host", source: "http://gateway-a:4100" });
     expect(second).not.toBe(first);
 
     // Absent/whitespace source becomes null and overlong (>256 char) source is rejected (null), never truncated
-    current = { name: "Owner", source: "   " };
-    expect(contribution.operator!.getSnapshot()).toEqual({ name: "Owner", source: null });
+    current = { name: "Host", source: "   " };
+    expect(contribution.operator!.getSnapshot()).toEqual({ name: "Host", source: null });
     const prefix = "http://127.0.0.1:4100/";
     const url256 = `${prefix}${"x".repeat(256 - prefix.length)}`;
     expect(url256.length).toBe(256);
-    current = { name: "Owner", source: url256 };
-    expect(contribution.operator!.getSnapshot()).toEqual({ name: "Owner", source: url256 });
+    current = { name: "Host", source: url256 };
+    expect(contribution.operator!.getSnapshot()).toEqual({ name: "Host", source: url256 });
     const url260 = `${url256}yyyy`;
     expect(url260.length).toBe(260);
-    current = { name: "Owner", source: url260 };
-    expect(contribution.operator!.getSnapshot()).toEqual({ name: "Owner", source: null });
+    current = { name: "Host", source: url260 };
+    expect(contribution.operator!.getSnapshot()).toEqual({ name: "Host", source: null });
   });
 });

@@ -72,7 +72,7 @@ export type DecisionNoteSender = Readonly<{
   outcomeRecipientKey?: string | null;
   outcomeUnreachableReason?: string | null;
   /**
-   * Who a Discuss note's text would go to now, for the Send label only (T-981, Owner 12-10): names,
+   * Who a Discuss note's text would go to now, for the Send label only: names,
    * owner first. Never pins the send: Send resolves the owner and each @mention from live data.
    */
   audience?(text: string): Readonly<{ labels: readonly string[]; unreachable?: readonly string[] }>;

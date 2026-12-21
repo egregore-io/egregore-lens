@@ -1,4 +1,4 @@
-// T-910 story 3: shells are tabs in the work area's bottom split; the bottom Shell drawer is
+// story 3: shells are tabs in the work area's bottom split; the bottom Shell drawer is
 // retired. What the layout saves and loads:
 // - a Main shell tab is ordinary layout (a terminal surface in the main tree), the same
 //   schemaVersion-2 shape the previous build (story 2) reads;
@@ -20,13 +20,13 @@ import {
 import { localShellOpenInput, mainShellOpenInput, sessionShellOpenInput } from "@/ui/terminal/localShell";
 import { deserializeLayout, serializeLayout } from "../persistence";
 
-const session = encodeURIComponent(JSON.stringify(["native", "timber"]));
+const session = encodeURIComponent(JSON.stringify(["native", "tech"]));
 
 describe("story 3: Shell tabs in the saved layout", () => {
   it("saves the Main shell tab and drops the session Shell tab; the previous build's load reads it whole", () => {
     const ids = createIdFactory();
     let state = createDefaultLayout(ids);
-    state = openTab(state, sessionShellOpenInput(session, "Timber · Shell"), ids).state;
+    state = openTab(state, sessionShellOpenInput(session, "Tech · Shell"), ids).state;
     const main = openTab(state, mainShellOpenInput("/repo"), ids);
     state = main.state;
     const loaded = deserializeLayout(serializeLayout(state))!;

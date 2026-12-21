@@ -1,4 +1,4 @@
-// T-198: the Needs-you sign-in mark (KeyRound, warning tone), reused by every
+// the Needs-you sign-in mark (KeyRound, warning tone), reused by every
 // roster surface that shows "Sign-in required" so they all read the same.
 import { KeyRound } from "lucide-react";
 

@@ -25,7 +25,7 @@ const SWIPE_PX = 48;
 type View = { scale: number; x: number; y: number };
 const FIT: View = { scale: 1, x: 0, y: 0 };
 
-/** T-1619: a conversation's images in an overlay — fit, step, zoom, pan. */
+/** a conversation's images in an overlay — fit, step, zoom, pan. */
 export function ChatImageGallery({
   overlayRef,
   close,

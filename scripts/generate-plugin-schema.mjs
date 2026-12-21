@@ -121,7 +121,7 @@ const context = {
 };
 
 function renderTs(c) {
-  return `/* Generated from src/plugin/schema/lens-plugin-manifest.v1.schema.json.
+  return `/* Generated from src/plugin/schema/lens-plugin-manifest.schema.json.
  * Do not edit by hand. Run: node scripts/generate-plugin-schema.mjs
  */
 import type {
@@ -346,7 +346,7 @@ export interface PluginFileEditorContribution {
 
 export type PluginPeekMode = ${c.peekModes.map((value) => q(value)).join(" | ")};
 
-/** A component peek contributed under the shared peek protocol (T-1739). */
+/** A component peek contributed under the shared peek protocol. */
 export interface PluginPeekContribution {
   id: string;
   version: 1;
@@ -546,7 +546,7 @@ export interface PluginManifest {
   readonly laneUses?: readonly PluginLaneUse[];
 }
 
-/** A lane the plugin owns on the Lens event bus (T-1170). Validated by the
+/** A lane the plugin owns on the Lens event bus. Validated by the
  * Python host when the manifest loads (lens.bus.declarations). */
 export interface PluginLaneDeclaration {
   readonly name: string;
@@ -558,7 +558,7 @@ export interface PluginLaneDeclaration {
   readonly maxPayload?: number;
 }
 
-/** A lane the plugin subscribes to: a dependency on its owner (T-1170). */
+/** A lane the plugin subscribes to: a dependency on its owner. */
 export interface PluginLaneUse {
   readonly lane: string;
   readonly delivery?: "live" | "required";
@@ -1810,7 +1810,7 @@ function pyLiteral(values) {
 }
 
 function renderPy(c) {
-  return `# Generated from src/plugin/schema/lens-plugin-manifest.v1.schema.json.
+  return `# Generated from src/plugin/schema/lens-plugin-manifest.schema.json.
 # Do not edit by hand. Run: node scripts/generate-plugin-schema.mjs
 
 from __future__ import annotations
@@ -2166,7 +2166,7 @@ class PluginManifest(_Model):
     requires: list[str] = Field(default_factory=list)
     data: dict | None = None
     uses: list[str] = Field(default_factory=list)
-    # T-1170 lanes: validated with the gate error contract by lens.bus.declarations.
+    # lanes: validated with the gate error contract by lens.bus.declarations.
     lanes: list[dict] = Field(default_factory=list)
     lane_uses: list[dict] = Field(default_factory=list, alias="laneUses")
 

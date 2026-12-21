@@ -13,7 +13,7 @@ vi.mock("@/ui/extensions/host", async importOriginal => ({
 vi.mock("./useProjectActivity", () => ({ useProjectActivity: () => ({ items: entries }) }));
 
 const now = Date.now();
-const names = ["vector","triage","Orbit","runner","rover","kernel"];
+const names = ["verifier","triage","Observer","tester","scout","keeper"];
 const entries = names.map((actor, i) => ({
   actor, id: String(i), ticket_id: String(i), kind: "verdict", source_kind: "action_item_update",
   target_kind: "ticket", summary: "PASS\nDetailed review", created_at: now - (i+1)*120000,

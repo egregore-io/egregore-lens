@@ -22,7 +22,7 @@ import {
 } from "./ProjectsHomeNeeds";
 
 /**
- * Owner 12-10: no sticky membership. The Send names who this one comment goes to and never
+ *: no sticky membership. The Send names who this one comment goes to and never
  * claims anyone "will receive later comments on this thread" (the retired join hover).
  */
 function plainSend<T extends HTMLElement>(send: T, names: string): T {
@@ -32,7 +32,7 @@ function plainSend<T extends HTMLElement>(send: T, names: string): T {
   return send;
 }
 
-/** The test Nexus's Fleet: ray and triage are live agents (T-981: sends go to live agents only). */
+/** The test Nexus's Fleet: ray and manager are live agents (sends go to live agents only). */
 const LIVE_FLEET = {
   getSnapshot: () => [
     { linkId: "link-ray", label: "ray", state: "online" as const, agentId: "a_ray" },
@@ -121,8 +121,8 @@ const ticket = {
   ref: "T-1",
   title: "Layouts",
   description: "Review the columns.",
-  status: "ready_for_owner",
-  assignee: { type: "user", id: "owner" },
+  status: "oversight_ready",
+  assignee: { type: "user", id: "operator" },
   origin: { type: "agent", id: "triage" },
   egregoreProjectId: "p",
   updatedAt: 3000,
@@ -204,7 +204,7 @@ it("expands the home summary in place and keeps the filtered actions reachable",
   expect(row()).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Show less" }));
   expect(row()).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Ready for Owner · 1" }));
+  fireEvent.click(screen.getByRole("button", { name: "Needs oversight · 1" }));
   expect(row()).toBeTruthy();
 });
 
@@ -213,7 +213,7 @@ it("filters tickets needing oversight and offers Accept only for those tickets o
   view(needs([
     { ...ticket, status: "in_review" },
     { ...ticket, id: "working", title: "Building", status: "in_progress" },
-    { ...ticket, id: "ready", title: "Shipped", status: "ready_for_owner", assignee: { type: "profile", id: "builder" },
+    { ...ticket, id: "ready", title: "Shipped", status: "oversight_ready", assignee: { type: "profile", id: "builder" },
       metadata: { what_changed: "Updated the layout.", how_to_test: "Resize the pane." } },
   ]));
   fireEvent.click(screen.getByRole("button", { name: "Lens, Layouts" }));
@@ -221,7 +221,7 @@ it("filters tickets needing oversight and offers Accept only for those tickets o
   expect(screen.getByText("Open")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Lens, Building" }));
   expect(screen.queryByText("Done")).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Ready for Owner · 1" }));
+  fireEvent.click(screen.getByRole("button", { name: "Needs oversight · 1" }));
   expect(screen.queryByText("Building")).toBeNull();
   expect(screen.queryByText("Layouts")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Lens, Shipped" }));
@@ -324,7 +324,7 @@ it("shows the real discussion via CommentThreads with recipients and delivers re
         Render: () => null,
         open: () => null,
         fleetDeclaration: { kinds: ["nexus-agent"], label: "Nexus agent" },
-        // T-981 (Owner 12-10): a comment is sent only to a LIVE agent, so the linked agents are present.
+        // a comment is sent only to a LIVE agent, so the linked agents are present.
         fleet: LIVE_FLEET,
         commentDelivery: { send },
       });
@@ -377,8 +377,8 @@ it("shows the real discussion via CommentThreads with recipients and delivers re
     view(needs([{ ...ticket, status: "in_review", assignee: { type: "user", id: "a_ray" } }], [thread]));
     fireEvent.click(screen.getByRole("button", { name: "Lens, Layouts" }));
     expect(await screen.findByText("How many columns?")).toBeTruthy();
-    // Owner 12-10: the reply goes to the task's owner, its assignee ray, whose chip LEADS the
-    // field while writing; the asking agent (triage) is no default (no recipient picker).
+    //: the reply goes to the task's owner, its assignee ray, whose chip LEADS the
+    // field while writing; the asking agent (manager) is no default (no recipient picker).
     const field = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Comment on TH-1" });
     expect(screen.queryByRole("button", { name: /^Change recipient/ })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Open" }));
@@ -654,7 +654,7 @@ it("ticket row Reply has no default (not the asking agent, not the PM): an @ment
         Render: () => null,
         open: () => null,
         fleetDeclaration: { kinds: ["nexus-agent"], label: "Nexus agent" },
-        // T-981 (Owner 12-10): a comment is sent only to a LIVE agent, so the linked agents are present.
+        // a comment is sent only to a LIVE agent, so the linked agents are present.
         fleet: LIVE_FLEET,
         commentDelivery: { send },
       });
@@ -690,10 +690,10 @@ it("ticket row Reply has no default (not the asking agent, not the PM): an @ment
     view(needs([{ ...ticket, origin: { type: "agent", id: "a_triage" } }]));
     fireEvent.click(screen.getByRole("button", { name: "Lens, Layouts" }));
     // Assigned to a person (no owner among the agents): Save only; neither the asking agent
-    // (triage) nor the PM (ray) is a default (Owner 12-10).
+    // (manager) nor the PM (ray) is a default.
     expect(await screen.findByRole("button", { name: "Save comment" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^Send to / })).toBeNull();
-    // T-981 slice 3: no recipient picker; no owner chip leads the field.
+    // slice 3: no recipient picker; no owner chip leads the field.
     expect(screen.queryByRole("button", { name: /^Change recipient/ })).toBeNull();
     const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Start a comment thread" });
     const inField = () => [...field.closest(".lens-comments-mention-field")!
@@ -764,7 +764,7 @@ it("preserves unsent draft and recipient choice across ticket/install row collap
         Render: () => null,
         open: () => null,
         fleetDeclaration: { kinds: ["nexus-agent"], label: "Nexus agent" },
-        // T-981 (Owner 12-10): a comment is sent only to a LIVE agent, so the linked agents are present.
+        // a comment is sent only to a LIVE agent, so the linked agents are present.
         fleet: LIVE_FLEET,
         commentDelivery: { send },
       });
@@ -790,8 +790,8 @@ it("preserves unsent draft and recipient choice across ticket/install row collap
     const queue = screen.getByRole("region", { name: /Needs you/i });
     const rowToggle = within(queue).getByRole("button", { name: "Lens, Layouts" });
     fireEvent.click(rowToggle);
-    // T-981 slice 3: no recipient picker; the explicit choice is an @mention picked from the list.
-    // No owner (a person is assigned) and no asker default (Owner 12-10): Save only until then.
+    // slice 3: no recipient picker; the explicit choice is an @mention picked from the list.
+    // No owner (a person is assigned) and no asker default: Save only until then.
     expect(await within(queue).findByRole("button", { name: "Save comment" })).toBeTruthy();
     expect(within(queue).queryByRole("button", { name: /^Change recipient/ })).toBeNull();
     const draft = within(queue).getByRole<HTMLTextAreaElement>("textbox", { name: "Start a comment thread" });

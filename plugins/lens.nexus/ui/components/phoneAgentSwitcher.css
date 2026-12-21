@@ -1,4 +1,4 @@
-/* T-1750: phone agent switcher (switcher-v1). The sheet is the shared phone
+/* phone agent switcher (switcher design). The sheet is the shared phone
    sheet; this file only lays out its body and the rail-style agent rows. */
 html[data-lens-phone] {
   & .lens-phone-sheet:has(.lens-agent-switcher) {

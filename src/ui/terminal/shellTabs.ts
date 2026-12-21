@@ -15,8 +15,8 @@ import {
 } from "./localShell";
 
 /**
- * Shells are tabs (T-910 story 3, main-v4). Each chat session has its own Shell tab
- * ("Timber · Shell") and the window has one Main shell; both open through the work area's
+ * Shells are tabs (story 3, main design). Each chat session has its own Shell tab
+ * ("Sender · Shell") and the window has one Main shell; both open through the work area's
  * ordinary tab open (`LayoutPort.openTab`), so they land in the bottom split by the one
  * placement table (paneTabs DEFAULT_PANE_TARGET.terminal) and an open that finds the
  * Shell already open jumps to its tab (identity = terminal endpoint). This replaces the
@@ -24,7 +24,7 @@ import {
  * selected chat.
  *
  * A tab is a view: switching away, moving it or closing it releases only its attachment.
- * The PTY keeps running in Lens main (owned by this window's webContents, T-975 L1) and
+ * The PTY keeps running in Lens main (owned by this window's webContents, L1) and
  * the next view reattaches through main's bounded replay. Ending the PTY is explicit
  * (`endShellTab`).
  */
@@ -61,7 +61,7 @@ export function hasStartedOperatorShell(layout: LayoutPort, sessionKey: string):
   return startedByOwner.get(owner(layout))?.has(sessionKey) === true;
 }
 
-/** "Timber · Shell": the session Shell is named after its chat's tab. */
+/** "Sender · Shell": the session Shell is named after its chat's tab. */
 export function sessionShellTitle(chatTitle: string | null | undefined): string {
   const name = chatTitle?.trim();
   return name ? `${name} · ${LOCAL_SHELL_TITLE}` : LOCAL_SHELL_TITLE;

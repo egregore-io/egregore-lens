@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-470 hand-check FAIL (t470-compacting-strip.png): the strip rendered as the first row of
+// hand-check FAIL (compacting-strip.png): the strip rendered as the first row of
 // .nx-main, under the app's floating header. It now rides ChatPanel's header slot, which is
 // pinned below the app header and whose height joins the transcript's top occlusion.
 import { readFileSync } from "node:fs";
@@ -27,7 +27,7 @@ const active: NexusLaneCompactionState = {
 
 it("pins the compacting strip in ChatPanel's header slot, below the app header", () => {
   const contract = createChatPlaneContract().buildConversation({
-    identity: { chatId: "t470", scope: "primary", sessionId: "s" },
+    identity: { chatId: "compacting-chat", scope: "primary", sessionId: "s" },
     transcript: { messages: [], rows: [] },
     composer: { submit: vi.fn() },
   });

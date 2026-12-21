@@ -1,4 +1,4 @@
-// Agent activity sparkline (T-1525): message counts per hour over the last 42
+// Agent activity sparkline: message counts per hour over the last 42
 // hours from GET /api/v1/agents/:agentId/activity, through the plugin command
 // agent_activity_history. Bars scale to the busiest hour in the window and
 // fade toward the oldest. Anything short of a real reading (refused, unknown

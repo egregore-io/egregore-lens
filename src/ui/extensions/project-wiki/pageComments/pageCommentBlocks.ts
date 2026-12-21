@@ -136,7 +136,7 @@ export function threadsByBlock(
 
 /**
  * Whether the owner shown for a page is its header author standing in
- * (Plank, iteration 6 answer 2). The backend decides: the file owner wins,
+ * (Visitor, iteration 6 answer 2). The backend decides: the file owner wins,
  * the author stands in only while no owner was ever set, and a cleared
  * owner stays cleared (`comments.file_owner_get` source `page_author`).
  */

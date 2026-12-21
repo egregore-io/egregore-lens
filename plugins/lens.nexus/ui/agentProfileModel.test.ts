@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { RoleAgentAccessSummaryResult, RoleAgentConfigReadResult } from "@/stores/roles";
+import type { AgentToolRequirementsResponse, McpGrantEffectiveResponse } from "./mcpGrantsApi";
 import {
   grantsView,
   readAccessSummary,
@@ -55,8 +56,56 @@ function config(extra: Partial<RoleAgentConfigReadResult["effective"]> = {}): Ro
   };
 }
 
+const liveEffectivePlaywrightOn: McpGrantEffectiveResponse = {
+  revision: 4,
+  agentId: "a",
+  agentName: "approver",
+  origin: "local",
+  defaultPolicy: "deny_all",
+  overrides: [],
+  providers: [
+    {
+      providerId: "playwright",
+      displayName: "playwright",
+      online: true,
+      allowed: true,
+      effect: "allow",
+      reason: "Explicit allow",
+      matchedTarget: "playwright",
+      isOverride: true,
+      globalEnabled: true,
+      blockedBy: null,
+      canGrantForAgent: true,
+      tools: [
+        {
+          toolId: "browser_click",
+          wireName: "playwright__browser_click",
+          allowed: true,
+          effect: "allow",
+          reason: "Allowed via provider",
+          matchedTarget: "playwright",
+          isOverride: false,
+          globalEnabled: true,
+          blockedBy: null,
+          canGrantForAgent: true,
+        },
+      ],
+    },
+  ],
+};
+
 describe("grantsView", () => {
-  it("uses the backend's skillWarnings and applies each warning's action", () => {
+  it("uses live Hub effective grants, backend skillWarnings, and read-only tool requirements", () => {
+    const reqs: AgentToolRequirementsResponse = {
+      agentId: "a",
+      requirements: [
+        {
+          target: "playwright",
+          providerId: "playwright",
+          sources: [{ kind: "role", id: "qa", label: "QA Engineer" }],
+        },
+      ],
+    };
     const view = grantsView(
       library,
       config({
@@ -72,6 +121,8 @@ describe("grantsView", () => {
         ],
       }),
       "a",
+      liveEffectivePlaywrightOn,
+      reqs,
     );
     expect(view.skills.find((s) => s.name === "impeccable")!.missing).toEqual([
       { server: "chrome-devtools", write: { scope: "agent:a", mcpServers: { "chrome-devtools": { enabled: true } } } },
@@ -80,16 +131,50 @@ describe("grantsView", () => {
     expect(view.warnings).toBe(2);
     expect(skillUsers("playwright", view.skills)).toEqual(["mockup-review"]);
     expect(view.servers.find((s) => s.name === "nexus-bus")).toMatchObject({ on: true, locked: true, kind: "nexus", summary: "Nexus Bus" });
-    expect(view.servers.find((s) => s.name === "playwright")).toMatchObject({ summary: "", tools: [{ name: "browser_click", description: "Click" }] });
+    expect(view.servers.find((s) => s.name === "playwright")).toMatchObject({
+      on: true,
+      globalEnabled: true,
+      canGrantForAgent: true,
+      requiredBy: [{ kind: "role", id: "qa", label: "QA Engineer" }],
+      summary: "",
+    });
     expect(view.servers.find((s) => s.name === "chrome-devtools")!.summary).toBe("npx chrome-devtools-mcp");
   });
 
-  it("works the warnings out itself on an older backend", () => {
-    const view = grantsView(library, config(), "a");
+  it("derives live Hub skill warnings with hubGrantTarget (never agentConfig hubGrants) and locks globally disabled providers", () => {
+    const blockedEffective: McpGrantEffectiveResponse = {
+      ...liveEffectivePlaywrightOn,
+      providers: [
+        {
+          ...liveEffectivePlaywrightOn.providers[0],
+          allowed: false,
+          effect: "deny",
+          globalEnabled: false,
+          blockedBy: "global_provider",
+          canGrantForAgent: false,
+        },
+      ],
+    };
+    const view = grantsView(library, config(), "a", blockedEffective);
+    expect(view.servers.find((s) => s.name === "playwright")).toMatchObject({
+      on: false,
+      globalEnabled: false,
+      blockedBy: "global_provider",
+      canGrantForAgent: false,
+    });
+    expect(view.skills.find((s) => s.name === "mockup-review")!.missing).toEqual([
+      {
+        server: "playwright",
+        write: null,
+        hubGrantTarget: "playwright",
+        canGrantForAgent: false,
+        blockedBy: "global_provider",
+      },
+    ]);
     expect(view.skills.find((s) => s.name === "impeccable")!.missing).toEqual([
       { server: "chrome-devtools", write: { scope: "agent:a", mcpServers: { "chrome-devtools": { enabled: true } } } },
     ]);
-    expect(view.warnings).toBe(1);
+    expect(view.warnings).toBe(2);
   });
 
   it("does not crash on a partial config read without effective grants (the brief renders it too)", () => {

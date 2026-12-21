@@ -1,10 +1,10 @@
-// Shared Peek Protocol — host registry, validation, bounds, and theme resolution (T-1739).
-// Implements Timber's signed-off v2 contract (docs/contracts/shared-peek-protocol.md):
+// Shared Peek Protocol — host registry, validation, bounds, and theme resolution.
+// Implements Sender's signed-off revision 2 contract (docs/contracts/shared-peek-protocol.md):
 // - One owner per (plugin, kind) across both built-in and manifest plugins
 // - Identical ownership, duplicate, version, mode, and binding checks
 // - Dispatch-once semantics (no secondary fallback when a confirmed provider returns null/denied/error)
 // - Bounded, validated snapshots (max 8 sections, 20 rows/section, 4 unique plugin action IDs)
-// - Scoped plugin & project themes via T-1740 ThemeScope / ProjectThemeScope (no global CSS)
+// - Scoped plugin & project themes via ThemeScope / ProjectThemeScope (no global CSS)
 import type { ComponentType } from "react";
 import type { ThemeAttributes } from "@/ui/design/ThemeScope";
 import type { ThemeTab } from "@/ui/extensions/projects-dashboard/projectAppearance";
@@ -153,7 +153,7 @@ export type PeekSection =
 export type PeekThemeSpec = Readonly<{
   variant: string;
   art?: string;
-  /** Optional confirmed owning project ID for built-in project theme scoping (T-1740). */
+  /** Optional confirmed owning project ID for built-in project theme scoping. */
   projectId?: string | null;
   /** Optional explicit project tab override (Board / Nerve / Jobs / Threads). */
   tab?: ThemeTab;
@@ -588,7 +588,7 @@ function validateTarget(raw: unknown): PeekProtocolTarget | null {
 }
 
 /**
- * Validate and bound a provider snapshot according to the Shared Peek Protocol v2 rules:
+ * Validate and bound a provider snapshot according to the Shared Peek Protocol revision 2 rules:
  * - At most 8 sections, 20 rows per section (streams keep the latest 20 rows with stable IDs)
  * - At most 4 unique plugin action IDs across footer actions and list row actionIds combined
  * - Unknown row actionIds rejected/stripped; unknown icons/assets fall back safely

@@ -1,4 +1,4 @@
-// The Roles tab's seat into Nexus (T-646): set an agent's Lens job role,
+// The Roles tab's seat into Nexus: set an agent's Lens job role,
 // send the one role-switch note, read the skill library and the project's
 // jobs. Role assignment is agent metadata only (metadata.role, the neutral key
 // the Gateway's MCP ACL reads; Lens writes it, null clears); a
@@ -10,12 +10,15 @@ import type {
   RoleAgentConfigReadResult,
   RoleAgentDriver,
   RoleAgentRef,
+  RoleAgentToolRequirementsResult,
+  RoleMcpGrantEffectiveResult,
   RoleNoteOutcome,
   RoleSkillEntry,
 } from "@/stores/roles";
 import { RoleChangedElsewhereError, bootLine, readProjectRoles } from "@/stores/roles";
 import type { SessionSkillsResult } from "./composerCommands";
 import { loopSchedule, type LoopsList } from "./loopsApi";
+import { subscribeMcpHubChanged } from "./mcpGrantsApi";
 import type { NexusSnapshot } from "./store";
 
 export type RoleDriverUi = {
@@ -59,7 +62,7 @@ export function createNexusRoleDriver(ui: RoleDriverUi): RoleAgentDriver {
       if ("refused" in found) throw new Error(found.refused);
       const projectId = fence.projectId?.trim();
       if (projectId) {
-        // T-1770: Persist per-project `(projectId, agentId)` role assignment without mutating
+        // Persist per-project `(projectId, agentId)` role assignment without mutating
         // global fleet `metadata.role`, other projects, or Gateway authorization.
         try {
           await ui.ctx.backend.invoke("agent_config_set_project_member", {
@@ -186,9 +189,10 @@ export function createNexusRoleDriver(ui: RoleDriverUi): RoleAgentDriver {
       });
     },
     async setAgentConfigScope(args): Promise<unknown> {
+      // Hub grants are owned exclusively by Nexus MCP Hub (`nexus.mcp_grants_*`)
+      // and must never be written to agentConfig scopes.
       return ui.ctx.backend.invoke("agent_config_set_scope", {
         scope: args.scope,
-        ...(args.hubGrants !== undefined ? { hubGrants: args.hubGrants } : {}),
         ...(args.mcpServers !== undefined ? { mcpServers: args.mcpServers } : {}),
         ...(args.skills !== undefined ? { skills: args.skills } : {}),
         ...(args.instructions !== undefined ? { instructions: args.instructions } : {}),
@@ -201,6 +205,61 @@ export function createNexusRoleDriver(ui: RoleDriverUi): RoleAgentDriver {
           : {}),
         ...(args.reset ? { reset: true } : {}),
       });
+    },
+    async readMcpGrantsEffective(agentId, opts): Promise<RoleMcpGrantEffectiveResult> {
+      return ui.ctx.backend.invoke<RoleMcpGrantEffectiveResult>("mcp_grants_effective", {
+        agent: agentId,
+        ...(opts?.expectedGatewayUrl?.trim()
+          ? { expectedGatewayUrl: opts.expectedGatewayUrl.trim() }
+          : {}),
+      });
+    },
+    async grantMcpAccess(args): Promise<unknown> {
+      return ui.ctx.backend.invoke("mcp_grants_grant", {
+        agent: args.agent,
+        target: args.target,
+        ...(args.note?.trim() ? { note: args.note.trim() } : {}),
+        ...(args.expectedRevision !== undefined ? { expectedRevision: args.expectedRevision } : {}),
+        ...(args.expectedGatewayUrl?.trim()
+          ? { expectedGatewayUrl: args.expectedGatewayUrl.trim() }
+          : {}),
+      });
+    },
+    async revokeMcpAccess(args): Promise<unknown> {
+      return ui.ctx.backend.invoke("mcp_grants_revoke", {
+        agent: args.agent,
+        target: args.target,
+        ...(args.note?.trim() ? { note: args.note.trim() } : {}),
+        ...(args.expectedRevision !== undefined ? { expectedRevision: args.expectedRevision } : {}),
+        ...(args.expectedGatewayUrl?.trim()
+          ? { expectedGatewayUrl: args.expectedGatewayUrl.trim() }
+          : {}),
+      });
+    },
+    async resetMcpAccess(args): Promise<unknown> {
+      return ui.ctx.backend.invoke("mcp_grants_reset", {
+        agent: args.agent,
+        ...(args.target?.trim() ? { target: args.target.trim() } : {}),
+        ...(args.expectedRevision !== undefined ? { expectedRevision: args.expectedRevision } : {}),
+        ...(args.expectedGatewayUrl?.trim()
+          ? { expectedGatewayUrl: args.expectedGatewayUrl.trim() }
+          : {}),
+      });
+    },
+    async readAgentToolRequirements(args): Promise<RoleAgentToolRequirementsResult> {
+      return ui.ctx.backend.invoke<RoleAgentToolRequirementsResult>("agent_tool_requirements", {
+        agentId: args.agentId,
+        ...(args.projectId?.trim() ? { projectId: args.projectId.trim() } : {}),
+        ...(args.harness?.trim() ? { harness: args.harness.trim() } : {}),
+        ...(args.cwd?.trim() ? { cwd: args.cwd.trim() } : {}),
+        ...(args.role?.trim() ? { role: args.role.trim() } : {}),
+        ...(args.expectedGatewayUrl?.trim()
+          ? { expectedGatewayUrl: args.expectedGatewayUrl.trim() }
+          : {}),
+      });
+    },
+    subscribeMcpHubChanged(listener): () => void {
+      return subscribeMcpHubChanged(() => listener());
     },
     async setProjectMember(args): Promise<unknown> {
       try {

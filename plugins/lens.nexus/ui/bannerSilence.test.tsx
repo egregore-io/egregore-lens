@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-1758: Silence for repeating status banners. Silence hides a KIND of
+// Silence for repeating status banners. Silence hides a KIND of
 // banner in every chat (and the phone), until its state changes or for a set
 // time; it leaves a dot in the chat header with Unsilence. Dismiss stays per
 // chat.
@@ -163,7 +163,7 @@ describe("state signatures", () => {
   it("names the state, not the chat: ids, URLs and numbers fold; reason codes stay", () => {
     expect(recordingPausedSignature(CODE_A)).toBe("gateway recording retryable: upstream_unavailable");
     expect(recordingPausedSignature(CODE_A)).not.toBe(recordingPausedSignature(CODE_B));
-    expect(historyOutageSignature("GET http://127.0.0.1:7777/v1/sessions/s_e34814e20b8f/history 504"))
+    expect(historyOutageSignature("GET http://127.0.0.1:7777/v1/sessions/s_012345670091/history 504"))
       .toBe(historyOutageSignature("GET http://127.0.0.1:7777/v1/sessions/s_0123456789ab/history 504"));
     expect(bannerErrorClass("no_recorder")).toBe("no_recorder");
     expect(liveQueueSignature("degraded", "gateway timeout after 30s"))

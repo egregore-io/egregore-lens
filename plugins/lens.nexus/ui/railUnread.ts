@@ -156,7 +156,7 @@ export class RailUnreadTracker {
     anchor: RailSeenAnchor | null; atHead: boolean; conversation: RailConversation; source: string; gateway: string;
   }>();
   private readonly agentTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  /** Agents already checked under the current source (T-1825): window focus
+  /** Agents already checked under the current source: window focus
    * refreshes channels (cached on the backend) and only re-checks agents that
    * have not been checked yet or whose signal changed. */
   private readonly checkedAgents = new Set<string>();

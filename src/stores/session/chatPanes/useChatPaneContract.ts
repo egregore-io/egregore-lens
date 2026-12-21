@@ -26,7 +26,7 @@ export function useChatPaneContract(options: {
     paneId,
     title: options.pane?.title ?? "Session",
   });
-  // T-969: the main chat pane owns the chat port's session; its Brief and
+  // the main chat pane owns the chat port's session; its Brief and
   // project actions act on that session (or, as a draft, on the next one).
   // A draft has a visit of its own: every reset to a new draft (even from
   // one sessionless draft to another) starts one, and reports the project

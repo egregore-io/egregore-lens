@@ -1,4 +1,4 @@
-// Real Chromium verification for T-145 ("HTML file preview does not load relative images"):
+// Real Chromium verification for ("HTML file preview does not load relative images"):
 // Mounts the real FileViewer against a real ephemeral-port createArtifactServerRegistry HTTP server
 // in Playwright Chromium and verifies:
 //   1. Ephemeral port + per-root capability token + image-only mode.

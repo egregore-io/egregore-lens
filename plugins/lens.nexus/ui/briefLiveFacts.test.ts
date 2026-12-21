@@ -27,10 +27,10 @@ import type { NexusMember } from "./model";
 import type { LaneHookRequest } from "./hookRequests";
 
 const MEMBER: NexusMember = {
-  agentId: "a_harbor",
-  identity: "nexus-identity-harbor",
-  name: "harbor",
-  sessionId: "s_harbor",
+  agentId: "a_integrator",
+  identity: "nexus-identity-integrator",
+  name: "integrator",
+  sessionId: "s_integrator",
   agent: "claude",
   role: "verifier",
   project: "egregore",
@@ -293,7 +293,7 @@ describe("briefLiveFacts parity with composer", () => {
 
   it("projects active compaction, waiting messages, queued count, waiting requests, and no-signal harness", () => {
     const streamStore = new NexusSessionStreamStore();
-    const laneKey = "harbor-lane";
+    const laneKey = "integrator-lane";
     streamStore.bindRuntimeSession(laneKey, MEMBER.sessionId);
     streamStore.apply({
       session: laneKey,
@@ -548,7 +548,7 @@ describe("briefLiveFacts parity with composer", () => {
     "vetoes cached compaction, queue, requests, and active turn on %s and recovers on fresh live evidence",
     (scenario) => {
       const streamStore = new NexusSessionStreamStore();
-      const laneKey = "harbor-lane-r1";
+      const laneKey = "integrator-lane-r1";
       streamStore.bindRuntimeSession(laneKey, MEMBER.sessionId);
       streamStore.apply({
         session: laneKey,
@@ -672,7 +672,7 @@ describe("briefLiveFacts parity with composer", () => {
 
   it("preserves legacy unsupported-watch fallback when runtimePhase is undefined and runtime is absent on an online lane", () => {
     const streamStore = new NexusSessionStreamStore();
-    const laneKey = "harbor-lane-legacy";
+    const laneKey = "integrator-lane-legacy";
     streamStore.bindRuntimeSession(laneKey, MEMBER.sessionId);
     streamStore.apply({
       session: laneKey,
@@ -719,7 +719,7 @@ describe("briefLiveFacts parity with composer", () => {
           status: "observed",
           capability: "supported",
           observation: {
-            modelId: "gemini-4-neon",
+            modelId: "gemini-4-maintainer",
             source: "antigravity.statusline",
             observedAt: 100,
           },
@@ -741,7 +741,7 @@ describe("briefLiveFacts parity with composer", () => {
       runtimePhase: runtimeSnapshot.phase,
       connected: true,
     });
-    expect(fact.modelId).toBe("gemini-4-neon");
+    expect(fact.modelId).toBe("gemini-4-maintainer");
     expect(fact.sourceLabel).toBe("configured");
 
     // Also verify catalog-reported configured model (e.g. live agy footer / claude statusLine)

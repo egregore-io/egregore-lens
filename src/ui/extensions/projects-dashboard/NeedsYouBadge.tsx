@@ -1,4 +1,4 @@
-// The Needs you badge (badge v5, Owner 12-16): one pill in the window's
+// The Needs you badge (badge Operator 12-16): one pill in the window's
 // bottom-right corner for everything that waits on the person, oldest first,
 // across projects. It opens up and left into the Projects "Needs you" panel
 // and answers each item with the box Lens already draws for it: decisions with
@@ -260,7 +260,7 @@ function DoneResult({ result }: { result: NeedsYouResolveResult }) {
 
 /**
  * A command (or a general ask) for the person: the exact command, Copy, Done.
- * Lens has no box for this (v4's row). Done is checked (T-1649): a failed
+ * Lens has no box for this (revision 4's row). Done is checked: a failed
  * check keeps the item, says why and offers "Mark done anyway".
  */
 function ActionRow({ entry, item, queue, now, outcome, onCleared }: {
@@ -371,25 +371,69 @@ function signInControl(item: NeedsYouItem, queue: NeedsYouQueue): ControlRequest
   };
 }
 
-function SignInRow({ item, queue }: { item: NeedsYouItem; queue: NeedsYouQueue }) {
+function SignInRow({ item, queue, onOpened }: { item: NeedsYouItem; queue: NeedsYouQueue; onOpened(): void }) {
   const pressGuard = useHeldControlPressGuard();
   const control = useMemo(() => signInControl(item, queue), [item, queue]);
-  return <WaitingControlRequest request={control} pressGuard={pressGuard} layout="composer" />;
+  const canOpenSession = Boolean(resolveSignInSessionTarget(item));
+  return (
+    <div className="lens-needs-you-signin-card">
+      <WaitingControlRequest request={control} pressGuard={pressGuard} layout="composer" />
+      {canOpenSession ? (
+        <div className="lens-needs-you-open-chat">
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            onClick={() => jumpToConversation(item, onOpened)}
+          >
+            <LocateFixed aria-hidden="true" />
+            Open session to sign in
+          </Button>
+        </div>
+      ) : null}
+    </div>
+  );
 }
 
 let landing = 0;
 
-/** Open the agent's chat at the message that asked (it flashes there), or its DM without a session. */
+function resolveSignInSessionTarget(item: NeedsYouItem): {
+  agent: string;
+  agentId: string | null;
+  sessionId: string | null;
+  gatewayUrl: string;
+} | null {
+  const meta = item.metadata ?? {};
+  const metaAgentName = typeof meta.agentName === "string" ? meta.agentName.trim() : "";
+  const metaAgentId = typeof meta.agentId === "string" ? meta.agentId.trim() : "";
+  const metaSessionId = typeof meta.sessionId === "string" ? meta.sessionId.trim() : "";
+  const agent = (item.conversation?.agent_name || metaAgentName || item.agent_name || "").trim();
+  if (!agent) return null;
+  const agentId = (item.conversation?.agent_id || metaAgentId || item.agent_id || "").trim() || null;
+  const sessionId = (item.conversation?.session_id || metaSessionId || "").trim() || null;
+  const gatewayUrl = (item.conversation?.gateway_url || item.action?.gateway_url || "").trim();
+  return { agent, agentId, sessionId, gatewayUrl };
+}
+
+/** Open the agent's chat at the message that asked (it flashes there), or its session/DM. */
 export function openConversationAt(item: NeedsYouItem): boolean {
   const conversation = item.conversation;
-  const agent = conversation?.agent_name || item.agent_name;
-  if (!agent) return false;
+  const resolved = resolveSignInSessionTarget(item);
+  if (!resolved) return false;
+  const { agent, agentId, sessionId, gatewayUrl } = resolved;
   landing += 1;
   const focus = conversation?.message_id ? { focusMessage: conversation.message_id, focusLanding: landing } : {};
-  // The item's own Gateway when it names one (T-1648), never silently the connected one.
-  const gateway = conversation?.gateway_url?.trim() ? { gatewayUrl: conversation.gateway_url.trim() } : {};
-  const params = conversation?.session_id && conversation.agent_id
-    ? { mode: "session", target: agent, agentId: conversation.agent_id, sessionId: conversation.session_id, ...gateway, ...focus }
+  // The item's own Gateway when it names one, never silently the connected one.
+  const gateway = gatewayUrl ? { gatewayUrl } : {};
+  const params = sessionId
+    ? {
+        mode: "session",
+        target: agent,
+        ...(agentId ? { agentId } : {}),
+        sessionId,
+        ...gateway,
+        ...focus,
+      }
     : { mode: "dm", target: agent, ...gateway, ...focus };
   return requestPluginSurfaceOpen("lens.nexus", "nexus-conversation", params, agent);
 }
@@ -414,7 +458,7 @@ function jumpToConversation(item: NeedsYouItem, onOpened: () => void) {
 
 /**
  * The agent's AskUser question set, drawn by the chat's own AskUser card in
- * its docked frame (badge v5 C2). Answers go out as the direct chat's do; the
+ * its docked frame (badge C2). Answers go out as the direct chat's do; the
  * reply clears the item server-side. Without a reachable agent on the item's
  * Gateway the card is display only, says why, and the jump is the way to answer.
  */
@@ -524,7 +568,7 @@ function EntryBody({ entry, queue, now, onOpened, outcome, onCleared }: {
     );
   }
   if (item.type === "conversation") return <ConversationRow entry={entry} item={item} queue={queue} now={now} onOpened={onOpened} />;
-  if (item.action?.action_kind === "sign_in") return <SignInRow key={entry.key} item={item} queue={queue} />;
+  if (item.action?.action_kind === "sign_in") return <SignInRow key={entry.key} item={item} queue={queue} onOpened={onOpened} />;
   return <ActionRow key={entry.key} entry={entry} item={item} queue={queue} now={now} outcome={outcome} onCleared={onCleared} />;
 }
 

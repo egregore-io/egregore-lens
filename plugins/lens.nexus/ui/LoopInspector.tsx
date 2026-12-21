@@ -55,13 +55,13 @@ export function Delivery({ mode }: { mode: LoopRow["delivery"] }) {
 export function Toggle({ row, busy, toggle }: { row: LoopRow; busy: boolean; toggle(): void }) {
   const locked = row.can_manage === false;
   return <button type="button" role="switch" aria-label={`Enable ${row.name}`} aria-checked={row.enabled === true}
-    title={locked ? "Only the job owner, Earl, or an agent granted access can change this job." : row.enabled === null ? "Unit state unavailable" : row.enabled ? "Turn off" : "Turn on"}
+    title={locked ? "Only the job owner, the operator, or an agent granted access can change this job." : row.enabled === null ? "Unit state unavailable" : row.enabled ? "Turn off" : "Turn on"}
     disabled={busy || locked || row.enabled === null} className="nxl-toggle" data-enabled={String(row.enabled)} onClick={toggle}><span /></button>;
 }
 
 type Item = LoopRow | LoopCandidate;
 
-/** Where a job runs, in the words of the v5 job page. */
+/** Where a job runs, in the words of the job page. */
 export function runsIn(item: Item): string {
   if (item.origin === "cron") return "Scheduled task";
   if (item.origin === "systemd") return "Background service";
@@ -110,7 +110,7 @@ export function emptyHistory(item: Item) {
   return item.origin === "cron" ? "Scheduled cron tasks do not keep per-job run history." : "No run history available.";
 }
 
-/** Run history (v5 job-log): every run, expandable to its output. */
+/** Run history (job-log): every run, expandable to its output. */
 function RunHistory({ item, backend, version, back }: { item: Item; backend: LoopsBackend; version: number; back(): void }) {
   const { entries, error, loads, refresh } = useRunHistory(backend, item.id, version);
   const [open, setOpen] = useState<number | null>(null);
@@ -158,7 +158,7 @@ export function LoopInspector({ item, projectLabel, targetLabels, backend, busy,
   item: Item; projectLabel?: string; targetLabels?: ReadonlyMap<string, string>; backend: LoopsBackend; busy: boolean; runUnavailable: boolean; close(): void;
   edit(): void; run(): void; toggle(): void; remove(): void; adopt?: () => void; schedule?: () => void; openAgent?: (target: string) => void;
   logFocus: number; version: number; notice?: string;
-  /** The script's system identity (T-1661), with Revoke or Restore of the whole script. */
+  /** The script's system identity, with Revoke or Restore of the whole script. */
   identity?: SystemIdentity; changeIdentity?: (identity: SystemIdentity) => void;
 }) {
   const [history, setHistory] = useState(Boolean(logFocus));
@@ -235,7 +235,7 @@ export function LoopInspector({ item, projectLabel, targetLabels, backend, busy,
         <Panel title="Controls">
           {managed ? <div className="nxj-controls">
             <Button variant="outline" disabled={busy || !canManage || item.enabled === null} onClick={toggle}
-              title={!canManage ? "Only the job owner, Earl, or an agent granted access can change this job." : undefined}>
+              title={!canManage ? "Only the job owner, the operator, or an agent granted access can change this job." : undefined}>
               {item.enabled === false ? <><Play size={15} aria-hidden="true" />Resume</> : <><Pause size={15} aria-hidden="true" />Pause</>}
             </Button>
             <Button variant="outline" disabled={busy || !canManage} onClick={remove} aria-label={`Delete ${title}`}><Trash2 size={15} aria-hidden="true" />Delete</Button>

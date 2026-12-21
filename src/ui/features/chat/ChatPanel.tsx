@@ -1,5 +1,5 @@
 // ChatPanel — THE panel-level chat primitive (missing-primitives hunt; plan:
-// internal/plans/chat-panel-contract.md). Every chat surface renders THIS:
+// the design notes). Every chat surface renders THIS:
 // the shell root, the occlusion mechanics, the virtualized transcript
 // (LensChatHistory), and the bottom-chrome structure that docks the composer.
 //
@@ -11,7 +11,6 @@
 import {
   useCallback,
   useContext,
-  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -69,6 +68,7 @@ import { useChatQuotes } from "./quotes/useChatQuotes";
 import type { AssistantMarkdownComponents } from "./rendering/xmlRenderers";
 import { OperatorChatTranscript, useOperatorChatShellOpener, type OperatorChatRunScope } from "./rendering/operatorCodeRun";
 import { operatorSessionShellKey, useOperatorShellSelection } from "@/ui/scaffolds/shell/operatorSessionSelection";
+import { ChatTranscriptSkeleton } from "./ChatTranscriptSkeleton";
 import "./chat-shell-chrome.css";
 import "./chat-shell.css";
 
@@ -128,7 +128,11 @@ export function ChatPanel({
   const frameUnderAppHeader = useSurfaceFrameUnderAppHeader();
   const bottomChromeRef = useRef<HTMLDivElement>(null);
   const headerRef = useRef<HTMLDivElement>(null);
-  const [chromeTopPx, setChromeTopPx] = useState(48);
+  const [chromeTopPx, setChromeTopPx] = useState(() =>
+    typeof document !== "undefined"
+      ? resolveCssLengthPx(LENS_HEADER_HEIGHT_VAR, 48)
+      : 48,
+  );
   const [headerHeightPx, setHeaderHeightPx] = useState(0);
   const [bottomOcclusionPx, setBottomOcclusionPx] = useState(148);
   const effectiveTopInsetPx =
@@ -253,7 +257,7 @@ export function ChatPanel({
   [hasComposer, shellFrame, shellSessionKey, projectId, localSessionFolder, retryLocalSessionFolder, projectIsCurrent, sourceKey, sourceKeyNow, chatId]);
   useOperatorChatShellOpener(operatorChatVisit);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     let pendingAfterDrag = false;
     let rafId = 0;
     const update = () => {
@@ -283,7 +287,7 @@ export function ChatPanel({
       }
       schedule();
     };
-    schedule();
+    update();
     const observer = new ResizeObserver(onResize);
     observer.observe(document.documentElement);
     window.addEventListener("lens:appearance-changed", schedule);
@@ -303,7 +307,7 @@ export function ChatPanel({
     };
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const node = headerRef.current;
     if (!node) {
       setHeaderHeightPx((prev) => (prev === 0 ? prev : 0));
@@ -340,7 +344,7 @@ export function ChatPanel({
       }
       schedule();
     };
-    schedule();
+    update();
     const observer = new ResizeObserver(onResize);
     observer.observe(node);
     const unsubDrag = subscribePanelDragActive((active) => {
@@ -358,7 +362,7 @@ export function ChatPanel({
     };
   }, [header != null]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const node = bottomChromeRef.current;
     if (!node) return;
     let pendingAfterDrag = false;
@@ -376,7 +380,10 @@ export function ChatPanel({
     };
     const update = () => {
       rafId = 0;
-      applyHeight(node.getBoundingClientRect().height);
+      const height = node.getBoundingClientRect().height;
+      if (height > 0) {
+        applyHeight(height);
+      }
     };
     const schedule = () => {
       if (rafId) return;
@@ -399,7 +406,7 @@ export function ChatPanel({
       }
       schedule();
     };
-    schedule();
+    update();
     const observer = new ResizeObserver(onResize);
     observer.observe(node);
     const unsubDrag = subscribePanelDragActive((active) => {
@@ -416,6 +423,70 @@ export function ChatPanel({
       unsubDrag();
     };
   }, []);
+
+  // Track skeleton -> real transcript transition per chatId so uncached chats
+  // crossfade softly (~150ms, opacity-only) while warm cached switches paint
+  // immediately with zero animation.
+  const [revealState, setRevealState] = useState<{ chatId: string; active: boolean }>({
+    chatId,
+    active: false,
+  });
+  const prevReadyRef = useRef<{ chatId: string; ready: boolean; hadFallback: boolean }>({
+    chatId,
+    ready: transcriptReady,
+    hadFallback: !transcriptReady && transcriptFallback != null,
+  });
+  let revealActive = revealState.active && revealState.chatId === chatId;
+  if (prevReadyRef.current.chatId !== chatId) {
+    prevReadyRef.current = {
+      chatId,
+      ready: transcriptReady,
+      hadFallback: !transcriptReady && transcriptFallback != null,
+    };
+    revealActive = false;
+  } else if (!transcriptReady) {
+    prevReadyRef.current.ready = false;
+    prevReadyRef.current.hadFallback = transcriptFallback != null;
+    revealActive = false;
+  } else if (!prevReadyRef.current.ready) {
+    const shouldReveal = prevReadyRef.current.hadFallback;
+    prevReadyRef.current.ready = true;
+    prevReadyRef.current.hadFallback = false;
+    if (shouldReveal) {
+      revealActive = true;
+    }
+  }
+  useLayoutEffect(() => {
+    if (!transcriptReady) {
+      setRevealState((prev) => (prev.active ? { chatId, active: false } : prev));
+      return;
+    }
+    if (!revealActive) {
+      setRevealState((prev) => (prev.active && prev.chatId !== chatId ? { chatId, active: false } : prev));
+      return;
+    }
+    setRevealState((prev) =>
+      prev.active && prev.chatId === chatId ? prev : { chatId, active: true },
+    );
+    const timer = window.setTimeout(() => {
+      setRevealState((prev) => (prev.chatId === chatId && prev.active ? { chatId, active: false } : prev));
+    }, 170);
+    return () => window.clearTimeout(timer);
+  }, [chatId, revealActive, transcriptReady]);
+
+  const prefersReducedMotion =
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const panelStyle = useMemo(
+    () =>
+      ({
+        ...style,
+        "--lens-copilot-top-occlusion": `${Math.max(0, Math.ceil(topOcclusionPx))}px`,
+        "--lens-copilot-bottom-occlusion": `${Math.max(0, Math.ceil(bottomOcclusionPx))}px`,
+      }) as CSSProperties,
+    [bottomOcclusionPx, style, topOcclusionPx],
+  );
 
   return (
     <TicketReferenceTarget.Provider value={ticketTarget}>
@@ -434,7 +505,7 @@ export function ChatPanel({
         const block = target.closest("[data-list-item-reply]");
         block?.querySelector<HTMLButtonElement>(":scope > .lens-list-item-reply")?.click();
       } : undefined}
-      style={style}
+      style={panelStyle}
       {...rest}
     >
       {overlays}
@@ -476,6 +547,16 @@ export function ChatPanel({
                   bottomOcclusionPx={bottomOcclusionPx}
                   className="lens-chat-shell-history"
                   contract={contract}
+                  exitingFallback={
+                    revealActive && !prefersReducedMotion ? (
+                      <ChatTranscriptSkeleton
+                        exiting
+                        topOcclusionPx={topOcclusionPx}
+                        bottomOcclusionPx={bottomOcclusionPx}
+                      />
+                    ) : null
+                  }
+                  revealFromSkeleton={revealActive}
                   surfaceId={surfaceId}
                   topOcclusionPx={topOcclusionPx}
                 />

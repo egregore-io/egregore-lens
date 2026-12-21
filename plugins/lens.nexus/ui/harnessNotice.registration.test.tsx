@@ -96,7 +96,7 @@ function transcriptRow(mode: ConversationMode, body: string, mine: boolean) {
 }
 
 describe("Action Board discussion messages", () => {
-  // T-1732: in a DM lane the comment is the Action Board's relay card.
+  // in a DM lane the comment is the Action Board's relay card.
   it.each([
     [envelope, true], ["\u00a0" + envelope + "\u00a0", true],
     [JSON.stringify(instructed), true],

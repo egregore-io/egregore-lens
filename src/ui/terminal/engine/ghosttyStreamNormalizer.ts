@@ -1,7 +1,7 @@
 /**
  * Stateful streaming VT normalizer guarding `@wterm/ghostty` (`ghostty-vt.wasm`).
  *
- * Root cause (T-664):
+ * Root cause:
  * The pinned `ghostty-vt.wasm` (`@wterm/ghostty@0.3.0`) runs with Zig page-integrity
  * assertions enabled and allocates each page with a 128-entry StyleSet (growing at
  * 104 distinct styles) and a 112-byte hyperlink table. Reallocating page capacity

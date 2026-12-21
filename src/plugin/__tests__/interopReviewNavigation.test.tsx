@@ -57,7 +57,7 @@ beforeEach(() => {
 });
 afterEach(async () => { cleanup(); await caller.retire(); vi.clearAllMocks(); localStorage.clear(); });
 
-// T-1771: plugin access lives on the Plugins marketplace page (app page
+// plugin access lives on the Plugins marketplace page (app page
 // "extensions"), not in Settings. The bridge opens that page on the exact pair.
 function mainOf(layout: ReturnType<typeof useLayoutPort>): string {
   const active = layout.state.surfaces[layout.state.regions.main.activeSurfaceId ?? ""];

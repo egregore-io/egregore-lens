@@ -21,7 +21,7 @@ export function Wizard({
 }: {
   ui: NexusUi;
   onDismiss?: () => void;
-  /** Open Create your passkey (v5 setup's "Set up a passkey" row). */
+  /** Open Create your passkey (setup's "Set up a passkey" row). */
   onSetUpPasskey?: () => void;
 }) {
   const [name, setName] = useState("");
@@ -68,13 +68,13 @@ export function Wizard({
   // enter animation transforms it), so the right rail paints OVER the dialog
   // and their text visually interleaves. The [x] is the escape hatch — the
   // modal may lock the app while shown, but the user can always exit; nexus
-  // simply stays signed out for the run (Owner, 2026-07-05).
+  // simply stays signed out for the run.
   // Portaled to <body> (same as NewChannelModal): rendered inline, the fixed
   // backdrop is trapped inside the main tile's stacking context (the view
   // enter animation transforms it), so the right rail paints OVER the dialog
   // and their text visually interleaves. Cancel is the escape hatch — the
   // modal may lock the app while shown, but the user can always exit; nexus
-  // simply stays signed out for the run (Owner, 2026-07-05).
+  // simply stays signed out for the run.
   return createPortal(
     <div className="nx-wizard-backdrop" role="dialog" aria-label="Nexus first boot">
       <div className="nx-dash nx-home nx-page nx-wizard-page" data-width="narrow">

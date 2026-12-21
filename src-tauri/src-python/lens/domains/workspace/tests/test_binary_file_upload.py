@@ -1,4 +1,4 @@
-"""Tests for C30 binary workspace file edit & copy (T-584 / T-519)."""
+"""Tests for C30 binary workspace file edit & copy."""
 
 from __future__ import annotations
 

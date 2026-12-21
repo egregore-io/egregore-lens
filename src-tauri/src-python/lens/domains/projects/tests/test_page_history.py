@@ -1,4 +1,4 @@
-"""T-1138. Exercise the real page bridge, one isolated project home per test."""
+"""Exercise the real page bridge, one isolated project home per test."""
 from pathlib import Path
 from lens.domains.projects import nerve_history as nh
 from lens.domains.projects.service import ProjectsService
@@ -45,12 +45,12 @@ def test_history_capture_pages_and_diff_from_real_git():
     runner = nh.GitRunner(home)
     enrollment = nh.enroll(home, digest=nh.inventory(home, runner=runner).digest, confirmed=True, runner=runner)
     assert enrollment.status == "enrolled", enrollment
-    ok("project_doc_write", **doc, content="# Weekly\n\nSecond\n", author="Timber")
+    ok("project_doc_write", **doc, content="# Weekly\n\nSecond\n", author="Steward")
     latest = ok("project_page_history", **doc, limit=1)
     assert latest["state"] == "ok" and latest["has_more"]
     entry, = latest["entries"]
     assert entry["recorded_by_lens"] and entry["source"] == "save"
-    assert "Timber" in entry["writer_label"]
+    assert "Steward" in entry["writer_label"]
     older = ok("project_page_history", **doc, before=latest["next_before"])
     assert older["entries"][0]["commit"] == enrollment.baseline_commit
     assert older["entries"][0]["source"] == "baseline"
@@ -71,10 +71,10 @@ def test_explicit_enrollment_confirmation_stale_inventory_and_counts():
     snapshot = ok("project_page_inventory", **scope)
     assert snapshot["tracked_count"] == 1
     assert ok("project_page_enroll", **scope, digest=snapshot["digest"], confirmed=True)["status"] == "enrolled"
-    ok("project_doc_write", **doc, content="# Weekly\n\nChanged\n", author="Timber")
+    ok("project_doc_write", **doc, content="# Weekly\n\nChanged\n", author="Steward")
     only, = ok("project_docs_list", **scope, kind="docs")["docs"]
     assert (only["added"], only["removed"]) == (1, 1)
-    assert "Timber" in only["last_author"]
+    assert "Steward" in only["last_author"]
 
 
 def test_malformed_mdx_refused_without_mutating_existing_markdown():
@@ -264,7 +264,7 @@ def test_history_reuses_log_until_tip_changes(monkeypatch):
     assert first["state"] == "ok"
     assert ok("project_page_history", **doc) == first
     assert len(logs) == 1
-    ok("project_doc_write", **doc, content="# Weekly\n\nSecond\n", author="Timber")
+    ok("project_doc_write", **doc, content="# Weekly\n\nSecond\n", author="Steward")
     assert ok("project_page_history", **doc)["entries"][0]["commit"] != enrollment.baseline_commit
     assert len(logs) == 2
 

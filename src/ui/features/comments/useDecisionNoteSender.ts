@@ -1,6 +1,6 @@
 // "Send to <agent>" for a note on a decision (C40 decision host): what a person does in
 // DecisionDiscussion when they type a comment and press Send, for a host with its own note box
-// (the decision card's Approve / Discuss / Change). T-981 (Owner 2026-12-10): "just a parser:
+// (the decision card's Approve / Discuss / Change). "just a parser:
 // check how many are mentioned, send them all in nexus". The note is saved owner-led
 // (`withOwnerLead`) on the decision's open thread (or a new one), then the panel's one send path
 // (`sendComment` behind `appendTo`/`startThread`) resolves the owner (exact id) and every
@@ -179,7 +179,7 @@ export function useDecisionNoteSender({
             },
           }
         : undefined;
-      // The owner leads the saved text ("@triage …") when it is a live agent now.
+      // The owner leads the saved text ("@manager …") when it is a live agent now.
       const lead = ownerOf(current);
       const body = intent ? withOwnerLead(text, lead && isLiveTarget(lead) ? lead : null) : text;
       let result: CommentWriteResult;

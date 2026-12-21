@@ -16,12 +16,12 @@ describe("compact project activity", () => {
   });
 
   it("uses a verified operator only for local placeholders, retaining real authors", () => {
-    expect(projectAuthor("User", true, "Alpha")).toBe("Alpha");
+    expect(projectAuthor("User", true, "Ace")).toBe("Ace");
     expect(projectAuthor("User", true)).toBe("You");
-    expect(projectAuthor("User", false, "Alpha")).toBeUndefined();
-    expect(projectAuthor(" Unknown ", false, "Alpha")).toBeUndefined();
-    expect(projectAuthor("Lee", true, "Alpha")).toBe("Lee");
-    expect(projectAuthor("Pat", false, "Alpha")).toBe("Pat");
+    expect(projectAuthor("User", false, "Ace")).toBeUndefined();
+    expect(projectAuthor(" Unknown ", false, "Ace")).toBeUndefined();
+    expect(projectAuthor("Lee", true, "Ace")).toBe("Lee");
+    expect(projectAuthor("Pat", false, "Ace")).toBe("Pat");
   });
 });
 

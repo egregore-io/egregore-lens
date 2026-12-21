@@ -3,7 +3,7 @@
 // CopilotKit's CopilotChatMessageView (VIRTUALIZE_THRESHOLD = 50).
 export const VIRTUALIZE_THRESHOLD = 50;
 
-// T-1823 / T-1838: bottom-up initial render window and scroll-up batching so
+// bottom-up initial render window and scroll-up batching so
 // chat opens paint the first screenful in a single commit, bottom-anchored,
 // with zero per-message trickle and older history paged in on scroll-up.
 export const INITIAL_BOTTOM_UP_TURNS = 20;

@@ -2,7 +2,7 @@
 
 Reads the plugin's own recordings (C23 space) with the provided pact engine
 (manifest `uses: ["pact"]`) — deliberately NOT the kernel's projection code:
-PACT is a library capability, not a lens internal (Owner 2026-07-11). Artifact
+PACT is a library capability, not a lens internal. Artifact
 facts are ``+artifact`` tool calls tagged with their read/write/edit action;
 the selected component's typed parameters carry the explicit path and an
 ``external_ref`` is authored when the engine preserves that slot. Session

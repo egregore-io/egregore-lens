@@ -106,7 +106,7 @@ export function aliasLoader(
  * A file chip's metadata. `resolvedPath` is the WRITTEN candidate that exists
  * (a bare or punctuated path resolved to its spelling): chips link, open, copy
  * and peek that spelling. `canonicalPath` is the host's real path for it (a
- * link's target); it never replaces the spelling (T-312: a link to
+ * link's target); it never replaces the spelling (a link to
  * ~/.aws/credentials stays the spelled path, and the spelled name decides
  * the metadata-only rule).
  */
@@ -122,7 +122,7 @@ function fileFailure(error: unknown): ReferenceDataState<never> {
   return { status: missing.test(message(error)) ? "missing" : "unavailable" };
 }
 
-/** Existing file metadata rarely flips mid-chat; keep positive probes cached for 5 minutes (T-662). */
+/** Existing file metadata rarely flips mid-chat; keep positive probes cached for 5 minutes. */
 export const FILE_METADATA_TTL_MS = 5 * 60_000;
 /** Keep missing-file probes cached briefly so bursts dedupe without pinning newly generated files. */
 export const FILE_MISSING_TTL_MS = 30_000;
@@ -131,7 +131,7 @@ const PATH_PROBE_CACHE_MAX_ENTRIES = 1_000;
 /**
  * Ask for metadata only. A message rendering a path never reads its contents.
  * Ordered `exactCandidates` are preserved byte-for-byte so literal punctuated
- * filenames (T-655) never collide with stripped siblings; optional `visit`
+ * filenames never collide with stripped siblings; optional `visit`
  * scopes the cache entry to the active runtime authority.
  */
 export const fileKey = (
@@ -354,7 +354,7 @@ export function scopedPeekLoader(
   };
 }
 
-/** A verified Git commit in a project's linked repository (T-1479). */
+/** A verified Git commit in a project's linked repository. */
 export const commitKey = (projectId: string, sha: string, repo?: string) =>
   `commit:${lensRuntimeVisit()}:${projectId}:${(repo ?? "").toLowerCase()}:${sha.toLowerCase()}`;
 
@@ -401,7 +401,7 @@ export function useCommitData(
   return state ?? { status: "unavailable" };
 }
 
-/** A function or symbol definition in a project's linked repositories (T-1480). */
+/** A function or symbol definition in a project's linked repositories. */
 export const symbolKey = (projectId: string, target: SymbolLinkTarget) =>
   `symbol:${lensRuntimeVisit()}:${projectId}:${(target.repo ?? "").toLowerCase()}:${(target.path ?? "").toLowerCase()}:${target.name}`;
 

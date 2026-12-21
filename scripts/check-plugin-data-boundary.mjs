@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * C24 / T-1326 / T-1729 Plugin Data Layer boundary gate.
+ * C24 / Plugin Data Layer boundary gate.
  *
  * Enforces that ONLY `src-tauri/src-python/lens/plugin/data/engine.py` owns raw
  * SQLite (`sqlite3` / `better-sqlite3`) for plugin data, while explicitly

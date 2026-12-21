@@ -1,4 +1,4 @@
-// The lane inbox (card T-248, Owner 2026-11-25: "nexus comments come as tool
+// The lane inbox (card "nexus comments come as tool
 // chips; I don't want it to look like a tool chip, instead we put it in
 // something like an inbox"). In an agent's session lane, what Nexus delivered
 // to the agent is taken out of the conversation and kept here, in two kinds:
@@ -26,7 +26,7 @@ import { parseHarnessNotice } from "./harnessNoticeParser";
 import { noticeHeadline, summarizeStructuredNotice } from "./jobNotice";
 
 /** A direct message to the agent, a post in a channel it received, or a
- * notification (everything else Nexus delivers). Owner (2026-11-25): "things
+ * notification (everything else Nexus delivers). Operator: "things
  * sent through channels count as dms, that is wrong". */
 export type InboxCategory = "dm" | "channel" | "notification";
 
@@ -164,7 +164,11 @@ export type SessionDelivery = {
  * anchored at its start. Text after it counts as the person's own only when
  * it begins on a new line; anything else keeps the whole turn in the
  * conversation, as typed. */
-export function sessionDelivery(row: NexusConversationRow, mode: ConversationMode = "session"): SessionDelivery | null {
+export function sessionDelivery(
+  row: NexusConversationRow,
+  mode: ConversationMode = "session",
+  laneKey?: string | null,
+): SessionDelivery | null {
   if (
     mode !== "session" ||
     !row.mine ||
@@ -175,19 +179,132 @@ export function sessionDelivery(row: NexusConversationRow, mode: ConversationMod
     row.channel === "command"
   ) return null;
   // Every transcript change classifies the whole lane (thousands of rows):
-  // a row already seen with the same key, time and text is not parsed again.
+  // a row already seen with the same key, time and text fingerprint is not
+  // parsed again. Proper LRU promotion keeps the active chat's working set
+  // hot, and non-delivery rows retain zero raw body strings.
+  const fp = fingerprintBody(row.body);
+  const resolvedLane = normalizeLaneKey(laneKey) ?? normalizeLaneKey(row.sessionId);
   const cached = DELIVERY_CACHE.get(row.key);
-  if (cached && cached.body === row.body && cached.when === row.when) return cached.result;
+  if (
+    cached &&
+    cached.when === row.when &&
+    cached.bodyLen === fp.len &&
+    cached.hashHi === fp.hi &&
+    cached.hashLo === fp.lo
+  ) {
+    // Promote hit to MRU so the active chat never loses its working set.
+    DELIVERY_CACHE.delete(row.key);
+    DELIVERY_CACHE.set(row.key, cached);
+    if (resolvedLane && cached.laneKey !== resolvedLane) {
+      unindexDeliveryKey(cached.laneKey, row.key);
+      cached.laneKey = resolvedLane;
+      indexDeliveryKey(resolvedLane, row.key);
+    }
+    return cached.result;
+  }
   const result = classifyDelivery(row);
-  DELIVERY_CACHE.set(row.key, { body: row.body, when: row.when, result });
-  if (DELIVERY_CACHE.size > DELIVERY_CACHE_CAPACITY) {
-    DELIVERY_CACHE.delete(DELIVERY_CACHE.keys().next().value!);
+  if (cached) {
+    unindexDeliveryKey(cached.laneKey, row.key);
+    DELIVERY_CACHE.delete(row.key);
+  }
+  const entry: DeliveryCacheEntry = {
+    bodyLen: fp.len,
+    hashHi: fp.hi,
+    hashLo: fp.lo,
+    when: row.when,
+    laneKey: resolvedLane,
+    result,
+  };
+  DELIVERY_CACHE.set(row.key, entry);
+  if (resolvedLane) indexDeliveryKey(resolvedLane, row.key);
+  while (DELIVERY_CACHE.size > DELIVERY_CACHE_CAPACITY) {
+    const oldestKey = DELIVERY_CACHE.keys().next().value;
+    if (oldestKey === undefined) break;
+    const evicted = DELIVERY_CACHE.get(oldestKey);
+    DELIVERY_CACHE.delete(oldestKey);
+    if (evicted) unindexDeliveryKey(evicted.laneKey, oldestKey);
   }
   return result;
 }
 
-const DELIVERY_CACHE_CAPACITY = 40_000;
-const DELIVERY_CACHE = new Map<string, { body: string; when: number; result: SessionDelivery | null }>();
+export const DELIVERY_CACHE_CAPACITY = 500;
+
+type DeliveryCacheEntry = {
+  bodyLen: number;
+  hashHi: number;
+  hashLo: number;
+  when: number;
+  laneKey: string | null;
+  result: SessionDelivery | null;
+};
+
+const DELIVERY_CACHE = new Map<string, DeliveryCacheEntry>();
+const DELIVERY_CACHE_KEYS_BY_LANE = new Map<string, Set<string>>();
+
+function normalizeLaneKey(laneKey: string | null | undefined): string | null {
+  if (typeof laneKey !== "string") return null;
+  const trimmed = laneKey.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function fingerprintBody(text: string): { len: number; hi: number; lo: number } {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b1;
+  const len = text.length;
+  for (let i = 0; i < len; i += 1) {
+    const ch = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 0x01000193);
+    h2 = Math.imul(h2 ^ (ch + i), 0x85ebca6b);
+  }
+  return { len, hi: h1 >>> 0, lo: h2 >>> 0 };
+}
+
+function indexDeliveryKey(laneKey: string, rowKey: string): void {
+  let set = DELIVERY_CACHE_KEYS_BY_LANE.get(laneKey);
+  if (!set) {
+    set = new Set();
+    DELIVERY_CACHE_KEYS_BY_LANE.set(laneKey, set);
+  }
+  set.add(rowKey);
+}
+
+function unindexDeliveryKey(laneKey: string | null, rowKey: string): void {
+  if (!laneKey) return;
+  const set = DELIVERY_CACHE_KEYS_BY_LANE.get(laneKey);
+  if (!set) return;
+  set.delete(rowKey);
+  if (set.size === 0) DELIVERY_CACHE_KEYS_BY_LANE.delete(laneKey);
+}
+
+/** Evict every DELIVERY_CACHE entry belonging to a closed or evicted chat lane. */
+export function evictDeliveryCacheForLane(
+  laneKeys: string | readonly (string | null | undefined)[],
+): number {
+  const keys = Array.isArray(laneKeys) ? laneKeys : [laneKeys];
+  let evicted = 0;
+  for (const raw of keys) {
+    const lane = normalizeLaneKey(raw);
+    if (!lane) continue;
+    const rowKeys = DELIVERY_CACHE_KEYS_BY_LANE.get(lane);
+    if (!rowKeys) continue;
+    DELIVERY_CACHE_KEYS_BY_LANE.delete(lane);
+    for (const rowKey of rowKeys) {
+      if (DELIVERY_CACHE.delete(rowKey)) evicted += 1;
+    }
+  }
+  return evicted;
+}
+
+/** Clear all cached row classifications (used on dispose / source reset / tests). */
+export function clearDeliveryCache(): void {
+  DELIVERY_CACHE.clear();
+  DELIVERY_CACHE_KEYS_BY_LANE.clear();
+}
+
+/** Current entry count of the bounded DELIVERY_CACHE LRU (for tests and telemetry). */
+export function deliveryCacheSize(): number {
+  return DELIVERY_CACHE.size;
+}
 
 function classifyDelivery(row: NexusConversationRow): SessionDelivery | null {
   const body = unwrapPastedContent(row.body);
@@ -201,13 +318,17 @@ function classifyDelivery(row: NexusConversationRow): SessionDelivery | null {
 }
 
 /** A turn Nexus delivered into an agent's session (see sessionDelivery). */
-export function isBusDeliveryRow(row: NexusConversationRow, mode: ConversationMode): boolean {
-  return sessionDelivery(row, mode) !== null;
+export function isBusDeliveryRow(
+  row: NexusConversationRow,
+  mode: ConversationMode,
+  laneKey?: string | null,
+): boolean {
+  return sessionDelivery(row, mode, laneKey) !== null;
 }
 
 const DELIVERY_FAILED = /^Delivery to (.+?)(?: \((s_[\w-]+)\))? failed \(([^)]*)\):?\s*([\s\S]*)$/;
 
-/** A Nexus delivery report ("Delivery to nimbus (s_…) failed (contract_error):
+/** A Nexus delivery report ("Delivery to peer (s_…) failed (contract_error):
  * …"), or null. Only Nexus itself reports deliveries. */
 export function parseDeliveryFailure(from: string, kind: string, body: string): InboxFailure | null {
   if (from.trim().toLowerCase() !== "nexus" || kind.trim().toLowerCase() !== "notification") return null;
@@ -247,22 +368,30 @@ function blockItems(row: NexusConversationRow, envelope: string): InboxItem[] {
 }
 
 /** The inbox items one turn carries, in order; none for any other row. */
-export function rowInboxItems(row: NexusConversationRow, mode: ConversationMode = "session"): InboxItem[] {
-  return sessionDelivery(row, mode)?.items ?? [];
+export function rowInboxItems(
+  row: NexusConversationRow,
+  mode: ConversationMode = "session",
+  laneKey?: string | null,
+): InboxItem[] {
+  return sessionDelivery(row, mode, laneKey)?.items ?? [];
 }
 
 /** The text a delivered turn carries after the daemon's envelope (what the
  * person typed after a paste), or "". */
-export function rowTextOutsideBlocks(row: NexusConversationRow): string {
-  return sessionDelivery(row)?.typed ?? "";
+export function rowTextOutsideBlocks(row: NexusConversationRow, laneKey?: string | null): string {
+  return sessionDelivery(row, "session", laneKey)?.typed ?? "";
 }
 
 /** Every inbox item in the lane's rows, oldest first, each once. */
-export function inboxItemsFromRows(rows: readonly NexusConversationRow[], mode: ConversationMode = "session"): InboxItem[] {
+export function inboxItemsFromRows(
+  rows: readonly NexusConversationRow[],
+  mode: ConversationMode = "session",
+  laneKey?: string | null,
+): InboxItem[] {
   const seen = new Set<string>();
   const items: InboxItem[] = [];
   for (const row of rows) {
-    for (const item of rowInboxItems(row, mode)) {
+    for (const item of rowInboxItems(row, mode, laneKey)) {
       if (seen.has(item.id)) continue;
       seen.add(item.id);
       items.push(item);
@@ -554,7 +683,7 @@ export function firstLine(text: string, max = 160): string {
   return line.length > max ? `${line.slice(0, max - 1)}…` : line;
 }
 
-/** A mark's spoken summary: "triage received 2 DMs and 1 channel post here". */
+/** A mark's spoken summary: "manager received 2 DMs and 1 channel post here". */
 export function traceLabel(owner: string, items: readonly Pick<InboxItem, "category">[]): string {
   const dms = items.filter((item) => item.category === "dm").length;
   const channels = items.filter((item) => item.category === "channel").length;

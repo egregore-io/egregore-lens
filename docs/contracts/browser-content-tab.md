@@ -1,8 +1,8 @@
 # BrowserContentTab Contract - standard-contract spec
 
-Status: DRAFT (2026-07-08) · author enzo · review Indigo (+ Linus/Remy)
+Status: DRAFT (2026-07-08) · author designer · review Integrator (+ Architect/Implementer)
 Tracker row: C20 in ./00-index.md
-Origin: the browser/preview surface (internal/research/SPEC-browser-preview-review.md §2) routes every opened item to a content-category tab (pdf, spreadsheet, presentation, document, html, image, url/live). Owner: each category is its own tab type, natively contracted.
+Origin: the browser/preview surface (the design notes §2) routes every opened item to a content-category tab (pdf, spreadsheet, presentation, document, html, image, url/live). Operator: each category is its own tab type, natively contracted.
 > Hub: [00-index.md](./00-index.md)
 
 ## 0. Decision - what owns this seam
@@ -15,7 +15,7 @@ tabs select visibility only.
 
 ## 1. The derived record
 
-> **OWNERSHIP CORRECTION (Owner, 2026-07-08, second ocular): the split is by SOURCE,
+> **OWNERSHIP CORRECTION (Operator, 2026-07-08, second ocular): the split is by SOURCE,
 > not content type. A PATH → FILES; a URL → BROWSER. ALL files are owned by Files —
 > pdf, image, document, spreadsheet, presentation, AND .html files. The Browser is
 > web-only. So the only Browser content categories are `url` and `live`; every
@@ -43,7 +43,7 @@ type BrowserContentTab = Readonly<{
 }>;
 ```
 
-## 1.5 Surface shape (Owner, 2026-07-08 — CORRECTED same day)
+## 1.5 Surface shape (Operator, 2026-07-08 — CORRECTED same day)
 
 - T-1550/T-1555. Browser has one strip of website tabs. File tabs live in Files.
   Resting the pointer on the website strip reveals the address bar over the page.
@@ -76,11 +76,11 @@ type BrowserContentTab = Readonly<{
   owns default-browser and `BROWSER` resolution. Lens keeps its own profile
   and environment.
 
-Earlier "top = capability selector" wording is dead — Owner corrected it: the
+Earlier "top = capability selector" wording is dead — Operator corrected it: the
 top strip is the open documents themselves; websites are the only nested level.
 
 Neither strip owns context or routing. The browser surface itself is NATIVE — a
-registered pane contribution like the terminal, never a manifest plugin (Owner
+registered pane contribution like the terminal, never a manifest plugin (Operator
 2026-07-08; the spike's plugin form was scaffolding only).
 
 ## 2. Derivation rules
@@ -113,7 +113,7 @@ registered pane contribution like the terminal, never a manifest plugin (Owner
 ## 4. Silent-violation mode this kills
 
 Type-by-caller drift: an open path hardcoding "this is html" and diverging from
-the router (the `[::1]` → `url` misclassification indigo caught is the seed
+the router (the `[::1]` → `url` misclassification integrator caught is the seed
 incident); and blank-pane tabs for unregistered types.
 
 ## 5. Out of scope

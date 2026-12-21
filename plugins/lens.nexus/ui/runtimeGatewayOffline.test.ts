@@ -8,7 +8,7 @@ const gateway = "http://127.0.0.1:4100";
 const lane = { agentId: "a_one", sessionId: "s_one", gatewayUrl: gateway };
 const member = { ...lane, name: "one", agent: "claude", presence: "online" };
 const viewer: NexusStatus = { configured: true, connected: true, gatewayUrl: gateway, recordingMode: "gateway",
-  localOperatorName: "owner", localOperatorProject: "default", writeAuthenticated: true };
+  localOperatorName: "supervisor", localOperatorProject: "default", writeAuthenticated: true };
 const outage = new Error(`Error invoking remote method 'lens:invoke': Error: nexus.queue_snapshot: nexus gateway unreachable at ${gateway}: timed out`);
 const row = (id: string) => ({ id, occurrenceId: id, role: "agent", text: id, when: 1 });
 const instances: NexusUi[] = [];
@@ -84,7 +84,7 @@ it("retains the proved lane, channel and roster on queue failure, probes in the 
   await expect(h.ui.refreshQueueProjection("one", lane)).rejects.toThrow(/unreachable/);
   expect(h.ui.store.getSnapshot()).toMatchObject({ gatewayOffline: true, status: { connected: false, writeAuthenticated: false },
     members: [member], threads: [{ name: "general" }] });
-  expect(h.ui.sessionConversationRows("one", "owner", lane).map(r => r.body)).toEqual(["old"]);
+  expect(h.ui.sessionConversationRows("one", "supervisor", lane).map(r => r.body)).toEqual(["old"]);
   expect(h.ui.channelLanes.peek(gateway, "general")?.entries).toBe(held);
   await expect(h.ui.send("session", "one", "no", { sessionAuthority: lane })).rejects.toThrow(/read-only/);
   await expect(h.ui.send("thread", "general", "no")).rejects.toThrow(/read-only/);
@@ -100,7 +100,7 @@ it("retains the proved lane, channel and roster on queue failure, probes in the 
   await h.ui.refreshSessionDelta("one", lane);
   await h.ui.syncChannel("general", gateway);
   expect(h.invoke.mock.calls.filter(([verb]) => verb === "session_transcript").at(-1)?.[1]).toMatchObject({ anchorRowId: "cursor-1" });
-  expect(h.ui.sessionConversationRows("one", "owner", lane).map(r => r.body)).toEqual(["old", "new"]);
+  expect(h.ui.sessionConversationRows("one", "supervisor", lane).map(r => r.body)).toEqual(["old", "new"]);
   expect(h.ui.channelLanes.peek(gateway, "general")?.entries.map(e => e.messageId)).toEqual(["old", "new"]);
 });
 
@@ -118,7 +118,7 @@ it("a Gateway health outage can retain a proved view, then revokes it before a n
   const pending = h.ui.store.refresh();
   await vi.waitFor(() => expect(h.ui.store.getSnapshot().gatewayOffline).toBe(false));
   expect(h.ui.store.getSnapshot().members).toEqual([]);
-  expect(h.ui.sessionConversationRows("one", "owner", lane)).toEqual([]);
+  expect(h.ui.sessionConversationRows("one", "supervisor", lane)).toEqual([]);
   expect(h.ui.channelLanes.peek(gateway, "general")).toBeNull();
   finish({ members: [] });
   await pending;
@@ -208,13 +208,13 @@ it("a mounted lane's first saved-history SDK transport failure confirms the outa
   await h.pushTranscript();
   expect(h.ui.store.getSnapshot().gatewayOffline).toBe(true);
   expect(h.invoke.mock.calls.filter(([verb]) => verb === "status")).toHaveLength(statusReads + 1);
-  expect(h.ui.sessionConversationRows("one", "owner", lane).map(r => r.body)).toEqual(["old"]);
+  expect(h.ui.sessionConversationRows("one", "supervisor", lane).map(r => r.body)).toEqual(["old"]);
   h.history(null);
   h.status(viewer);
   h.advance();
   await vi.advanceTimersByTimeAsync(4_000);
   expect(h.ui.store.getSnapshot().gatewayOffline).toBe(false);
-  expect(h.ui.sessionConversationRows("one", "owner", lane).map(r => r.body)).toEqual(["old", "new"]);
+  expect(h.ui.sessionConversationRows("one", "supervisor", lane).map(r => r.body)).toEqual(["old", "new"]);
   expect(h.invoke.mock.calls.filter(([verb]) => verb === "session_transcript").at(-1)?.[1]).toMatchObject({ anchorRowId: "cursor-1" });
   release();
 });
@@ -237,7 +237,7 @@ it.each(["thread_history", "session_transcript"])("keeps writes blocked while a 
   await expect(h.ui.send("thread", "general", "unsent")).rejects.toThrow(/read-only/);
   expect(h.invoke.mock.calls.some(([name]) => name === "post")).toBe(false);
   expect(h.invoke.mock.calls.filter(([name]) => name === "members").at(-1)?.[1]).toMatchObject({
-    expectedViewer: { localOperatorName: "owner", localOperatorProject: "default" },
+    expectedViewer: { localOperatorName: "supervisor", localOperatorProject: "default" },
   });
   release(verb === "thread_history" ? { gatewayUrl: gateway, entries: [] } : { events: [] });
   await retry;

@@ -16,9 +16,9 @@ afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
 const item: ActionItem = {
   ...EMPTY_DRAFT, id: "target", createdAt: 1, updatedAt: 2, acceptance_criteria: "Pass QA",
-  assignee: { type: "profile", id: "bravo" },
+  assignee: { type: "profile", id: "bot" },
 };
-const conflict = { itemId: "other", ref: "T-15", title: "Active", agentId: "bravo" };
+const conflict = { itemId: "other", ref: "T-15", title: "Active", agentId: "bot" };
 const busy = { ok: false, code: "ALREADY_IN_PROGRESS", conflict, message: "Already active" };
 function setup(overrides: Partial<ActionItem> = {}) {
   const start = vi.fn().mockResolvedValue({ ok: true });
@@ -36,10 +36,10 @@ it("only parks the confirmed active item and refreshes on success", async () => 
   start.mockResolvedValueOnce(busy);
   click("Start");
   await screen.findByText(/T-15.*Active/);
-  expect(start).toHaveBeenCalledExactlyOnceWith({itemId: "target", agentId: "bravo"});
+  expect(start).toHaveBeenCalledExactlyOnceWith({itemId: "target", agentId: "bot"});
   click("Pause and start");
   await waitFor(() => expect(store.refreshActionBoardItems).toHaveBeenCalledTimes(1));
-  expect(start).toHaveBeenLastCalledWith({itemId: "target", agentId: "bravo", parkCurrentItemId: "other"});
+  expect(start).toHaveBeenLastCalledWith({itemId: "target", agentId: "bot", parkCurrentItemId: "other"});
 });
 
 it("does not retry a stale switch and surfaces the refusal", async () => {
@@ -69,7 +69,7 @@ it("resumes approved UI work through Start", async () => {
   }]});
   click("Resume");
   await waitFor(() => expect(store.refreshActionBoardItems).toHaveBeenCalledTimes(1));
-  expect(start).toHaveBeenCalledExactlyOnceWith({itemId: "target", agentId: "bravo"});
+  expect(start).toHaveBeenCalledExactlyOnceWith({itemId: "target", agentId: "bot"});
 });
 
 it("does not confirm after reassignment", async () => {

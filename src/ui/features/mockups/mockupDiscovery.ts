@@ -131,7 +131,7 @@ export function collectMockupFilesFromTree(
     }
     if (SKIP_DIRS.has(node.name)) return;
     const children = node.children ?? [];
-    // C47 R (T-1561 6.2): a design run is listed once, by its manifest; its boards are not mock-ups of their own.
+    // C47 R (6.2): a design run is listed once, by its manifest; its boards are not mock-ups of their own.
     const manifest = children.find((child) => !child.is_dir && child.name === "design-run.json");
     if (manifest && runs) {
       const norm = normalizeMockupPath(manifest.path);
@@ -144,7 +144,7 @@ export function collectMockupFilesFromTree(
     const hasOwnerMarker = children.some((child) => !child.is_dir && child.name === ".mockup-owner");
     const isMockupDir = node.name === "mockups" || /.-mockups$/.test(node.name) || hasOwnerMarker;
     const nextInMockupFolder = ancestorInMockupFolder || isMockupDir;
-    // T-1743: a plain mock-up folder opens as one set of boards (derived at read time), so it is
+    // a plain mock-up folder opens as one set of boards (derived at read time), so it is
     // listed once, by its folder's manifest path; no manifest is written. Subfolders list on their own.
     const page = runs
       ? children.find((child) => !child.is_dir && isHtmlPath(child.name) && (nextInMockupFolder || isMockupPath(child.path)))
@@ -183,7 +183,7 @@ export function buildProjectMockupCatalog(params: {
   };
 
   for (const file of params.files) addPath(file);
-  // T-1743: a folder listed by its manifest path (a design run, or a plain folder read as one)
+  // a folder listed by its manifest path (a design run, or a plain folder read as one)
   // is one entry; its pages linked from tickets are not listed again on their own.
   const runFolders = new Set(
     params.files.filter((file) => /(^|[\\/])design-run\.json$/.test(file.trim()))
@@ -227,7 +227,7 @@ export function buildProjectMockupCatalog(params: {
           a.baseName.localeCompare(b.baseName),
       );
     }
-    // T-1773: an edit sits under its version; the newest version (not an edit of it) leads the group.
+    // an edit sits under its version; the newest version (not an edit of it) leads the group.
     const primary = [...group].reverse().find((item) => !item.parsed?.edit) ?? group[group.length - 1]!;
     // A design run is named by its folder (its manifest is the one entry, C47 R).
     const name = isSiblingGroup ? primary.parsed!.stem
@@ -241,7 +241,7 @@ export function buildProjectMockupCatalog(params: {
         .map((ticket) => ({ ticket, decisions: runApprovalDecisions(ticket, runRoot) }))
         .find((row) => row.decisions.length > 0);
       const approved = decided?.decisions.filter((d) => d.approved) ?? [];
-      // T-1743: a plain folder's approvals are on its pages (as a single page's are), not on scopes.
+      // a plain folder's approvals are on its pages (as a single page's are), not on scopes.
       const folderRoot = normalizeMockupPath(runRoot);
       const pageTickets = decided ? [] : params.tickets.filter((ticket) =>
         ticketMockupPaths(ticket).some((ticketPath) => parentDirOf(normalizeMockupPath(ticketPath)) === folderRoot));
@@ -254,7 +254,7 @@ export function buildProjectMockupCatalog(params: {
         name,
         path: primary.rawPath,
         folder: mockupFolder(primary.rawPath),
-        // The folder, not its manifest file (a plain folder has none on disk, T-1743).
+        // The folder, not its manifest file (a plain folder has none on disk).
         relativePath: computeRelativePath(primary.rawPath, params.rootPaths).replace(/[\\/]?design-run\.json$/, "") || mockupFolder(primary.rawPath),
         versionLabel: "",
         versionCount: 1,
@@ -443,7 +443,7 @@ async function readTicketDocumentsBounded(
 }
 
 /**
- * T-1185: the files attached to these tickets on the board, read through the board's own
+ * the files attached to these tickets on the board, read through the board's own
  * associations door (as the ticket's Documents section reads them), only for tickets the board
  * counts documents on. Cached per (visit, ticketId, documentCount), deduped in flight, and
  * bounded in concurrency so large boards never flood the Electron bridge invoke queue.
@@ -563,7 +563,7 @@ export function useProjectMockups(
       setLoading(true);
     }
     setError("");
-    // T-1747: the project's own mock-ups folder is a built-in root: no resource registration needed.
+    // the project's own mock-ups folder is a built-in root: no resource registration needed.
     const builtInRoot = readMockupsPath
       ? readMockupsPath(selectedProjectId).then((result) => (result.exists ? result.path : null), () => null)
       : Promise.resolve(null);

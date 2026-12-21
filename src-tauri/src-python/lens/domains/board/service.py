@@ -1,4 +1,4 @@
-"""Action Board v2 IPC service (``board.*`` commands, T-1297)."""
+"""Action Board revision 2 IPC service (``board.*`` commands)."""
 from __future__ import annotations
 
 import json
@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 
 # IPC commands on BoardService are only reachable from the local authenticated Lens UI
 # (operator session). Never trust client-supplied actor/actorRole for authorization.
-_IPC_OPERATOR_ACTOR = "earl"
+_IPC_OPERATOR_ACTOR = "operator"
 _IPC_OPERATOR_ROLE = "operator"
 
 
@@ -94,7 +94,7 @@ def _project_lens_items(items_models: list[Any]) -> list[dict[str, Any]]:
     """Enrich PersistedActionItem models (ms timestamps) with canonical board_items precedence & boardLinks."""
     conn = board_store._connect_ui_cache_db()
     try:
-        board_store.ensure_board_v2_schema(conn)
+        board_store.ensure_board_schema(conn)
         # Load canonical board_items map first so canonical board_items takes precedence on conflicting rows
         brows = conn.execute(
             """
@@ -205,7 +205,7 @@ def _project_lens_items_subset(conn: Any, items_models: list[Any], item_ids: set
     placeholders = ",".join("?" for _ in ordered)
     canonical_by_id: dict[str, dict[str, Any]] = {}
     try:
-        board_store.ensure_board_v2_schema(conn)
+        board_store.ensure_board_schema(conn)
         brows = conn.execute(
             f"""
             SELECT id, type, subtype, title, description, status, priority, owner, required_role,
@@ -324,7 +324,7 @@ def _project_single_lens_item(item_id: str, items_models: list[Any] | None = Non
 
 def _hydrate_single_lens_item_sync(item_id: str) -> dict[str, Any]:
     """Fetch and project one item for ``projection='lens'`` in O(1) SQL queries
-    without scanning the whole ``action_items`` / ``board_items`` tables (T-373)."""
+    without scanning the whole ``action_items`` / ``board_items`` tables."""
     from lens.domains.projects.action_column_rules import ColumnsCache
     from lens.domains.projects.action_item_associations import attach_item_association_summaries
     from lens.domains.projects.action_item_updates import (
@@ -336,7 +336,7 @@ def _hydrate_single_lens_item_sync(item_id: str) -> dict[str, Any]:
 
     conn = board_store._connect_ui_cache_db()
     try:
-        board_store.ensure_board_v2_schema(conn)
+        board_store.ensure_board_schema(conn)
         row = conn.execute(
             "SELECT item_json, ref_number FROM action_items WHERE id = ?",
             (item_id,),
@@ -705,12 +705,12 @@ def _list_lens_items_cached_sync(
     owner: Any = None,
 ) -> dict[str, Any]:
     """Return ``{"items": ..., "headSeq": ...}`` using exact multi-table watermark
-    caching + incremental delta patching + fast direct dict projection (T-373)."""
+    caching + incremental delta patching + fast direct dict projection."""
     global _LENS_BOARD_LIST_CACHE
 
     conn = board_store._connect_ui_cache_db()
     try:
-        board_store.ensure_board_v2_schema(conn)
+        board_store.ensure_board_schema(conn)
         file_key = _conn_file_key(conn)
         sv_row = conn.execute("PRAGMA schema_version").fetchone()
         schema_version = int(sv_row[0]) if sv_row is not None else -1
@@ -865,7 +865,7 @@ def _list_lens_items_cached_sync(
 
                         # Expand blocker dependents: if any changed/deleted item is a `blocks`
                         # source, its target tickets must be re-hydrated so `blocked`,
-                        # `blockedByCount`, and `blockedByRefs` never go stale (T-373).
+                        # `blockedByCount`, and `blockedByRefs` never go stale.
                         touched_sources = changed_ids | deleted_ids
                         if touched_sources:
                             from lens.domains.projects.action_item_associations import _extended_link_rows
@@ -1768,7 +1768,7 @@ class BoardService(CommandService):
             return {"ok": False, "code": "INVALID_ARGS", "message": "id is required"}
         conn = board_store._connect_ui_cache_db()
         try:
-            board_store.ensure_board_v2_schema(conn)
+            board_store.ensure_board_schema(conn)
             in_legacy = (
                 conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='action_items'").fetchone() is not None
                 and conn.execute("SELECT 1 FROM action_items WHERE id = ?", (item_id,)).fetchone() is not None
@@ -1787,7 +1787,7 @@ class BoardService(CommandService):
             return {"ok": True, "deleted": True, "id": item_id}
         conn = board_store._connect_ui_cache_db()
         try:
-            board_store.ensure_board_v2_schema(conn)
+            board_store.ensure_board_schema(conn)
             conn.execute("BEGIN IMMEDIATE")
             if conn.execute("SELECT 1 FROM board_items WHERE id = ?", (item_id,)).fetchone() is None:
                 conn.rollback()
@@ -2028,10 +2028,12 @@ class BoardService(CommandService):
         project_id = d.get("projectId") if "projectId" in d else d.get("project_id") if has_pid else None
         item_id = d.get("itemId") if "itemId" in d else d.get("item_id")
         include_done = bool(d.get("includeDone", d.get("include_done", False)))
+        pull_only = bool(d.get("pullOnly", d.get("pull_only", False)))
         return await run_blocking(
             jira_sync.sync_now,
             connection_id=connection_id,
             project_id=project_id,
             item_id=str(item_id) if item_id else None,
             include_done=include_done,
+            pull_only=pull_only,
         )

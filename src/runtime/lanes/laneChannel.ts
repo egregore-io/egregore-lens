@@ -1,5 +1,5 @@
 /**
- * Renderer client for the Lens event bus (T-1170): one channel per lane.
+ * Renderer client for the Lens event bus: one channel per lane.
  *
  * Backend frames arrive on `lanes:<channelId>` as AG-UI CustomEvent "lane"
  * (through the EventEmitter seam). A `resync` ack or a `gap` frame means the
@@ -113,7 +113,7 @@ export function decodeLaneFrame(payload: unknown): LaneFrame | null {
  * subscribers for a document that no longer exists. On an unexpected Python
  * bridge exit (`lens:bridge-restarted`), every active desktop channel
  * automatically re-subscribes and emits a `reset` gap so views resync cleanly
- * instead of staying orphaned at `live=0` (T-1909). */
+ * instead of staying orphaned at `live=0`. */
 const openChannels = new Map<string, (restartGen: number) => Promise<void>>();
 let releaseOnPageHideInstalled = false;
 let bridgeRestartGen = 0;

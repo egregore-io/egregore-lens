@@ -4,7 +4,7 @@ Contract §3.2 (FROZEN). The host is the plugin's ONLY door to the kernel:
 - ``command(fn)``: wire name is DERIVED (``<ns>.<fn.__name__>``) — a foreign
   namespace is inexpressible, not merely validated.
 - ``storage`` / ``storage_dir``: private, scoped to the plugin id.
-- ``lanes``: the Lens event bus (T-1170), gated by ``lanes`` / ``laneUses``.
+- ``lanes``: the Lens event bus, gated by ``lanes`` / ``laneUses``.
 - ``sidecar(id)``: handles for the plugin's OWN sidecars.
 - ``kernel``: capability-gated read access to kernel services.
 
@@ -287,7 +287,7 @@ class BackendHost:
                 )
             _REGISTRY[wire] = wrapped
 
-    # -- MCP agent tools (T-781) -------------------------------------------
+    # -- MCP agent tools -------------------------------------------
     def tool(
         self,
         tool_id: str,
@@ -370,7 +370,7 @@ class BackendHost:
         storage, so the ``storage`` capability must be declared too. The
         kernel owns WHERE; the contents are the plugin's own (I3) — UNLESS
         the declaration names a content type, which grants the kernel the
-        REVERSE read (Owner 2026-07-11: declared `pact-sessions` spaces are
+        REVERSE read (declared `pact-sessions` spaces are
         what platform-wide session search sweeps)."""
         if not any(space.slug == slug for space in self.manifest.data_spaces):
             raise PluginGateError(
@@ -404,7 +404,7 @@ class BackendHost:
 
         return pactree
 
-    # -- lanes: the Lens event bus (T-1170) --------------------------------
+    # -- lanes: the Lens event bus --------------------------------
     @property
     def lanes(self) -> "PluginLanes":
         """The plugin's door to the Lens event bus. Publishing and subscribing
@@ -496,7 +496,7 @@ class PluginLanes:
 
     def bind_data_store(self, lane: str, slug: str) -> None:
         """Bind one of the plugin's own event lanes to its declared ``BackendHost.data`` store
-        without exposing the backing filesystem path to the plugin (T-1896)."""
+        without exposing the backing filesystem path to the plugin."""
         if self._host is None:
             raise PluginGateError(
                 self._plugin_id,

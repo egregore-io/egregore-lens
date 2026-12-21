@@ -1,4 +1,4 @@
-"""T-1743: a plain mock-up folder opens in the Mock-ups design, derived at read time, never written."""
+"""a plain mock-up folder opens in the Mock-ups design, derived at read time, never written."""
 
 import os
 from pathlib import Path
@@ -32,7 +32,7 @@ def versions(tmp_path):
     _page(root / "peek-v2-edit-1.html", "Shared peeks · v2")
     _page(root / "board-v1.html", None)
     (root / "notes.md").write_text("notes", "utf-8")
-    (root / ".mockup-owner").write_text("orbit\n", "utf-8")
+    (root / ".mockup-owner").write_text("orator\n", "utf-8")
     return root
 
 
@@ -44,12 +44,12 @@ def test_versions_and_an_edit_derive_from_filenames(versions):
     assert [(d["letter"], d["name"]) for d in m["directions"]] == [("A", "board"), ("B", "Shared peeks")]
     assert m["order"] == ["board-v1", "peek", "peek-v2", "peek-v2-edit-1", "peek-v3"]
     revs = _revs(read)
-    # T-1773: an edit sits under the version it came from ("edit 1", B2e1); v3 keeps its number.
+    # an edit sits under the version it came from ("edit 1", B2e1); revision 3 keeps its number.
     assert [revs[r]["label"] for r in m["order"]] == ["A1", "B1", "B2", "B2e1", "B3"]
     assert revs["peek-v2-edit-1"]["title"] == "edit 1"
     assert revs["peek-v2-edit-1"]["edit"] == {"of": "peek-v2", "number": 1}
     assert "edit" not in revs["peek-v3"]
-    # Lineage only from suffixes: v2 after the plain page, the edit from v2, v3 after v2 (not the edit).
+    # Lineage only from suffixes: revision 2 after the plain page, the edit from revision 2, revision 3 after revision 2 (not the edit).
     assert {r: revs[r]["parent"] for r in m["order"]} == {
         "board-v1": None, "peek": None, "peek-v2": "peek", "peek-v2-edit-1": "peek-v2", "peek-v3": "peek-v2"}
     # Labels: the page's <title>, else the filename.
@@ -159,7 +159,7 @@ def test_a_page_link_escaping_the_folder_is_skipped(tmp_path):
 
 
 def test_a_saved_edit_reads_its_change_set_and_sits_under_its_version(tmp_path):
-    """T-1773: Lens's Save as new version writes <stem>-edit-N.html and <stem>-edit-N.html.edits.json."""
+    """Lens's Save as new version writes <stem>-edit-N.html and <stem>-edit-N.html.edits.json."""
     root = tmp_path / "t1754-integrations-mockups"
     root.mkdir()
     _page(root / "integrations-v1.html", "Integrations · v1")
@@ -167,7 +167,7 @@ def test_a_saved_edit_reads_its_change_set_and_sits_under_its_version(tmp_path):
     _page(root / "integrations-v2-edit-1.html", "Integrations · v2")
     _page(root / "integrations-v2-edit-2.html", "Integrations · v2")
     (root / "integrations-v2-edit-1.html.edits.json").write_text(
-        '{"schema": "lens.mockup-edits.v1", "saved_by": "Owner", "instructions": ["1. a", "2. b", "3. c"],'
+        '{"schema": "lens.mockup-edits.v1", "saved_by": "Director", "instructions": ["1. a", "2. b", "3. c"],'
         ' "operations": [{"kind": "text"}, {"kind": "style"}, {"kind": "remove"}]}', "utf-8")
     (root / "integrations-v2-edit-2.html.edits.json").write_text("not json", "utf-8")
     before = _snapshot(root)
@@ -176,7 +176,7 @@ def test_a_saved_edit_reads_its_change_set_and_sits_under_its_version(tmp_path):
     revs = _revs(read)
     assert m["order"] == ["integrations-v1", "integrations-v2", "integrations-v2-edit-1", "integrations-v2-edit-2"]
     assert [revs[r]["label"] for r in m["order"]] == ["A1", "A2", "A2e1", "A2e2"]
-    assert revs["integrations-v2-edit-1"]["edit"] == {"of": "integrations-v2", "number": 1, "changes": 3, "by": "Owner"}
+    assert revs["integrations-v2-edit-1"]["edit"] == {"of": "integrations-v2", "number": 1, "changes": 3, "by": "Director"}
     # A change set Lens cannot read still leaves the edit listed, with no count.
     assert revs["integrations-v2-edit-2"]["edit"] == {"of": "integrations-v2", "number": 2}
     assert [revs[r]["parent"] for r in m["order"]] == [None, "integrations-v1", "integrations-v2", "integrations-v2"]

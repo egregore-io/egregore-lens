@@ -1,5 +1,5 @@
 /* ==========================================================================
-   T-584 · Native PDF Viewer & Editor (matches approved index-v3.html?v=3)
+   Native PDF Viewer & Editor (matches approved index-v3.html?v=3)
    Strictly registered --lens-* tokens; zero Tailwind utilities.
    ========================================================================== */
 
@@ -795,7 +795,7 @@
 }
 
 /* ==========================================================================
-   T-652 Slice 2: Tracked Suggestions, Inline Ask, Ambient AI, Marks, History
+   Slice 2: Tracked Suggestions, Inline Ask, Ambient AI, Marks, History
    ========================================================================== */
 
 /* Shared Stage Shell for Floating Cards / Inline Popover */
@@ -1607,7 +1607,7 @@
   color: var(--lens-text-muted);
 }
 
-/* Beside-Mark Pins & T-653 Floating Card */
+/* Beside-Mark Pins & Floating Card */
 .pdf-marks-layer {
   position: absolute;
   inset: 0;
@@ -1885,7 +1885,7 @@
   border-color: var(--lens-border-focus);
 }
 
-/* T-981: the field sits in its mention holder (chips inside the field). */
+/* the field sits in its mention holder (chips inside the field). */
 .pdf-beside-reply-box > .lens-comments-mention-field {
   flex: 1 1 auto;
   min-width: 0;
@@ -1951,7 +1951,7 @@
   gap: 4px;
 }
 
-/* T-1035c: the comment box camera, sized like the send button beside it. */
+/* c: the comment box camera, sized like the send button beside it. */
 .pdf-beside-draft-actions .review-screenshot-toggle {
   width: 30px;
   height: 30px;
@@ -1984,7 +1984,7 @@
 }
 
 /* ==========================================================================
-   T-652 Slice 3: Single-Row Unified Toolbar, Select-to-Ask Region, Error Bar
+   Slice 3: Single-Row Unified Toolbar, Select-to-Ask Region, Error Bar
    ========================================================================== */
 
 .pdf-toolbar {

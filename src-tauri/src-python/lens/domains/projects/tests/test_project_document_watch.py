@@ -9,7 +9,7 @@ from lens.project_document_rules import check_page
 from lens.project_document_watch import PageChecks
 
 BAD = "---\ntemplate: note\n---\n# Plan\n| Field | Value |\n| --- | --- |\n| Agent |\n"
-GOOD = BAD.replace("| Agent |", "| Agent | Timber |")
+GOOD = BAD.replace("| Agent |", "| Agent | Tester |")
 
 
 @pytest.fixture()
@@ -58,7 +58,7 @@ def test_partial_replacement_and_missed_changes(home):
     assert not fixed.issues
     assert not checks.poll(now=6)
     old = path.stat()
-    path.write_text(GOOD.replace("Timber", "Owner"))
+    path.write_text(GOOD.replace("Tester", "Operator"))
     os.utime(path, ns=(old.st_atime_ns, old.st_mtime_ns))
     assert not checks.poll(now=8)
     [revised] = checks.poll(now=10)

@@ -1,4 +1,4 @@
-"""T-1159 Part 2 RED->GREEN tests: Python WS wiring for T-1161 Gateway push events."""
+"""Part 2 RED->GREEN tests: Python WS wiring for Gateway push events."""
 from __future__ import annotations
 
 import asyncio
@@ -12,10 +12,10 @@ from lens_nexus_plugin.projections import observe as observe_mod
 
 def _make_reader(
     *,
-    name: str = "triage",
+    name: str = "coordinator",
     base_url: str = "http://127.0.0.1:4100",
-    expected_agent_id: str = "a_triage",
-    expected_session_id: str = "s_triage",
+    expected_agent_id: str = "a_coordinator",
+    expected_session_id: str = "s_coordinator",
 ):
     reader = observe_mod.ObserveReader.__new__(observe_mod.ObserveReader)
     reader.name = name
@@ -71,13 +71,13 @@ def test_topic_event_reader_forwards_sys_agent_lifecycle_envelope():
             "topic": "sys.agent.lifecycle",
             "seq": 7,
             "ts": 1700000000000,
-            "sessionId": "s_rover",
+            "sessionId": "s_examiner",
             "lifecycle": "ready",
             "data": {
                 "t": "agent.lifecycle",
                 "commandId": "cmd_1",
-                "agentId": "a_rover",
-                "sessionId": "s_rover",
+                "agentId": "a_examiner",
+                "sessionId": "s_examiner",
                 "action": "restart",
                 "phase": "ready",
                 "revision": 3,
@@ -103,30 +103,30 @@ def test_observe_reader_forwards_transcript_updated_monotonic_and_fenced():
     # Matching session pushes mutation.
     reader._consume_message(json.dumps({
         "t": "session.transcript.updated",
-        "agentId": "a_triage",
-        "sessionId": "s_triage",
+        "agentId": "a_coordinator",
+        "sessionId": "s_coordinator",
         "latestSeq": 5,
         "ts": "2026-12-08T14:00:00.000Z",
     }))
     # Duplicate or lower seq is ignored.
     reader._consume_message(json.dumps({
         "t": "session.transcript.updated",
-        "agentId": "a_triage",
-        "sessionId": "s_triage",
+        "agentId": "a_coordinator",
+        "sessionId": "s_coordinator",
         "latestSeq": 5,
         "ts": "2026-12-08T14:00:01.000Z",
     }))
     reader._consume_message(json.dumps({
         "t": "session.transcript.updated",
-        "agentId": "a_triage",
-        "sessionId": "s_triage",
+        "agentId": "a_coordinator",
+        "sessionId": "s_coordinator",
         "latestSeq": 4,
         "ts": "2026-12-08T14:00:02.000Z",
     }))
     # Foreign sessionId or foreign agentId is rejected fail-closed.
     reader._consume_message(json.dumps({
         "t": "session.transcript.updated",
-        "agentId": "a_triage",
+        "agentId": "a_coordinator",
         "sessionId": "s_other",
         "latestSeq": 99,
         "ts": "2026-12-08T14:00:03.000Z",
@@ -134,23 +134,23 @@ def test_observe_reader_forwards_transcript_updated_monotonic_and_fenced():
     reader._consume_message(json.dumps({
         "t": "session.transcript.updated",
         "agentId": "a_other",
-        "sessionId": "s_triage",
+        "sessionId": "s_coordinator",
         "latestSeq": 100,
         "ts": "2026-12-08T14:00:04.000Z",
     }))
     # Strictly higher seq for matching binding advances.
     reader._consume_message(json.dumps({
         "t": "session.transcript.updated",
-        "agentId": "a_triage",
-        "sessionId": "s_triage",
+        "agentId": "a_coordinator",
+        "sessionId": "s_coordinator",
         "latestSeq": 6,
         "ts": "2026-12-08T14:00:05.000Z",
     }))
 
     assert [m["op"] for m in mutations] == ["transcript_updated", "transcript_updated"]
     assert [m["latestSeq"] for m in mutations] == [5, 6]
-    assert mutations[0]["agentId"] == "a_triage"
-    assert mutations[0]["runtimeSessionId"] == "s_triage"
+    assert mutations[0]["agentId"] == "a_coordinator"
+    assert mutations[0]["runtimeSessionId"] == "s_coordinator"
 
 
 def test_observe_reader_forwards_session_model_and_agent_lifecycle_fenced():
@@ -158,11 +158,11 @@ def test_observe_reader_forwards_session_model_and_agent_lifecycle_fenced():
 
     model_frame = {
         "t": "session.model",
-        "agentId": "a_triage",
-        "sessionId": "s_triage",
-        "runtimeId": "r_triage",
+        "agentId": "a_coordinator",
+        "sessionId": "s_coordinator",
+        "runtimeId": "r_coordinator",
         "version": 1,
-        "binding": {"agentId": "a_triage", "runtimeId": "r_triage", "sessionId": "s_triage"},
+        "binding": {"agentId": "a_coordinator", "runtimeId": "r_coordinator", "sessionId": "s_coordinator"},
         "backend": "headed",
         "revision": 3,
         "availability": "available",
@@ -182,8 +182,8 @@ def test_observe_reader_forwards_session_model_and_agent_lifecycle_fenced():
     lifecycle_frame = {
         "t": "agent.lifecycle",
         "commandId": "cmd_9",
-        "agentId": "a_triage",
-        "sessionId": "s_triage",
+        "agentId": "a_coordinator",
+        "sessionId": "s_coordinator",
         "action": "restart",
         "phase": "ready",
         "revision": 2,
@@ -205,7 +205,7 @@ def test_observe_reader_forwards_session_model_and_agent_lifecycle_fenced():
 
 
 def test_topic_reader_emits_gateway_push_capability_on_sys_agent_lifecycle_subscribe_err():
-    """T-1159 Part 2 r2: pre-T-1161 Gateways reject sys.agent.lifecycle with a permanent
+    """Part 2 r2: pre-Gateways reject sys.agent.lifecycle with a permanent
     unsupported-topic subscribe.err (often right after subscribe.ack). Emit a visible
     capability signal instead of going quietly stale, without false-positiving on auth
     or transient errors, and clear it once an upgraded Gateway acks or delivers events."""
@@ -234,7 +234,7 @@ def test_topic_reader_emits_gateway_push_capability_on_sys_agent_lifecycle_subsc
     reader._push_unsupported_emitted = False
 
     async def _run() -> None:
-        # 1. Auth refusal on a T-1161 Gateway must NOT mark Gateway as too old.
+        # 1. Auth refusal on a Gateway must NOT mark Gateway as too old.
         await reader._consume(json.dumps({
             "t": "subscribe.err",
             "topic": AGENT_LIFECYCLE_TOPIC,
@@ -242,7 +242,7 @@ def test_topic_reader_emits_gateway_push_capability_on_sys_agent_lifecycle_subsc
         }))
         assert not [e for e in emitted if e.get("kind") == "gateway_push_capability"]
 
-        # 2. Pre-T-1161 Gateway (e.g. 8938c6ea) emits subscribe.ack followed immediately
+        # 2. Pre-Gateway (e.g. 8938c6ea) emits subscribe.ack followed immediately
         # by subscribe.err ("sys.agent.lifecycle is not a Gateway message topic").
         reader._refused_topics.clear()
         await reader._consume(json.dumps({
@@ -278,7 +278,7 @@ def test_topic_reader_emits_gateway_push_capability_on_sys_agent_lifecycle_subsc
 
 
 def test_backend_status_and_fleet_reuse_preserve_latched_push_unsupported():
-    """T-1159 Part 2 r3 (H1): reloading the UI or opening a second window while the
+    """Part 2 r3 (H1): reloading the UI or opening a second window while the
     Python backend stays alive must still observe latched gatewayPushUnsupported via
     both status() and _ensure_fleet_reader reuse."""
     import asyncio
@@ -308,7 +308,7 @@ def test_backend_status_and_fleet_reuse_preserve_latched_push_unsupported():
         be._scoped_bearer = lambda _url: "tok"
         be._fleet_headers_for = lambda _b, _c: {"Authorization": "Bearer tok"}
 
-        # T-1170 B1 (replaces the nexus:fleet emit assertion): the latched state is
+        # B1 (replaces the nexus:fleet emit assertion): the latched state is
         # re-announced on lens.nexus/link; app.emit carries no fleet event.
         published: list[tuple[str, str, dict]] = []
         be._host = SimpleNamespace(lanes=SimpleNamespace(

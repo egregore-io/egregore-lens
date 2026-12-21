@@ -35,7 +35,7 @@ it("reads Projects and Board separately; switching Projects never writes the Boa
 });
 
 it("retains the operator override and reports a close-policy refusal", async () => {
-  const policy = { earlOnlyKinds:["feature"],pmAllowedKinds:["chore"],earlCanCloseAnything:true };
+  const policy = { oversightOnlyKinds:["feature"],pmAllowedKinds:["chore"],operatorCanCloseAnything:true };
   env.board.getClosePolicy.mockResolvedValue({ok:true,policy,projectId:"p"});
   env.board.setClosePolicy.mockResolvedValue({ok:false,message:"Forbidden"});
   render(<ClosePolicy projectId="p"/>);

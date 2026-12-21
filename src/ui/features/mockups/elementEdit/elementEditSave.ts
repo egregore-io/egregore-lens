@@ -1,4 +1,4 @@
-// T-1773: Save as new version, and Send to the owner. The reviewed file is never written: the
+// Save as new version, and Send to the owner. The reviewed file is never written: the
 // edited page is a NEW file `<stem>-edit-N.html` beside it, plus `<stem>-edit-N.html.edits.json`
 // with the change set (the old annotate tool's `instructions` + `operations`). Both go through the
 // workspace's own new-file door (workspace.save_binary_file_copy: same folder, created exclusively,

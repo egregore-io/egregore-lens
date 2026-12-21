@@ -22,7 +22,7 @@ vi.mock("@/stores/session/sessions", async (load) => {
   return { ...actual, useChatPort: () => primary };
 });
 
-// T-910 story 3: the session's terminal door is in its composer (it was the
+// story 3: the session's terminal door is in its composer (it was the
 // "chat-tools" Shell pill in the header row). Only the door's contract matters here.
 vi.mock("./composer/Composer", () => ({
   Composer: () => {
@@ -296,7 +296,7 @@ it.each(["warm", "cold"] as const)("uses the current native project across a glo
   else expect(finish).not.toHaveBeenCalled();
   expect(runBlock).not.toHaveBeenCalled();
 
-  // T-910 story 3: the session's Shell tab does not follow the selected chat.
+  // story 3: the session's Shell tab does not follow the selected chat.
   act(() => layout.focusSurface(mainChat));
   expect(terminalKeys()).toEqual([`local-session-shell:${sessionKey}`]);
   act(() => layout.focusSurface(paneId));

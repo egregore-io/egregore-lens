@@ -16,7 +16,7 @@ import { join, relative } from "node:path";
 //
 // The migration is complete only when every baseline reaches 0. The human-
 // readable catalog (owner phase, forcing function, deletion criteria) lives at
-// internal/plans/lens-window-composition-contracts/06-fallback-ledger.md.
+// the design notes.
 //
 // This intentionally does NOT gate legitimate, permanent behavior:
 //   - runtime fallbacks unrelated to this migration (appearance, profiles, token
@@ -88,7 +88,7 @@ const MARKERS = [
     owner: "Phase 8 / Phase 9",
     scopes: ["src/ui/extensions/projects-dashboard"],
     pattern: /window\.dispatchEvent/,
-    // T-1728: Cross-surface usage strip preference updates live in the owning
+    // Cross-surface usage strip preference updates live in the owning
     // Usage port (`src/ports/usage/UsagePort.ts` -> `usageStripPreferenceStore.ts`
     // in-process listener set + cross-window `storage` events). Intentional
     // local window invalidation for Projects Home Refresh lives at the owning

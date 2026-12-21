@@ -55,7 +55,7 @@ export function FileEditBar({
   onCancelSave: () => void;
   onConfirmSave: () => void;
   onRequestSave: () => void;
-  /** Optional explicit Undo command connected to the active editor (v27 B-198). */
+  /** Optional explicit Undo command connected to the active editor (B-198). */
   onUndo?: () => void;
   canUndo?: boolean;
   onRetryValidate?: () => void;

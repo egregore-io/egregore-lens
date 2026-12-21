@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 //
-// T-910 story 2 r2: Owner's live build (134eb14b3) hit "Python bridge is busy
+// story 2 r2: Operator's live build (134eb14b3) hit "Python bridge is busy
 // (pending invoke capacity 96 exceeded)" 45 s after start. RCA: each chat tab
 // that is shown starts about ten Nexus bridge invokes (two runtime_watch, one
 // from the lane header and one from the conversation, then commands, models,
@@ -29,8 +29,8 @@ import type { PluginContext } from "./plugin-api";
 import { NexusUi } from "./runtime";
 
 const gateway = "http://127.0.0.1:7777";
-// Owner's mix: twelve agents restored as chat tabs.
-const names = ["triage", "Orbit", "Bravo", "nel", "vector", "nimbus", "pulse", "Plank", "prism", "Ridge", "Timber", "Indigo"];
+// Operator's mix: twelve agents restored as chat tabs.
+const names = ["coordinator", "Drafter", "Implementer", "mentor", "checker", "maintainer", "porter", "Archivist", "inspector", "Monitor", "Designer", "Watcher"];
 const lanes = names.map((name, index) => ({ name, agentId: `a_${index}`, sessionId: `s_${index}` }));
 const disposers: Array<() => void> = [];
 
@@ -112,7 +112,7 @@ describe("Nexus chat tabs share the bridge", () => {
       await act(async () => {});
     }
     // Every tab was shown once, against a Gateway that answers nothing.
-    // r2.1/r2.2 (Timber): reads share a lane of 24 and cleanup (the parks
+    // r2.1/r2.2 (Sender): reads share a lane of 24 and cleanup (the parks
     // and stops each switch sends) a lane of 16; only controls such as the
     // hook capacity report go out at once. The plugin's reads and cleanup
     // together hold at most 40 of the bridge's 96 (was 138 before r2), so

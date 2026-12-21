@@ -1,5 +1,5 @@
 @layer lens-features {
-  /* At a glance the page under the tab row is centred, as v27 draws it; the
+  /* At a glance the page under the tab row is centred, in the earlier implementation draws it; the
      tab row itself stays where every other tab has it. */
   .lens-projects-dashboard-inner[data-glance] > .lens-projects-tab-panel {
     max-inline-size: 1180px;

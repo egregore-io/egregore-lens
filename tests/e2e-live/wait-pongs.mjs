@@ -12,7 +12,7 @@ const seen = new Set();
 let pass = 0;
 while (Date.now() < deadline && seen.size < 2) {
   pass += 1;
-  for (const name of ["lenskeeper", "prism"]) {
+  for (const name of ["maintainer", "peer"]) {
     if (seen.has(name)) continue;
     await page.getByText(name, { exact: true }).first().click({ timeout: 5000 }).catch(() => {});
     await page.waitForTimeout(1500);

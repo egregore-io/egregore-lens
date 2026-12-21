@@ -19,9 +19,14 @@ import { ProjectsRail } from "../ProjectsRail";
 
 vi.mock("@/plugin/workspaceTicketsDoor", () => ({
   WorkspaceTicketsSlot: () => null,
+  registerWorkspaceTicketsView: () => () => {},
 }));
 
 function openFromLauncher(name: string) {
+  // Workspace has no launcher; the Action Board tab keeps it in its header.
+  if (!screen.queryByRole("button", { name: "Open a tab" })) {
+    fireEvent.click(within(screen.getByRole("toolbar", { name: "Rail tabs" })).getByRole("button", { name: "Action Board" }));
+  }
   fireEvent.click(screen.getByRole("button", { name: "Open a tab" }));
   const dialog = screen.getByRole("dialog", { name: "Open a tab" });
   return within(dialog).getByRole("button", { name });
@@ -29,6 +34,7 @@ function openFromLauncher(name: string) {
 
 function selectBoardTab() {
   const dock = within(screen.getByRole("toolbar", { name: "Rail tabs" }));
+  if (dock.getByRole("button", { name: "Action Board" }).getAttribute("aria-pressed") === "true") return;
   expect(dock.getByRole("button", { name: "Workspace", pressed: true })).toBeTruthy();
   fireEvent.click(dock.getByRole("button", { name: "Action Board" }));
 }

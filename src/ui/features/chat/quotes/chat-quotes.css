@@ -382,7 +382,7 @@
     white-space: normal;
   }
 
-  /* T-1798: quoted words are Markdown, set in the card's quieter type. */
+  /* quoted words are Markdown, set in the card's quieter type. */
   .lens-chat-quote-markdown.markdown-body {
     color: inherit;
     font-size: inherit;
@@ -414,7 +414,7 @@
     margin-bottom: 0;
   }
 
-  /* ── v23 A-097..A-099: whole-message Reply chip + sent reply header ──── */
+  /* ── A-097..A-099: whole-message Reply chip + sent reply header ──── */
 
   .lens-chat-reply-chip {
     display: flex;

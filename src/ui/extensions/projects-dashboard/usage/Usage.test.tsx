@@ -675,7 +675,7 @@ describe("Claude sign-out advisory and unknown-impact gate", () => {
     usage.listActiveAgents.mockResolvedValueOnce({
       status: "available",
       agents: [
-        { name: "quartz", agentId: "a_quartz", sessionId: "s_quartz", presence: "online", project: "lens" },
+        { name: "scribe", agentId: "a_scribe", sessionId: "s_scribe", presence: "online", project: "lens" },
         { name: "sage", agentId: "a_sage", sessionId: "s_sage", presence: "busy", project: "" },
       ],
     });
@@ -688,7 +688,7 @@ describe("Claude sign-out advisory and unknown-impact gate", () => {
     expect(claude.getByText(/clears only Lens's saved credential and does not stop running agents/i)).toBeTruthy();
     expect(claude.getByText(/cannot verify which Claude account each agent uses/i)).toBeTruthy();
     expect(claude.queryByText(/will stop or need sign-in/i)).toBeNull();
-    expect(claude.getByText("quartz")).toBeTruthy();
+    expect(claude.getByText("scribe")).toBeTruthy();
     expect(claude.getByText("Online")).toBeTruthy();
     expect(claude.getByText("sage")).toBeTruthy();
     expect(claude.getByText("Busy")).toBeTruthy();
@@ -699,7 +699,7 @@ describe("Claude sign-out advisory and unknown-impact gate", () => {
 
     await claude.findByText("Active Claude agents from preflight check:");
     expect(claude.getByText(/Lens removed only its saved login and cannot verify which account each agent uses/i)).toBeTruthy();
-    expect(claude.getByText("quartz")).toBeTruthy();
+    expect(claude.getByText("scribe")).toBeTruthy();
     expect(claude.getByText("sage")).toBeTruthy();
 
     fireEvent.click(claude.getByRole("button", { name: "Dismiss" }));
@@ -709,14 +709,14 @@ describe("Claude sign-out advisory and unknown-impact gate", () => {
   it("uses singular wording when 1 Claude agent is detected", async () => {
     usage.listActiveAgents.mockResolvedValueOnce({
       status: "available",
-      agents: [{ name: "quartz", agentId: "a_quartz", sessionId: "s_quartz", presence: "online", project: "" }],
+      agents: [{ name: "scribe", agentId: "a_scribe", sessionId: "s_scribe", presence: "online", project: "" }],
     });
     render(<CliProxyPage section="accounts" onSection={vi.fn()} />);
     const claude = within(screen.getByRole("region", { name: "Claude" }));
 
     fireEvent.click(claude.getByRole("button", { name: "Remove Claude account 1" }));
     await claude.findByText("1 active Claude agent detected");
-    expect(claude.getByText("quartz")).toBeTruthy();
+    expect(claude.getByText("scribe")).toBeTruthy();
     expect(claude.getByText("Online")).toBeTruthy();
   });
 
@@ -847,7 +847,7 @@ describe("Claude sign-out advisory and unknown-impact gate", () => {
     const confirmRemove = claude.getByRole("button", { name: "Remove" }) as HTMLButtonElement;
     expect(confirmRemove.disabled).toBe(true);
 
-    release({ status: "available", agents: [{ name: "quartz", agentId: "a_quartz", sessionId: "s_quartz", presence: "online", project: "" }] });
+    release({ status: "available", agents: [{ name: "scribe", agentId: "a_scribe", sessionId: "s_scribe", presence: "online", project: "" }] });
     await claude.findByText("1 active Claude agent detected");
     expect((claude.getByRole("button", { name: "Remove" }) as HTMLButtonElement).disabled).toBe(false);
 

@@ -138,7 +138,7 @@ export function EgregoreBriefSurface({ pane }: PaneContributionRenderProps) {
     );
   }
   // A DRAFT chat has no session yet (sessions mint on first send): the brief
-  // stays unpopulated — one quiet line, no hero/tabs scaffold (Owner).
+  // stays unpopulated — one quiet line, no hero/tabs scaffold (Operator).
   if (!sessionId) {
     return (
       <section

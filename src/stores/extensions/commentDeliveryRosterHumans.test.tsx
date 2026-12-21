@@ -62,7 +62,7 @@ afterEach(cleanup);
 describe("Bug 3 & roster human support in useProjectCommentDelivery", () => {
   it("does not drop an unavailable project link from rosterTargets while live on Nexus, and includes human roster members", async () => {
     const coordinatorLink = link("triage", { target_id: "a_triage", role: "pm", metadata: { label: "triage" } });
-    const analystLink = link("kernel", { target_id: "a_kernel", metadata: { label: "kernel" } });
+    const analystLink = link("keeper", { target_id: "a_keeper", metadata: { label: "keeper" } });
     runtimeStub.get.mockResolvedValue({
       project: { id: "p1" },
       runtime_links: [coordinatorLink, analystLink],
@@ -75,7 +75,7 @@ describe("Bug 3 & roster human support in useProjectCommentDelivery", () => {
           id: "nexus",
           fleetDeclaration: { kinds: ["nexus-agent"], label: "Nexus agent" },
           fleet: {
-            // Simulate triage's Fleet row transiently unavailable while kernel is online.
+            // Simulate manager's Fleet row transiently unavailable while reviewer is online.
             getSnapshot: (links: readonly ProjectIntegrationRuntimeLink[]) =>
               links.map((item) => ({
                 linkId: item.id,
@@ -90,8 +90,8 @@ describe("Bug 3 & roster human support in useProjectCommentDelivery", () => {
             roster: {
               getSnapshot: () => [
                 { gatewayUrl: "http://127.0.0.1:4100", agentId: "a_triage", node: null, label: "triage", state: "online", memberKind: "agent" },
-                { gatewayUrl: "http://127.0.0.1:4100", agentId: "a_kernel", node: null, label: "kernel", state: "online", memberKind: "agent" },
-                { gatewayUrl: "http://127.0.0.1:4100", agentId: "a_owner", node: null, label: "Owner", state: "online", memberKind: "human" },
+                { gatewayUrl: "http://127.0.0.1:4100", agentId: "a_keeper", node: null, label: "keeper", state: "online", memberKind: "agent" },
+                { gatewayUrl: "http://127.0.0.1:4100", agentId: "a_host", node: null, label: "Host", state: "online", memberKind: "human" },
               ],
               subscribe: () => () => undefined,
               refresh: async () => undefined,
@@ -105,24 +105,24 @@ describe("Bug 3 & roster human support in useProjectCommentDelivery", () => {
     const { result } = renderHook(() => useProjectCommentDelivery({ projectId: "p1" }));
     await waitFor(() => expect(result.current?.targets).toHaveLength(2));
 
-    // kernel is live in project targets -> deduplicated out of rosterTargets.
-    // triage is unavailable in project targets -> kept live in rosterTargets instead of vanishing from both!
-    // Owner (human) is preserved in rosterTargets with memberKind: "human".
+    // reviewer is live in project targets -> deduplicated out of rosterTargets.
+    // manager is unavailable in project targets -> kept live in rosterTargets instead of vanishing from both!
+    // Operator (human) is preserved in rosterTargets with memberKind: "human".
     const rosterLabels = (result.current?.rosterTargets ?? []).map((t) => [t.label, t.memberKind]);
     expect(rosterLabels).toEqual([
       ["triage", "agent"],
-      ["Owner", "human"],
+      ["Host", "human"],
     ]);
 
-    const operatorTarget = result.current!.rosterTargets!.find((t) => t.label === "Owner")!;
+    const operatorTarget = result.current!.rosterTargets!.find((t) => t.label === "Host")!;
     await expect(
-      result.current!.send(operatorTarget, { text: "Ping @Owner", key: "lens-comment:owner-1" }),
+      result.current!.send(operatorTarget, { text: "Ping @Host", key: "lens-comment:host-1" }),
     ).resolves.toEqual({ status: "accepted", providerId: "lens.nexus", messageId: "m_ok" });
     expect(rosterSend).toHaveBeenCalledTimes(1);
   });
 
   it("never binds a human Nexus roster member as an implicit agent owner on Operator-assigned tickets", async () => {
-    const analystLink = link("kernel", { target_id: "a_kernel", metadata: { label: "kernel" } });
+    const analystLink = link("keeper", { target_id: "a_keeper", metadata: { label: "keeper" } });
     runtimeStub.get.mockResolvedValue({
       project: { id: "p1" },
       runtime_links: [analystLink],
@@ -143,8 +143,8 @@ describe("Bug 3 & roster human support in useProjectCommentDelivery", () => {
             send: vi.fn(async () => ({ status: "accepted" as const, messageId: "m_link" })),
             roster: {
               getSnapshot: () => [
-                { gatewayUrl: "http://127.0.0.1:4100", agentId: "a_kernel", node: null, label: "kernel", state: "online", memberKind: "agent" },
-                { gatewayUrl: "http://127.0.0.1:4100", agentId: "a_owner", node: null, label: "Owner", state: "online", memberKind: "human" },
+                { gatewayUrl: "http://127.0.0.1:4100", agentId: "a_keeper", node: null, label: "keeper", state: "online", memberKind: "agent" },
+                { gatewayUrl: "http://127.0.0.1:4100", agentId: "a_host", node: null, label: "Host", state: "online", memberKind: "human" },
               ],
               subscribe: () => () => undefined,
               refresh: async () => undefined,
@@ -156,12 +156,12 @@ describe("Bug 3 & roster human support in useProjectCommentDelivery", () => {
     ];
 
     const { result } = renderHook(() =>
-      useProjectCommentDelivery({ projectId: "p1", assigneeId: "owner" }),
+      useProjectCommentDelivery({ projectId: "p1", assigneeId: "host" }),
     );
     await waitFor(() => expect(result.current?.rosterTargets).toHaveLength(1));
 
-    // Owner stays selectable/mentionable in rosterTargets, but NEVER auto-bound as ownerLinkId.
+    // Operator stays selectable/mentionable in rosterTargets, but NEVER auto-bound as ownerLinkId.
     expect(result.current!.ownerLinkId).toBeNull();
-    expect(result.current!.rosterTargets!.map((t) => [t.label, t.memberKind])).toEqual([["Owner", "human"]]);
+    expect(result.current!.rosterTargets!.map((t) => [t.label, t.memberKind])).toEqual([["Host", "human"]]);
   });
 });

@@ -14,12 +14,12 @@ describe("SDK scheduled jobs, real Adopt, single owner identity, failures, and D
     let adopted = false;
     const candidates: LoopCandidate[] = [
       {
-        id: "systemd:triage-review-check-reminder.timer",
-        name: "triage-review-check-reminder",
+        id: "systemd:planner-review-check-reminder.timer",
+        name: "planner-review-check-reminder",
         origin: "systemd",
         kind: "reminder",
-        target: "agent:triage",
-        unit: "triage-review-check-reminder.timer",
+        target: "agent:planner",
+        unit: "planner-review-check-reminder.timer",
         schedule: "*-*-* *:30:00",
         enabled: true,
         last_run: "2026-12-15T10:30:00Z",
@@ -27,14 +27,14 @@ describe("SDK scheduled jobs, real Adopt, single owner identity, failures, and D
         result: "success",
         attention: null,
         owner_kind: "agent",
-        owner_id: "triage",
+        owner_id: "planner",
       },
       {
         id: "systemd:pm-notice.timer",
         name: "pm-notice",
         origin: "systemd",
         kind: "script",
-        target: "triage",
+        target: "planner",
         unit: "pm-notice.timer",
         schedule: "*-*-* *:00,30:00",
         enabled: true,
@@ -43,7 +43,7 @@ describe("SDK scheduled jobs, real Adopt, single owner identity, failures, and D
         result: "success",
         attention: null,
         owner_kind: "agent",
-        owner_id: "triage",
+        owner_id: "planner",
       },
       {
         id: "systemd:nexus-nightly-build.timer",
@@ -136,15 +136,15 @@ describe("SDK scheduled jobs, real Adopt, single owner identity, failures, and D
   });
 
   it("lists a bare agent name and its agent: id as one target agent", async () => {
-    const candidates: LoopCandidate[] = ["triage", "agent:triage"].map((target, index) => ({
+    const candidates: LoopCandidate[] = ["planner", "agent:planner"].map((target, index) => ({
       id: `systemd:job-${index}.timer`, name: `job-${index}`, origin: "systemd", kind: "reminder", target,
       unit: `job-${index}.timer`, schedule: "hourly", enabled: true, last_run: null, next_run: null, result: null, attention: null,
     }));
     const invoke = vi.fn(async () => ({ scheduler: "systemd", companion_ready: true, loops: [], candidates }));
     render(<LoopsPage backend={{ invoke } as LoopsBackend} projectId="lens" onOpenAllJobs={vi.fn()} />);
     const select = await screen.findByRole("combobox", { name: "Target agent" });
-    expect(within(select).getAllByRole("option", { name: /trisha/i })).toHaveLength(1);
-    fireEvent.change(select, { target: { value: (within(select).getByRole("option", { name: "triage" }) as HTMLOptionElement).value } });
+    expect(within(select).getAllByRole("option", { name: /planner/i })).toHaveLength(1);
+    fireEvent.change(select, { target: { value: (within(select).getByRole("option", { name: "planner" }) as HTMLOptionElement).value } });
     expect(within(screen.getByRole("list", { name: "Project jobs" })).getAllByRole("listitem")).toHaveLength(2);
   });
 
@@ -153,13 +153,13 @@ describe("SDK scheduled jobs, real Adopt, single owner identity, failures, and D
       id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       name: "Locked job",
       kind: "reminder",
-      target: "agent:triage",
+      target: "agent:planner",
       delivery: "wake",
       schedule: "Every 30 minutes",
       command: "Check board",
       project: null,
       owner_kind: "agent",
-      owner_id: "triage",
+      owner_id: "planner",
       allowed_actors: [],
       origin: "managed",
       scheduler: "in-process",
@@ -187,7 +187,7 @@ describe("SDK scheduled jobs, real Adopt, single owner identity, failures, and D
     // Every control on the locked job's page is disabled.
     fireEvent.click(await screen.findByRole("button", { name: "Inspect Locked job" }));
     const inspector = await screen.findByRole("region", { name: "Inspect Locked job" });
-    // The machine-wide list switches a job from its row (scripts-v6).
+    // The machine-wide list switches a job from its row (scripts design).
     expect(screen.getByRole("switch", { name: "Enable Locked job" }).hasAttribute("disabled")).toBe(true);
     expect(within(inspector).getByRole("button", { name: "Edit" }).hasAttribute("disabled")).toBe(true);
     expect(within(inspector).getByRole("button", { name: "Run now" }).hasAttribute("disabled")).toBe(true);
@@ -201,7 +201,7 @@ describe("SDK scheduled jobs, real Adopt, single owner identity, failures, and D
     fireEvent.change(form.getByLabelText("Message"), { target: { value: "Verify nightly build." } });
     fireEvent.change(form.getByLabelText("When"), { target: { value: "Daily at 3:00 AM" } });
     fireEvent.click(form.getByLabelText("Allow privileged agents"));
-    fireEvent.change(form.getByLabelText("Additional agents"), { target: { value: "rover, vector" } });
+    fireEvent.change(form.getByLabelText("Additional agents"), { target: { value: "scout, prober" } });
     fireEvent.click(form.getByRole("button", { name: "Create job" }));
 
     await waitFor(() => {
@@ -209,7 +209,7 @@ describe("SDK scheduled jobs, real Adopt, single owner identity, failures, and D
         draft: expect.objectContaining({
           name: "Nightly check",
           schedule: "Daily at 3:00 AM",
-          allowed_actors: ["privileged", "rover", "vector"],
+          allowed_actors: ["privileged", "scout", "prober"],
         }),
       });
     });
@@ -220,13 +220,13 @@ describe("SDK scheduled jobs, real Adopt, single owner identity, failures, and D
       id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
       name: "Editor board",
       kind: "watcher",
-      target: "agent:triage",
+      target: "agent:planner",
       delivery: "quiet",
       schedule: null,
-      command: "/usr/bin/python3 server.py --port 8794 --target triage",
+      command: "/usr/bin/python3 server.py --port 8794 --target planner",
       project: null,
       owner_kind: "agent",
-      owner_id: "triage",
+      owner_id: "planner",
       allowed_actors: [],
       working_dir: "/tmp/editor-board",
       adopted_from: "systemd:lens-editor-board.service",
@@ -276,7 +276,7 @@ describe("SDK scheduled jobs, real Adopt, single owner identity, failures, and D
           working_dir: "/tmp/editor-board",
           adopted_from: "systemd:lens-editor-board.service",
           owner_kind: "agent",
-          owner_id: "triage",
+          owner_id: "planner",
         }),
       });
     });

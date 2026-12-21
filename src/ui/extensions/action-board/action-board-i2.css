@@ -153,7 +153,7 @@
 }
 
 @layer lens-features {
-  /* ---------- the project toolbar (C-095, v27): one row ---------- */
+  /* ---------- the project toolbar (C-095): one row ---------- */
   .lens-board-project-toolbar {
     /* Its narrow rules follow the toolbar's own width (the right rail narrows it), not the window's. */
     container: abpt / inline-size;
@@ -167,7 +167,7 @@
   /* A narrow toolbar keeps search as its icon; only while focused does the
      field open over the pills (data-open, set by focus and cleared by blur),
      so a query left behind never leaves an overlay taking the pills' clicks
-     (Bravo's R2 hold). A query left behind marks the icon with an accent dot. */
+     (Reviewer's R2 hold). A query left behind marks the icon with an accent dot. */
   @container abpt (max-width: 640px) {
     .lens-board-project-toolbar :is(.lens-board-new-btn,.lens-board-view-toggle-group button,.lens-board-ideas-door) {
       min-block-size: var(--lens-size-header);

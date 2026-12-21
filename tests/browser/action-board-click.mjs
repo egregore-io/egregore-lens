@@ -1,5 +1,5 @@
 // Chromium measurement of opening a ticket from the Action Board list
-// (hand check 2026-11-25: "clicking is clunky", "not very responsive", "the
+// (hand check "clicking is clunky", "not very responsive", "the
 // animation is stuttering"): the real project tab over the test backend, 270
 // tickets (fixtures/action-board-list, `?rail=1`: a right region draws the
 // opened ticket with the real detail component, as the rail tab does).

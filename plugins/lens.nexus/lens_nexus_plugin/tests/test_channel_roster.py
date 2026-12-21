@@ -22,8 +22,8 @@ _A = "http://localhost:19999"
 _B = "http://localhost:20000"
 _ROSTER = {
     "members": [
-        {"name": "triage", "agentId": "a_triage", "sessionId": "s_triage", "agent": "claude", "kind": "agent", "presence": "online"},
-        {"name": "owner", "sessionId": "s_owner", "kind": "human", "presence": "online"},
+        {"name": "translator", "agentId": "a_translator", "sessionId": "s_translator", "agent": "claude", "kind": "agent", "presence": "online"},
+        {"name": "director", "sessionId": "s_director", "kind": "human", "presence": "online"},
         {"name": "sleeping", "agentId": "a_sleeping", "sessionId": "s_sleeping", "kind": "agent", "presence": "offline"},
     ]
 }
@@ -138,7 +138,7 @@ def test_a_matching_gateway_is_read_once_through_the_captured_source(monkeypatch
     assert state["resolutions"] == 3
     assert readers == []
     members = result.model_dump(by_alias=True)["members"]
-    assert [(row["name"], row["kind"]) for row in members] == [("triage", "agent"), ("owner", "human"), ("sleeping", "agent")]
+    assert [(row["name"], row["kind"]) for row in members] == [("translator", "agent"), ("director", "human"), ("sleeping", "agent")]
 
 
 @pytest.mark.parametrize("auth_kind", ["bearer", "cookie"])
@@ -172,7 +172,7 @@ def test_the_ambient_members_route_is_unchanged(monkeypatch, tmp_path):
     result = _run(backend.members(bridge_models_module.NexusMembersArgs(), object()))
     assert len(requests) == 1
     assert len(readers) == 1  # the ordinary route still starts its fleet reader
-    assert [row.name for row in result.members] == ["triage", "owner", "sleeping"]
+    assert [row.name for row in result.members] == ["translator", "director", "sleeping"]
 
 
 @pytest.mark.parametrize("switch_at", [1, 2, 3])

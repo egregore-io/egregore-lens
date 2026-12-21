@@ -81,7 +81,7 @@ class _Watch:
     receipts: OrderedDict = field(default_factory=OrderedDict)
     future: Future | None = None
     stopped: bool = False
-    # T-1170 B2: the asks ledger (table + lens.nexus/asks). Optional, and never
+    # B2: the asks ledger (table + lens.nexus/asks). Optional, and never
     # allowed to stop the renderer getting its frame.
     asks: object | None = None
 
@@ -346,7 +346,7 @@ class HookWatchRegistry:
         self.note_settled(body, gateway, receipt, offer=offer)
 
     def note_settled(self, body, gateway, receipt, *, offer=None, approval_rule_id=None, outcome=None):
-        """T-1170 B2: record a terminal HTTP or rule receipt in the asks ledger."""
+        """B2: record a terminal HTTP or rule receipt in the asks ledger."""
         if self.asks is None:
             return
         data = receipt.model_dump(by_alias=True, exclude_none=True) if hasattr(receipt, "model_dump") else dict(receipt)

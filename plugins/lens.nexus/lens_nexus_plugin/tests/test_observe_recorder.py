@@ -66,7 +66,7 @@ def test_recording_url_selects_retained_source_without_changing_saved_checkpoint
     assert query["replay"] == ["retained"]
     assert query["after"] == [checkpoint]
     assert "replay" not in parse_qs(urlsplit(reader._display_ws_url()).query)
-    assert recorder.cursor("osprey") == checkpoint
+    assert recorder.cursor("organizer") == checkpoint
 
 
 @pytest.mark.parametrize("source", [None, _source_ready(version=True),
@@ -86,7 +86,7 @@ def test_recording_rejects_unverified_retained_source_without_committing(source)
         reader._consume_recording_message(json.dumps(event))
     assert reader._recording_stalled
     assert recorder.batches == []
-    assert recorder.cursor("osprey") == checkpoint
+    assert recorder.cursor("organizer") == checkpoint
     assert not reader._events
 
 
@@ -98,7 +98,7 @@ def test_retained_source_handshake_requires_binding_and_is_not_a_checkpoint():
     reader._consume_recording_message(json.dumps(_source_ready()))
     assert reader._recording_stalled
     assert recorder.batches == []
-    assert recorder.cursor("osprey") is None
+    assert recorder.cursor("organizer") is None
 
 
 def test_retained_source_records_after_empty_ready_and_revalidates_on_reconnect():
@@ -110,7 +110,7 @@ def test_retained_source_records_after_empty_ready_and_revalidates_on_reconnect(
     reader._consume_recording_message(json.dumps(frames[0]))
     reader._consume_recording_message(json.dumps(_source_ready()))
     assert not reader._recording_stalled and recorder.batches == []
-    assert recorder.cursor("osprey") is None
+    assert recorder.cursor("organizer") is None
     for event in frames[1:]:
         reader._consume_recording_message(json.dumps(event))
     assert len(recorder.batches) == 1
@@ -125,7 +125,7 @@ def test_retained_source_records_after_empty_ready_and_revalidates_on_reconnect(
 
 def _bare_reader(recorder=None) -> ObserveReader:
     reader = object.__new__(ObserveReader)
-    reader.name = "osprey"
+    reader.name = "organizer"
     reader._base_url = "http://localhost:19999"
     reader._headers = {}
     reader._events = deque(maxlen=500)
@@ -164,15 +164,15 @@ def test_registry_legacy_observer_cannot_poison_exact_recording(monkeypatch, par
     failures = []
     recorder.report_failure = lambda name, detail: failures.append((name, detail))
     registry = observe.ObserveRegistry(recorder=recorder)
-    legacy = registry.ensure("http://localhost:19999", {}, "osprey", **partial)
+    legacy = registry.ensure("http://localhost:19999", {}, "organizer", **partial)
     legacy._ws_url()
     assert failures == []
     assert legacy._recorder is None
-    exact = registry.ensure("http://localhost:19999", {}, "osprey",
+    exact = registry.ensure("http://localhost:19999", {}, "organizer",
                             expected_agent_id="agent-exact", expected_session_id="session-exact")
     exact._ws_url()
     assert exact._recorder is recorder
-    assert recorder.sources["osprey"] == ("http://localhost:19999", "agent-exact", "session-exact")
+    assert recorder.sources["organizer"] == ("http://localhost:19999", "agent-exact", "session-exact")
     assert failures == []
 
 
@@ -192,7 +192,7 @@ def test_text_message_records_once_at_turn_end_with_full_text() -> None:
     _feed(reader, {"type": "RUN_FINISHED"})
     assert len(recorder.calls) == 1
     session, row, cursor = recorder.calls[0]
-    assert session == "osprey"
+    assert session == "organizer"
     assert row["text"] == "hello"
     assert row["id"] == "m1"
     assert cursor  # the stream id consumed at settle time
@@ -325,7 +325,7 @@ def test_finished_turn_is_one_ordered_recorder_batch() -> None:
 
     assert len(recorder.batches) == 1
     session, rows, cursor = recorder.batches[0]
-    assert session == "osprey"
+    assert session == "organizer"
     assert [row["id"] for row in rows] == ["m1", "tool:c1"]
     assert cursor
 
@@ -397,7 +397,7 @@ def test_declined_admission_keeps_a_ahead_of_b_through_real_receive_path() -> No
     assert recorder.batches == []
     assert [ids for ids, _ in recorder.attempts] == [["A"], ["A"]]
     assert [rows[0]["id"] for rows, _ in reader._pending_record_turns] == ["A", "B"]
-    assert recorder.cursor("osprey") == "confirmed:0"
+    assert recorder.cursor("organizer") == "confirmed:0"
     visible_before = json.dumps(list(reader._events), sort_keys=True)
 
     recorder.blocked = False
@@ -406,7 +406,7 @@ def test_declined_admission_keeps_a_ahead_of_b_through_real_receive_path() -> No
     assert [(rows[0]["id"], cursor) for _, rows, cursor in recorder.batches] == [
         ("A", "A:3"), ("B", "B:3"),
     ]
-    assert recorder.cursor("osprey") == "B:3"
+    assert recorder.cursor("organizer") == "B:3"
     assert not reader._pending_record_turns
     assert json.dumps(list(reader._events), sort_keys=True) == visible_before
 
@@ -458,7 +458,7 @@ def test_batch_admission_does_not_advance_durable_checkpoint() -> None:
     _completed_text_turn(reader, "A")
     assert not reader._pending_record_turns
     assert len(recorder.batches) == 1
-    assert recorder.cursor("osprey") == "unchanged-durable-checkpoint"
+    assert recorder.cursor("organizer") == "unchanged-durable-checkpoint"
 
 
 def test_exception_after_handoff_is_not_assumed_safe_to_retry() -> None:
@@ -481,7 +481,7 @@ def test_exception_after_handoff_is_not_assumed_safe_to_retry() -> None:
 
 
 def test_recording_reconnect_uses_confirmed_cursor_not_visible_high_water() -> None:
-    # Exact Gateway v1 cursor envelope; consumers must preserve this opaque value.
+    # Exact Gateway revision 1 cursor envelope; consumers must preserve this opaque value.
     cursor = base64.urlsafe_b64encode(json.dumps({
         "v": 1, "daemonBootId": "captured-boot", "id": 40,
     }, separators=(",", ":")).encode()).decode().rstrip("=")
@@ -501,7 +501,7 @@ def test_recording_reconnect_uses_confirmed_cursor_not_visible_high_water() -> N
     assert "historyTurns" not in query
     assert query["agentId"] == ["agent-exact"]
     assert query["expectedSessionId"] == ["session-exact"]
-    assert query["session"] == ["osprey"]
+    assert query["session"] == ["organizer"]
     assert reader._last_stream_id == "B:3"
 
 
@@ -596,7 +596,7 @@ def test_recording_gap_cannot_adopt_server_resync_cursor_or_record_successor() -
     _completed_text_turn(reader, "successor")
 
     assert recorder.batches == []
-    assert recorder.cursor("osprey") == "confirmed:0"
+    assert recorder.cursor("organizer") == "confirmed:0"
     assert reader._recording_stalled is True
 
 
@@ -617,14 +617,14 @@ def test_recording_gap_surfaces_through_recorder_error_without_opening_worker(tm
     })
 
     reader._consume_message(gap)
-    failure = recorder.error("osprey")
+    failure = recorder.error("organizer")
     assert failure is not None and "boot_mismatch" in failure
     reader._consume_message(gap)
     _completed_text_turn(reader, "B")
-    assert errors == [("osprey", failure)]
+    assert errors == [("organizer", failure)]
     assert recorder.error("other") is None
     with pytest.raises(RuntimeError, match="boot_mismatch"):
-        recorder.record_batch("osprey", [{"id": "B", "text": "B"}], cursor="new-boot-cursor")
+        recorder.record_batch("organizer", [{"id": "B", "text": "B"}], cursor="new-boot-cursor")
 
 
 def test_gap_retains_unadmitted_predecessor_and_partial_rows_without_live_reset() -> None:
@@ -706,16 +706,16 @@ def test_receive_replay_rebuilds_lost_unadmitted_batches_despite_visible_dedupe(
 def test_legacy_numeric_recorder_cursor_cannot_claim_cross_boot_continuity(monkeypatch) -> None:
     monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
     recorder = FakeRecorder(cursor="123456")
-    reader = ObserveReader("http://localhost:19999", {}, "osprey", recorder=recorder)
+    reader = ObserveReader("http://localhost:19999", {}, "organizer", recorder=recorder)
     query = parse_qs(urlsplit(reader._ws_url()).query)
     assert reader._recording_stalled is True
     assert "afterId" not in query and "after" not in query
-    assert recorder.cursor("osprey") == "123456"
+    assert recorder.cursor("organizer") == "123456"
 
 
 def test_cursorless_ws_url_requests_a_bounded_visible_history(monkeypatch) -> None:
     monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
-    reader = ObserveReader("http://localhost:19999", {}, "osprey")
+    reader = ObserveReader("http://localhost:19999", {}, "organizer")
     assert f"historyTurns={observe._INITIAL_HISTORY_TURNS}" in reader._ws_url()
 
 
@@ -773,7 +773,7 @@ def test_unmarked_lookalike_ids_are_not_collapsed_by_equal_text() -> None:
     recorder = FakeRecorder()
     reader = _bare_reader(recorder)
 
-    for message_id in ("s_osprey:stream:42:msg:1", "s_osprey:stream:42:msg:8"):
+    for message_id in ("s_organizer:stream:42:msg:1", "s_organizer:stream:42:msg:8"):
         for event in (
             {
                 "type": "TEXT_MESSAGE_START",
@@ -803,15 +803,15 @@ def test_unmarked_lookalike_ids_are_not_collapsed_by_equal_text() -> None:
 
 def test_steer_reply_is_correlated_for_backend_waiter() -> None:
     reader = _bare_reader()
-    reader.expected_agent_id = "a_osprey"
-    reader.expected_session_id = "s_osprey"
+    reader.expected_agent_id = "a_organizer"
+    reader.expected_session_id = "s_organizer"
     reader._pending_inputs = {"st1": {"t": "steer", "clientMessageId": "st1"}}
     reader._pending_mutations = {}
     reader._consume_message(
         json.dumps(
             {
                 "t": "steer.ack",
-                "sessionId": "s_osprey",
+                "sessionId": "s_organizer",
                 "clientMessageId": "st1",
                 "accepted": True,
                 "delivery": "steered",
@@ -821,7 +821,7 @@ def test_steer_reply_is_correlated_for_backend_waiter() -> None:
     )
     assert reader.steer_result("st1") == {
         "t": "steer.ack",
-        "sessionId": "s_osprey",
+        "sessionId": "s_organizer",
         "clientMessageId": "st1",
         "accepted": True,
         "delivery": "steered",
@@ -832,8 +832,8 @@ def test_steer_reply_is_correlated_for_backend_waiter() -> None:
 def test_settled_message_redelivery_never_duplicates_or_mangles(monkeypatch) -> None:
     """A reconnect whose afterId lands MID-MESSAGE redelivers tail deltas and
     the settled text for an already-rendered messageId. Without the settled
-    guard this minted a fresh row starting with the tail fragment — Owner's
-    live 'erHello peter' bubbles (2026-07-11; the store was clean)."""
+    guard this minted a fresh row starting with the tail fragment — Operator's
+    live 'erHello peter' bubbles (the store was clean)."""
     monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
     reader = ObserveReader("http://localhost:19999", {}, "peter")
     _feed(
@@ -1005,8 +1005,8 @@ def test_regenerated_source_message_ids_have_stable_recording_identity(text):
 
     original = FakeRecorder()
     replay = FakeRecorder()
-    receive(_bound_reader(original), "s_osprey:stream:41:msg:1", "same finalized answer")
-    receive(_bound_reader(replay), "s_osprey:stream:41:msg:8", text)
+    receive(_bound_reader(original), "s_organizer:stream:41:msg:1", "same finalized answer")
+    receive(_bound_reader(replay), "s_organizer:stream:41:msg:8", text)
     first = original.batches[0][1][0]
     second = replay.batches[0][1][0]
     if text == "same finalized answer":
@@ -1017,8 +1017,8 @@ def test_regenerated_source_message_ids_have_stable_recording_identity(text):
         assert {k: v for k, v in first.items() if k not in ("messageId", "mid")} == {
             k: v for k, v in second.items() if k not in ("messageId", "mid")
         }
-        assert first["messageId"] == first["mid"] == "s_osprey:stream:41:msg:1"
-        assert second["messageId"] == second["mid"] == "s_osprey:stream:41:msg:8"
+        assert first["messageId"] == first["mid"] == "s_organizer:stream:41:msg:1"
+        assert second["messageId"] == second["mid"] == "s_organizer:stream:41:msg:8"
     else:
         # Identity is source-owned; changed payload is not a fresh occurrence.
         # Native immutable-batch validation, not text hashing, rejects drift.
@@ -1161,7 +1161,7 @@ def test_equal_name_cannot_rebind_recording_to_another_canonical_source(field, v
     assert recorder.batches == []
     _canonical_turn(first)
     assert len(recorder.batches) == 1
-    assert recorder.sources["osprey"] == ("http://localhost:19999", "agent-exact", "session-exact")
+    assert recorder.sources["organizer"] == ("http://localhost:19999", "agent-exact", "session-exact")
 
 
 def test_canonical_recorder_without_source_binding_support_fails_closed():
@@ -1255,8 +1255,8 @@ def test_actual_native_observer_replay_keeps_unadmitted_a_before_b(tmp_path, los
         receive_turn(reader, "B", 43)
         assert [rows[0]["messageId"] for rows, _ in reader._pending_record_turns] == ["A", "B"]
         expected_ids = [[rows[0]["occurrenceId"]] for rows, _ in reader._pending_record_turns]
-        assert recorder.cursor("osprey") is None
-        assert not (tmp_path / "osprey" / "pact" / "session.pact").exists()
+        assert recorder.cursor("organizer") is None
+        assert not (tmp_path / "organizer" / "pact" / "session.pact").exists()
         visible = json.dumps((list(reader._events), mutations), sort_keys=True)
         reader.turn_active = True
         reader._pending_inputs = {"original": {"t": "steer", "text": "never resend"}}
@@ -1279,21 +1279,21 @@ def test_actual_native_observer_replay_keeps_unadmitted_a_before_b(tmp_path, los
 
         receive_turn(reader, "A", 41)
         await_receipts(3)
-        assert [entry for entry in receipts if entry[0] == "osprey"] == [("osprey", _opaque_cursor("boot-A", 42))]
-        assert recorder.cursor("osprey") == _opaque_cursor("boot-A", 42)
+        assert [entry for entry in receipts if entry[0] == "organizer"] == [("organizer", _opaque_cursor("boot-A", 42))]
+        assert recorder.cursor("organizer") == _opaque_cursor("boot-A", 42)
         receive_turn(reader, "B", 43)
         reader._consume_message(json.dumps({"t": "pong"}))
         await_receipts(4)
         recorder.flush(timeout=10)
-        assert [entry for entry in receipts if entry[0] == "osprey"] == [
-            ("osprey", _opaque_cursor("boot-A", 42)), ("osprey", _opaque_cursor("boot-A", 44)),
+        assert [entry for entry in receipts if entry[0] == "organizer"] == [
+            ("organizer", _opaque_cursor("boot-A", 42)), ("organizer", _opaque_cursor("boot-A", 44)),
         ]
         assert not reader._pending_record_turns
         assert reader.turn_active is True
         assert reader._pending_inputs == {"original": {"t": "steer", "text": "never resend"}}
         assert json.dumps((list(reader._events), mutations), sort_keys=True) == visible
 
-        handle = pactree.open_handle(tmp_path / "osprey" / "pact" / "session.pact", branch_id="main")
+        handle = pactree.open_handle(tmp_path / "organizer" / "pact" / "session.pact", branch_id="main")
         try:
             assert handle.info()["revision"] == 2
             facts = handle.extensions(kind="pactree.append.receipt.v1", direction="before", limit=10)["rows"]
@@ -1392,7 +1392,7 @@ async def test_recording_only_burst_backpressure_progresses_without_new_inbound_
         await asyncio.wait_for(recorder.complete.wait(), 3)
         await asyncio.wait_for(socket.exhausted.wait(), 1)
         assert [rows[0]["messageId"] for _, rows, _ in recorder.batches] == [f"burst-{i}" for i in range(count)]
-        assert recorder.cursor("osprey") == _opaque_cursor("boot-A", count * 2)
+        assert recorder.cursor("organizer") == _opaque_cursor("boot-A", count * 2)
         assert not reader._pending_record_turns
         assert recorder.failures == []
     finally:
@@ -1433,7 +1433,7 @@ async def test_recording_capacity_wait_has_bounded_disposal_and_surfaces_failure
 def test_live_control_socket_does_not_stage_recording_or_steal_recording_checkpoint(monkeypatch):
     monkeypatch.setattr(threading.Thread, "start", lambda self: None)
     recorder = FakeRecorder(cursor=_opaque_cursor("boot-A", 99))
-    reader = ObserveReader("http://localhost:19999", {}, "osprey", recorder=recorder,
+    reader = ObserveReader("http://localhost:19999", {}, "organizer", recorder=recorder,
                            expected_agent_id="agent-exact", expected_session_id="session-exact")
     for frame in _recording_burst_frames(2):
         reader._consume_message(json.dumps(frame))
@@ -1453,7 +1453,7 @@ def test_live_control_socket_does_not_stage_recording_or_steal_recording_checkpo
 async def test_paused_recording_does_not_block_live_steer_ack(monkeypatch):
     monkeypatch.setattr(threading.Thread, "start", lambda self: None)
     recorder = _CapacityRecorder(25)
-    reader = ObserveReader("http://localhost:19999", {}, "osprey", recorder=recorder,
+    reader = ObserveReader("http://localhost:19999", {}, "organizer", recorder=recorder,
                            expected_agent_id="agent-exact", expected_session_id="session-exact")
     recording = asyncio.create_task(reader._receive_recording_messages(_RecordingBurstSocket(_recording_burst_frames(25))))
     control = None
@@ -1596,7 +1596,7 @@ async def test_recording_connector_preserves_auth_and_omits_receive_dependent_he
     recorder = _CapacityRecorder(25)
     with monkeypatch.context() as construction:
         construction.setattr(threading.Thread, "start", lambda self: None)
-        reader = ObserveReader("https://captured.example:4443", headers, "osprey", recorder=recorder,
+        reader = ObserveReader("https://captured.example:4443", headers, "organizer", recorder=recorder,
                                expected_agent_id="agent-exact", expected_session_id="session-exact",
                                protocols=("nexus-csrf.synthetic-test",))
     headers["Authorization"] = "later-mutation"
@@ -1693,9 +1693,9 @@ async def test_actual_native_recording_only_receiver_handles_25_turn_burst(tmp_p
         await asyncio.wait_for(complete.wait(), 20)
         assert failures == []
         assert not reader._recording_stalled and not reader._pending_record_turns
-        assert recorder.cursor("osprey") == _opaque_cursor("boot-A", 50)
+        assert recorder.cursor("organizer") == _opaque_cursor("boot-A", 50)
         assert reader._events == deque(maxlen=500)
-        handle = pactree.open_handle(tmp_path / "osprey" / "pact" / "session.pact", branch_id="main")
+        handle = pactree.open_handle(tmp_path / "organizer" / "pact" / "session.pact", branch_id="main")
         try:
             assert handle.info()["revision"] == 25
             rows = handle.extensions(kind="pactree.append.receipt.v1", direction="before", limit=50)["rows"]
@@ -1714,7 +1714,7 @@ async def test_actual_native_recording_only_receiver_handles_25_turn_burst(tmp_p
         recorder.stop()
 
 
-def _new_retained_reader(recorder, monkeypatch, *, session="osprey") -> ObserveReader:
+def _new_retained_reader(recorder, monkeypatch, *, session="organizer") -> ObserveReader:
     monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
     reader = ObserveReader(
         "http://localhost:19999",
@@ -1773,8 +1773,8 @@ def test_retained_recorder_same_reader_carries_tool_and_flushes_late_result_with
             reader._consume_recording_message(json.dumps(frame))
         recorder.flush()
         assert not reader._recording_stalled
-        assert recorder.error("osprey") is None
-        assert recorder.cursor("osprey") == c12
+        assert recorder.error("organizer") is None
+        assert recorder.cursor("organizer") == c12
 
         # Turn 2: synthetic RUN_STARTED + stamped RESULT for carried A (NO second START, NO RUN_FINISHED).
         for frame in (
@@ -1784,14 +1784,14 @@ def test_retained_recorder_same_reader_carries_tool_and_flushes_late_result_with
             reader._consume_recording_message(json.dumps(frame))
         recorder.flush()
         assert not reader._recording_stalled
-        assert recorder.error("osprey") is None
-        assert recorder.cursor("osprey") == c14
+        assert recorder.error("organizer") is None
+        assert recorder.cursor("organizer") == c14
 
         # A trailing empty RUN_FINISHED (if the harness later finishes a turn) must not stall or duplicate.
         reader._consume_recording_message(json.dumps({"type": "RUN_FINISHED", "streamEventId": 15, "cursor": c15, "epoch": "boot-A", "timestamp": 202}))
         recorder.flush()
         assert not reader._recording_stalled
-        assert recorder.cursor("osprey") == c14
+        assert recorder.cursor("organizer") == c14
 
         # Turn 3: concurrent fresh tool B reusing the same native toolCallId "call-shared".
         for frame in (
@@ -1802,12 +1802,12 @@ def test_retained_recorder_same_reader_carries_tool_and_flushes_late_result_with
             reader._consume_recording_message(json.dumps(frame))
         recorder.flush()
         assert not reader._recording_stalled
-        assert recorder.cursor("osprey") == c18
+        assert recorder.cursor("organizer") == c18
     finally:
         recorder.stop()
 
     # Turn 1's raw immutable record stays intact; Turn 2 added a distinct continuation record.
-    handle = pactree.open_handle(tmp_path / "osprey" / "pact" / "session.pact", branch_id="main")
+    handle = pactree.open_handle(tmp_path / "organizer" / "pact" / "session.pact", branch_id="main")
     try:
         surface = handle.stream(mode="message_surface", direction="before", limit=10)["rows"]
         assert len(surface) == 3
@@ -1824,7 +1824,7 @@ def test_retained_recorder_same_reader_carries_tool_and_flushes_late_result_with
     finally:
         handle.close()
 
-    page = session_transcript_page(pactree, tmp_path, "osprey", limit=10)
+    page = session_transcript_page(pactree, tmp_path, "organizer", limit=10)
     assert [row["occurrenceId"] for row in page["events"]] == [occ_a, occ_b]
     assert page["events"][0]["tool"] == {
         "id": "call-shared",
@@ -1856,40 +1856,40 @@ def test_retained_recorder_fresh_reader_authorizes_late_result_from_native_recei
     # Session 1 writes Turn 1 and stops (zero in-memory carry survives).
     rec1 = PactRecorder(tmp_path)
     try:
-        r1 = _new_retained_reader(rec1, monkeypatch)
-        _bind_retained_socket(r1, boot="boot-A")
+        first_reader = _new_retained_reader(rec1, monkeypatch)
+        _bind_retained_socket(first_reader, boot="boot-A")
         for frame in (
             {"type": "RUN_STARTED", "streamEventId": 9, "cursor": c9, "epoch": "boot-A", "timestamp": 100},
             {"type": "TOOL_CALL_START", "toolCallId": "call-fresh", "toolCallName": "Edit", "streamEventId": 10, "cursor": c10, "epoch": "boot-A", "timestamp": 101},
             {"type": "TOOL_CALL_ARGS", "toolCallId": "call-fresh", "delta": '{"file_path":"/work/b.py"}', "streamEventId": 11, "cursor": c11, "epoch": "boot-A", "timestamp": 102},
             {"type": "RUN_FINISHED", "streamEventId": 12, "cursor": c12, "epoch": "boot-A", "timestamp": 103},
         ):
-            r1._consume_recording_message(json.dumps(frame))
+            first_reader._consume_recording_message(json.dumps(frame))
         rec1.flush()
-        assert rec1.cursor("osprey") == c12
+        assert rec1.cursor("organizer") == c12
     finally:
         rec1.stop()
 
     # Session 2: brand-new reader seeded ONLY from the native receipt at c12.
     rec2 = PactRecorder(tmp_path)
     try:
-        r2 = _new_retained_reader(rec2, monkeypatch)
-        query = _bind_retained_socket(r2, boot="boot-A")
+        restarted_reader = _new_retained_reader(rec2, monkeypatch)
+        query = _bind_retained_socket(restarted_reader, boot="boot-A")
         assert query["after"] == [c12]
-        assert not getattr(r2, "_recording_carried_tools", {})
+        assert not getattr(restarted_reader, "_recording_carried_tools", {})
         for frame in (
             {"type": "RUN_STARTED", "streamEventId": 13, "cursor": c13, "epoch": "boot-A", "timestamp": 200},
             {"type": "TOOL_CALL_RESULT", "toolCallId": "call-fresh", "toolCallStartCursor": c10, "status": "completed", "content": "fresh-ok", "streamEventId": 14, "cursor": c14, "epoch": "boot-A", "timestamp": 201},
         ):
-            r2._consume_recording_message(json.dumps(frame))
+            restarted_reader._consume_recording_message(json.dumps(frame))
         rec2.flush()
-        assert not r2._recording_stalled
-        assert rec2.error("osprey") is None
-        assert rec2.cursor("osprey") == c14
+        assert not restarted_reader._recording_stalled
+        assert rec2.error("organizer") is None
+        assert rec2.cursor("organizer") == c14
     finally:
         rec2.stop()
 
-    page = session_transcript_page(pactree, tmp_path, "osprey", limit=10)
+    page = session_transcript_page(pactree, tmp_path, "organizer", limit=10)
     assert len(page["events"]) == 1
     assert page["events"][0]["occurrenceId"] == occ_a
     assert page["events"][0]["tool"]["args"] == '{"file_path": "/work/b.py"}'
@@ -1912,7 +1912,7 @@ def test_retained_recorder_fresh_reader_authorizes_late_result_from_native_recei
             neg_reader._consume_recording_message(json.dumps({"type": "RUN_STARTED", "streamEventId": 15, "cursor": c15, "epoch": "boot-A", "timestamp": 299}))
             neg_reader._consume_recording_message(json.dumps(bad_frame))
             assert neg_reader._recording_stalled is True
-            assert neg_rec.cursor("osprey") == c14
+            assert neg_rec.cursor("organizer") == c14
         finally:
             neg_rec.stop()
 
@@ -1948,11 +1948,11 @@ def test_retained_recorder_cross_page_readback_preserves_native_cursors_and_reco
         recorder.flush()
         reader._drain_record_turns()
         recorder.flush()
-        assert recorder.cursor("osprey") == c14
+        assert recorder.cursor("organizer") == c14
     finally:
         recorder.stop()
 
-    page1 = session_transcript_page(pactree, tmp_path, "osprey", limit=1)
+    page1 = session_transcript_page(pactree, tmp_path, "organizer", limit=1)
     assert page1["has_before"] is True
     before = page1["cursors"]["before"]
     assert before is not None and isinstance(before.get("row_id"), str)
@@ -1964,7 +1964,7 @@ def test_retained_recorder_cross_page_readback_preserves_native_cursors_and_reco
     page2 = session_transcript_page(
         pactree,
         tmp_path,
-        "osprey",
+        "organizer",
         anchor_row_id=before["row_id"],
         anchor_seq=before.get("seq"),
         direction="before",
@@ -2049,37 +2049,37 @@ def test_retained_recorder_continuation_payload_ops_and_cross_page_merge(
             reader._drain_record_turns()
             rec.flush()
             assert not reader._recording_stalled
-            assert rec.cursor("osprey") == c23
+            assert rec.cursor("organizer") == c23
         finally:
             rec.stop()
     else:
         rec1 = PactRecorder(tmp_path)
         try:
-            r1 = _new_retained_reader(rec1, monkeypatch)
-            _bind_retained_socket(r1, boot="boot-A")
+            first_reader = _new_retained_reader(rec1, monkeypatch)
+            _bind_retained_socket(first_reader, boot="boot-A")
             for frame in turn1_frames:
-                r1._consume_recording_message(json.dumps(frame))
+                first_reader._consume_recording_message(json.dumps(frame))
             rec1.flush()
-            assert rec1.cursor("osprey") == c17
+            assert rec1.cursor("organizer") == c17
         finally:
             rec1.stop()
         rec2 = PactRecorder(tmp_path)
         try:
-            r2 = _new_retained_reader(rec2, monkeypatch)
-            _bind_retained_socket(r2, boot="boot-A")
-            assert not getattr(r2, "_recording_carried_tools", {})
+            restarted_reader = _new_retained_reader(rec2, monkeypatch)
+            _bind_retained_socket(restarted_reader, boot="boot-A")
+            assert not getattr(restarted_reader, "_recording_carried_tools", {})
             for frame in turn2_frames:
-                r2._consume_recording_message(json.dumps(frame))
+                restarted_reader._consume_recording_message(json.dumps(frame))
             rec2.flush()
-            r2._drain_record_turns()
+            restarted_reader._drain_record_turns()
             rec2.flush()
-            assert not r2._recording_stalled
-            assert rec2.cursor("osprey") == c23
+            assert not restarted_reader._recording_stalled
+            assert rec2.cursor("organizer") == c23
         finally:
             rec2.stop()
 
     # Same-page read-back
-    same_page = session_transcript_page(pactree, tmp_path, "osprey", limit=10)
+    same_page = session_transcript_page(pactree, tmp_path, "organizer", limit=10)
     by_occ = {row["occurrenceId"]: row for row in same_page["events"]}
     assert by_occ[occ_append]["tool"]["result"] == "prefixsuffix"
     assert by_occ[occ_append]["tool"]["status"] == "done"
@@ -2090,11 +2090,11 @@ def test_retained_recorder_continuation_payload_ops_and_cross_page_merge(
     assert by_occ[occ_args]["tool"]["result"] == "done-args"
 
     # Cross-page read-back (Page 1 = Turn 2 only (3 rows); Page 2 = Turn 1 only (3 rows); merged via _merge_projected_tool_rows)
-    page1 = session_transcript_page(pactree, tmp_path, "osprey", limit=3)
+    page1 = session_transcript_page(pactree, tmp_path, "organizer", limit=3)
     assert page1["has_before"] is True
     before = page1["cursors"]["before"]
     page2 = session_transcript_page(
-        pactree, tmp_path, "osprey",
+        pactree, tmp_path, "organizer",
         anchor_row_id=before["row_id"], anchor_seq=before.get("seq"),
         direction="before", limit=3,
     )
@@ -2142,10 +2142,10 @@ def test_retained_recorder_continuation_payload_ops_and_cross_page_merge(
         rec_e2.flush()
     finally:
         rec_e2.stop()
-    ep1 = session_transcript_page(pactree, empty_dir, "osprey", limit=1)
+    ep1 = session_transcript_page(pactree, empty_dir, "organizer", limit=1)
     eb = ep1["cursors"]["before"]
     ep2 = session_transcript_page(
-        pactree, empty_dir, "osprey",
+        pactree, empty_dir, "organizer",
         anchor_row_id=eb["row_id"], anchor_seq=eb.get("seq"),
         direction="before", limit=1,
     )
@@ -2153,7 +2153,7 @@ def test_retained_recorder_continuation_payload_ops_and_cross_page_merge(
     assert ep1["events"][0]["toolArgsMode"] == "replace"
     merged_empty = _merge_projected_tool_rows(ep2["events"][0], ep1["events"][0])
     assert merged_empty["tool"]["args"] == ""
-    assert session_transcript_page(pactree, empty_dir, "osprey", limit=10)["events"][0]["tool"]["args"] == ""
+    assert session_transcript_page(pactree, empty_dir, "organizer", limit=10)["events"][0]["tool"]["args"] == ""
 
 
 def test_retained_recorder_late_carried_result_in_real_run_waits_for_actual_run_finished(
@@ -2190,7 +2190,7 @@ def test_retained_recorder_late_carried_result_in_real_run_waits_for_actual_run_
         ):
             reader._consume_recording_message(json.dumps(frame))
         recorder.flush()
-        assert recorder.cursor("osprey") == c11
+        assert recorder.cursor("organizer") == c11
 
         # Turn 2: real RUN_STARTED + ordinary text END + late carried A result (NO RUN_FINISHED yet).
         for frame in (
@@ -2204,7 +2204,7 @@ def test_retained_recorder_late_carried_result_in_real_run_waits_for_actual_run_
         recorder.flush()
         assert not reader._recording_stalled
         # Must NOT have prematurely flushed Turn 2 or advanced cursor to c16!
-        assert recorder.cursor("osprey") == c11
+        assert recorder.cursor("organizer") == c11
         assert len(reader._pending_record_rows) == 2
         assert len(reader._recording_turn.rows) == 2
 
@@ -2218,11 +2218,11 @@ def test_retained_recorder_late_carried_result_in_real_run_waits_for_actual_run_
             reader._consume_recording_message(json.dumps(frame))
         recorder.flush()
         assert not reader._recording_stalled
-        assert recorder.cursor("osprey") == c18
+        assert recorder.cursor("organizer") == c18
     finally:
         recorder.stop()
 
-    page = session_transcript_page(pactree, tmp_path, "osprey", limit=10)
+    page = session_transcript_page(pactree, tmp_path, "organizer", limit=10)
     assert [row["occurrenceId"] for row in page["events"] if row.get("role") == "tool"] == [occ_a]
     tool_row = next(row for row in page["events"] if row.get("role") == "tool")
     assert tool_row["tool"]["result"] == "late-a-ok"
@@ -2284,11 +2284,11 @@ def test_same_turn_carried_a_and_fresh_b_with_reused_tool_call_id_pair_strictly_
         reader._drain_record_turns()
         recorder.flush()
         assert not reader._recording_stalled
-        assert recorder.cursor("osprey") == c23
+        assert recorder.cursor("organizer") == c23
     finally:
         recorder.stop()
 
-    handle = pactree.open_handle(tmp_path / "osprey" / "pact" / "session.pact", branch_id="main")
+    handle = pactree.open_handle(tmp_path / "organizer" / "pact" / "session.pact", branch_id="main")
     try:
         surface = handle.stream(mode="message_surface", direction="before", limit=10)["rows"]
         assert len(surface) == 3
@@ -2308,7 +2308,7 @@ def test_same_turn_carried_a_and_fresh_b_with_reused_tool_call_id_pair_strictly_
         handle.close()
 
     # Cross-page read-back: Page 1 = Turn 2 (both carried A and fresh B, limit=2), Page 2 = Turn 1 (origin A).
-    page1 = session_transcript_page(pactree, tmp_path, "osprey", limit=2)
+    page1 = session_transcript_page(pactree, tmp_path, "organizer", limit=2)
     assert page1["has_before"] is True
     p1_by_occ = {row["occurrenceId"]: row for row in page1["events"]}
     assert p1_by_occ[occ_a]["tool"]["result"] == "result-A"
@@ -2316,7 +2316,7 @@ def test_same_turn_carried_a_and_fresh_b_with_reused_tool_call_id_pair_strictly_
 
     before = page1["cursors"]["before"]
     page2 = session_transcript_page(
-        pactree, tmp_path, "osprey",
+        pactree, tmp_path, "organizer",
         anchor_row_id=before["row_id"], anchor_seq=before.get("seq"),
         direction="before", limit=1,
     )
@@ -2339,7 +2339,7 @@ def test_same_turn_carried_a_and_fresh_b_with_reused_tool_call_id_pair_strictly_
     }
 
     # Same-page read-back merges Turn 1 + Turn 2 cleanly with distinct A and B results.
-    full = session_transcript_page(pactree, tmp_path, "osprey", limit=10)
+    full = session_transcript_page(pactree, tmp_path, "organizer", limit=10)
     assert [row["occurrenceId"] for row in full["events"]] == [occ_a, occ_b]
     assert full["events"][0]["tool"]["result"] == "result-A"
     assert full["events"][1]["tool"]["result"] == "result-B"

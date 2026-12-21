@@ -50,7 +50,7 @@ async def test_bus_metadata_reaches_both_dm_and_post_shapes_only_for_voice(monke
 
     _mock_async_client(monkeypatch, record)
     for extra in [{"metadata": VOICE}, {}]:
-        await backend.dm(NexusDmArgs(name="Bravo", message="hello", **extra), None)
+        await backend.dm(NexusDmArgs(name="Clerk", message="hello", **extra), None)
         await backend.dm_agent(_args(message="hello", **extra), None)
         await backend.post(NexusPostArgs(thread="room", message="hello", **extra), None)
         await backend.post(NexusPostArgs(thread="room", message="hello", clientMessageId="c1",
@@ -68,4 +68,4 @@ async def test_bus_metadata_reaches_both_dm_and_post_shapes_only_for_voice(monke
 ])
 def test_voice_metadata_is_a_bounded_text_only_object(metadata):
     with pytest.raises(ValidationError):
-        NexusDmArgs(name="Bravo", message="hello", metadata=metadata)
+        NexusDmArgs(name="Clerk", message="hello", metadata=metadata)

@@ -22,12 +22,12 @@ export function notifySurfaceRevealed(surfaceId: string): void {
   }
 }
 
-/** How long a revealed tab flashes in its pane strip (jump-v3: two pulses). */
+/** How long a revealed tab flashes in its pane strip (jump design: two pulses). */
 export const SURFACE_REVEAL_FLASH_MS = 1600;
 
 /**
  * The surface a workbench command just revealed, for a short flash, else
- * null. T-910: opening something already open reveals its tab this way
+ * null. opening something already open reveals its tab this way
  * (one instance per thing), and the pane strip flashes that tab.
  */
 export function useSurfaceRevealFlash(): string | null {

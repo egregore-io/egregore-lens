@@ -12,9 +12,9 @@ from lens_nexus_plugin.projections import observe
 from lens_nexus_plugin.projections.observe import ObserveReader
 
 
-def _reader(mutations: list[dict], *, agent_id: str | None = "a_prism", session_id: str | None = "s_prism") -> ObserveReader:
+def _reader(mutations: list[dict], *, agent_id: str | None = "a_proctor", session_id: str | None = "s_proctor") -> ObserveReader:
     reader = object.__new__(ObserveReader)
-    reader.name = "prism"
+    reader.name = "proctor"
     reader._base_url = "http://127.0.0.1:4100"
     reader.expected_session_id = session_id
     reader.expected_agent_id = agent_id
@@ -43,7 +43,7 @@ def _reader(mutations: list[dict], *, agent_id: str | None = "a_prism", session_
     reader._command_receipts = {}
     reader._input_queue = observe._InputDeque()
     reader._queue_snapshot = {
-        "target": "prism",
+        "target": "proctor",
         "sessionId": session_id,
         "turnActive": False,
         "steerCapability": "none",
@@ -89,7 +89,7 @@ def test_recovered_clear_requires_the_same_episode_and_owner():
     key = {"operationId": "known", "source": "claude-hook"}
     _feed(reader, {**event, "streamEventId": "10", "value": {**key, "phase": "started"}})
     reader._clear_live_compaction("disconnect")
-    _feed(reader, {"t": "session.bound", "agentId": "a_prism", "sessionId": "s_prism"})
+    _feed(reader, {"t": "session.bound", "agentId": "a_proctor", "sessionId": "s_proctor"})
     mutations.clear()
 
     for index, mismatch in enumerate((
@@ -549,7 +549,7 @@ def test_suppresses_blank_compaction_reasoning_frames_and_whitespace_during_comp
 
 def test_rejects_malformed_or_foreign_compaction_frames():
     mutations: list[dict] = []
-    reader = _reader(mutations, agent_id="a_prism", session_id="s_prism")
+    reader = _reader(mutations, agent_id="a_proctor", session_id="s_proctor")
 
     # Missing operationId
     _feed(
@@ -600,7 +600,7 @@ def test_rejects_malformed_or_foreign_compaction_frames():
 def test_session_bound_rejects_nested_compaction_owned_by_another_session_or_agent():
     # Case 1: bound observer with expected_agent_id / expected_session_id
     mutations: list[dict] = []
-    reader = _reader(mutations, agent_id="a_prism", session_id="s_prism")
+    reader = _reader(mutations, agent_id="a_proctor", session_id="s_proctor")
 
     for bad_nested in (
         {"operationId": "cmp-f1", "phase": "started", "sessionId": "s_other"},
@@ -617,8 +617,8 @@ def test_session_bound_rejects_nested_compaction_owned_by_another_session_or_age
             reader,
             {
                 "t": "session.bound",
-                "agentId": "a_prism",
-                "sessionId": "s_prism",
+                "agentId": "a_proctor",
+                "sessionId": "s_proctor",
                 "compaction": bad_nested,
             },
         )
@@ -626,8 +626,8 @@ def test_session_bound_rejects_nested_compaction_owned_by_another_session_or_age
             reader,
             {
                 "t": "session.bound",
-                "agentId": "a_prism",
-                "sessionId": "s_prism",
+                "agentId": "a_proctor",
+                "sessionId": "s_proctor",
                 "activeCompaction": bad_nested,
             },
         )
@@ -643,8 +643,8 @@ def test_session_bound_rejects_nested_compaction_owned_by_another_session_or_age
         ro_reader,
         {
             "t": "session.bound",
-            "agentId": "a_prism",
-            "sessionId": "s_prism",
+            "agentId": "a_proctor",
+            "sessionId": "s_proctor",
             "compaction": {
                 "operationId": "cmp-foreign-ro",
                 "phase": "started",
@@ -661,13 +661,13 @@ def test_session_bound_rejects_nested_compaction_owned_by_another_session_or_age
         reader,
         {
             "t": "session.bound",
-            "agentId": "a_prism",
-            "sessionId": "s_prism",
+            "agentId": "a_proctor",
+            "sessionId": "s_proctor",
             "compaction": {
                 "operationId": "cmp-own",
                 "phase": "started",
-                "agentId": "a_prism",
-                "sessionId": "s_prism",
+                "agentId": "a_proctor",
+                "sessionId": "s_proctor",
                 "trigger": "auto",
             },
         },
@@ -840,9 +840,9 @@ async def test_backend_observe_tail_preserves_compaction_rows_through_keep_live(
     monkeypatch.setattr(instance, "_bind_session_stream_emitter", lambda _handle: None)
 
     args = NexusObserveArgs(
-        name="prism",
-        agentId="a_prism",
-        sessionId="s_prism",
+        name="proctor",
+        agentId="a_proctor",
+        sessionId="s_proctor",
         expectedGatewayUrl=gateway,
     )
     started_res = await instance.observe_tail(args, None)
@@ -876,7 +876,7 @@ async def test_backend_observe_tail_preserves_compaction_rows_through_keep_live(
     assert ended_res.events[0].compaction.phase == "ended"
     assert ended_res.events[0].compaction.duration_ms == 10_000
 
-    _, live_rows = lane_history.LaneHistoryStore(tmp_path).live_snapshot(("viewer", "a_prism", "s_prism"))
+    _, live_rows = lane_history.LaneHistoryStore(tmp_path).live_snapshot(("viewer", "a_proctor", "s_proctor"))
     assert len(live_rows) == 1
     assert live_rows[0]["channel"] == "compaction"
     assert live_rows[0]["compaction"]["phase"] == "ended"
@@ -909,19 +909,19 @@ def test_real_gateway_noted_compact_frames_emit_receipt_and_compaction_without_c
     """Real Gateway wire frames for noted `/compact <note>` emit `command_receipt`
     (`harness.prompt`) plus `compaction_state` episodes with NO `clientCommandId`."""
     mutations: list[dict] = []
-    reader = _reader(mutations, agent_id="a_harbor", session_id="s_harbor")
-    reader._pending_inputs["lens:msg:harbor:1"] = {
+    reader = _reader(mutations, agent_id="a_integrator", session_id="s_integrator")
+    reader._pending_inputs["lens:msg:integrator:1"] = {
         "t": "input",
-        "clientMessageId": "lens:msg:harbor:1",
+        "clientMessageId": "lens:msg:integrator:1",
     }
 
     _feed(
         reader,
         {
             "t": "input.ack",
-            "clientMessageId": "lens:msg:harbor:1",
+            "clientMessageId": "lens:msg:integrator:1",
             "commandId": "cmd_noted_1",
-            "sessionId": "s_harbor",
+            "sessionId": "s_integrator",
             "state": "queued",
             "revision": 1,
             "seq": 1,
@@ -933,8 +933,8 @@ def test_real_gateway_noted_compact_frames_emit_receipt_and_compaction_without_c
             "t": "command.receipt",
             "commandKind": "harness.prompt",
             "commandId": "cmd_noted_1",
-            "clientId": "lens:msg:harbor:1",
-            "sessionId": "s_harbor",
+            "clientId": "lens:msg:integrator:1",
+            "sessionId": "s_integrator",
             "callerId": "s_human",
             "callerKind": "local.human",
             "callerName": "Operator",
@@ -967,8 +967,8 @@ def test_real_gateway_noted_compact_frames_emit_receipt_and_compaction_without_c
         reader,
         {
             "t": "session.bound",
-            "agentId": "a_harbor",
-            "sessionId": "s_harbor",
+            "agentId": "a_integrator",
+            "sessionId": "s_integrator",
             "timestamp": 1_700_000_505_000,
             "activeCompaction": {
                 "operationId": "cmp_noted_1",
@@ -999,7 +999,7 @@ def test_real_gateway_noted_compact_frames_emit_receipt_and_compaction_without_c
     receipts = [m for m in mutations if m.get("op") == "command_receipt"]
     assert len(receipts) == 1
     assert receipts[0]["commandKind"] == "harness.prompt"
-    assert receipts[0]["clientId"] == "lens:msg:harbor:1"
+    assert receipts[0]["clientId"] == "lens:msg:integrator:1"
     assert receipts[0]["state"] == "completed"
     assert receipts[0]["result"] == {"delivered": True}
 

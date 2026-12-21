@@ -1,4 +1,4 @@
-// T-1732: an Action Board comment the operator made, relayed to an agent as a
+// an Action Board comment the operator made, relayed to an agent as a
 // Nexus DM. The DM body is the `message-thread` envelope agents act on; Lens
 // reads it here, once, for both the sender's relay mark and every DM view
 // that draws it as a comment card. Built on the registered `message-thread`

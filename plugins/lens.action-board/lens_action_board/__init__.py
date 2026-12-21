@@ -1,1 +1,1 @@
-"""Action Board MCP tool plugin backend (T-781)."""
+"""Action Board MCP tool plugin backend."""

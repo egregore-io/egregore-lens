@@ -40,7 +40,7 @@ export function formatEffortLabel(id: string): string {
 
 export { NO_COMPACTION_SIGNAL_HARNESSES };
 
-// T-1763: prefer the harness's selected (`configured`) model over per-turn or per-response
+// prefer the harness's selected (`configured`) model over per-turn or per-response
 // fallback so auxiliary/side-call responses never override the selected model.
 export const MODEL_REPORT_SLOTS = [
   ["configured", "configured"],

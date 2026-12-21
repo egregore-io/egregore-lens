@@ -258,7 +258,7 @@ export function PrimaryRailNav({
   }
 
   // Rail wire 2a: identity header (sigil + wordmark), the primary New-chat
-  // slab — ALWAYS MONOCHROME per Owner (white fill on dark, ink on light;
+  // slab — ALWAYS MONOCHROME per Operator (white fill on dark, ink on light;
   // the theme accent never colors it) — and a field-shaped Search
   // affordance. Labels and handlers are unchanged.
   return (
@@ -276,7 +276,7 @@ export function PrimaryRailNav({
         onClick={onNewChat}
         data-testid="rail-new-chat"
       >
-        {/* Plain + glyph, not an icon (Owner). */}
+        {/* Plain + glyph, not an icon (Operator). */}
         <span aria-hidden="true" className="lens-rail-newchat-plus">
           +
         </span>

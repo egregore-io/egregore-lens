@@ -4,7 +4,7 @@
  * the capability gate (P1-6) verifies the matching `events:<stream>` (or
  * `events:fleet`) capability is declared before `ctx.events.on` is callable.
  *
- * Payload types are intentionally generic in v1 (`unknown`); the kernel may
+ * Payload types are intentionally generic in revision 1 (`unknown`); the kernel may
  * narrow them later. Fleet is the only stream a plugin may also EMIT into
  * (own prefix only — emitted events carry the plugin's id automatically).
  */
@@ -30,7 +30,7 @@ export interface PluginEvents {
   /**
    * Subscribe to a kernel event stream. Requires the matching `events:<stream>`
    * capability (fleet also allows emit-own). The handler receives the event
-   * payload; payload shape is `unknown` in v1 and may be narrowed by the kernel.
+   * payload; payload shape is `unknown` in revision 1 and may be narrowed by the kernel.
    */
   on(
     stream: EventStreamName,

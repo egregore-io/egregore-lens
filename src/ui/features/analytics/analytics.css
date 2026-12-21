@@ -1,4 +1,4 @@
-/* Analytics surfaces (T-1632): the Analytics Checker in the Context Explorer
+/* Analytics surfaces: the Analytics Checker in the Context Explorer
    and the usage blocks on the ticket, project statistics, team and agent
    card. Existing Lens tokens only; series colours come from the chart tokens (1 to 5). */
 
@@ -471,7 +471,7 @@
 
 /* ---- Usage blocks ---- */
 
-/* Session Brief usage card (standalone until T-1654 lands) */
+/* Session Brief usage card (standalone until lands) */
 .lens-an-card {
   --an-edge: var(--lens-border-default);
   display: flex;
@@ -524,7 +524,7 @@
 @container (max-width: 640px) { .lens-an-proxy-split { grid-template-columns: 1fr; } }
 @media (max-width: 640px) { .lens-an-proxy-split { grid-template-columns: 1fr; } .project-statistics .lens-an-figures4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
-/* Project Statistics · Work (T-1776: moved here from Nexus Analytics) */
+/* Project Statistics · Work (moved here from Nexus Analytics) */
 .project-statistics .work { grid-column: span 12; }
 .project-statistics .statistics-work { margin-top: 1.12em; }
 .project-statistics .lens-an-work-head { flex-wrap: wrap; row-gap: 0.6em; }
@@ -555,7 +555,7 @@
 .lens-an-team-a { min-width: 4.6em; text-align: right; }
 .nx-project-team .lens-an-team-use ~ .nx-project-presence { margin-inline-start: 0; }
 /* Narrow team: the trend, tokens and active time move to a line under the
-   member (usage-blocks-v4), never dropped. */
+   member (usage-blocks design), never dropped. */
 @container project-team (max-width: 480px) {
   .nx-project-team .nx-project-link-main:has(> .lens-an-team-use) { flex-wrap: wrap; row-gap: 2px; }
   .nx-project-team .lens-an-team-use { order: 1; flex-basis: 100%; margin-left: 0; padding-inline-start: 2.1em; }

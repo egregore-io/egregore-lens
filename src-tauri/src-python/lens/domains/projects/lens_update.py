@@ -1,8 +1,8 @@
-"""Append and inspect Action Board ticket updates (T-278).
+"""Append and inspect Action Board ticket updates.
 
-    python3 -I lens_update.py [--home DIR] [--who NAME] update T-278 "Round 2 sent to prism" --kind sent_to_review
-    python3 -I lens_update.py [--home DIR] [--who NAME] update T-278 "Two regressions" --kind held --finding "Wake delay" --finding "Linux timing"
-    python3 -I lens_update.py [--home DIR] list T-278
+    python3 -I lens_update.py [--home DIR] [--who NAME] update T-42 "Round 2 sent to maintainer" --kind sent_to_review
+    python3 -I lens_update.py [--home DIR] [--who NAME] update T-42 "Two regressions" --kind held --finding "Wake delay" --finding "Linux timing"
+    python3 -I lens_update.py [--home DIR] list T-42
 
 Errors are one line on stderr and a non-zero exit.
 """

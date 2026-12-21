@@ -1,4 +1,4 @@
-// v5 Nexus home states: offline, signed out (read-only) and first
+// Nexus home states: offline, signed out (read-only) and first
 // conversation. Each is a solo page: title, one line, then Options.
 import { useState, type ReactNode } from "react";
 import {

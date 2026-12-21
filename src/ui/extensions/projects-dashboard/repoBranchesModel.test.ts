@@ -19,7 +19,7 @@ import {
   type RepoAgent,
 } from "./repoBranchesModel";
 
-const specialist: RepoAgent = { linkId: "l-alpha", name: "alpha", state: "online", live: true };
+const specialist: RepoAgent = { linkId: "l-ace", name: "ace", state: "online", live: true };
 const bo: RepoAgent = { linkId: "l-bo", name: "bo", state: "offline", live: true };
 
 function worktree(path: string, patch: Partial<ProjectRepoWorktree> = {}): ProjectRepoWorktree {
@@ -54,10 +54,10 @@ function result(patch: Partial<ProjectRepoBranchesResult> = {}): ProjectRepoBran
     head_branch: "main",
     head_commit: "abc1234",
     branches: [
-      { name: "main", commit: "m1", committed_at: 1_000, author_name: "Owner", is_head: true, ahead: 0, behind: 0 },
-      { name: "agent/alpha", commit: "a1", committed_at: 5_000, author_name: "Owner", is_head: false, ahead: 2, behind: 0 },
-      { name: "agent/bo", commit: "b1", committed_at: 4_000, author_name: "Owner", is_head: false, ahead: 1, behind: 1 },
-      { name: "old", commit: "o1", committed_at: 9_000, author_name: "Grace", is_head: false, ahead: null, behind: null },
+      { name: "main", commit: "m1", committed_at: 1_000, author_name: "Host", is_head: true, ahead: 0, behind: 0 },
+      { name: "agent/ace", commit: "a1", committed_at: 5_000, author_name: "Host", is_head: false, ahead: 2, behind: 0 },
+      { name: "agent/bo", commit: "b1", committed_at: 4_000, author_name: "Host", is_head: false, ahead: 1, behind: 1 },
+      { name: "old", commit: "o1", committed_at: 9_000, author_name: "Reviewer", is_head: false, ahead: null, behind: null },
       { name: "older", commit: "o2", committed_at: 2_000, author_name: "Linus", is_head: false, ahead: null, behind: null },
     ],
     truncated: false,
@@ -65,7 +65,7 @@ function result(patch: Partial<ProjectRepoBranchesResult> = {}): ProjectRepoBran
     ahead_behind_partial: false,
     worktrees: [
       worktree("/w/lens", { branch: "main", is_main: true, is_self: true, resource_id: "r1" }),
-      worktree("/w/lens/.worktrees/alpha", { branch: "agent/alpha" }),
+      worktree("/w/lens/.worktrees/ace", { branch: "agent/ace" }),
       worktree("/w/lens-bo", { branch: "agent/bo", resource_id: "r-bo" }),
     ],
     clones: [],
@@ -79,34 +79,34 @@ function result(patch: Partial<ProjectRepoBranchesResult> = {}): ProjectRepoBran
 describe("buildRepoRows: the ownership rule", () => {
   it("detects an agent from its working directory, innermost worktree first, inside or exact", () => {
     const rows = buildRepoRows(result(), [specialist, bo], [
-      { linkId: "l-alpha", path: "/w/lens/.worktrees/alpha/src/" },
+      { linkId: "l-ace", path: "/w/lens/.worktrees/ace/src/" },
       { linkId: "l-bo", path: "/w/lens-bo/./" },
     ]);
     const byName = new Map(rows.map((row) => [row.name, row]));
-    expect(byName.get("agent/alpha")!.owner).toMatchObject({ kind: "detected", agents: [specialist] });
+    expect(byName.get("agent/ace")!.owner).toMatchObject({ kind: "detected", agents: [specialist] });
     expect(byName.get("agent/bo")!.owner).toMatchObject({ kind: "detected", agents: [bo] });
-    // alpha's directory is inside the main checkout too, but the innermost wins.
+    // developer's directory is inside the main checkout too, but the innermost wins.
     expect(byName.get("main")!.owner).toMatchObject({ kind: "worktree", place: { name: "lens", kind: "main" } });
   });
 
   it("never guesses an agent from a branch name or a commit author", () => {
     const rows = buildRepoRows(result(), [specialist, bo], []);
     const byName = new Map(rows.map((row) => [row.name, row]));
-    expect(byName.get("agent/alpha")!.owner).toMatchObject({ kind: "worktree", place: { name: "alpha" } });
-    expect(byName.get("old")!.owner).toEqual({ kind: "last-commit", author: "Grace" });
+    expect(byName.get("agent/ace")!.owner).toMatchObject({ kind: "worktree", place: { name: "ace" } });
+    expect(byName.get("old")!.owner).toEqual({ kind: "last-commit", author: "Reviewer" });
   });
 
   it("a detected agent outranks an assignment, which outranks the worktree name", () => {
     const data = result({
       worktrees: [
         worktree("/w/lens", { branch: "main", is_main: true, is_self: true, resource_id: "r1", assigned: owner("bo", "l-bo") }),
-        worktree("/w/lens/.worktrees/alpha", { branch: "agent/alpha", resource_id: "r-alpha", assigned: owner("bo", "l-bo") }),
+        worktree("/w/lens/.worktrees/ace", { branch: "agent/ace", resource_id: "r-ace", assigned: owner("bo", "l-bo") }),
         worktree("/w/lens-bo", { branch: "agent/bo", resource_id: "r-bo" }),
       ],
     });
-    const rows = buildRepoRows(data, [specialist, { ...bo, name: "bo-renamed" }], [{ linkId: "l-alpha", path: "/w/lens/.worktrees/alpha" }]);
+    const rows = buildRepoRows(data, [specialist, { ...bo, name: "bo-renamed" }], [{ linkId: "l-ace", path: "/w/lens/.worktrees/ace" }]);
     const byName = new Map(rows.map((row) => [row.name, row]));
-    expect(byName.get("agent/alpha")!.owner.kind).toBe("detected");
+    expect(byName.get("agent/ace")!.owner.kind).toBe("detected");
     // Assigned: the agent's CURRENT name from the Fleet, the stored one otherwise.
     expect(byName.get("main")!.owner).toMatchObject({ kind: "assigned", name: "bo-renamed", linkId: "l-bo" });
     expect(byName.get("agent/bo")!.owner.kind).toBe("worktree");
@@ -129,7 +129,7 @@ describe("buildRepoRows: the ownership rule", () => {
     const rows = buildRepoRows(result(), [specialist, bo], [{ linkId: "l-bo", path: "/w/lens-bo" }]);
     expect(rows.map((row) => [row.name, row.rank])).toEqual([
       ["agent/bo", 0],
-      ["agent/alpha", 1],
+      ["agent/ace", 1],
       ["main", 1],
       ["old", 2],
       ["older", 2],
@@ -148,10 +148,10 @@ describe("buildRepoRows: the ownership rule", () => {
           path: "/w/lens-clone",
           name: "lens-clone",
           resource_id: "r-clone",
-          branch: "agent/plank",
+          branch: "agent/planner",
           commit: "fff0000",
           detached: false,
-          assigned: owner("alpha", "l-alpha"),
+          assigned: owner("ace", "l-ace"),
         },
       ],
     });
@@ -159,7 +159,7 @@ describe("buildRepoRows: the ownership rule", () => {
     const detached = rows.find((row) => row.kind === "detached")!;
     expect(detached).toMatchObject({ name: "def5678", owner: { kind: "worktree", place: { name: "lens-loose" } } });
     const clone = rows.find((row) => row.kind === "clone")!;
-    expect(clone).toMatchObject({ name: "agent/plank", owner: { kind: "assigned", name: "alpha" }, rank: 0 });
+    expect(clone).toMatchObject({ name: "agent/planner", owner: { kind: "assigned", name: "ace" }, rank: 0 });
     expect(clone.places[0]).toMatchObject({ kind: "clone", resourceId: "r-clone" });
     expect(rows.some((row) => row.places.some((place) => place.path === "/w/bare"))).toBe(false);
   });
@@ -181,34 +181,34 @@ describe("repo branches helpers", () => {
     expect(
       admitWorkdirs(
         [
-          { linkId: "l-alpha", path: "/w/lens-alpha" },
-          { linkId: "l-alpha", path: "/w/second" },
+          { linkId: "l-ace", path: "/w/lens-ace" },
+          { linkId: "l-ace", path: "/w/second" },
           { linkId: "l-foreign", path: "/w/x" },
           { linkId: "l-bo", path: "relative" },
           { linkId: "l-bo", path: "/w/bad\npath" },
           hostile,
           null,
         ],
-        new Set(["l-alpha", "l-bo"]),
+        new Set(["l-ace", "l-bo"]),
       ),
-    ).toEqual([{ linkId: "l-alpha", path: "/w/lens-alpha" }]);
-    expect(admitWorkdirs(null, new Set(["l-alpha"]))).toEqual([]);
+    ).toEqual([{ linkId: "l-ace", path: "/w/lens-ace" }]);
+    expect(admitWorkdirs(null, new Set(["l-ace"]))).toEqual([]);
   });
 
   it("takes linked agents from the Fleet's link rows, not sessions or unresolved links", () => {
     expect(
       repoAgents([
         { kind: "session" },
-        { kind: "link", linkId: "l-alpha", label: "alpha", state: "online", live: true } as never,
+        { kind: "link", linkId: "l-ace", label: "ace", state: "online", live: true } as never,
         { kind: "link", linkId: "l-old", label: "old", state: "unresolved", live: false } as never,
       ]),
-    ).toEqual([{ linkId: "l-alpha", name: "alpha", state: "online", live: true }]);
+    ).toEqual([{ linkId: "l-ace", name: "ace", state: "online", live: true }]);
   });
 
   it("filters by branch, owner or place name", () => {
-    const rows = buildRepoRows(result(), [specialist], [{ linkId: "l-alpha", path: "/w/lens/.worktrees/alpha" }]);
-    expect(rows.filter((row) => rowMatches(row, "ALPHA")).map((row) => row.name)).toEqual(["agent/alpha"]);
-    expect(rows.filter((row) => rowMatches(row, "grace")).map((row) => row.name)).toEqual(["old"]);
+    const rows = buildRepoRows(result(), [specialist], [{ linkId: "l-ace", path: "/w/lens/.worktrees/ace" }]);
+    expect(rows.filter((row) => rowMatches(row, "ACE")).map((row) => row.name)).toEqual(["agent/ace"]);
+    expect(rows.filter((row) => rowMatches(row, "reviewer")).map((row) => row.name)).toEqual(["old"]);
     expect(rows.filter((row) => rowMatches(row, "lens-bo")).map((row) => row.name)).toEqual(["agent/bo"]);
     expect(rows.filter((row) => rowMatches(row, "  ")).length).toBe(rows.length);
   });

@@ -62,7 +62,7 @@ export function PdfSignDrawer({
   onClose: () => void;
 }) {
   const [tab, setTab] = useState<"draw" | "type">("draw");
-  const [typedName, setTypedName] = useState("Operator");
+  const [typedName, setTypedName] = useState("");
   const [saved, setSaved] = useState<SavedVisualSignature | null>(() => loadSavedSignature());
   const [hasStroke, setHasStroke] = useState(false);
   const padRef = useRef<HTMLCanvasElement | null>(null);

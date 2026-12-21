@@ -392,12 +392,12 @@ describe("ExplorerSurface file-owned opens", () => {
   it("confines HTML preview to the file's own directory when contract has no workspace root, never explorer.tree.path", async () => {
     mockTree = {
       name: "operator",
-      path: "/home/developer",
+      path: "/home/operator",
       is_dir: true,
       children: [
         {
           name: "page.html",
-          path: "/home/developer/work/page.html",
+          path: "/home/operator/work/page.html",
           is_dir: false,
         },
       ],
@@ -423,8 +423,8 @@ describe("ExplorerSurface file-owned opens", () => {
     fireEvent.click(screen.getByRole("button", { name: "page.html" }));
 
     await waitFor(() => expect(openFile).toHaveBeenCalled());
-    expect(registerArtifactRoot).toHaveBeenCalledWith("project", "/home/developer/work", { mode: "images" });
-    expect(registerArtifactRoot).not.toHaveBeenCalledWith("project", "/home/developer");
+    expect(registerArtifactRoot).toHaveBeenCalledWith("project", "/home/operator/work", { mode: "images" });
+    expect(registerArtifactRoot).not.toHaveBeenCalledWith("project", "/home/operator");
   });
 
   it("refuses registering broad/system directories like /tmp or /etc for HTML preview", async () => {

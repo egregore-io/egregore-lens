@@ -63,7 +63,7 @@ export type HarnessControlSupport = Readonly<{
 }>;
 
 /**
- * Per-harness chat control support baseline (T-1050 / TH-572).
+ * Per-harness chat control support baseline (TH-572).
  *
  * Lists whether Model switch and Compact are natively wired, session-advertised,
  * or explicitly unsupported per mode so operators never confuse a missing

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Live fault 2026-11-25: triage's lane showed none of her replies. Her live
+// Live fault manager's lane showed none of her replies. Her live
 // observe stream loops on 1013 backpressure closes (the Gateway replays
 // only her session's user inputs and closes before any agent output), while
 // the Gateway REST history holds her text and tool calls. Stopgap: when the
@@ -22,6 +22,24 @@ const instances: NexusUi[] = [];
 const pushByUi = new WeakMap<NexusUi, () => Promise<void>>();
 afterEach(() => { instances.splice(0).forEach((ui) => ui.dispose()); vi.useRealTimers(); });
 
+async function flushTranscriptPush(): Promise<void> {
+  await vi.advanceTimersByTimeAsync(16);
+  for (let i = 0; i < 8; i += 1) await Promise.resolve();
+  // `hydrateLatestSessionPage` yields via MessageChannel for >= 40-row pages
+  // (long-task slicing). Drain macrotask turns so the async hydrate settles
+  // under fake timers without bypassing the real MessageChannel yield.
+  if (typeof MessageChannel === "function") {
+    for (let turn = 0; turn < 2; turn += 1) {
+      await new Promise<void>((resolve) => {
+        const ch = new MessageChannel();
+        ch.port1.onmessage = () => resolve();
+        ch.port2.postMessage(undefined);
+      });
+      for (let i = 0; i < 8; i += 1) await Promise.resolve();
+    }
+  }
+}
+
 async function pushTranscript(ui: NexusUi): Promise<void> {
   const push = pushByUi.get(ui);
   if (!push) throw new Error("missing pushTranscript for ui");
@@ -41,7 +59,7 @@ function setup() {
   let transcript: unknown = fixture.transcript;
   const invoke = vi.fn(async (verb: string): Promise<unknown> => {
     if (verb === "status") return { configured: true, connected: true, gatewayUrl: gateway, recordingMode: "gateway" };
-    if (verb === "members") return { members: [{ name: "triage", ...authority, agent: "claude", presence: "online" }] };
+    if (verb === "members") return { members: [{ name: "planner", ...authority, agent: "claude", presence: "online" }] };
     if (verb === "threads") return { threads: [] };
     if (verb === "queue_snapshot") return { sessionId: authority.sessionId, commands: [] };
     if (verb === "observe_tail") return tail;
@@ -68,15 +86,14 @@ function setup() {
   let pushSeq = 0;
   pushByUi.set(ui, async () => {
     listeners.get("session-stream")?.({
-      session: "triage",
+      session: "planner",
       gateway,
       agentId: authority.agentId,
       runtimeSessionId: authority.sessionId,
       op: "transcript_updated",
       latestSeq: ++pushSeq,
     });
-    await vi.advanceTimersByTimeAsync(16);
-    for (let i = 0; i < 8; i += 1) await Promise.resolve();
+    await flushTranscriptPush();
   });
   instances.push(ui);
   return { ui, setTail: (value: unknown) => { tail = value; },
@@ -90,9 +107,9 @@ async function stuckLane() {
   vi.useFakeTimers();
   const { ui, setTail, setTranscript } = setup();
   await ui.store.refresh();
-  const key = ui.sessionLaneKey("triage", authority);
-  const release = ui.retainSessionObserver("triage", authority.sessionId, authority);
-  await ui.bootstrapSession("triage", authority.sessionId, true, authority);
+  const key = ui.sessionLaneKey("planner", authority);
+  const release = ui.retainSessionObserver("planner", authority.sessionId, authority);
+  await ui.bootstrapSession("planner", authority.sessionId, true, authority);
   return { ui, setTail, setTranscript, key, release };
 }
 
@@ -108,7 +125,7 @@ it("reads real saved context for an unopened exact lane without starting an obse
   const { ui } = setup();
   await ui.store.refresh();
   const invoke = vi.mocked(ui.ctx.backend.invoke);
-  const context = await ui.waitingRequestContext("triage", { ...authority, gatewayUrl: gateway }, Date.now());
+  const context = await ui.waitingRequestContext("planner", { ...authority, gatewayUrl: gateway }, Date.now());
   const latestText = hooks().filter((row) => row.kind === "text").at(-1);
   expect(latestText).toBeDefined();
   expect(context.lastMessage).toBe(String(latestText!.data.text).trim().slice(0, 1200));
@@ -116,7 +133,7 @@ it("reads real saved context for an unopened exact lane without starting an obse
   expect(context.steps).toContainEqual({ kind: "tool", text: expect.any(String) });
   expect(context.contextTiming).toBe("recent");
   expect(invoke).toHaveBeenCalledWith("session_transcript", {
-    name: "triage",
+    name: "planner",
     ...authority,
     gateway,
     expectedGatewayUrl: gateway,
@@ -131,7 +148,7 @@ it("omits saved steps known to follow the offer", async () => {
   const textRows = fixture.transcript.events.filter((row) => row.evidence.kind === "text");
   expect(textRows.length).toBeGreaterThan(1);
   setTranscript({ ...fixture.transcript, events: textRows.map((row, i) => ({ ...row, when: 100 + i })) });
-  const context = await ui.waitingRequestContext("triage", { ...authority, gatewayUrl: gateway }, 100);
+  const context = await ui.waitingRequestContext("planner", { ...authority, gatewayUrl: gateway }, 100);
   expect(context.steps).toHaveLength(1);
   expect(context.contextTiming).toBeUndefined();
 });
@@ -141,7 +158,7 @@ it("draws the history's text, tool calls and user inputs in order once the live 
   await vi.advanceTimersByTimeAsync(14_000);
   await pushTranscript(ui);
   expect(following(ui, key)).toBe(true);
-  const rows = ui.sessionConversationRows("triage", "Owner", authority);
+  const rows = ui.sessionConversationRows("planner", "Supervisor", authority);
   // No saved-evidence rows and none of the stuck stream's replayed user rows.
   expect(rows.filter((row) => row.evidence)).toEqual([]);
   expect(rows.some((row) => row.body.startsWith("[live "))).toBe(false);
@@ -169,7 +186,7 @@ it("returns to the live stream once it passes the history's newest record", asyn
   ] });
   await pushTranscript(ui);
   expect(following(ui, key)).toBe(false);
-  const rows = ui.sessionConversationRows("triage", "Owner", authority);
+  const rows = ui.sessionConversationRows("planner", "Supervisor", authority);
   expect(rows.some((row) => row.body === "Live again")).toBe(true);
   // The history is back to saved evidence (drawn collapsed), never doubled.
   expect(rows.filter((row) => row.tool?.id === newest)).toHaveLength(1);
@@ -178,15 +195,15 @@ it("returns to the live stream once it passes the history's newest record", asyn
 
 // Review of a34f3b96 (F6): the follow state belongs to one mounted lane and
 // one runtime session.
-it("F6A: a lane reopened after it was released gets its grace period again", async () => {
+it("F6A: a lane reopened after it was released gets its greeter period again", async () => {
   const { ui, key, release } = await stuckLane();
   await vi.advanceTimersByTimeAsync(14_000);
   await pushTranscript(ui);
   expect(following(ui, key)).toBe(true);
   release();
   await vi.advanceTimersByTimeAsync(15_000);
-  const again = ui.retainSessionObserver("triage", authority.sessionId, authority);
-  await ui.bootstrapSession("triage", authority.sessionId, true, authority);
+  const again = ui.retainSessionObserver("planner", authority.sessionId, authority);
+  await ui.bootstrapSession("planner", authority.sessionId, true, authority);
   await vi.advanceTimersByTimeAsync(2_200);
   await pushTranscript(ui);
   expect(following(ui, key)).toBe(false);
@@ -228,13 +245,13 @@ it("a tool call start with no input keeps an empty argument, never the text null
   document.data.input = null;
   setTranscript({ ...fixture.transcript, events });
   await ui.store.refresh();
-  const key = ui.sessionLaneKey("triage", authority);
-  const release = ui.retainSessionObserver("triage", authority.sessionId, authority);
-  await ui.bootstrapSession("triage", authority.sessionId, true, authority);
+  const key = ui.sessionLaneKey("planner", authority);
+  const release = ui.retainSessionObserver("planner", authority.sessionId, authority);
+  await ui.bootstrapSession("planner", authority.sessionId, true, authority);
   await vi.advanceTimersByTimeAsync(14_000);
   await pushTranscript(ui);
   expect(following(ui, key)).toBe(true);
-  const row = ui.sessionConversationRows("triage", "Owner", authority).find((item) => item.tool?.id === document.data.id);
+  const row = ui.sessionConversationRows("planner", "Supervisor", authority).find((item) => item.tool?.id === document.data.id);
   expect(row?.tool?.args).not.toBe("null");
   release();
 });
@@ -286,7 +303,7 @@ function setupCustom(options?: {
   };
   const invoke = vi.fn(async (verb: string): Promise<unknown> => {
     if (verb === "status") return { configured: true, connected: true, gatewayUrl: gateway, recordingMode: "gateway" };
-    if (verb === "members") return { members: [{ name: "triage", ...authority, agent: options?.memberAgent ?? "codex", presence: "online" }] };
+    if (verb === "members") return { members: [{ name: "planner", ...authority, agent: options?.memberAgent ?? "codex", presence: "online" }] };
     if (verb === "threads") return { threads: [] };
     if (verb === "queue_snapshot") return { sessionId: authority.sessionId, commands: [] };
     if (verb === "observe_tail") return tail;
@@ -313,15 +330,14 @@ function setupCustom(options?: {
   let pushSeq = 0;
   pushByUi.set(ui, async () => {
     listeners.get("session-stream")?.({
-      session: "triage",
+      session: "planner",
       gateway,
       agentId: authority.agentId,
       runtimeSessionId: authority.sessionId,
       op: "transcript_updated",
       latestSeq: ++pushSeq,
     });
-    await vi.advanceTimersByTimeAsync(16);
-    for (let i = 0; i < 8; i += 1) await Promise.resolve();
+    await flushTranscriptPush();
   });
   instances.push(ui);
   return {
@@ -337,12 +353,12 @@ it("coalesces Codex split itemId text chunks (including whitespace and tool_call
     "[",
     "blocked] ",
     "Handoff](",
-    "/home/earld",
-    "ennison/Downloads/temp/task-audit",
-    "/bravo-wind",
+    "/home/super",
+    "visor/Downloads/temp/task-audit",
+    "/checker-wind",
     "-down-202",
     "61130.md",
-    ") sent to Triage",
+    ") sent to Planner",
     "",
     " ",
     "\n",
@@ -350,7 +366,7 @@ it("coalesces Codex split itemId text chunks (including whitespace and tool_call
   ];
   const itemId = "msg_codex_handoff_1";
   const savedEvents = [
-    savedHookEvent(1, { kind: "user_input", data: { text: "Check Bravo" } }, 10),
+    savedHookEvent(1, { kind: "user_input", data: { text: "Check Checker" } }, 10),
     ...chunks.slice(0, 8).map((text, idx) =>
       savedHookEvent(2 + idx, { kind: "text", data: { itemId, text } }, idx === 0 ? 20 : 0),
     ),
@@ -372,14 +388,14 @@ it("coalesces Codex split itemId text chunks (including whitespace and tool_call
     },
   });
   await ui.store.refresh();
-  const key = ui.sessionLaneKey("triage", authority);
-  const release = ui.retainSessionObserver("triage", authority.sessionId, authority);
-  await ui.bootstrapSession("triage", authority.sessionId, true, authority);
+  const key = ui.sessionLaneKey("planner", authority);
+  const release = ui.retainSessionObserver("planner", authority.sessionId, authority);
+  await ui.bootstrapSession("planner", authority.sessionId, true, authority);
   await vi.advanceTimersByTimeAsync(14_000);
   await pushTranscript(ui);
   expect(following(ui, key)).toBe(true);
 
-  const rows = ui.sessionConversationRows("triage", "Owner", authority);
+  const rows = ui.sessionConversationRows("planner", "Supervisor", authority);
   const agentTexts = rows.filter((row) => !row.mine && !row.tool && !row.channel);
   expect(agentTexts).toHaveLength(1);
   expect(agentTexts[0]?.body).toBe(chunks.join(""));
@@ -416,12 +432,12 @@ it("mixed saved/live tool anchor keeps the full coalesced split item without dro
     },
   });
   await ui.store.refresh();
-  const key = ui.sessionLaneKey("triage", authority);
-  const release = ui.retainSessionObserver("triage", authority.sessionId, authority);
+  const key = ui.sessionLaneKey("planner", authority);
+  const release = ui.retainSessionObserver("planner", authority.sessionId, authority);
   try {
-    await ui.bootstrapSession("triage", authority.sessionId, true, authority);
+    await ui.bootstrapSession("planner", authority.sessionId, true, authority);
     expect(following(ui, key)).toBe(false);
-    const rows = ui.sessionConversationRows("triage", "Owner", authority);
+    const rows = ui.sessionConversationRows("planner", "Supervisor", authority);
     expect(rows.some((row) => row.tool?.id === tool.id)).toBe(true);
     const projected = rows.filter((row) => !row.evidence && !row.tool && row.body !== "Observed overlap");
     expect(projected.map((row) => row.body)).toEqual(["First chunk.Last chunk."]);
@@ -462,12 +478,12 @@ it("mixed saved/live tool anchors coalesce distinct itemIds per interval cleanly
     },
   });
   await ui.store.refresh();
-  const key = ui.sessionLaneKey("triage", authority);
-  const release = ui.retainSessionObserver("triage", authority.sessionId, authority);
+  const key = ui.sessionLaneKey("planner", authority);
+  const release = ui.retainSessionObserver("planner", authority.sessionId, authority);
   try {
-    await ui.bootstrapSession("triage", authority.sessionId, true, authority);
+    await ui.bootstrapSession("planner", authority.sessionId, true, authority);
     expect(following(ui, key)).toBe(false);
-    const rows = ui.sessionConversationRows("triage", "Owner", authority);
+    const rows = ui.sessionConversationRows("planner", "Supervisor", authority);
     const visibleTexts = rows.filter((row) => !row.evidence && !row.tool).map((row) => row.body);
     expect(visibleTexts).toEqual(["Prefix part.", "Middle (observed live)", "Trailing suffix."]);
   } finally {
@@ -498,10 +514,10 @@ it("still coalesces split itemId chunks across a shared tool anchor when neither
     },
   });
   await ui.store.refresh();
-  const release = ui.retainSessionObserver("triage", authority.sessionId, authority);
+  const release = ui.retainSessionObserver("planner", authority.sessionId, authority);
   try {
-    await ui.bootstrapSession("triage", authority.sessionId, true, authority);
-    const rows = ui.sessionConversationRows("triage", "Owner", authority);
+    await ui.bootstrapSession("planner", authority.sessionId, true, authority);
+    const rows = ui.sessionConversationRows("planner", "Supervisor", authority);
     const visibleTexts = rows.filter((row) => !row.evidence && !row.tool).map((row) => row.body);
     expect(visibleTexts).toEqual(["First second."]);
   } finally {
@@ -529,13 +545,13 @@ it("coalesces OpenCode split itemId text chunks both when followingHistory is tr
     },
   });
   await ui.store.refresh();
-  const key = ui.sessionLaneKey("triage", authority);
-  const release = ui.retainSessionObserver("triage", authority.sessionId, authority);
-  await ui.bootstrapSession("triage", authority.sessionId, true, authority);
+  const key = ui.sessionLaneKey("planner", authority);
+  const release = ui.retainSessionObserver("planner", authority.sessionId, authority);
+  await ui.bootstrapSession("planner", authority.sessionId, true, authority);
 
   // followingHistory === false (e.g. reload/restart non-overlapping saved slice + live tail)
   expect(following(ui, key)).toBe(false);
-  let rows = ui.sessionConversationRows("triage", "Owner", authority);
+  let rows = ui.sessionConversationRows("planner", "Supervisor", authority);
   expect(rows.filter((row) => !row.evidence && row.body !== "Live tail").map((row) => row.body)).toEqual([
     "First OpenCode reply.",
   ]);
@@ -548,7 +564,7 @@ it("coalesces OpenCode split itemId text chunks both when followingHistory is tr
   await vi.advanceTimersByTimeAsync(14_000);
   await pushTranscript(ui);
   expect(following(ui, key)).toBe(true);
-  rows = ui.sessionConversationRows("triage", "Owner", authority);
+  rows = ui.sessionConversationRows("planner", "Supervisor", authority);
   expect(rows.map((row) => row.body)).toEqual(["First OpenCode reply."]);
   release();
 });
@@ -556,7 +572,7 @@ it("coalesces OpenCode split itemId text chunks both when followingHistory is tr
 it("does not coalesce same-itemId chunks across an unread breaks gap or user_input boundary", async () => {
   const { ui } = setupCustom({ memberAgent: "codex" });
   await ui.store.refresh();
-  const key = ui.sessionLaneKey("triage", authority);
+  const key = ui.sessionLaneKey("planner", authority);
   const firstWindow = [
     savedHookEvent(1, { kind: "text", data: { itemId: "msg_shared", text: "Before gap." } }, 10),
   ];
@@ -585,7 +601,7 @@ it("does not coalesce same-itemId chunks across an unread breaks gap or user_inp
   });
   ui.sessionStream.setFollowingHistory(key, true);
 
-  const rows = ui.sessionConversationRows("triage", "Owner", authority);
+  const rows = ui.sessionConversationRows("planner", "Supervisor", authority);
   expect(rows.map((row) => ({ body: row.body, mine: row.mine, gapBefore: Boolean(row.gapBefore) }))).toEqual([
     { body: "Before gap.", mine: false, gapBefore: false },
     { body: "After gap.", mine: false, gapBefore: true },
@@ -597,7 +613,7 @@ it("does not coalesce same-itemId chunks across an unread breaks gap or user_inp
 it("a raw mixed interval resets unkeyed compaction across an unread gap without duplicating the divider", async () => {
   const { ui } = setupCustom();
   await ui.store.refresh();
-  const key = ui.sessionLaneKey("triage", authority);
+  const key = ui.sessionLaneKey("planner", authority);
   const tool = (id: string) => ({ id, name: "read", args: "", result: "" });
   const compact = (phase: string) => ({
     kind: "thinking",
@@ -635,7 +651,7 @@ it("a raw mixed interval resets unkeyed compaction across an unread gap without 
     headRootId: "file-codex",
     headRevision: 23,
   });
-  const rows = ui.sessionConversationRows("triage", "Owner", authority);
+  const rows = ui.sessionConversationRows("planner", "Supervisor", authority);
   expect(rows.filter((r) => r.gapBefore)).toHaveLength(1);
   expect(rows.find((r) => r.body === "Raw gap boundary" && r.gapBefore)).toBeDefined();
   expect(rows.filter((r) => r.channel === "compaction").map((r) => r.compaction?.phase)).toEqual(["started"]);
@@ -647,7 +663,7 @@ it("a raw mixed interval resets unkeyed compaction across an unread gap without 
 it("coalesces thinking chunks by itemId separately from text chunks sharing the same itemId", async () => {
   const { ui } = setupCustom({ memberAgent: "opencode" });
   await ui.store.refresh();
-  const key = ui.sessionLaneKey("triage", authority);
+  const key = ui.sessionLaneKey("planner", authority);
   const sharedId = "item_shared_42";
   const events = [
     savedHookEvent(1, { kind: "thinking", data: { itemId: sharedId, text: "Think " } }, 10),
@@ -657,7 +673,7 @@ it("coalesces thinking chunks by itemId separately from text chunks sharing the 
   ];
   ui.sessionStream.seed(key, events as never, false);
   // followingHistory === false with unresolved=raw projects both thinking (reasoning) and text
-  const rows = ui.sessionConversationRows("triage", "Owner", authority);
+  const rows = ui.sessionConversationRows("planner", "Supervisor", authority);
   expect(rows.map((row) => ({ channel: row.channel ?? null, body: row.body }))).toEqual([
     { channel: "reasoning", body: "Think harder." },
     { channel: null, body: "Final answer." },
@@ -683,7 +699,7 @@ it("waitingRequestContext returns the full coalesced reply instead of only the f
   });
   await ui.store.refresh();
 
-  const context = await ui.waitingRequestContext("triage", { ...authority, gatewayUrl: gateway }, Date.now());
+  const context = await ui.waitingRequestContext("planner", { ...authority, gatewayUrl: gateway }, Date.now());
   expect(context.lastMessage).toBe("All checks passed cleanly.");
   expect(context.steps).toEqual([
     { kind: "user", text: "Summarize status" },
@@ -737,13 +753,13 @@ it("keeps a compacting Claude session live when observe_tail returns channel=com
     },
   });
   await ui.store.refresh();
-  const key = ui.sessionLaneKey("triage", authority);
-  const release = ui.retainSessionObserver("triage", authority.sessionId, authority);
-  await ui.bootstrapSession("triage", authority.sessionId, true, authority);
+  const key = ui.sessionLaneKey("planner", authority);
+  const release = ui.retainSessionObserver("planner", authority.sessionId, authority);
+  await ui.bootstrapSession("planner", authority.sessionId, true, authority);
   await vi.advanceTimersByTimeAsync(14_000);
 
   expect(following(ui, key)).toBe(false);
-  const rows = ui.sessionConversationRows("triage", "Owner", authority);
+  const rows = ui.sessionConversationRows("planner", "Supervisor", authority);
   const compactionRow = rows.find((row) => row.channel === "compaction");
   expect(compactionRow).toMatchObject({
     channel: "compaction",
@@ -780,24 +796,24 @@ it("unanchored live[0]/live[last] reasoning rows never drop saved history prefix
     },
     initialTranscript: {
       events: savedEvents,
-      head: { root_id: "file-nimbus", revision: 5 },
+      head: { root_id: "file-keeper", revision: 5 },
       cursors: { before: null, after: null },
       has_before: false,
       has_after: false,
     },
   });
   await ui.store.refresh();
-  const key = ui.sessionLaneKey("triage", authority);
-  const release = ui.retainSessionObserver("triage", authority.sessionId, authority);
+  const key = ui.sessionLaneKey("planner", authority);
+  const release = ui.retainSessionObserver("planner", authority.sessionId, authority);
   try {
-    await ui.bootstrapSession("triage", authority.sessionId, true, authority);
+    await ui.bootstrapSession("planner", authority.sessionId, true, authority);
     expect(following(ui, key)).toBe(false);
-    const rows = ui.sessionConversationRows("triage", "Owner", authority);
+    const rows = ui.sessionConversationRows("planner", "Supervisor", authority);
     const contract = buildNexusChatContract({
       chatPlane: createChatPlaneContract(),
       mode: "session",
-      target: "triage",
-      operatorName: "Owner",
+      target: "planner",
+      operatorName: "Supervisor",
       inFlight: false,
       onSubmit: async () => undefined,
       rows,
@@ -843,22 +859,22 @@ it("multi-turn prefix and suffix keep earlier and newer saved turns visible arou
     },
     initialTranscript: {
       events: savedEvents,
-      head: { root_id: "file-nimbus", revision: 9 },
+      head: { root_id: "file-keeper", revision: 9 },
       cursors: { before: null, after: null },
       has_before: false,
       has_after: false,
     },
   });
   await ui.store.refresh();
-  const release = ui.retainSessionObserver("triage", authority.sessionId, authority);
+  const release = ui.retainSessionObserver("planner", authority.sessionId, authority);
   try {
-    await ui.bootstrapSession("triage", authority.sessionId, true, authority);
-    const rows = ui.sessionConversationRows("triage", "Owner", authority);
+    await ui.bootstrapSession("planner", authority.sessionId, true, authority);
+    const rows = ui.sessionConversationRows("planner", "Supervisor", authority);
     const contract = buildNexusChatContract({
       chatPlane: createChatPlaneContract(),
       mode: "session",
-      target: "triage",
-      operatorName: "Owner",
+      target: "planner",
+      operatorName: "Supervisor",
       inFlight: false,
       onSubmit: async () => undefined,
       rows,
@@ -905,17 +921,17 @@ it("followSavedHistory activates when live=true and liveAgent=true but saved has
     },
     initialTranscript: {
       events: savedEvents,
-      head: { root_id: "file-nimbus", revision: 3 },
+      head: { root_id: "file-keeper", revision: 3 },
       cursors: { before: null, after: null },
       has_before: false,
       has_after: false,
     },
   });
   await ui.store.refresh();
-  const key = ui.sessionLaneKey("triage", authority);
-  const release = ui.retainSessionObserver("triage", authority.sessionId, authority);
+  const key = ui.sessionLaneKey("planner", authority);
+  const release = ui.retainSessionObserver("planner", authority.sessionId, authority);
   try {
-    await ui.bootstrapSession("triage", authority.sessionId, true, authority);
+    await ui.bootstrapSession("planner", authority.sessionId, true, authority);
     await vi.advanceTimersByTimeAsync(4_000);
     await pushTranscript(ui);
     expect(following(ui, key)).toBe(false);
@@ -923,7 +939,7 @@ it("followSavedHistory activates when live=true and liveAgent=true but saved has
     await vi.advanceTimersByTimeAsync(10_000);
     await pushTranscript(ui);
     expect(following(ui, key)).toBe(true);
-    const rows = ui.sessionConversationRows("triage", "Owner", authority);
+    const rows = ui.sessionConversationRows("planner", "Supervisor", authority);
     expect(rows.some((row) => row.body === "Saved reply ahead of live")).toBe(true);
 
     // Once the connected live stream catches up to tool-2, it returns to live.
@@ -966,17 +982,17 @@ it("followSavedHistory stays live when live already passed the newest saved tool
     },
     initialTranscript: {
       events: savedEvents,
-      head: { root_id: "file-nimbus", revision: 3 },
+      head: { root_id: "file-keeper", revision: 3 },
       cursors: { before: null, after: null },
       has_before: false,
       has_after: false,
     },
   });
   await ui.store.refresh();
-  const key = ui.sessionLaneKey("triage", authority);
-  const release = ui.retainSessionObserver("triage", authority.sessionId, authority);
+  const key = ui.sessionLaneKey("planner", authority);
+  const release = ui.retainSessionObserver("planner", authority.sessionId, authority);
   try {
-    await ui.bootstrapSession("triage", authority.sessionId, true, authority);
+    await ui.bootstrapSession("planner", authority.sessionId, true, authority);
     await vi.advanceTimersByTimeAsync(14_000);
     expect(following(ui, key)).toBe(false);
   } finally {
@@ -1008,25 +1024,25 @@ it("healthy connected stream keeps fresh unrecorded live prompt/reply when old s
     },
     initialTranscript: {
       events: savedEvents,
-      head: { root_id: "file-nimbus", revision: 3 },
+      head: { root_id: "file-keeper", revision: 3 },
       cursors: { before: null, after: null },
       has_before: false,
       has_after: false,
     },
   });
   await ui.store.refresh();
-  const key = ui.sessionLaneKey("triage", authority);
-  const release = ui.retainSessionObserver("triage", authority.sessionId, authority);
+  const key = ui.sessionLaneKey("planner", authority);
+  const release = ui.retainSessionObserver("planner", authority.sessionId, authority);
   try {
-    await ui.bootstrapSession("triage", authority.sessionId, true, authority);
+    await ui.bootstrapSession("planner", authority.sessionId, true, authority);
     await vi.advanceTimersByTimeAsync(14_000);
     expect(following(ui, key)).toBe(false);
-    const rows = ui.sessionConversationRows("triage", "Owner", authority);
+    const rows = ui.sessionConversationRows("planner", "Supervisor", authority);
     const contract = buildNexusChatContract({
       chatPlane: createChatPlaneContract(),
       mode: "session",
-      target: "triage",
-      operatorName: "Owner",
+      target: "planner",
+      operatorName: "Supervisor",
       inFlight: false,
       onSubmit: async () => undefined,
       rows,
@@ -1065,22 +1081,22 @@ it("preserves separate saved-only turns inside a bounded interior overlap betwee
     },
     initialTranscript: {
       events: savedEvents,
-      head: { root_id: "file-nimbus", revision: 7 },
+      head: { root_id: "file-keeper", revision: 7 },
       cursors: { before: null, after: null },
       has_before: false,
       has_after: false,
     },
   });
   await ui.store.refresh();
-  const release = ui.retainSessionObserver("triage", authority.sessionId, authority);
+  const release = ui.retainSessionObserver("planner", authority.sessionId, authority);
   try {
-    await ui.bootstrapSession("triage", authority.sessionId, true, authority);
-    const rows = ui.sessionConversationRows("triage", "Owner", authority);
+    await ui.bootstrapSession("planner", authority.sessionId, true, authority);
+    const rows = ui.sessionConversationRows("planner", "Supervisor", authority);
     const contract = buildNexusChatContract({
       chatPlane: createChatPlaneContract(),
       mode: "session",
-      target: "triage",
-      operatorName: "Owner",
+      target: "planner",
+      operatorName: "Supervisor",
       inFlight: false,
       onSubmit: async () => undefined,
       rows,
@@ -1128,27 +1144,27 @@ it("completed tool-free saved turn repairs a partial live reply without duplicat
       },
       initialTranscript: {
         events: savedEvents,
-        head: { root_id: "file-nimbus", revision: 3 },
+        head: { root_id: "file-keeper", revision: 3 },
         cursors: { before: null, after: null },
         has_before: false,
         has_after: false,
       },
     });
     await ui.store.refresh();
-    const release = ui.retainSessionObserver("triage", authority.sessionId, authority);
+    const release = ui.retainSessionObserver("planner", authority.sessionId, authority);
     try {
-      await ui.bootstrapSession("triage", authority.sessionId, true, authority);
+      await ui.bootstrapSession("planner", authority.sessionId, true, authority);
       for (const advanceMs of [0, 14_000]) {
         if (advanceMs > 0) {
           await vi.advanceTimersByTimeAsync(advanceMs);
           await pushTranscript(ui);
         }
-        const rows = ui.sessionConversationRows("triage", "Owner", authority);
+        const rows = ui.sessionConversationRows("planner", "Supervisor", authority);
         const contract = buildNexusChatContract({
           chatPlane: createChatPlaneContract(),
           mode: "session",
-          target: "triage",
-          operatorName: "Owner",
+          target: "planner",
+          operatorName: "Supervisor",
           inFlight: false,
           onSubmit: async () => undefined,
           rows,
@@ -1188,22 +1204,22 @@ it("shared tool completion never splits the suffix or duplicates the final reply
       },
       initialTranscript: {
         events: savedEvents,
-        head: { root_id: "file-nimbus", revision: savedEvents.length },
+        head: { root_id: "file-keeper", revision: savedEvents.length },
         cursors: { before: null, after: null },
         has_before: false,
         has_after: false,
       },
     });
     await ui.store.refresh();
-    const release = ui.retainSessionObserver("triage", authority.sessionId, authority);
+    const release = ui.retainSessionObserver("planner", authority.sessionId, authority);
     try {
-      await ui.bootstrapSession("triage", authority.sessionId, true, authority);
-      const rows = ui.sessionConversationRows("triage", "Owner", authority);
+      await ui.bootstrapSession("planner", authority.sessionId, true, authority);
+      const rows = ui.sessionConversationRows("planner", "Supervisor", authority);
       const contract = buildNexusChatContract({
         chatPlane: createChatPlaneContract(),
         mode: "session",
-        target: "triage",
-        operatorName: "Owner",
+        target: "planner",
+        operatorName: "Supervisor",
         inFlight: false,
         onSubmit: async () => undefined,
         rows,
@@ -1239,17 +1255,17 @@ it("exits saved-history fallback as soon as a connected live tail delivers fresh
     },
     initialTranscript: {
       events: savedEvents,
-      head: { root_id: "file-nimbus", revision: 3 },
+      head: { root_id: "file-keeper", revision: 3 },
       cursors: { before: null, after: null },
       has_before: false,
       has_after: false,
     },
   });
   await ui.store.refresh();
-  const key = ui.sessionLaneKey("triage", authority);
-  const release = ui.retainSessionObserver("triage", authority.sessionId, authority);
+  const key = ui.sessionLaneKey("planner", authority);
+  const release = ui.retainSessionObserver("planner", authority.sessionId, authority);
   try {
-    await ui.bootstrapSession("triage", authority.sessionId, true, authority);
+    await ui.bootstrapSession("planner", authority.sessionId, true, authority);
     await vi.advanceTimersByTimeAsync(14_000);
     await pushTranscript(ui);
     expect(following(ui, key)).toBe(true);
@@ -1270,12 +1286,12 @@ it("exits saved-history fallback as soon as a connected live tail delivers fresh
     await pushTranscript(ui);
     expect(following(ui, key)).toBe(false);
 
-    const rows = ui.sessionConversationRows("triage", "Owner", authority);
+    const rows = ui.sessionConversationRows("planner", "Supervisor", authority);
     const contract = buildNexusChatContract({
       chatPlane: createChatPlaneContract(),
       mode: "session",
-      target: "triage",
-      operatorName: "Owner",
+      target: "planner",
+      operatorName: "Supervisor",
       inFlight: false,
       onSubmit: async () => undefined,
       rows,
@@ -1311,27 +1327,27 @@ it("a settled live message bracket never hides a second saved response before tu
     },
     initialTranscript: {
       events: savedAfterPrompt,
-      head: { root_id: "file-nimbus", revision: 4 },
+      head: { root_id: "file-keeper", revision: 4 },
       cursors: { before: null, after: null },
       has_before: false,
       has_after: false,
     },
   });
   await ui.store.refresh();
-  const release = ui.retainSessionObserver("triage", authority.sessionId, authority);
+  const release = ui.retainSessionObserver("planner", authority.sessionId, authority);
   try {
-    await ui.bootstrapSession("triage", authority.sessionId, true, authority);
+    await ui.bootstrapSession("planner", authority.sessionId, true, authority);
     for (const advanceMs of [0, 14_000]) {
       if (advanceMs > 0) {
         await vi.advanceTimersByTimeAsync(advanceMs);
         await pushTranscript(ui);
       }
-      const rows = ui.sessionConversationRows("triage", "Owner", authority);
+      const rows = ui.sessionConversationRows("planner", "Supervisor", authority);
       const contract = buildNexusChatContract({
         chatPlane: createChatPlaneContract(),
         mode: "session",
-        target: "triage",
-        operatorName: "Owner",
+        target: "planner",
+        operatorName: "Supervisor",
         inFlight: false,
         onSubmit: async () => undefined,
         rows,
@@ -1367,22 +1383,22 @@ it("a settled live message bracket never hides a second saved response before tu
     },
     initialTranscript: {
       events: savedAfterTool,
-      head: { root_id: "file-nimbus", revision: 4 },
+      head: { root_id: "file-keeper", revision: 4 },
       cursors: { before: null, after: null },
       has_before: false,
       has_after: false,
     },
   });
   await ui2.store.refresh();
-  const release2 = ui2.retainSessionObserver("triage", authority.sessionId, authority);
+  const release2 = ui2.retainSessionObserver("planner", authority.sessionId, authority);
   try {
-    await ui2.bootstrapSession("triage", authority.sessionId, true, authority);
-    const rows = ui2.sessionConversationRows("triage", "Owner", authority);
+    await ui2.bootstrapSession("planner", authority.sessionId, true, authority);
+    const rows = ui2.sessionConversationRows("planner", "Supervisor", authority);
     const contract = buildNexusChatContract({
       chatPlane: createChatPlaneContract(),
       mode: "session",
-      target: "triage",
-      operatorName: "Owner",
+      target: "planner",
+      operatorName: "Supervisor",
       inFlight: false,
       onSubmit: async () => undefined,
       rows,
@@ -1401,7 +1417,7 @@ it("a settled live message bracket never hides a second saved response before tu
 it("a saved turn_end across an unread gap never erases a witnessed settled live response", async () => {
   const { ui } = setupCustom({ memberAgent: "codex" });
   await ui.store.refresh();
-  const key = ui.sessionLaneKey("triage", authority);
+  const key = ui.sessionLaneKey("planner", authority);
   const window1 = [
     savedHookEvent(1, { kind: "user_input", data: { clientMessageId: "u-gap", text: "Shared question" } }, 10),
     savedHookEvent(2, { kind: "text", data: { itemId: "r-1", text: "First response" } }, 11),
@@ -1442,12 +1458,12 @@ it("a saved turn_end across an unread gap never erases a witnessed settled live 
   // Confirm the store recorded the unread gap on the saved turn_end itself.
   expect(ui.sessionStream.historyBreaks(key).has(window2[0]!.id)).toBe(true);
 
-  const rows = ui.sessionConversationRows("triage", "Owner", authority);
+  const rows = ui.sessionConversationRows("planner", "Supervisor", authority);
   const contract = buildNexusChatContract({
     chatPlane: createChatPlaneContract(),
     mode: "session",
-    target: "triage",
-    operatorName: "Owner",
+    target: "planner",
+    operatorName: "Supervisor",
     inFlight: false,
     onSubmit: async () => undefined,
     rows,
@@ -1463,7 +1479,7 @@ it("a saved turn_end across an unread gap never erases a witnessed settled live 
 it("keeps a saved reply at the start of an unread gap after live responses and preserves divider placement", async () => {
   const { ui } = setupCustom({ memberAgent: "codex" });
   await ui.store.refresh();
-  const key = ui.sessionLaneKey("triage", authority);
+  const key = ui.sessionLaneKey("planner", authority);
   const window1 = [
     savedHookEvent(1, { kind: "user_input", data: { clientMessageId: "u-gap", text: "Shared question" } }, 10),
     savedHookEvent(2, { kind: "text", data: { itemId: "r-1", text: "First response" } }, 11),
@@ -1504,12 +1520,12 @@ it("keeps a saved reply at the start of an unread gap after live responses and p
   );
   expect(ui.sessionStream.historyBreaks(key).has(window2[0]!.id)).toBe(true);
 
-  const rows = ui.sessionConversationRows("triage", "Owner", authority);
+  const rows = ui.sessionConversationRows("planner", "Supervisor", authority);
   const contract = buildNexusChatContract({
     chatPlane: createChatPlaneContract(),
     mode: "session",
-    target: "triage",
-    operatorName: "Owner",
+    target: "planner",
+    operatorName: "Supervisor",
     inFlight: false,
     onSubmit: async () => undefined,
     rows,
@@ -1539,7 +1555,7 @@ it("keeps a saved reply at the start of an unread gap after live responses and p
 it("a tool-only saved turn never erases witnessed settled live replies and still projects the saved tool", async () => {
   const { ui } = setupCustom({ memberAgent: "codex" });
   await ui.store.refresh();
-  const key = ui.sessionLaneKey("triage", authority);
+  const key = ui.sessionLaneKey("planner", authority);
   const saved = [
     savedHookEvent(1, { kind: "user_input", data: { clientMessageId: "u-gap", text: "Shared question" } }, 10),
     savedHookEvent(2, { kind: "tool_call", data: { id: "exec-only", tool: "shell", status: "completed" } }, 11),
@@ -1561,12 +1577,12 @@ it("a tool-only saved turn never erases witnessed settled live replies and still
     headRevision: 3,
   });
 
-  const rows = ui.sessionConversationRows("triage", "Owner", authority);
+  const rows = ui.sessionConversationRows("planner", "Supervisor", authority);
   const contract = buildNexusChatContract({
     chatPlane: createChatPlaneContract(),
     mode: "session",
-    target: "triage",
-    operatorName: "Owner",
+    target: "planner",
+    operatorName: "Supervisor",
     inFlight: false,
     onSubmit: async () => undefined,
     rows,
@@ -1584,7 +1600,7 @@ it("partial repair requires positive same-item ID correlation and never substitu
   const projectVisible = async (saved: unknown[], live: unknown[]) => {
     const { ui } = setupCustom({ memberAgent: "codex" });
     await ui.store.refresh();
-    const key = ui.sessionLaneKey("triage", authority);
+    const key = ui.sessionLaneKey("planner", authority);
     ui.sessionStream.seed(key, [...saved, ...live] as never, false, 0, {
       canonicalRowIds: (saved as Array<{ id: string }>).map((e) => e.id),
       canonicalContent: saved as never,
@@ -1595,12 +1611,12 @@ it("partial repair requires positive same-item ID correlation and never substitu
       headRootId: "file-gap",
       headRevision: 3,
     });
-    const rows = ui.sessionConversationRows("triage", "Owner", authority);
+    const rows = ui.sessionConversationRows("planner", "Supervisor", authority);
     const contract = buildNexusChatContract({
       chatPlane: createChatPlaneContract(),
       mode: "session",
-      target: "triage",
-      operatorName: "Owner",
+      target: "planner",
+      operatorName: "Supervisor",
       inFlight: false,
       onSubmit: async () => undefined,
       rows,
@@ -1663,7 +1679,7 @@ it("partial repair requires positive same-item ID correlation and never substitu
   );
   expect(provedTexts).toEqual(["Shared question", "First response", "Completed second response"]);
 
-  // 4) Bravo R7 counterexample: equal counts (2 == 2) with overlapping/disjoint native IDs
+  // 4) Reviewer R7 counterexample: equal counts (2 == 2) with overlapping/disjoint native IDs
   // (live has A/B settled, saved has B/C + turn_end) must preserve A, deduplicate B, and show C.
   const subsetOverlapTexts = await projectVisible(
     [
@@ -1707,7 +1723,7 @@ it("partial repair requires positive same-item ID correlation and never substitu
     "Fourth response",
   ]);
 
-  // 6) Bravo R8 counterexample: confirmed native IDs act as monotone anchors so an
+  // 6) Reviewer R8 counterexample: confirmed native IDs act as monotone anchors so an
   // intermediate live-only reply B between matched A and C is never moved past C.
   const monotoneAnchorTexts = await projectVisible(
     [
@@ -1757,7 +1773,7 @@ it("partial repair requires positive same-item ID correlation and never substitu
     "Completed final reply",
   ]);
 
-  // 8) T-1803: Non-monotone live arrival order reconciles to PACT order so live === reload
+  // 8) Non-monotone live arrival order reconciles to PACT order so live === reload
   // and each ID still renders once without duplicate saved copies.
   const outOfOrderTexts = await projectVisible(
     [
@@ -1782,8 +1798,8 @@ it("coalesces unkeyed Claude MessageDisplay table chunks across followingHistory
     "Here's who's on what right now:\n\n| Agent | Working on |\n",
     "|---|---|\n",
     "\n",
-    "| **@vector** | T-659 unkeyed text coalesce |\n",
-    "| **@nel** | Review gate |\n",
+    "| **@prober** | T-659 unkeyed text coalesce |\n",
+    "| **@mentor** | Review gate |\n",
   ];
   const savedEvents = [
     savedHookEvent(1, { kind: "user_input", data: { clientMessageId: "u-table", text: "Who is on what?" } }, 10),
@@ -1807,14 +1823,14 @@ it("coalesces unkeyed Claude MessageDisplay table chunks across followingHistory
       },
     });
     await ui.store.refresh();
-    const key = ui.sessionLaneKey("triage", authority);
-    const release = ui.retainSessionObserver("triage", authority.sessionId, authority);
+    const key = ui.sessionLaneKey("planner", authority);
+    const release = ui.retainSessionObserver("planner", authority.sessionId, authority);
     try {
-      await ui.bootstrapSession("triage", authority.sessionId, true, authority);
+      await ui.bootstrapSession("planner", authority.sessionId, true, authority);
       await vi.advanceTimersByTimeAsync(14_000);
       await pushTranscript(ui);
       expect(following(ui, key)).toBe(true);
-      const rows = ui.sessionConversationRows("triage", "Owner", authority);
+      const rows = ui.sessionConversationRows("planner", "Supervisor", authority);
       const agentTexts = rows.filter((row) => !row.mine && !row.tool && !row.channel);
       expect(agentTexts).toHaveLength(1);
       expect(agentTexts[0]?.body).toBe(chunks.join(""));
@@ -1828,7 +1844,7 @@ it("coalesces unkeyed Claude MessageDisplay table chunks across followingHistory
   {
     const { ui } = setupCustom({ memberAgent: "claude" });
     await ui.store.refresh();
-    const key = ui.sessionLaneKey("triage", authority);
+    const key = ui.sessionLaneKey("planner", authority);
     ui.sessionStream.seed(key, savedEvents as never, false, 0, {
       canonicalRowIds: savedEvents.map((e) => e.id),
       canonicalContent: savedEvents as never,
@@ -1839,7 +1855,7 @@ it("coalesces unkeyed Claude MessageDisplay table chunks across followingHistory
       headRevision: savedEvents.length,
     });
     expect(following(ui, key)).toBe(false);
-    const rows = ui.sessionConversationRows("triage", "Owner", authority);
+    const rows = ui.sessionConversationRows("planner", "Supervisor", authority);
     const agentTexts = rows.filter((row) => !row.mine && !row.tool && !row.channel && !row.evidence);
     expect(agentTexts).toHaveLength(1);
     expect(agentTexts[0]?.body).toBe(chunks.join(""));
@@ -1873,15 +1889,15 @@ it("coalesces unkeyed Claude MessageDisplay table chunks across followingHistory
       },
     });
     await ui.store.refresh();
-    const release = ui.retainSessionObserver("triage", authority.sessionId, authority);
+    const release = ui.retainSessionObserver("planner", authority.sessionId, authority);
     try {
-      await ui.bootstrapSession("triage", authority.sessionId, true, authority);
-      const rows = ui.sessionConversationRows("triage", "Owner", authority);
+      await ui.bootstrapSession("planner", authority.sessionId, true, authority);
+      const rows = ui.sessionConversationRows("planner", "Supervisor", authority);
       const contract = buildNexusChatContract({
         chatPlane: createChatPlaneContract(),
         mode: "session",
-        target: "triage",
-        operatorName: "Owner",
+        target: "planner",
+        operatorName: "Supervisor",
         inFlight: false,
         onSubmit: async () => undefined,
         rows,
@@ -1901,7 +1917,7 @@ it("coalesces unkeyed Claude MessageDisplay table chunks across followingHistory
 it("respects boundaries for unkeyed text coalescing and keeps transparent updates + existing tool updates non-splitting", async () => {
   const { ui } = setupCustom({ memberAgent: "claude" });
   await ui.store.refresh();
-  const key = ui.sessionLaneKey("triage", authority);
+  const key = ui.sessionLaneKey("planner", authority);
 
   // Transparent records (compaction, legacy thinking/compaction, commands, plan) and
   // an update to an already-started tool_call must NOT split an open unkeyed text block.
@@ -1958,7 +1974,7 @@ it("respects boundaries for unkeyed text coalescing and keeps transparent update
 
   // Check both followingHistory === true and followingHistory === false
   ui.sessionStream.setFollowingHistory(key, true);
-  let rows = ui.sessionConversationRows("triage", "Owner", authority);
+  let rows = ui.sessionConversationRows("planner", "Supervisor", authority);
   expect(
     rows
       .filter((r) => !r.tool && !r.channel && !r.evidence)
@@ -1977,7 +1993,7 @@ it("respects boundaries for unkeyed text coalescing and keeps transparent update
   ]);
 
   ui.sessionStream.setFollowingHistory(key, false);
-  rows = ui.sessionConversationRows("triage", "Owner", authority);
+  rows = ui.sessionConversationRows("planner", "Supervisor", authority);
   expect(
     rows
       .filter((r) => !r.tool && !r.channel && !r.evidence)
@@ -2031,10 +2047,10 @@ it("unified message identity: anchors headless ACP multi-chunk replies by itemId
     },
   });
   await ui.store.refresh();
-  const release = ui.retainSessionObserver("triage", authority.sessionId, authority);
+  const release = ui.retainSessionObserver("planner", authority.sessionId, authority);
   try {
-    await ui.bootstrapSession("triage", authority.sessionId, true, authority);
-    const rows = ui.sessionConversationRows("triage", "Owner", authority);
+    await ui.bootstrapSession("planner", authority.sessionId, true, authority);
+    const rows = ui.sessionConversationRows("planner", "Supervisor", authority);
     expect(rows.filter((r) => !r.evidence && !r.tool && !r.channel).map((r) => r.body)).toEqual([
       "Fixed in commit abc123.",
     ]);
@@ -2047,7 +2063,7 @@ it.each(["split", "other-id", "changed", "explicit", "no-end"] as const)(
   "Claude late MessageDisplay after turn_end: %s", async variant => {
     const { ui } = setupCustom({ memberAgent: "claude" });
     await ui.store.refresh();
-    const key = ui.sessionLaneKey("triage", authority);
+    const key = ui.sessionLaneKey("planner", authority);
     const itemId = "display-uuid";
     const first = "a".repeat(205) + "\n\n";
     const last = "b".repeat(745);
@@ -2066,7 +2082,7 @@ it.each(["split", "other-id", "changed", "explicit", "no-end"] as const)(
       liveRowIds: live.map(row => row.id), hasBefore: false, hasAfter: false,
       beforeCursor: null, headRootId: "file-claude", headRevision: 3,
     });
-    const replies = ui.sessionConversationRows("triage", "Owner", authority).filter(r => !r.evidence);
+    const replies = ui.sessionConversationRows("planner", "Supervisor", authority).filter(r => !r.evidence);
     if (variant === "split") {
       expect(replies.map(r => r.body.length)).toEqual([952]);
       expect(replies[0]).toMatchObject({ body: first + last, messageId: itemId, recordedTurnEnded: true });
@@ -2081,7 +2097,7 @@ it.each(["split", "other-id", "changed", "explicit", "no-end"] as const)(
 it.each(["clientMessageId", "messageId"])("one operator bubble during compaction and after transcript reload (%s)", async field => {
   const { ui } = setupCustom({ memberAgent: "claude" });
   await ui.store.refresh();
-  const key = ui.sessionLaneKey("triage", authority);
+  const key = ui.sessionLaneKey("planner", authority);
   const text = "Please check permissions";
   const id = "cm_prompt_1";
   const marker = (n: number, phase: string) => savedHookEvent(n,
@@ -2094,11 +2110,11 @@ it.each(["clientMessageId", "messageId"])("one operator bubble during compaction
       hasBefore: false, hasAfter: false, beforeCursor: null, headRootId: "file-claude", headRevision: saved.length,
     });
   };
-  const canonical = () => ui.sessionConversationRows("triage", "Owner", authority);
-  const shown = () => ui.sessionOutgoing.project(key, canonical(), "Owner").filter(row => row.mine);
+  const canonical = () => ui.sessionConversationRows("planner", "Supervisor", authority);
+  const shown = () => ui.sessionOutgoing.project(key, canonical(), "Supervisor").filter(row => row.mine);
   seed([marker(1, "started")]);
   ui.sessionOutgoing.begin(key, { ...authority, gateway, clientMessageId: id, text, canonical: canonical(), isCurrent: () => true });
-  // T-1513: stays in composer aux bar while "sending", moves into transcript once confirmed "sent".
+  // stays in composer aux bar while "sending", moves into transcript once confirmed "sent".
   expect(shown()).toHaveLength(0);
   expect(ui.sessionOutgoing.pendingAuxMessages(key).map(row => row.clientMessageId)).toEqual([id]);
   ui.sessionOutgoing.confirmTier(key, id, "hook");
@@ -2119,7 +2135,7 @@ it.each(["clientMessageId", "messageId"])("one operator bubble during compaction
 it("never collapses identical unkeyed, synthetic or independently submitted prompts", async () => {
   const { ui } = setupCustom({ memberAgent: "claude" });
   await ui.store.refresh();
-  const key = ui.sessionLaneKey("triage", authority);
+  const key = ui.sessionLaneKey("planner", authority);
   const saved = [
     {}, {}, { messageId: "legacy:1" }, { messageId: "legacy:1" },
     { messageId: "reused", clientMessageId: "a" }, { messageId: "reused", clientMessageId: "b" },
@@ -2128,7 +2144,7 @@ it("never collapses identical unkeyed, synthetic or independently submitted prom
     canonicalRowIds: saved.map(row => row.id), canonicalContent: saved as never,
     hasBefore: false, hasAfter: false, beforeCursor: null, headRootId: "file-claude", headRevision: saved.length,
   });
-  expect(ui.sessionConversationRows("triage", "Owner", authority).filter(row => row.mine)).toHaveLength(saved.length);
+  expect(ui.sessionConversationRows("planner", "Supervisor", authority).filter(row => row.mine)).toHaveLength(saved.length);
 });
 
 it("unified message identity: anchors all four kinds (user_input, thinking, tool_call, text) by stable ID without duplicates", async () => {
@@ -2163,10 +2179,10 @@ it("unified message identity: anchors all four kinds (user_input, thinking, tool
     },
   });
   await ui.store.refresh();
-  const release = ui.retainSessionObserver("triage", authority.sessionId, authority);
+  const release = ui.retainSessionObserver("planner", authority.sessionId, authority);
   try {
-    await ui.bootstrapSession("triage", authority.sessionId, true, authority);
-    const rows = ui.sessionConversationRows("triage", "Owner", authority);
+    await ui.bootstrapSession("planner", authority.sessionId, true, authority);
+    const rows = ui.sessionConversationRows("planner", "Supervisor", authority);
     expect(rows.map((r) => ({ mine: r.mine, channel: r.channel ?? null, tool: r.tool?.id ?? null, body: r.body }))).toEqual([
       { mine: true, channel: null, tool: null, body: "Check status" },
       { mine: false, channel: "reasoning", tool: null, body: "Inspecting files..." },
@@ -2181,7 +2197,7 @@ it("unified message identity: anchors all four kinds (user_input, thinking, tool
 it("unified message identity: keeps live ahead while streaming, preserves distinct IDs with equal text, and rejects synthetic prefixes", async () => {
   const { ui } = setupCustom({ memberAgent: "codex" });
   await ui.store.refresh();
-  const key = ui.sessionLaneKey("triage", authority);
+  const key = ui.sessionLaneKey("planner", authority);
   const saved = [
     savedHookEvent(1, { kind: "text", data: { itemId: "acp_msg_same_1", text: "OK" } }, 10),
     savedHookEvent(2, { kind: "text", data: { itemId: "acp_msg_streaming", text: "Half" } }, 11),
@@ -2202,7 +2218,7 @@ it("unified message identity: keeps live ahead while streaming, preserves distin
     headRootId: "file-acp",
     headRevision: 3,
   });
-  const rows = ui.sessionConversationRows("triage", "Owner", authority);
+  const rows = ui.sessionConversationRows("planner", "Supervisor", authority);
   // Distinct IDs with identical text ("OK") both stay visible; streaming live stays ahead of shorter saved;
   // synthetic "legacy:" prefix is never accepted as an anchor key.
   expect(rows.map((r) => r.body)).toEqual([
@@ -2217,15 +2233,15 @@ it("unified message identity: keeps live ahead while streaming, preserves distin
 it("identity review: a matched saved copy keeps the live reply's stable identity while repairing content", async () => {
   const { ui } = setupCustom({ memberAgent: "codex" });
   await ui.store.refresh();
-  const key = ui.sessionLaneKey("triage", authority);
+  const key = ui.sessionLaneKey("planner", authority);
   const live = [{ id: "live-1", messageId: "producer-1", role: "agent", when: 10, text: "1. First option.", settled: true, sourceSeq: 10 }];
   ui.sessionStream.seed(key, live as never, false, 0, {
     liveRowIds: ["live-1"],
     hasBefore: false,
     beforeCursor: null,
   });
-  ui.sessionStream.apply({ session: "triage", laneKey: key, op: "settle", rowId: "live-1", sourceSeq: 10 });
-  const original = ui.sessionConversationRows("triage", "Owner", authority)[0]!;
+  ui.sessionStream.apply({ session: "planner", laneKey: key, op: "settle", rowId: "live-1", sourceSeq: 10 });
+  const original = ui.sessionConversationRows("planner", "Supervisor", authority)[0]!;
   expect(original.messageId).toBe("producer-1");
   expect(original.markdownSettled).toBe(true);
   const body = "1. First option.\n2. Second option.";
@@ -2240,7 +2256,7 @@ it("identity review: a matched saved copy keeps the live reply's stable identity
     headRootId: "file-reply",
     headRevision: 1,
   });
-  const rows = ui.sessionConversationRows("triage", "Owner", authority);
+  const rows = ui.sessionConversationRows("planner", "Supervisor", authority);
   expect(rows).toHaveLength(1);
   expect(rows[0]).toMatchObject({
     body, key: original.key, messageId: original.messageId, projection: original.projection,
@@ -2252,7 +2268,7 @@ it("identity review: a matched saved copy keeps the live reply's stable identity
 it("identity review: a same-length saved copy keeps the live reply's key, messageId, and settlement", async () => {
   const { ui } = setupCustom({ memberAgent: "codex" });
   await ui.store.refresh();
-  const key = ui.sessionLaneKey("triage", authority);
+  const key = ui.sessionLaneKey("planner", authority);
   const text = "Exact same settled reply.";
   const live = [{ id: "live-eq", messageId: "producer-eq", role: "agent", when: 10, text, settled: true, sourceSeq: 10 }];
   ui.sessionStream.seed(key, live as never, false, 0, {
@@ -2260,8 +2276,8 @@ it("identity review: a same-length saved copy keeps the live reply's key, messag
     hasBefore: false,
     beforeCursor: null,
   });
-  ui.sessionStream.apply({ session: "triage", laneKey: key, op: "settle", rowId: "live-eq", sourceSeq: 10 });
-  const original = ui.sessionConversationRows("triage", "Owner", authority)[0]!;
+  ui.sessionStream.apply({ session: "planner", laneKey: key, op: "settle", rowId: "live-eq", sourceSeq: 10 });
+  const original = ui.sessionConversationRows("planner", "Supervisor", authority)[0]!;
   expect(original.markdownSettled).toBe(true);
   const saved = [savedHookEvent(1, { kind: "text", data: { itemId: "producer-eq", text } }, 10)];
   ui.sessionStream.seed(key, [...saved, ...live] as never, false, ui.sessionStream.getSnapshot(key).revision, {
@@ -2274,7 +2290,7 @@ it("identity review: a same-length saved copy keeps the live reply's key, messag
     headRootId: "file-reply-eq",
     headRevision: 1,
   });
-  const rows = ui.sessionConversationRows("triage", "Owner", authority);
+  const rows = ui.sessionConversationRows("planner", "Supervisor", authority);
   expect(rows).toHaveLength(1);
   expect(rows[0]).toMatchObject({
     body: text,
@@ -2288,7 +2304,7 @@ it("identity review: a same-length saved copy keeps the live reply's key, messag
 it.each(["turn_end", "commands"])("identity review: shared tool preserves the unread gap carried past invisible %s", async (kind) => {
   const { ui } = setupCustom({ memberAgent: "codex" });
   await ui.store.refresh();
-  const key = ui.sessionLaneKey("triage", authority);
+  const key = ui.sessionLaneKey("planner", authority);
   const window1 = [savedHookEvent(1, { kind: "user_input", data: { clientMessageId: "prompt", text: "Please check." } }, 10)];
   ui.sessionStream.seed(key, window1 as never, false, 0, {
     canonicalRowIds: window1.map(row => row.id), canonicalContent: window1 as never,
@@ -2309,7 +2325,7 @@ it.each(["turn_end", "commands"])("identity review: shared tool preserves the un
     hasBefore: true, hasAfter: false, beforeCursor: { rowId: "20:20" }, headRootId: "file-gap", headRevision: 21,
   });
   expect(ui.sessionStream.historyBreaks(key).has(window2[0]!.id)).toBe(true);
-  const rows = ui.sessionConversationRows("triage", "Owner", authority);
+  const rows = ui.sessionConversationRows("planner", "Supervisor", authority);
   expect(rows.filter(row => row.tool?.id === "tool-gap")).toEqual([expect.objectContaining({ gapBefore: true })]);
   expect(rows.filter(row => row.messageId === "live-only")).toEqual([expect.not.objectContaining({ gapBefore: true })]);
   expect(rows.filter(row => Boolean(row.evidence) && row.gapBefore === true)).toEqual([]);
@@ -2318,7 +2334,7 @@ it.each(["turn_end", "commands"])("identity review: shared tool preserves the un
 it.each(["turn_end", "commands"])("identity review: invisible %s right-window tail carries the unread gap onto a drawn live continuation", async (kind) => {
   const { ui } = setupCustom({ memberAgent: "codex" });
   await ui.store.refresh();
-  const key = ui.sessionLaneKey("triage", authority);
+  const key = ui.sessionLaneKey("planner", authority);
   const window1 = [savedHookEvent(1, { kind: "user_input", data: { clientMessageId: "prompt-tail", text: "Start." } }, 10)];
   ui.sessionStream.seed(key, window1 as never, false, 0, {
     canonicalRowIds: window1.map(row => row.id), canonicalContent: window1 as never,
@@ -2334,7 +2350,7 @@ it.each(["turn_end", "commands"])("identity review: invisible %s right-window ta
     hasBefore: true, hasAfter: false, beforeCursor: { rowId: "20:20" }, headRootId: "file-tail", headRevision: 20,
   });
   expect(ui.sessionStream.historyBreaks(key).has(window2[0]!.id)).toBe(true);
-  const rows = ui.sessionConversationRows("triage", "Owner", authority);
+  const rows = ui.sessionConversationRows("planner", "Supervisor", authority);
   expect(rows.filter(row => row.messageId === "live-tail-reply")).toEqual([expect.objectContaining({ gapBefore: true })]);
   expect(rows.filter(row => Boolean(row.evidence) && row.gapBefore === true)).toEqual([]);
 });
@@ -2344,7 +2360,7 @@ it("waitingRequestContext returns the full coalesced unkeyed reply", async () =>
     savedHookEvent(1, { kind: "user_input", data: { text: "Who is on what?" } }, 10),
     savedHookEvent(2, { kind: "text", data: { text: "| Agent | Task |\n" } }, 20),
     savedHookEvent(3, { kind: "text", data: { text: "|---|---|\n" } }, 21),
-    savedHookEvent(4, { kind: "text", data: { text: "| @vector | T-659 |" } }, 22),
+    savedHookEvent(4, { kind: "text", data: { text: "| @prober | T-659 |" } }, 22),
   ];
   const { ui } = setupCustom({
     memberAgent: "claude",
@@ -2358,8 +2374,8 @@ it("waitingRequestContext returns the full coalesced unkeyed reply", async () =>
   });
   await ui.store.refresh();
 
-  const context = await ui.waitingRequestContext("triage", { ...authority, gatewayUrl: gateway }, Date.now());
-  const fullReply = "| Agent | Task |\n|---|---|\n| @vector | T-659 |";
+  const context = await ui.waitingRequestContext("planner", { ...authority, gatewayUrl: gateway }, Date.now());
+  const fullReply = "| Agent | Task |\n|---|---|\n| @prober | T-659 |";
   expect(context.lastMessage).toBe(fullReply);
   expect(context.steps).toEqual([
     { kind: "user", text: "Who is on what?" },
@@ -2388,10 +2404,10 @@ it.each([false, true])("saved Claude text needs its recorded turn end (present: 
     },
   });
   await ui.store.refresh();
-  await ui.bootstrapSession("triage", authority.sessionId, true, authority);
-  const rows = ui.sessionConversationRows("triage", "Owner", authority);
+  await ui.bootstrapSession("planner", authority.sessionId, true, authority);
+  const rows = ui.sessionConversationRows("planner", "Supervisor", authority);
   const { messages, rows: visible } = buildNexusChatContract({
-    chatPlane: createChatPlaneContract(), mode: "session", target: "triage", operatorName: "Owner",
+    chatPlane: createChatPlaneContract(), mode: "session", target: "planner", operatorName: "Supervisor",
     inFlight: false, claudeSession: true, onSubmit: async () => undefined, rows,
   }).core.transcript;
   expect(messages.slice(1).map((message) => message.content).join("")).toBe(text);
@@ -2434,19 +2450,19 @@ it("a mid-turn live gap is filled from saved history once live has moved on to t
     },
     initialTranscript: {
       events: savedEvents,
-      head: { root_id: "file-triage", revision: 8 },
+      head: { root_id: "file-planner", revision: 8 },
       cursors: { before: null, after: null },
       has_before: false,
       has_after: false,
     },
   });
   await ui.store.refresh();
-  const release = ui.retainSessionObserver("triage", authority.sessionId, authority);
+  const release = ui.retainSessionObserver("planner", authority.sessionId, authority);
   try {
-    await ui.bootstrapSession("triage", authority.sessionId, true, authority);
+    await ui.bootstrapSession("planner", authority.sessionId, true, authority);
     await vi.advanceTimersByTimeAsync(14_000);
     await pushTranscript(ui);
-    const rows = ui.sessionConversationRows("triage", "Owner", authority);
+    const rows = ui.sessionConversationRows("planner", "Supervisor", authority);
     const order = rows.map((row) => row.tool ? `tool:${row.tool.id}` : row.body);
     expect(order).toContain("tool:tool-c");
     expect(order).toContain("Lens already has the start of this");
@@ -2456,7 +2472,7 @@ it("a mid-turn live gap is filled from saved history once live has moved on to t
     expect(at("Lens already has the start of this")).toBeLessThan(at("in our build sometimes the chat doesnt update"));
     expect(order.filter((value) => value === "tool:tool-c")).toHaveLength(1);
     const contract = buildNexusChatContract({
-      chatPlane: createChatPlaneContract(), mode: "session", target: "triage", operatorName: "Owner",
+      chatPlane: createChatPlaneContract(), mode: "session", target: "planner", operatorName: "Supervisor",
       inFlight: false, onSubmit: async () => undefined, rows,
     });
     const rendered = JSON.stringify(contract.core.transcript.rows);
@@ -2470,7 +2486,7 @@ it("a mid-turn live gap is filled from saved history once live has moved on to t
 it("anchored preferSavedBody preserves markdownSettled and messageId on trailing newline / turn_end without settling streaming rows", async () => {
   const { ui } = setupCustom({ memberAgent: "codex" });
   await ui.store.refresh();
-  const key = ui.sessionLaneKey("triage", authority);
+  const key = ui.sessionLaneKey("planner", authority);
   const liveSettled = {
     id: "live-ws-nl",
     occurrenceId: "occ-ws-nl",
@@ -2507,7 +2523,7 @@ it("anchored preferSavedBody preserves markdownSettled and messageId on trailing
     headRevision: 3,
   });
 
-  const rows = ui.sessionConversationRows("triage", "Owner", authority);
+  const rows = ui.sessionConversationRows("planner", "Supervisor", authority);
   const settledMerged = rows.find((row) => row.messageId === "m_settled_nl");
   const streamingMerged = rows.find((row) => row.messageId === "m_streaming_row");
   expect(settledMerged).toMatchObject({
@@ -2565,15 +2581,15 @@ it("historyFollowRows preserves verified messageId, projection, and markdownSett
     },
   });
   await ui.store.refresh();
-  const key = ui.sessionLaneKey("triage", authority);
-  const release = ui.retainSessionObserver("triage", authority.sessionId, authority);
+  const key = ui.sessionLaneKey("planner", authority);
+  const release = ui.retainSessionObserver("planner", authority.sessionId, authority);
   try {
-    await ui.bootstrapSession("triage", authority.sessionId, true, authority);
+    await ui.bootstrapSession("planner", authority.sessionId, true, authority);
     await vi.advanceTimersByTimeAsync(14_000);
     await pushTranscript(ui);
     expect(following(ui, key)).toBe(true);
 
-    const rows = ui.sessionConversationRows("triage", "Owner", authority);
+    const rows = ui.sessionConversationRows("planner", "Supervisor", authority);
     const anchored = rows.find((row) => row.body === "1. Check A\n2. Check B");
     const unanchored = rows.find((row) => row.body === "Unanchored saved message");
     expect(anchored).toMatchObject({
@@ -2666,15 +2682,15 @@ it("historyFollowRows refuses live reply proof when a reused producer ID belongs
     },
   });
   await ui.store.refresh();
-  const key = ui.sessionLaneKey("triage", authority);
-  const release = ui.retainSessionObserver("triage", authority.sessionId, authority);
+  const key = ui.sessionLaneKey("planner", authority);
+  const release = ui.retainSessionObserver("planner", authority.sessionId, authority);
   try {
-    await ui.bootstrapSession("triage", authority.sessionId, true, authority);
+    await ui.bootstrapSession("planner", authority.sessionId, true, authority);
     await vi.advanceTimersByTimeAsync(14_000);
     await pushTranscript(ui);
     expect(following(ui, key)).toBe(true);
 
-    const rows = ui.sessionConversationRows("triage", "Owner", authority);
+    const rows = ui.sessionConversationRows("planner", "Supervisor", authority);
     const oldSaved = rows.find((row) => row.body === "Old saved reply\n- item 1");
     const occMismatch = rows.find((row) => row.body === "1. Shared text\n2. Second");
     expect(oldSaved).toBeDefined();
@@ -2704,7 +2720,7 @@ it("historyFollowRows refuses live reply proof when a reused producer ID belongs
 it("mixed history preferSavedBody refuses reply proof when a reused producer ID belongs to a different occurrence", async () => {
   const { ui } = setupCustom({ memberAgent: "codex" });
   await ui.store.refresh();
-  const key = ui.sessionLaneKey("triage", authority);
+  const key = ui.sessionLaneKey("planner", authority);
   const liveDiffBody = {
     id: "occ-mixed-live-1",
     occurrenceId: "occ-mixed-live-1",
@@ -2746,7 +2762,7 @@ it("mixed history preferSavedBody refuses reply proof when a reused producer ID 
     headRevision: 4,
   });
 
-  const rows = ui.sessionConversationRows("triage", "Owner", authority);
+  const rows = ui.sessionConversationRows("planner", "Supervisor", authority);
   const oldSavedDiffBody = rows.find((row) => row.body === "Old saved reply that is longer than live\n- item 1");
   const liveNewDiffBody = rows.find((row) => row.body === "New live reply");
   const oldSavedDiffOcc = rows.find((row) => row.body === "1. Shared\n2. List" && row.messageId === null);
@@ -2780,7 +2796,7 @@ it("mixed history preferSavedBody refuses reply proof when a reused producer ID 
 it("mixed merge accumulates occurrenceId across all saved chunks and rejects mismatched or conflicting stamps", async () => {
   const { ui } = setupCustom({ memberAgent: "codex" });
   await ui.store.refresh();
-  const key = ui.sessionLaneKey("triage", authority);
+  const key = ui.sessionLaneKey("planner", authority);
   const liveReusedOcc = {
     id: "occ-live-b",
     occurrenceId: "occ-live-b",
@@ -2820,7 +2836,7 @@ it("mixed merge accumulates occurrenceId across all saved chunks and rejects mis
     headRevision: 6,
   });
 
-  const rows = ui.sessionConversationRows("triage", "Owner", authority);
+  const rows = ui.sessionConversationRows("planner", "Supervisor", authority);
   const savedA = rows.find((row) => row.body === "Saved A part 1\n- alpha\n- beta");
   const liveB = rows.find((row) => row.body === "Saved A part 1");
   expect(savedA).toBeDefined();
@@ -2845,8 +2861,8 @@ it("mixed merge accumulates occurrenceId across all saved chunks and rejects mis
   const contract = buildNexusChatContract({
     chatPlane: createChatPlaneContract(),
     mode: "session",
-    target: "triage",
-    operatorName: "Owner",
+    target: "planner",
+    operatorName: "Supervisor",
     inFlight: false,
     onSubmit: async () => undefined,
     rows,
@@ -2860,7 +2876,7 @@ it("mixed merge accumulates occurrenceId across all saved chunks and rejects mis
 it("mixed merge retains both rows when an open live row reuses a saved producer ID with incompatible text", async () => {
   const { ui } = setupCustom({ memberAgent: "codex" });
   await ui.store.refresh();
-  const key = ui.sessionLaneKey("triage", authority);
+  const key = ui.sessionLaneKey("planner", authority);
   const openLiveB = {
     id: "live-open-reused",
     messageId: "prod-open-reused",
@@ -2885,7 +2901,7 @@ it("mixed merge retains both rows when an open live row reuses a saved producer 
     headRevision: 2,
   });
 
-  const rows = ui.sessionConversationRows("triage", "Owner", authority);
+  const rows = ui.sessionConversationRows("planner", "Supervisor", authority);
   const savedA = rows.find((row) => row.body === "Completed answer A\n- alpha");
   const liveB = rows.find((row) => row.body === "Brand new streaming answer B");
 
@@ -2905,8 +2921,8 @@ it("mixed merge retains both rows when an open live row reuses a saved producer 
   const contract = buildNexusChatContract({
     chatPlane: createChatPlaneContract(),
     mode: "session",
-    target: "triage",
-    operatorName: "Owner",
+    target: "planner",
+    operatorName: "Supervisor",
     inFlight: false,
     onSubmit: async () => undefined,
     rows,
@@ -2932,7 +2948,7 @@ it("mixed merge preserves distinct rows for legacy saved A and empty/whitespace 
   for (const [idx, variant] of cases.entries()) {
     const { ui } = setupCustom({ memberAgent: "codex" });
     await ui.store.refresh();
-    const key = ui.sessionLaneKey("triage", authority);
+    const key = ui.sessionLaneKey("planner", authority);
     const producerId = `prod-legacy-recycled-${idx}`;
     const savedBodyA = `Legacy saved reply A (${variant.name})\n- bullet 1`;
     const saved = [
@@ -2960,7 +2976,7 @@ it("mixed merge preserves distinct rows for legacy saved A and empty/whitespace 
       headRevision: 2,
     });
 
-    const rowsOpen = ui.sessionConversationRows("triage", "Owner", authority);
+    const rowsOpen = ui.sessionConversationRows("planner", "Supervisor", authority);
     const savedAOpen = rowsOpen.find((row) => row.body === savedBodyA);
     const liveBOpen = rowsOpen.find((row) => row.messageId === producerId);
 
@@ -2980,8 +2996,8 @@ it("mixed merge preserves distinct rows for legacy saved A and empty/whitespace 
     const openContract = buildNexusChatContract({
       chatPlane: createChatPlaneContract(),
       mode: "session",
-      target: "triage",
-      operatorName: "Owner",
+      target: "planner",
+      operatorName: "Supervisor",
       inFlight: false,
       onSubmit: async () => undefined,
       rows: rowsOpen,
@@ -2998,7 +3014,7 @@ it("mixed merge preserves distinct rows for legacy saved A and empty/whitespace 
     const liveRowKey = variant.liveOcc ?? producerId;
     const deltaB = "B's first different streaming bytes";
     ui.sessionStream.apply({
-      session: "triage",
+      session: "planner",
       laneKey: key,
       op: "append_text",
       rowId: liveRowKey,
@@ -3006,7 +3022,7 @@ it("mixed merge preserves distinct rows for legacy saved A and empty/whitespace 
       sourceSeq: 21,
     });
 
-    const rowsAfterDelta = ui.sessionConversationRows("triage", "Owner", authority);
+    const rowsAfterDelta = ui.sessionConversationRows("planner", "Supervisor", authority);
     const savedAAfter = rowsAfterDelta.find((row) => row.body === savedBodyA);
     const expectedBodyB = `${variant.liveText}${deltaB}`;
     const liveBAfter = rowsAfterDelta.find((row) => row.messageId === producerId);
@@ -3026,7 +3042,7 @@ it("mixed merge preserves distinct rows for legacy saved A and empty/whitespace 
 it("positive establishment proof anchors shared-occurrence empty open row and legacy compatible prefix, and blocks empty saved body false match", async () => {
   const { ui } = setupCustom({ memberAgent: "codex" });
   await ui.store.refresh();
-  const key = ui.sessionLaneKey("triage", authority);
+  const key = ui.sessionLaneKey("planner", authority);
 
   const sharedOccEmptyOpen = {
     id: "occ-shared-empty",
@@ -3095,7 +3111,7 @@ it("positive establishment proof anchors shared-occurrence empty open row and le
     },
   );
 
-  const rows = ui.sessionConversationRows("triage", "Owner", authority);
+  const rows = ui.sessionConversationRows("planner", "Supervisor", authority);
 
   // 1) Shared occurrenceId empty open row anchors cleanly into one row.
   const sharedMatches = rows.filter((row) => row.messageId === "prod-shared-empty");
@@ -3131,7 +3147,7 @@ it("positive establishment proof anchors shared-occurrence empty open row and le
 it("propagates liveTurnEnded and preserves recordedTurnEnded across saved+live merges and tool-only turns", async () => {
   const { ui } = setupCustom({ memberAgent: "claude" });
   await ui.store.refresh();
-  const key = ui.sessionLaneKey("triage", authority);
+  const key = ui.sessionLaneKey("planner", authority);
 
   const saved = [
     savedHookEvent(
@@ -3222,12 +3238,12 @@ it("propagates liveTurnEnded and preserves recordedTurnEnded across saved+live m
       hasBefore: false,
       hasAfter: false,
       beforeCursor: null,
-      headRootId: "file-t1114",
+      headRootId: "file-turn-ended",
       headRevision: 6,
     },
   );
 
-  const rows = ui.sessionConversationRows("triage", "Owner", authority);
+  const rows = ui.sessionConversationRows("planner", "Supervisor", authority);
   const toolRow = rows.find((row) => row.tool?.id === "tool-only-1");
   expect(toolRow?.recordedTurnEnded).toBe(true);
 
@@ -3257,16 +3273,16 @@ it.each([
 ] as const)("reconnect reconciles mid-seed replies with explicit occurrence %s", async (explicit, count) => {
   const { ui } = setupCustom();
   await ui.store.refresh();
-  const key = ui.sessionLaneKey("triage", authority);
+  const key = ui.sessionLaneKey("planner", authority);
   const occurrenceId = "nexus-occurrence:v1:reconnect-1";
   const text = "Reconnect reply";
   const saved = savedHookEvent(1, { kind: "text", data: { itemId: "producer-1", occurrenceId, text } }, 10);
   const start = ui.sessionStream.getSnapshot(key).revision;
   ui.sessionStream.apply({
-    session: "triage", laneKey: key, op: "upsert",
+    session: "planner", laneKey: key, op: "upsert",
     row: { id: "live-1", occurrenceId: explicit, messageId: occurrenceId, role: "agent", when: 10, text, settled: true },
   });
-  const replies = () => ui.sessionConversationRows("triage", "Owner", authority).filter(row => row.body === text);
+  const replies = () => ui.sessionConversationRows("planner", "Supervisor", authority).filter(row => row.body === text);
   expect(replies()).toHaveLength(1);
   ui.sessionStream.seed(key, [saved] as never, false, start, {
     canonicalRowIds: [saved.id], canonicalContent: [saved] as never, liveRowIds: [],
@@ -3290,13 +3306,13 @@ it.each([
 ] as const)("reconnect producer-only live anchor: %s", async (scenario, change, count) => {
   const { ui } = setupCustom();
   await ui.store.refresh();
-  const key = ui.sessionLaneKey("triage", authority);
+  const key = ui.sessionLaneKey("planner", authority);
   const data = { itemId: "producer-1", occurrenceId: "occ-1", turnId: "turn-1", text: "Reconnect reply" };
   if (scenario === "whitespace body") data.text = " ";
   const saved = savedHookEvent(1, { kind: "text", data }, scenario === "missing time" ? 0 : 10);
   const start = ui.sessionStream.getSnapshot(key).revision;
   ui.sessionStream.apply({
-    session: "triage", laneKey: key, op: "upsert",
+    session: "planner", laneKey: key, op: "upsert",
     row: {
       id: "live-1", occurrenceId: null, messageId: data.itemId, role: "agent",
       when: 10, text: data.text, settled: true, ...change,
@@ -3304,7 +3320,7 @@ it.each([
   });
   if (scenario === "ambiguous live producer") {
     ui.sessionStream.apply({
-      session: "triage", laneKey: key, op: "upsert",
+      session: "planner", laneKey: key, op: "upsert",
       row: {
         id: "live-2", occurrenceId: "occ-2", messageId: data.itemId, role: "agent",
         when: 10, text: data.text, settled: true,
@@ -3316,5 +3332,5 @@ it.each([
     hasBefore: false, beforeCursor: null, headRootId: "file-codex", headRevision: 1,
   });
   expect(ui.sessionStream.getSnapshot(key).rows.size).toBe(scenario === "ambiguous live producer" ? 3 : 2);
-  expect(ui.sessionConversationRows("triage", "Owner", authority)).toHaveLength(count);
+  expect(ui.sessionConversationRows("planner", "Supervisor", authority)).toHaveLength(count);
 });

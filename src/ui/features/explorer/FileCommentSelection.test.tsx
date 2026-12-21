@@ -2,7 +2,7 @@
 // Comments on selected words in the Files reader's rendered Markdown,
 // through the real wrappers (the source-mapped Markdown inside the comment
 // margin): whatever is selected is what the comment is placed on, its own
-// lines and its words, never a whole section in its place (Owner, 2026-11-25:
+// lines and its words, never a whole section in its place (
 // "it forces me to a section by section commenting, and the highlight and
 // comment doesnt work").
 import { useState } from "react";

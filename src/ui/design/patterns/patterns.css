@@ -239,7 +239,7 @@
     user-select: none;
   }
 
-  /* T-648: Prevent embedded browser webviews/iframes from swallowing pointer
+  /* Prevent embedded browser webviews/iframes from swallowing pointer
      events during split resizes or floating window drags. */
   body[data-lens-panel-dragging] webview,
   body[data-lens-panel-dragging] iframe,
@@ -395,7 +395,7 @@
   }
 }
 
-/* Modal dialog & Radix menu/popover component variants (T-1730).
+/* Modal dialog & Radix menu/popover component variants.
    Placed in @layer lens-features so they outrank base/components/utilities
    without !important while yielding to @layer lens-theme, @layer lens-user,
    component-owned modal variants, and unlayered plugin stylesheets. */
@@ -408,7 +408,7 @@
   .lens-modal-panel {
     border-color: var(--lens-border-strong);
     border-radius: var(--lens-radius-xl);
-    /* Obsidian Void — modals sit on pure black, not a raised grey (Owner). */
+    /* Obsidian Void — modals sit on pure black, not a raised grey (Operator). */
     /* lens-style-allow: pre-hydration fallback for the registered pure-black modal token. */
     background: var(--lens-bg-primary, #000);
     color: var(--lens-text-secondary);
@@ -434,7 +434,7 @@
   }
 
   .lens-modal-panel :where(input:focus, textarea:focus, select:focus) {
-    /* Focus feedback is the border brightening only — no glow halo (Owner). */
+    /* Focus feedback is the border brightening only — no glow halo (Operator). */
     border-color: var(--lens-text-muted);
     box-shadow: none;
   }

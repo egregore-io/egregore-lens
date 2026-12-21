@@ -1,4 +1,4 @@
-// CLI import boundary (Prism m_2e7871d7): live-plugin.mjs's --help/--list
+// CLI import boundary (Maintainer m_2e7871d7): live-plugin.mjs's --help/--list
 // branches sat OUTSIDE its import.meta main guard, so importing it (as
 // aggregate.mjs does) with a caller --help hijacked the caller's CLI —
 // `node tests/ocular/aggregate.mjs --help` printed live-plugin usage.

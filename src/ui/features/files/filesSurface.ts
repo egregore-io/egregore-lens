@@ -3,7 +3,7 @@ import type { WorkbenchLayoutState } from "@/ui/workbench/protocol/tiling";
 
 export const FILES_SURFACE_ID = "files";
 export const FILES_SURFACE_TITLE = "Files";
-/** The title older layouts gave the Files pane while a file was open (T-1019 before v5a). */
+/** The title older layouts gave the Files pane while a file was open (before v5a). */
 export const LEGACY_EDITOR_SURFACE_TITLE = "Editor";
 /** The left rail's shortcut that opens the same Files pane in the center. */
 export const FILES_IN_CENTER_TITLE = "Files in center";

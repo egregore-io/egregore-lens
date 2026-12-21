@@ -58,7 +58,7 @@ def test_the_script_prints_exactly_the_shared_fixture(tmp_path):
 
 @pytest.mark.parametrize("case", CASES["ask_user"], ids=lambda case: case["name"])
 def test_ask_accepts_and_refuses_exactly_as_the_tool_does(case):
-    result = run("ask", "--source", "beacon", "--id", "ask_case", "--file", "-", stdin=json.dumps(case["args"]))
+    result = run("ask", "--source", "auditor", "--id", "ask_case", "--file", "-", stdin=json.dumps(case["args"]))
     if not case["ok"]:
         assert result.returncode == 2
         assert case["error"] in result.stderr
@@ -67,14 +67,14 @@ def test_ask_accepts_and_refuses_exactly_as_the_tool_does(case):
     assert result.returncode == 0, result.stderr
     command = json.loads(result.stdout)
     assert list(command) == ["type", "source", "payload"]
-    assert (command["type"], command["source"], command["payload"]["id"]) == ("ask-user", "beacon", "ask_case")
+    assert (command["type"], command["source"], command["payload"]["id"]) == ("ask-user", "auditor", "ask_case")
     arguments = {key: value for key, value in command["payload"].items() if key != "id"}
     call = ask_user.validate_ask_user(arguments)
     assert [question.id for question in call.questions] == case["question_ids"]
 
 
 def test_one_question_from_flags_and_a_fresh_set_id():
-    result = run("ask", "--source", "beacon", "--header", "Deploy", "--question", "Ship tonight?",
+    result = run("ask", "--source", "auditor", "--header", "Deploy", "--question", "Ship tonight?",
                  "--option", "Yes (Recommended)", "--option", "Wait", "--multi")
     assert result.returncode == 0, result.stderr
     payload = json.loads(result.stdout)["payload"]
@@ -101,10 +101,10 @@ def test_the_envelope_rules_every_type_shares(args, error):
 def test_thread_hands_its_arguments_to_lens_thread_unchanged(tmp_path):
     stub = tmp_path / "lens_thread.py"
     stub.write_text("import json, sys\nprint(json.dumps(sys.argv[1:]))\nraise SystemExit(7)\n", encoding="utf-8")
-    result = run("thread", "--home", "/data/lens", "reply", "T-63/TH-1", "--who", "beacon",
+    result = run("thread", "--home", "/data/lens", "reply", "T-63/TH-1", "--who", "auditor",
                  env={"LENS_THREAD_SCRIPT": str(stub)})
     assert result.returncode == 7
-    assert json.loads(result.stdout) == ["--home", "/data/lens", "reply", "T-63/TH-1", "--who", "beacon"]
+    assert json.loads(result.stdout) == ["--home", "/data/lens", "reply", "T-63/TH-1", "--who", "auditor"]
 
 
 def test_thread_finds_lens_thread_in_the_checkout_it_lives_in():

@@ -201,7 +201,7 @@ function RoleTitle({
 }
 
 /**
- * The Control Center's Roles tab body for one project (T-646). The role list
+ * The Control Center's Roles tab body for one project. The role list
  * is the shared catalogue; skills, Jobs and skill files are this project's.
  * A role only preloads; it never changes what an agent may do.
  */

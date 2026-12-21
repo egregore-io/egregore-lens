@@ -1,4 +1,4 @@
-import { memo, useCallback, useMemo, useRef } from "react";
+import { memo, useCallback, useMemo, useRef, type ReactNode } from "react";
 import type { ChatContract } from "@/ui/workbench/contracts";
 import type { AssistantMarkdownComponents } from "@/ui/features/chat/rendering/xmlRenderers";
 import { useChatComposerOwner } from "@/ui/features/chat/composer/composerRouting";
@@ -15,6 +15,8 @@ export type LensChatHistoryProps = {
   bottomOcclusionPx?: number;
   className?: string;
   topOcclusionPx?: number;
+  revealFromSkeleton?: boolean;
+  exitingFallback?: ReactNode;
   assistantMarkdownComponents?: AssistantMarkdownComponents;
   assistantMarkdownTransform?: (content: string) => string;
 };
@@ -25,6 +27,8 @@ export const LensChatHistory = memo(function LensChatHistory({
   bottomOcclusionPx,
   className,
   contract,
+  exitingFallback,
+  revealFromSkeleton,
   surfaceId,
   topOcclusionPx,
 }: LensChatHistoryProps) {
@@ -37,7 +41,7 @@ export const LensChatHistory = memo(function LensChatHistory({
       }),
     [contract, surfaceId, composerInstanceId],
   );
-  // T-1619: a thumbnail steps through the whole conversation's images, read
+  // a thumbnail steps through the whole conversation's images, read
   // from the rows at click time (long chats only mount the visible rows).
   const rowsRef = useRef(viewModel.rows);
   rowsRef.current = viewModel.rows;
@@ -49,6 +53,8 @@ export const LensChatHistory = memo(function LensChatHistory({
         assistantMarkdownTransform={assistantMarkdownTransform}
         bottomOcclusionPx={bottomOcclusionPx}
         className={className}
+        exitingFallback={exitingFallback}
+        revealFromSkeleton={revealFromSkeleton}
         topOcclusionPx={topOcclusionPx}
         viewModel={viewModel}
       />

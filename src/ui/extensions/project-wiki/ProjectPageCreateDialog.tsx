@@ -47,7 +47,7 @@ export function ProjectPageCreateDialog({
   const [section, setSection] = useState<string>(
     initialSection ?? firstTemplate?.section ?? sections[0]?.id ?? "",
   );
-  // Once Owner picks the section himself, a template choice no longer moves it.
+  // Once Operator picks the section himself, a template choice no longer moves it.
   const [sectionChosen, setSectionChosen] = useState(Boolean(initialSection));
   const [title, setTitle] = useState(() => initialTemplate === "report-24h"
     ? "24-hour report · " + new Date().toISOString().slice(0, 16).replace("T", " ") + " UTC"
@@ -196,7 +196,7 @@ export function ProjectPageCreateDialog({
                 <Input
                   id={ids.bottomLine}
                   value={bottomLine}
-                  placeholder="One sentence Earl reads first"
+                  placeholder="One sentence the operator reads first"
                   onChange={(event) => setBottomLine(event.target.value)}
                 />
               </label>

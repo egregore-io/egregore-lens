@@ -67,7 +67,7 @@ function makeLink(id: string, kind: ActionItemLinkKind, targetItemId: string, re
     target_title: title,
     target_status: "in_progress",
     target_status_kind: "active",
-    target_assignee: { type: "profile", id: "nimbus" },
+    target_assignee: { type: "profile", id: "navigator" },
     target_project_id: "p1",
     created_at: 1_700_000_000_000,
     created_by: "user",
@@ -106,7 +106,7 @@ afterEach(() => {
 describe("ActionBoardAssociations — ticket page folds", () => {
   it("counts each linked document once and marks only confirmed missing files", async () => {
     const item = makeItem("t1", "T-1", "Docs", {
-      activeReview: { roundRef: "R-1", round: 1, reviewerId: "runner", pin: "abc123" },
+      activeReview: { roundRef: "R-1", round: 1, reviewerId: "tester", pin: "abc123" },
     });
     const documents = [
       makeDoc("d1", item.id, { exists: false }),

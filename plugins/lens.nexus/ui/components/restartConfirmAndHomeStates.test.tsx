@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-1522 batch 2: restart confirmation and the Nexus home states.
+// batch 2: restart confirmation and the Nexus home states.
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { NexusMember } from "../model";
@@ -14,9 +14,9 @@ afterEach(() => {
 });
 
 const restartTarget: NexusMember = {
-  agentId: "a_timber",
-  name: "Timber",
-  sessionId: "s_timber",
+  agentId: "a_designer",
+  name: "Designer",
+  sessionId: "s_designer",
   agent: "codex",
   role: null,
   presence: "online",
@@ -45,7 +45,7 @@ describe("restart-agent confirmation sheet", () => {
     const restart = vi.fn(async () => undefined);
     render(<RestartHarness restart={restart} review={vi.fn()} />);
     fireEvent.click(screen.getByRole("button", { name: "Restart agent" }));
-    const sheet = screen.getByRole("dialog", { name: /Restart Theo\?/ });
+    const sheet = screen.getByRole("dialog", { name: /Restart Designer\?/ });
     expect(sheet.textContent).toContain(
       "The agent restarts and continues the same session. It keeps its identity.",
     );
@@ -75,7 +75,7 @@ describe("restart-agent confirmation sheet", () => {
     expect((await screen.findByRole("alert")).textContent).toContain(
       "Operator lifecycle authority required",
     );
-    expect(screen.getByRole("dialog", { name: /Restart Theo\?/ })).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: /Restart Designer\?/ })).toBeTruthy();
   });
 
   it("Review active session opens the member's session without restarting; Cancel does nothing", async () => {
@@ -96,7 +96,7 @@ describe("restart-agent confirmation sheet", () => {
     let finish!: () => void;
     const onRestart = vi.fn(() => new Promise<void>((resolve) => (finish = resolve)));
     render(
-      <RestartAgentSheet name="Timber" onReview={vi.fn()} onRestart={onRestart} onClose={vi.fn()} />,
+      <RestartAgentSheet name="Designer" onReview={vi.fn()} onRestart={onRestart} onClose={vi.fn()} />,
     );
     fireEvent.click(screen.getByRole("button", { name: "Restart now" }));
     expect(

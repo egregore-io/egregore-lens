@@ -31,21 +31,21 @@ afterEach(() => {
 });
 
 const link: ProjectIntegrationRuntimeLink = {
-  id: "link-alpha",
+  id: "link-sender",
   project_id: "project-7",
   kind: "nexus-agent",
   source: GATEWAY,
-  target_id: "a_alpha",
+  target_id: "a_sender",
   role: "related",
   created_at: 1,
   updated_at: 1,
-  metadata: { label: "alpha" },
+  metadata: { label: "sender" },
   provider_id: "lens.nexus",
   integration_id: "nexus",
 };
 
 async function harness() {
-  const roster = { members: [{ name: "alpha", agentId: "a_alpha", sessionId: "s_1", agent: "claude", presence: "online" }] };
+  const roster = { members: [{ name: "sender", agentId: "a_sender", sessionId: "s_1", agent: "claude", presence: "online" }] };
   const invoke = vi.fn(async (verb: string, _args?: Record<string, unknown>) => {
     if (verb === "status") {
       return { configured: true, connected: true, writeAuthenticated: true, gatewayUrl: GATEWAY, recordingMode: "gateway" };
@@ -80,8 +80,8 @@ function transcriptReads(invoke: ReturnType<typeof vi.fn>) {
 
 it("renders the opened agent link on the exact captured gateway, agent and session", async () => {
   const { ui, invoke, binding } = await harness();
-  const target = binding.open({ projectId: "project-7", selectedId: "link-alpha", runtimeLinks: [link] });
-  // T-639: unified nexus-conversation surface opens in the right region via regionAffinity.
+  const target = binding.open({ projectId: "project-7", selectedId: "link-sender", runtimeLinks: [link] });
+  // unified nexus-conversation surface opens in the right region via regionAffinity.
   expect(target.surfaceId).toBe("nexus-conversation");
 
   const SideChat = makeConversation(ui);
@@ -93,29 +93,29 @@ it("renders the opened agent link on the exact captured gateway, agent and sessi
   const reads = transcriptReads(invoke);
   expect(reads.length).toBeGreaterThan(0);
   expect(reads.every((read) =>
-    read.agentId === "a_alpha" && read.sessionId === "s_1" && read.expectedGatewayUrl === GATEWAY,
+    read.agentId === "a_sender" && read.sessionId === "s_1" && read.expectedGatewayUrl === GATEWAY,
   )).toBe(true);
 });
 
 it("keeps an open S1 pane on S1 when the agent moves to S2; a new open captures S2", async () => {
   const { ui, invoke, roster, binding } = await harness();
-  const first = binding.open({ projectId: "project-7", selectedId: "link-alpha", runtimeLinks: [link] });
+  const first = binding.open({ projectId: "project-7", selectedId: "link-sender", runtimeLinks: [link] });
   const SideChat = makeConversation(ui);
   render(
     <SideChat params={first.params} chatBinding={first.chatBinding} active updateParams={() => {}} />,
   );
   await act(async () => {});
 
-  roster.members = [{ name: "alpha", agentId: "a_alpha", sessionId: "s_2", agent: "claude", presence: "online" }];
+  roster.members = [{ name: "sender", agentId: "a_sender", sessionId: "s_2", agent: "claude", presence: "online" }];
   await act(async () => {
     await ui.store.refresh();
   });
 
   expect(transcriptReads(invoke).every((read) => read.sessionId === "s_1")).toBe(true);
-  const second = binding.open({ projectId: "project-7", selectedId: "link-alpha", runtimeLinks: [link] });
-  expect(second.params).toMatchObject({ agentId: "a_alpha", sessionId: "s_2", gatewayUrl: GATEWAY });
+  const second = binding.open({ projectId: "project-7", selectedId: "link-sender", runtimeLinks: [link] });
+  expect(second.params).toMatchObject({ agentId: "a_sender", sessionId: "s_2", gatewayUrl: GATEWAY });
   expect(first.params.sessionId).toBe("s_1");
   // S2 is another identity, so another tab (another binding).
-  expect(second.chatBinding?.target).toEqual({ mode: "session", gatewayUrl: GATEWAY, agentId: "a_alpha", sessionId: "s_2" });
+  expect(second.chatBinding?.target).toEqual({ mode: "session", gatewayUrl: GATEWAY, agentId: "a_sender", sessionId: "s_2" });
   expect(first.chatBinding?.target).toMatchObject({ sessionId: "s_1" });
 });

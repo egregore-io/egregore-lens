@@ -1,4 +1,4 @@
-"""T-1170 B3 test support: watch ``lens.action-board/items`` on a tmp store.
+"""B3 test support: watch ``lens.action-board/items`` on a tmp store.
 
 ``attach(db_path)`` resets the default bus, registers the lane from the
 lens.action-board manifest, binds it to the tmp ``ui-cache.sqlite3`` (what the

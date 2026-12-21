@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // The first-boot wizard may lock the app while shown, but the user can ALWAYS
-// exit — [x] and Escape both dismiss for the run (Owner, 2026-07-05).
+// exit — [x] and Escape both dismiss for the run.
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {

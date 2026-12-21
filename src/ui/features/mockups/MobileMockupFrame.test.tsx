@@ -134,7 +134,7 @@ it("asks the phone picker to pick at a point once connected, once per request", 
   expect(onPickAtDone).toHaveBeenCalledOnce();
 });
 
-// T-1772: run the real picker in a same-realm frame and drive its capture listeners directly,
+// run the real picker in a same-realm frame and drive its capture listeners directly,
 // since synthetic DOM events are never trusted.
 function pickerGuest() {
   const iframe = document.createElement("iframe");

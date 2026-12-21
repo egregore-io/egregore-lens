@@ -100,7 +100,7 @@ export type LocalhostTrackerEntry = Readonly<{
 }>;
 
 /**
- * The Files rail element (T-1019, files-v5a): one sub-tab row with Up and
+ * The Files rail element (files-v5a): one sub-tab row with Up and
  * All files at the left edge, then one tab per open file. The body shows
  * what is highlighted: All files shows the tree, a file tab shows the file.
  * The path and the file owner sit in a strip that shows on hover and docks
@@ -234,7 +234,7 @@ export function FileViewer({
   treeResizeHandle?: ReactNode;
   /** The same pane can show the browser without unmounting its editor draft. */
   visible?: boolean;
-  /** T-1019 files-v5a: the viewer is the body of the one Files rail element. */
+  /** files-v5a: the viewer is the body of the one Files rail element. */
   filesRail?: FilesRailControls;
   onBrowseFiles?: () => void;
   onBrowsingBlockedChange?: (blocked: boolean) => void;
@@ -302,12 +302,12 @@ export function FileViewer({
   fileComments?: FileReaderComments | null;
   /** Optional comment thread alias (`TH-<n>`) requested by an external file open. */
   requestedThreadFocus?: RequestedFileThreadFocus | null;
-  /** Optional 1-based line jump requested by an external symbol/file open (T-1480). */
+  /** Optional 1-based line jump requested by an external symbol/file open. */
   requestedLineFocus?: { path: string; line: number; nonce: number } | null;
-  /** Optional one-click File Owner chip in the file header (T-660). */
+  /** Optional one-click File Owner chip in the file header. */
   ownerControl?: ReactNode;
   standaloneAgent?: StandaloneFileAgent | null;
-  /** Optional Batch Send Bar shown below the file header when drafts are pending (T-660). */
+  /** Optional Batch Send Bar shown below the file header when drafts are pending. */
   ownershipBar?: ReactNode;
 }) {
   const [viewModesByPath, setViewModesByPath] = useState<Record<string, FileViewMode>>({});
@@ -1168,7 +1168,7 @@ export function FileViewer({
     ],
   );
   // The surface frame draws the file's own items in its row (surface header
-  // v2): path crumb and name, the saved state, Find and Read | Edit. Outside a
+  // revision 2): path crumb and name, the saved state, Find and Read | Edit. Outside a
   // frame the viewer keeps its own mode bar.
   const headerPath = displayedFile?.path ?? null;
   const headerEditing = activeEditing;
@@ -1653,7 +1653,7 @@ export function FileViewer({
     }
   }, [showHoverAddressBar, visible]);
 
-  // T-987: Hovering the enclosing pane header row also reveals the Files address bar,
+  // Hovering the enclosing pane header row also reveals the Files address bar,
   // and Ctrl/Cmd+L from anywhere in the visible Files pane (or its frame header) jumps to it.
   useEffect(() => {
     if (!visible) return;

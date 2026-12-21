@@ -1,5 +1,5 @@
-// The floating inbox of an agent's session lane (card T-248; approved
-// mock-ups in Downloads/temp/lane-inbox-mockups). Owner: "hovering like an
+// The floating inbox of an agent's session lane (card; approved
+// mock-ups in Downloads/temp/lane-inbox-mockups). Operator: "hovering like an
 // inbox thing on the side, then I can expand it"; "separate nexus
 // notifications and messages".
 //
@@ -595,8 +595,8 @@ function sameInboxMarks(a: readonly InboxMark[], b: readonly InboxMark[]): boole
   return true;
 }
 
-/** The quiet marks the inbox leaves beside the conversation (Owner,
- * 2026-11-25: "on the side ... like an inconspicuous thing, not in the
+/** The quiet marks the inbox leaves beside the conversation (Operator,
+ * "on the side... like an inconspicuous thing, not in the
  * middle"): one per row where deliveries arrived, in the gutter right of
  * the conversation column, level with that row. Measured from the drawn
  * rows; they add nothing to the row flow. */
@@ -983,7 +983,7 @@ export function LaneInbox({
     </>
   );
 
-  // v23 A-002 / A-021: in the lane header when it offers a seat, the trigger is
+  // A-002 / A-021: in the lane header when it offers a seat, the trigger is
   // a quiet wordless icon with a subtle unread/held dot (counts stay in aria-label
   // and inside the open panel). Outside a header seat (tests/fallback), keep the pill.
   useEffect(() => registerInboxOpener(frameKey ?? owner, () =>

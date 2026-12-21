@@ -1,4 +1,4 @@
-// T-1743: approval for a plain mock-up folder shown in the Mock-ups design. Each board is one of the
+// approval for a plain mock-up folder shown in the Mock-ups design. Each board is one of the
 // folder's own pages, so approval stays exactly where the single-page viewer puts it: one ticket link
 // per file (`toRef` the page's path, `toVersion` the version label, `sourceHash` the review version's
 // source hash). Nothing is written to the folder; there is no scope file.
@@ -21,7 +21,7 @@ export function folderBoardPath(root: string, rev: DesignRunRevision): string {
 
 /**
  * The version label the single-page viewer records for a page (MockupReviewHost): the filename's
- * tag (v2, v3b) while the page has no review edits and has -vN siblings, else its review version.
+ * tag (revision 2, v3b) while the page has no review edits and has -vN siblings, else its review version.
  */
 export function folderVersionLabel(path: string, versions: readonly { number: number }[], run: DesignRunManifest, root: string): string {
   if (versions.length <= 1) {

@@ -28,7 +28,7 @@ export type NexusThread = {
   name: string;
   /** Durable Gateway/daemon thread identity (threads.thread_id). Required for
    * conditional destructive actions so a deleted+recreated #name replacement
-   * can never be deleted by mistake (T-614). */
+   * can never be deleted by mistake. */
   threadId?: string | null;
   members: readonly string[];
   lastAt: number | null;
@@ -61,21 +61,21 @@ export type NexusMember = {
   role: string | null;
   project?: string | null;
   jobRole?: string | null;
-  /** Optional custom avatar metadata stored on static Nexus agent identity (D-118a, T-1615). */
+  /** Optional custom avatar metadata stored on static Nexus agent identity (D-118a). */
   avatar?: NexusAgentAvatarMetadata | null;
   tier?: string | null;
   presence: string;
   currentWork: string | null;
-  /** True when projected from a linked remote Nexus Gateway node (T-894). */
+  /** True when projected from a linked remote Nexus Gateway node. */
   remote?: boolean | null;
   /** Peer node slug when projected from a linked remote Gateway (e.g. "laptop"). */
   node?: string | null;
-  /** Unqualified remote agent name on its home node (e.g. "bravo" for "bravo@laptop"). */
+  /** Unqualified remote agent name on its home node (e.g. "reviewer" for "reviewer@laptop"). */
   remoteName?: string | null;
   subagents?: readonly NexusSubagent[];
-  /** Shared foreground-turn activity flag from Nexus (T-1184). */
+  /** Shared foreground-turn activity flag from Nexus. */
   turnActive?: boolean;
-  /** Count of live non-subagent background processes/tasks from Nexus (T-1184). */
+  /** Count of live non-subagent background processes/tasks from Nexus. */
   backgroundTasks?: number;
 };
 
@@ -95,7 +95,7 @@ export type NexusRuntimeIncarnation = {
 };
 
 export type NexusRuntime = {
-  // Live rows carry runtimeId/agentId/active and no name (re-pinned 2026-07-05).
+  // Live rows carry runtimeId/agentId/active and no name (re-pinned).
   name?: string | null;
   runtimeId?: string | null;
   agentId?: string | null;
@@ -116,16 +116,16 @@ export type NexusRuntime = {
   model?: string | null;
   /** Canonical optional report; decode before using IPC data as display evidence. */
   modelReport?: unknown;
-  /** True when projected from a linked remote Nexus Gateway node (T-894). */
+  /** True when projected from a linked remote Nexus Gateway node. */
   remote?: boolean | null;
   /** Peer node slug when projected from a linked remote Gateway. */
   node?: string | null;
   /** Optional daemon supervision report (`reason: "operator_stop"` distinguishes operator stop). */
   supervisionReport?: NexusSupervisionReport | null;
   subagents?: readonly NexusSubagent[];
-  /** Shared foreground-turn activity flag from Nexus (T-1184). */
+  /** Shared foreground-turn activity flag from Nexus. */
   turnActive?: boolean;
-  /** Count of live non-subagent background processes/tasks from Nexus (T-1184). */
+  /** Count of live non-subagent background processes/tasks from Nexus. */
   backgroundTasks?: number;
 };
 
@@ -309,7 +309,7 @@ export type NexusStatus = {
   offlineGatewayUrl?: string | null;
   capabilitiesVersion?: number | null;
   sendNowAvailable?: boolean;
-  /** True only when Gateway `/api/v1/capabilities` advertises `features.agentAvatar === true` (T-1645). */
+  /** True only when Gateway `/api/v1/capabilities` advertises `features.agentAvatar === true`. */
   agentAvatarAvailable?: boolean;
   error?: string | null;
   /** Send-readiness, NOT connectivity: true iff the backend holds the
@@ -318,11 +318,11 @@ export type NexusStatus = {
   writeAuthenticated?: boolean;
   /** True ONLY when backend verified a human Admin principal with
    * `agent:lifecycle` (or covering `admin:*`) scope. `writeAuthenticated`
-   * alone is insufficient for T-795 operator lifecycle controls. */
+   * alone is insufficient for operator lifecycle controls. */
   agentLifecycleAuthorized?: boolean;
   /** Opaque backend source generation witness for the current Gateway/auth scope. */
   sourceGeneration?: string | null;
-  /** True when the backend latched an unsupported sys.agent.lifecycle refusal (pre-T-1161). */
+  /** True when the backend latched an unsupported sys.agent.lifecycle refusal (pre-). */
   gatewayPushUnsupported?: boolean;
   gatewayPushUnsupportedError?: string | null;
 };
@@ -333,16 +333,16 @@ export function isLivePresence(presence: string | null | undefined): boolean {
   return presence === "online" || presence === "busy";
 }
 
-/** Remote agent whose peer link is disconnected or not yet synced (T-894). */
+/** Remote agent whose peer link is disconnected or not yet synced. */
 export function isUnreachablePresence(presence: string | null | undefined): boolean {
   return presence === "unreachable";
 }
 
 /** Presence words the daemon uses when an agent's harness is on a setup or
- * sign-in screen (T-546). `needs_setup` is the one Nexus sends today. */
+ * sign-in screen. `needs_setup` is the one Nexus sends today. */
 const SIGN_IN_PRESENCE = new Set(["needs_setup", "setup_required", "needs_login", "login_required", "needs_sign_in"]);
 
-/** T-198: the agent needs the person to sign in (or finish setup) in its
+/** the agent needs the person to sign in (or finish setup) in its
  * terminal. Never live, never plain offline: every surface (Fleet rail,
  * Agents list and cards, project team) reads it through this one rule. */
 export function isSignInRequiredPresence(presence: string | null | undefined): boolean {
@@ -415,8 +415,8 @@ export function isWaitingPresence(presence: string | null | undefined): boolean 
   return Boolean(presence && WAITING_PRESENCE.has(presence));
 }
 
-/** Launchable harnesses. pi is NOT offered — unsupported for now (Owner
- * 2026-07-10; the daemon has the enum but no working arm: headed → "no TUI
+/** Launchable harnesses. pi is NOT offered — unsupported for now (Operator
+ *; the daemon has the enum but no working arm: headed → "no TUI
  * binary", headless → "not found: Pi"). */
 export type LaunchableHarness = "claude" | "codex" | "opencode" | "hermes";
 
@@ -491,8 +491,8 @@ export function harnessLabel(harness: string): string {
 }
 
 /** Attach is INFERRED from transport until the declared capabilities[]
- * lands on agent.runtimes (harbor's contract note). Per-harness override
- * (Owner 2026-07-11): codex has NO daemon pty (app-server transport) — its
+ * lands on agent.runtimes (editor's contract note). Per-harness override
+ *: codex has NO daemon pty (app-server transport) — its
  * terminal is a Lens-hosted `nexus attach`, so it is ALWAYS attachable. */
 export function runtimeCapabilities(
   runtime: Pick<NexusRuntime, "transport" | "capabilities" | "harness">,
@@ -518,12 +518,43 @@ export function visibleMembers(members: readonly NexusMember[]): NexusMember[] {
   return members.filter((member) => harnessKind(member.agent) !== "egregore");
 }
 
+const SERVICE_KINDS = new Set(["app", "service", "system", "script"]);
+
+function hasServiceIdentity(member: Pick<NexusMember, "tier" | "kind">): boolean {
+  const kind = member.kind?.trim().toLowerCase().split(".").pop();
+  return member.tier?.trim().toLowerCase() === "system" || SERVICE_KINDS.has(kind ?? "");
+}
+
+export function isServiceMember(member: Pick<NexusMember, "tier" | "kind" | "agent">): boolean {
+  return hasServiceIdentity(member) || member.agent?.trim().toLowerCase() === "other";
+}
+
+/** The Gateway retains people and services for history. Legacy human sessions
+ * can even have agent IDs. A missing or literal "other" harness needs positive
+ * evidence from the same session and node before it can appear in Agents. */
+export function agentMembers(
+  members: readonly NexusMember[],
+  runtimes: readonly NexusRuntime[] = [],
+): NexusMember[] {
+  return visibleMembers(members).filter((member) => {
+    if (
+      isHumanKind(member.kind?.trim().toLowerCase()) ||
+      member.agentId?.startsWith("h_") ||
+      hasServiceIdentity(member)
+    ) return false;
+    const harness = member.agent?.trim().toLowerCase();
+    if (harness && harness !== "other") return harness !== "human";
+    const actual = exactSessionRuntimeForMember(member, runtimes)?.harness?.trim().toLowerCase();
+    return Boolean(actual && !["other", "human", "egregore"].includes(actual));
+  });
+}
+
 export function filterAndSortMembers(
   members: readonly NexusMember[],
   filter: AgentRailFilter,
   runtimes: readonly NexusRuntime[] = [],
 ): NexusMember[] {
-  const visible = visibleMembers(members).filter((member) => {
+  const visible = agentMembers(members, runtimes).filter((member) => {
     if (
       filter.harness !== "all" &&
       harnessKind(member.agent) !== filter.harness
@@ -542,7 +573,7 @@ export function filterAndSortMembers(
     return stamp < 1e11 ? stamp * 1000 : stamp;
   };
   return [...visible].sort((left, right) => {
-    // Decision 5 (Plank remote-talk v1): keep all agents in the one Agents list,
+    // Decision 5 (Visitor remote-talk revision 1): keep all agents in the one Agents list,
     // with local agents first and remote agents after them.
     const leftRemote = isRemoteMember(left) ? 1 : 0;
     const rightRemote = isRemoteMember(right) ? 1 : 0;

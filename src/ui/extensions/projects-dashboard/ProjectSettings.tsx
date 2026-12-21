@@ -212,7 +212,7 @@ export function ProjectSettings({ defaultCover, detail, entries, board, go, onSa
         </ProjectManagerControl> : <p>No manager integration connected.</p>}</div>
         </div>}
         {page === "Integrations" && board && <div>
-          {/* T-1768: Jira routing and Board sync moved to Settings > Action Board (v9). */}
+          {/* Jira routing and Board sync moved to Settings > Action Board. */}
           <h2>Jira routing</h2>
           <p>Choose this project's Jira connection, Jira project and status mapping.</p>
           <Button type="button" size="sm" onClick={() => openSettingsLink({

@@ -1,4 +1,4 @@
-// T-1725: Nexus auto-approve and auto-continue switches have a single styling
+// Nexus auto-approve and auto-continue switches have a single styling
 // owner in nexus.css (no duplicate rules in mobile.css) and hold clean shared
 // control geometry across narrow phone widths and all UI scales (14/17/24).
 import test from 'node:test';

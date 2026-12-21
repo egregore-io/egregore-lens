@@ -1,4 +1,4 @@
-"""End-to-end trace correlation and always-on structured Lens <-> Nexus JSONL log sink (T-1414)."""
+"""End-to-end trace correlation and always-on structured Lens <-> Nexus JSONL log sink."""
 
 from __future__ import annotations
 
@@ -327,7 +327,7 @@ def _deliver_records_to_nexus(
 
 
 class _NexusLogsForwarder:
-    """Non-blocking batched background forwarder posting Lens logs to Nexus `POST /api/v1/logs` (T-1886)."""
+    """Non-blocking batched background forwarder posting Lens logs to Nexus `POST /api/v1/logs` ."""
 
     def __init__(self) -> None:
         self._queue: queue.Queue[tuple[Path, str | None, dict[str, Any]] | None] = queue.Queue(maxsize=8192)
@@ -540,8 +540,8 @@ def emit_lens_nexus_event(
     nexus_home: Path | None = None,
     nexus_gateway_url: str | None = None,
 ) -> dict[str, Any]:
-    """Append one always-on canonical v1 structured log record to <LOGS_ROOT>/lens-nexus.jsonl
-    and forward asynchronously to Nexus via loopback `POST /api/v1/logs` with `spool-lens.jsonl` fallback (T-1414 / T-1886)."""
+    """Append one always-on canonical revision 1 structured log record to <LOGS_ROOT>/lens-nexus.jsonl
+    and forward asynchronously to Nexus via loopback `POST /api/v1/logs` with `spool-lens.jsonl` fallback."""
     ts_ms = int(time.time() * 1000)
     ts = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).isoformat().replace("+00:00", "Z")
     norm_level = level.lower()

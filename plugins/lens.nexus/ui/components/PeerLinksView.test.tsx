@@ -8,7 +8,7 @@ import type { NexusSnapshot } from "../store";
 import { PeerLinksView } from "./PeerLinksView";
 
 const REMOTE_MEMBER: NexusMember = {
-  name: "bravo@laptop",
+  name: "implementer@laptop",
   agentId: "a_shared",
   sessionId: "s_shared",
   agent: "claude",
@@ -30,7 +30,7 @@ function makeSnapshot(
       writeAuthenticated: true,
     },
     members,
-    threads: [{ name: "core-leads", members: ["bravo"], lastAt: 1000 }],
+    threads: [{ name: "core-leads", members: ["implementer"], lastAt: 1000 }],
     runtimes: [],
     avatars: new Map(),
     conversationRevisions: {},
@@ -62,14 +62,14 @@ describe("PeerLinksView authority retirement", () => {
         const listCalls = invoke.mock.calls.filter(([v]) => v === "links_list").length;
         if (listCalls === 1) {
           return Promise.resolve({
-            node: "dev-host.example.invalid",
-            ownerName: "Owner",
+            node: "principal-desktop",
+            ownerName: "Principal",
             links: [
               {
                 node: "laptop",
                 direction: "outbound",
                 mode: "owner",
-                ownerName: "Owner",
+                ownerName: "Principal",
                 generation: 1,
                 status: "connected",
                 rosterSynced: true,
@@ -88,13 +88,13 @@ describe("PeerLinksView authority retirement", () => {
         }
         return Promise.resolve({
           node: "viewer-c-desktop",
-          ownerName: "Dana",
+          ownerName: "Copyist",
           links: [
             {
               node: "studio",
               direction: "outbound",
               mode: "owner",
-              ownerName: "Dana",
+              ownerName: "Copyist",
               generation: 1,
               status: "connected",
               rosterSynced: true,
@@ -107,7 +107,7 @@ describe("PeerLinksView authority retirement", () => {
         } satisfies PeerLinksListResult);
       }
       if (verb === "link_invites_list") {
-        return Promise.resolve({ node: "dev-host.example.invalid", invites: [] });
+        return Promise.resolve({ node: "principal-desktop", invites: [] });
       }
       if (verb === "link_threads_list") {
         return Promise.resolve({

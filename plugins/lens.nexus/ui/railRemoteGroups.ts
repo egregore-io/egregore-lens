@@ -1,4 +1,4 @@
-// T-960: the Nexus rail's Agents list shows local agents first, then remote
+// the Nexus rail's Agents list shows local agents first, then remote
 // agents grouped by node under a "Remote · <node>" header. Remote groups start
 // collapsed. The operator can hide all remote agents, one node, or one remote
 // agent from the rail; each has a matching "Show …" in the Agents filter menu.

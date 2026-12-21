@@ -1,4 +1,4 @@
-"""Comprehensive unit & integration tests for the Lens Plugin Data Layer (C24 / T-1326)."""
+"""Comprehensive unit & integration tests for the Lens Plugin Data Layer (C24)."""
 
 from __future__ import annotations
 

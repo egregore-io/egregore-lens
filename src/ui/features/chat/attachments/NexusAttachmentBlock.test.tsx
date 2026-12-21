@@ -48,7 +48,7 @@ describe("NexusAttachmentCards", () => {
 
     fireEvent.click(screen.getByRole("link", { name: "Open attachment image.png" }));
 
-    // T-1619: images open the gallery, not the editor.
+    // images open the gallery, not the editor.
     expect(requestExplorerFileOpen).not.toHaveBeenCalled();
     expect(peekTopModalOverlay()?.ref).toMatchObject({
       kind: "chat-image-gallery",

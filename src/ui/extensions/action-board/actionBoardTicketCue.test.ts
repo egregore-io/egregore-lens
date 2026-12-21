@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Hand check 2026-11-25: "the animation is also stuttering". The cue animates
+// Hand check "the animation is also stuttering". The cue animates
 // only transform and opacity (compositor only, no layout or paint per frame),
 // and a second open cancels the first.
 import { afterEach, describe, expect, it, vi } from "vitest";

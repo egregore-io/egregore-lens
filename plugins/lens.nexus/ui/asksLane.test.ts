@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /**
- * T-1170 B2: the renderer's asks ledger. First load and resume come from the
+ * B2: the renderer's asks ledger. First load and resume come from the
  * asks table (asks_list), live changes from lens.nexus/asks; a record is kept
  * only when its seq is newer (plan section 7). Settled asks survive a reload.
  */

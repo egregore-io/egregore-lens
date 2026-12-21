@@ -11,7 +11,7 @@ describe("typed browser addresses", () => {
     expect(normalizeBrowserUrl("[::1]:5173")).toBe("http://[::1]:5173/");
     expect(normalizeBrowserUrl("192.168.1.20")).toBe("http://192.168.1.20/");
     expect(normalizeBrowserUrl("10.0.0.2:9000")).toBe("http://10.0.0.2:9000/");
-    expect(normalizeBrowserUrl("172.16.0.1")).toBe("http://172.16.0.1/");
+    expect(normalizeBrowserUrl("172.16.4.1")).toBe("http://172.16.4.1/");
   });
 
   it("keeps https for everything else, and never rewrites an explicit scheme", () => {

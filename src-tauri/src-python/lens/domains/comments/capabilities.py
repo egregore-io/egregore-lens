@@ -25,8 +25,8 @@ accepted reply recovers the same receipt even after expiry or close, with no
 append, no content and no event. Refusals carry only a code.
 
 No production code path mints a capability: issuance (``mint_capabilities``,
-``admission_result``) waited for bundled-consumer admission (C34), and since T-981
-(Owner 12-10) Lens admits no comment at all (a Send is ``comments.entry_address``). The
+``admission_result``) waited for bundled-consumer admission (C34), and since the prior implementation
+ Lens admits no comment at all (a Send is ``comments.entry_address``). The
 reply door still honours capability rows a store already holds; tests seed such legacy
 rows with these two functions.
 """
@@ -57,7 +57,7 @@ from lens.domains.comments.authority import (
     read_store_identity,
 )
 from lens.domains.comments.metadata import canonical_json
-from lens.domains.comments.metadata import validate_v1 as validate_metadata
+from lens.domains.comments.metadata import validate_metadata_payload as validate_metadata
 from lens.domains.comments.threads import _CHANGE_CHANNEL, _comment_write, _event, _export_review_thread, _read_thread
 from lens.domains.projects import board_lane
 from lens.domains.projects.action_board_rules import entity_id, multiline_text
@@ -413,7 +413,7 @@ def runtime_link_revocation_proof(conn: Any) -> bool:
     writes anything, whether reply capabilities can exist.
 
     False when ``comment_reply_capabilities`` is absent (no capability can
-    exist), True when it is exactly the v2 table. Any other state refuses
+    exist), True when it is exactly the revision 2 table. Any other state refuses
     with ``CommentStoreUnavailable`` (``RUNTIME_LINK_PROOF_REFUSAL``). Database
     errors (I/O, a full disk, corruption) propagate unchanged. No
     availability gate: this holds while comments are degraded.
@@ -710,9 +710,9 @@ async def admit_local_reply(
                 reply_ref=f"{thread.ref}#{thread.entry_count + 1}",
                 accepted_at_ms=now_ms,
             )
-            # T-1170 B3: a ticket or decision discussion's reply rides the
+            # B3: a ticket or decision discussion's reply rides the
             # board lane, committed with it; any other subject keeps its notice.
-            # T-1288: also publish comment.added on lens.core/comments for every subject.
+            # also publish comment.added on lens.core/comments for every subject.
             bus_event = _event(thread, "reply", entryId=receipt.reply_entry_id)
             event = None if board_lane.stage_thread(conn, bus_event) else bus_event
     if not recovered:

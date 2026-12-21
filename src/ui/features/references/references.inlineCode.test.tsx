@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-// References inside inline code (Owner 2026-11-25, "parser gets the links
+// References inside inline code ("parser gets the links
 // wrong if it has back ticks"): agents wrap ticket numbers, decisions, paths
-// and ids in backticks, so `T-242 r4 Research Scout` must link T-242 the way
+// and ids in backticks, so `Research Scout` must link the way
 // prose does, keeping the code look. Only the reference part links; anything
 // that is not a reference in prose stays plain code; fenced blocks keep their
 // bytes; a code span still being streamed links nothing until it closes.
@@ -28,7 +28,7 @@ const webLinks = (root: Element) =>
   [...root.querySelectorAll("a[href^='http']")].map((a) => a.getAttribute("href"));
 
 const SCREENSHOT = [
-  "`T-242 r4 Research Scout` (`f483b093`) completed with `prism`'s exact 4 failing sequences and an airtight",
+  "`T-242 r4 Research Scout` (`f483b093`) completed with `peer`'s exact 4 failing sequences and an airtight",
   "`vte::Parser` **canonical** `DimStreamRewriter` blueprint (`vte 0.11.1` is already in `Cargo.lock` — zero new",
   "crates; never forwards raw escape bytes so genuine emphasis can never reach `non_dim`'s `emph` bit).",
   "",
@@ -84,7 +84,7 @@ describe("a reference inside an inline code span links, still code", () => {
       const codes = [...root.querySelectorAll("code")].map((code) => code.textContent);
       expect(codes).toEqual(expect.arrayContaining(["T-242 r4 Research Scout", "T-242 r4 Builder", "T-156 r2 Builder"]));
       // The non-references are plain code: no link anywhere near them.
-      for (const plain of ["f483b093", "prism", "vte::Parser", "DimStreamRewriter", "vte 0.11.1", "Cargo.lock", "non_dim", "emph", "c8b81b14"]) {
+      for (const plain of ["f483b093", "peer", "vte::Parser", "DimStreamRewriter", "vte 0.11.1", "Cargo.lock", "non_dim", "emph", "c8b81b14"]) {
         const code = [...root.querySelectorAll("code")].find((node) => node.textContent === plain);
         expect(code, plain).toBeTruthy();
         expect(code?.querySelector("a, button"), plain).toBeNull();
@@ -97,20 +97,20 @@ describe("a reference inside an inline code span links, still code", () => {
 
   it("decisions, root paths and web addresses inside a longer code span link only their own part", async () => {
     const root = await rendered([
-      "Per `D-8 approved` run `cat /home/owner/x/plan.md | wc -l` then `curl https://example.org/api now`.",
+      "Per `D-8 approved` run `cat /home/operator/x/plan.md | wc -l` then `curl https://example.org/api now`.",
     ].join("\n"));
     expect(buttonTexts(root)).toEqual(["D-8"]);
-    expect(pathLinks(root)).toEqual(["/home/owner/x/plan.md"]);
+    expect(pathLinks(root)).toEqual(["/home/operator/x/plan.md"]);
     expect(webLinks(root)).toEqual(["https://example.org/api"]);
     for (const link of root.querySelectorAll("a[href], button.lens-ref-link")) expect(link.closest("code")).not.toBeNull();
     const codes = [...root.querySelectorAll("code")].map((code) => code.textContent);
-    expect(codes).toEqual(["D-8 approved", "cat /home/owner/x/plan.md | wc -l", "curl https://example.org/api now"]);
+    expect(codes).toEqual(["D-8 approved", "cat /home/operator/x/plan.md | wc -l", "curl https://example.org/api now"]);
   });
 
   it("a code span that is exactly a path or a ticket is that reference's chip, not a chip in a code box (approved styles)", async () => {
-    const root = await rendered("Read `/home/owner/x/plan.md` and `T-22`.");
+    const root = await rendered("Read `/home/operator/x/plan.md` and `T-22`.");
     const file = root.querySelector("a.lens-refchip--file")!;
-    expect(file.textContent).toBe("/home/owner/x/plan.md");
+    expect(file.textContent).toBe("/home/operator/x/plan.md");
     expect(file.querySelector("code")).toBeNull();
     expect(file.closest("code")).toBeNull();
     const ticket = screen.getByRole("button", { name: "T-22" });
@@ -128,7 +128,7 @@ describe("a reference inside an inline code span links, still code", () => {
   });
 
   it("fenced and multi-line code blocks are not touched", async () => {
-    const root = await rendered("```\nT-242 r4 Research Scout\n/home/owner/x/plan.md\n```\n\n````md\n`T-9 inside`\n````");
+    const root = await rendered("```\nT-242 r4 Research Scout\n/home/operator/x/plan.md\n```\n\n````md\n`T-9 inside`\n````");
     expect(buttonTexts(root)).toEqual([]);
     expect(root.querySelectorAll("pre a, pre button").length).toBe(0);
     expect(root.innerHTML).not.toContain("lens-ref");
@@ -158,7 +158,7 @@ describe("streaming: a code span still open links nothing", () => {
 });
 
 describe("plain text (comments, board cards) does the same", () => {
-  // T-1665 r2: an authored web link is chat's web link (its label, its
+  // an authored web link is chat's web link (its label, its
   // address, the in-app browser); references inside its label stay its words.
   it.each(["", " plus `ordinary`"])("draws an authored web link as chat does, regardless of adjacent code (%s)", (extra) => {
     const text = "[see T-242 here](https://example.org/) and T-156" + extra;
@@ -186,7 +186,7 @@ describe("codeSpanReferences", () => {
   it("finds what prose finds, plus root paths and web addresses, inside one code span", () => {
     expect(parts("T-242 r4 Research Scout")).toEqual(["T-242"]);
     expect(parts("T-156 r2 Builder")).toEqual(["T-156"]);
-    expect(parts("cat /home/owner/x.md")).toEqual(["/home/owner/x.md"]);
+    expect(parts("cat /home/operator/x.md")).toEqual(["/home/operator/x.md"]);
     expect(parts("open https://example.org/x, then")).toEqual(["https://example.org/x"]);
     expect(parts("see ~/notes/plan.md")).toEqual(["~/notes/plan.md"]);
     expect(parts("visit lens.localhost:1463/x")).toEqual(["lens.localhost:1463/x"]);
@@ -199,9 +199,9 @@ describe("codeSpanReferences", () => {
   });
 
   it("handles balanced brackets and trailing punctuation/quotes inside inline code spans", () => {
-    expect(parts("cat /home/owner/report(1).pdf!")).toEqual(["/home/owner/report(1).pdf"]);
-    expect(parts('"/home/owner/x.md"')).toEqual(["/home/owner/x.md"]);
-    expect(parts("(/home/owner/x[1].md):")).toEqual(["/home/owner/x[1].md"]);
-    expect(parts("(/home/owner/dir(1))")).toEqual(["/home/owner/dir(1)"]);
+    expect(parts("cat /home/operator/report(1).pdf!")).toEqual(["/home/operator/report(1).pdf"]);
+    expect(parts('"/home/operator/x.md"')).toEqual(["/home/operator/x.md"]);
+    expect(parts("(/home/operator/x[1].md):")).toEqual(["/home/operator/x[1].md"]);
+    expect(parts("(/home/operator/dir(1))")).toEqual(["/home/operator/dir(1)"]);
   });
 });

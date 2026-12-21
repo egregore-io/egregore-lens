@@ -1,4 +1,4 @@
-// Pieces shared by the v5 Jobs pages: status pills, the job table, the
+// Pieces shared by the Jobs pages: status pills, the job table, the
 // kind/search/agent filters, the back link and schedule wording. Built on the
 // Nexus page kit; nothing here talks to the backend.
 import type { ReactNode } from "react";
@@ -96,7 +96,7 @@ export function RelatedLinks({ links }: { links: readonly { label: string; onCli
 export type JobFilters = { kind: LoopKind | null; query: string; agent: string; attention?: boolean };
 export const noFilters: JobFilters = { kind: null, query: "", agent: "", attention: false };
 
-/** Script identities keyed by the job they belong to (T-1661). */
+/** Script identities keyed by the job they belong to. */
 export type JobIdentities = ReadonlyMap<string, SystemIdentity>;
 
 /** A job needs attention when its run does, or its script identity was revoked or changed. */
@@ -155,7 +155,7 @@ export function JobFilterBar({ jobs, filters, change, labels, attentionCount = 0
 /** The bordered job list: name and type, target, schedule, status, chevron. */
 export function JobTable({ jobs, labels, open, empty, label, identities, controls, selected }: {
   jobs: readonly Job[]; labels?: ReadonlyMap<string, string>; open(job: Job): void; empty: ReactNode; label: string; identities?: JobIdentities;
-  /** Row switch and actions beside each row (scripts-v6). */
+  /** Row switch and actions beside each row (scripts design). */
   controls?(job: Job): ReactNode;
   /** The job open in the inspector beside the list. */
   selected?: string;

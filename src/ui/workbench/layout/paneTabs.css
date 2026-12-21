@@ -1,6 +1,6 @@
 /*
- * Work-area pane tab strip (T-910 story 1; mock-ups main-v3, narrow-v3,
- * jump-v3). Tokens only. The tab itself is the shared PaneTab (its label,
+ * Work-area pane tab strip (story 1; mock-ups main design, narrow design,
+ * jump design). Tokens only. The tab itself is the shared PaneTab (its label,
  * close and active look come from chrome.css and the Button primitive);
  * this file only lays out the strip and adds the jump flash, drop marks,
  * "⋯ n more" and the pane drop zones.
@@ -135,7 +135,7 @@
   right: -3px;
 }
 
-/* "⋯ n more" (narrow-v3). */
+/* "⋯ n more" (narrow design). */
 .lens-pane-tabs .lens-pane-tabs-more {
   flex: none;
   height: 27px;

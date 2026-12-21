@@ -16,10 +16,10 @@ import { localTimezone, useAnalyticsApi, useAnalyticsQuery } from "./useAnalytic
 import { openAnalytics } from "./analyticsLink";
 
 /**
- * Per-agent usage for the Session Brief (T-1632): tokens in/out/cache, active
+ * Per-agent usage for the Session Brief: tokens in/out/cache, active
  * time, requests, top models, estimated spend and the agent's budget, from
  * `analytics.agent_usage`. Standalone: mounting it in the brief waits for the
- * Agent Brief rebuild (T-1654). No Nexus role is shown here.
+ * Agent Brief rebuild. No Nexus role is shown here.
  */
 export function AgentUsageCard({
   agentId,

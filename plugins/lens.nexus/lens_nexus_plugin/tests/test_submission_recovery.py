@@ -107,11 +107,11 @@ def test_dismissal_query_only_returns_requested_matching_selectors(tmp_path):
 
 def test_submission_viewer_is_domain_separated_and_restart_stable():
     auth = NexusAuth(bearer="secret")
-    viewer = submission_viewer("http://localhost:19999/", ["local-operator", "Owner", "lens"])
-    assert viewer == submission_viewer("http://localhost:19999", ["local-operator", "Owner", "lens"])
-    assert viewer != submission_viewer("http://localhost:19999", ["local-operator", "Ray", "lens"])
-    assert viewer != submission_viewer("http://localhost:20000", ["local-operator", "Owner", "lens"])
-    assert viewer != dismissal_viewer("http://localhost:19999", ["local-operator", "Owner", "lens"])
+    viewer = submission_viewer("http://localhost:19999/", ["local-operator", "Director", "lens"])
+    assert viewer == submission_viewer("http://localhost:19999", ["local-operator", "Director", "lens"])
+    assert viewer != submission_viewer("http://localhost:19999", ["local-operator", "Relayer", "lens"])
+    assert viewer != submission_viewer("http://localhost:20000", ["local-operator", "Director", "lens"])
+    assert viewer != dismissal_viewer("http://localhost:19999", ["local-operator", "Director", "lens"])
     assert viewer != submission_scope("http://localhost:19999", auth)
 
 

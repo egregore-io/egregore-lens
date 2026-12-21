@@ -61,7 +61,7 @@ def _sanitize_forwarded_backend_message(record: logging.LogRecord, message: str)
 
 
 def _forward_python_log_to_nexus(record: logging.LogRecord, message: str) -> None:
-    """Mirror structured Python backend log records into unified Nexus logs.db (T-1886)."""
+    """Mirror structured Python backend log records into unified Nexus logs.db."""
     if getattr(_IN_LOG_FORWARD, "active", False):
         return
     if record.name.startswith("lens.trace_context"):

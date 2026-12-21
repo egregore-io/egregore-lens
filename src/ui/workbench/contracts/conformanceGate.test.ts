@@ -1,8 +1,8 @@
 /**
  * Task 5 negative tests — conformance gate (throwing enforcement).
  *
- * Spec: docs/superpowers/specs/2026-06-21-contract-escapability-enforcement-design.md Pillar 3
- * Plan: docs/superpowers/plans/2026-06-21-contract-escapability-enforcement.md Task 5
+ * Spec: the design notes Pillar 3
+ * Plan: the design notes Task 5
  *
  * Criterion: exit is required on exclusive region claim (regionClaim:"exclusive") OR
  * takeover view — NOT on closePolicy:"locked" by itself (the root main chat is legitimately

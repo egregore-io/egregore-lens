@@ -21,10 +21,10 @@ import {
 
 afterEach(cleanup);
 
-const PATH = "/home/owner/project/.nerve/briefs/close-brief.md";
+const PATH = "/home/operator/project/.nerve/briefs/close-brief.md";
 const SOURCE = [
   "---",
-  "author: Pliny",
+  "author: Planner",
   "---",
   "",
   "# Close brief",
@@ -37,7 +37,7 @@ const SOURCE = [
   "",
 ].join("\n");
 const PAGE: ParsedPage = {
-  frontmatter: { author: "Plank", plugins: [], raw: {} },
+  frontmatter: { author: "Planner", plugins: [], raw: {} },
   bodyStartLine: 4,
   nodes: [
     { type: "markdown", markdown: "", range: { startLine: 4, endLine: 8 } },
@@ -55,8 +55,8 @@ function target(name: string): CommentDeliveryTarget {
   };
 }
 const COORDINATOR = target("triage");
-const SCRIBE = target("Plank");
-const DESIGNER = target("pulse");
+const SCRIBE = target("Planner");
+const DESIGNER = target("pilot");
 
 function threadOn(alias: string, start: number, end: number): CommentThreadView {
   return {
@@ -89,7 +89,7 @@ function draft(thread: CommentThreadView, body: string): CommentEntryView {
     alias: `${thread.alias}#1`,
     threadId: thread.id,
     number: 1,
-    author: { kind: "user", label: "Owner" },
+    author: { kind: "user", label: "Host" },
     provenance: "local",
     body,
     createdAt: thread.createdAt,
@@ -101,7 +101,7 @@ function setup({
   owner = null,
   threads = [],
   enabled = true,
-  author = "Plank",
+  author = "Planner",
   targets = [COORDINATOR, SCRIBE, DESIGNER],
   withChip = true,
   pageAuthor,
@@ -246,24 +246,24 @@ function PanelDeliveryProbe() {
 }
 
 const AGENT_COORDINATOR: CommentFileOwnerView = { kind: "agent", id: "triage", label: "triage", recipient: COORDINATOR.recipient };
-const OPERATOR: CommentFileOwnerView = { kind: "human", id: "owner", label: "Owner", recipient: null };
+const OPERATOR: CommentFileOwnerView = { kind: "human", id: "host", label: "Host", recipient: null };
 
 describe("page owner chip (C-056)", () => {
   it("shows the file owner, not the frontmatter author, when the file has one", async () => {
     setup({ owner: AGENT_COORDINATOR });
     expect(await screen.findByRole("button", { name: "File owner: @triage" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "File owner: @Plank" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "File owner: @Planner" })).toBeNull();
   });
 
   it("shows the frontmatter author the same way while the file has no owner", async () => {
     const { view } = setup({});
-    expect(await screen.findByRole("button", { name: "File owner: @Plank" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "File owner: @Planner" })).toBeTruthy();
     expect(view.container.querySelector('[data-owner-source="author"]')).toBeTruthy();
   });
 
   it("shows Unassigned after the person clears the owner, without bringing the author back", async () => {
     const { port } = setup({});
-    fireEvent.click(await screen.findByRole("button", { name: "File owner: @Plank" }));
+    fireEvent.click(await screen.findByRole("button", { name: "File owner: @Planner" }));
     fireEvent.click(await screen.findByRole("menuitemradio", { name: /Unassigned/ }));
     await waitFor(() => expect(port.setFileOwner).toHaveBeenCalledWith(PATH, null));
     expect(await screen.findByRole("button", { name: "File owner: Unassigned" })).toBeTruthy();
@@ -271,18 +271,18 @@ describe("page owner chip (C-056)", () => {
 
   it("keeps Unassigned when the page is opened again: a cleared owner is not a page never given one", async () => {
     const { port, reopen } = setup({});
-    fireEvent.click(await screen.findByRole("button", { name: "File owner: @Plank" }));
+    fireEvent.click(await screen.findByRole("button", { name: "File owner: @Planner" }));
     fireEvent.click(await screen.findByRole("menuitemradio", { name: /Unassigned/ }));
     await waitFor(() => expect(port.setFileOwner).toHaveBeenCalledWith(PATH, null));
     const again = reopen();
     expect(await screen.findByRole("button", { name: "File owner: Unassigned" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "File owner: @Plank" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "File owner: @Planner" })).toBeNull();
     expect(again.container.querySelector('[data-owner-source="none"]')).toBeTruthy();
   });
 
   it("says the owner comes from the page's author while the author stands in", async () => {
     setup({});
-    const chip = await screen.findByRole("button", { name: "File owner: @Plank" });
+    const chip = await screen.findByRole("button", { name: "File owner: @Planner" });
     expect(chip.getAttribute("title")).toContain("From the page's author line");
     expect(chip.getAttribute("title")).not.toContain("No owner assigned");
   });
@@ -337,14 +337,14 @@ describe("drafts to the owner (C-058)", () => {
 
   it("saves the drafts here when the owner is Operator, and pings nobody", async () => {
     const { send } = setup({ owner: OPERATOR, threads: two() });
-    fireEvent.click(await screen.findByRole("button", { name: "Save 2 notes for Owner" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Save 2 notes for Host" }));
     expect(await screen.findByText("Saved 2 local notes")).toBeTruthy();
     expect(send).not.toHaveBeenCalled();
   });
 
   it("asks for an owner when there is none: Assign PM or pick one", async () => {
     const { send } = setup({ threads: two(), author: null, withChip: false });
-    expect(await screen.findByRole("button", { name: "Assign PM @pulse" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Assign PM @pilot" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Pick owner to send 2 comments" }));
     expect(await screen.findByLabelText("Change file owner")).toBeTruthy();
     expect(send).not.toHaveBeenCalled();
@@ -352,12 +352,12 @@ describe("drafts to the owner (C-058)", () => {
 
   it("sending to the author shown as owner makes them the owner first, then sends each comment", async () => {
     const { send, port } = setup({ threads: two() });
-    fireEvent.click(await screen.findByRole("button", { name: "Send 2 comments to @Plank" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Send 2 comments to @Planner" }));
     await waitFor(() =>
       expect(port.setFileOwner).toHaveBeenCalledWith(PATH, {
         kind: "agent",
-        id: "Plank",
-        label: "Plank",
+        id: "Planner",
+        label: "Planner",
         recipient: SCRIBE.recipient,
       }),
     );
@@ -366,18 +366,18 @@ describe("drafts to the owner (C-058)", () => {
   });
 
   it("never adopts or sends to an author the shown revision no longer names", async () => {
-    // The backend still reads Plank; the page on screen now says `author: Ari`.
+    // The backend still reads Visitor; the page on screen now says `author: Ari`.
     const { send, port } = setup({ threads: two(), pageAuthor: "Ari" });
     await waitFor(() => expect(port.getFileOwner).toHaveBeenCalled());
     await screen.findByText(/2 draft comments on this page/);
-    expect(screen.queryByRole("button", { name: "Send 2 comments to @Plank" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "File owner: @Plank" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Send 2 comments to @Planner" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "File owner: @Planner" })).toBeNull();
     expect(port.setFileOwner).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
   });
 
   it("the comment panel never defaults to an author the shown revision no longer names", async () => {
-    // Bravo, hold 3 finding 3: the backend still reads Plank (its re-read is held); the page says Ari.
+    // Reviewer, hold 3 finding 3: the backend still reads Visitor (its re-read is held); the page says Ari.
     setup({ pageAuthor: "Ari", withProbe: true });
     const probe = await screen.findByTestId("panel-delivery");
     await waitFor(() => expect(probe.getAttribute("data-settled")).toBe("true"));
@@ -386,26 +386,26 @@ describe("drafts to the owner (C-058)", () => {
   });
 
   it("the comment panel defaults to the author while the shown revision names them", async () => {
-    setup({ pageAuthor: "Plank", withProbe: true });
+    setup({ pageAuthor: "Planner", withProbe: true });
     const probe = await screen.findByTestId("panel-delivery");
     await waitFor(() => expect(probe.getAttribute("data-asker")).toBe(SCRIBE.linkId));
   });
 
-  // Bravo, hold 4 finding 2: a cached legacy owner (no header author, .mockup-owner Plank)
+  // Reviewer, hold 4 finding 2: a cached legacy owner (no header author, .mockup-owner Visitor)
   // is no default on a new revision naming Ari while the owner re-read is out or failed.
   for (const reread of ["pending", "failed", "succeeds"] as const) {
     it(`a cached .mockup-owner is no default on a new revision naming an author when its re-read ${reread === "succeeds" ? "returns the sidecar again" : `is ${reread}`}`, async () => {
-      const { port, showRevision } = setup({ author: null, legacyOwner: "Plank", pageAuthor: null, withProbe: true });
+      const { port, showRevision } = setup({ author: null, legacyOwner: "Planner", pageAuthor: null, withProbe: true });
       const probe = await screen.findByTestId("panel-delivery");
       await waitFor(() => expect(probe.getAttribute("data-asker")).toBe(SCRIBE.linkId));
-      expect(await screen.findByRole("button", { name: "File owner: @Plank" })).toBeTruthy();
-      // Bravo, hold 5: the re-read succeeds but reads a disk with no author, so the
+      expect(await screen.findByRole("button", { name: "File owner: @Planner" })).toBeTruthy();
+      // Reviewer, hold 5: the re-read succeeds but reads a disk with no author, so the
       // backend answers the sidecar again, stamped for the revision naming Ari.
       const sidecar: CommentFileOwnershipView = {
         path: PATH,
         storageKind: "record",
         projectId: "proj-1",
-        owner: { kind: "agent", id: "Plank", label: "Plank", recipient: null },
+        owner: { kind: "agent", id: "Planner", label: "Planner", recipient: null },
         source: "mockup_owner",
       };
       const readsBefore = vi.mocked(port.getFileOwner!).mock.calls.length;
@@ -418,14 +418,14 @@ describe("drafts to the owner (C-058)", () => {
               }
             : async () => sidecar,
       );
-      showRevision(SOURCE.replace("author: Pliny", "author: Ari"), "Ari");
+      showRevision(SOURCE.replace("author: Planner", "author: Ari"), "Ari");
       if (reread === "succeeds") {
         await waitFor(() => expect(vi.mocked(port.getFileOwner!).mock.calls.length).toBeGreaterThan(readsBefore));
       }
       await waitFor(() => expect(probe.getAttribute("data-asker")).toBe(""));
       expect(probe.getAttribute("data-pm")).toBe("");
-      expect(screen.queryByRole("button", { name: "File owner: @Plank" })).toBeNull();
-      expect(screen.queryByRole("button", { name: /Send .* to @Pliny/ })).toBeNull();
+      expect(screen.queryByRole("button", { name: "File owner: @Planner" })).toBeNull();
+      expect(screen.queryByRole("button", { name: /Send .* to @Planner/ })).toBeNull();
     });
   }
 
@@ -433,7 +433,7 @@ describe("drafts to the owner (C-058)", () => {
     const { showRevision } = setup({ owner: AGENT_COORDINATOR, withProbe: true });
     const probe = await screen.findByTestId("panel-delivery");
     await waitFor(() => expect(probe.getAttribute("data-asker")).toBe(COORDINATOR.linkId));
-    showRevision(SOURCE.replace("author: Pliny", "author: Ari"), "Ari");
+    showRevision(SOURCE.replace("author: Planner", "author: Ari"), "Ari");
     expect(probe.getAttribute("data-asker")).toBe(COORDINATOR.linkId);
   });
 });
@@ -452,7 +452,7 @@ describe("page review notes", () => {
     vi.mocked(port.appendComment).mockResolvedValueOnce(draft(a,"First")).mockResolvedValueOnce(draft(b,"Second"));
     send.mockResolvedValueOnce({status:"accepted",providerId:"nexus",messageId:"one"})
       .mockResolvedValueOnce({status:"refused",reason:"Peer unreachable"});
-    await screen.findByText(/Trisha/i);
+    await screen.findByText(/Triage/i);
     await add("First",0);
     await add("Second",1);
     expect(port.appendComment).not.toHaveBeenCalled();
@@ -467,7 +467,7 @@ describe("page review notes", () => {
 
   it("refuses to move a draft to a different saved revision and allows discard", async () => {
     const {port} = setup({owner:AGENT_COORDINATOR, readRevision:async () => "Different"});
-    await screen.findByText(/Trisha/i);
+    await screen.findByText(/Triage/i);
     await add("On this part",0);
     fireEvent.click(screen.getByRole("button",{name:"Send 1 together"}));
     await screen.findByText(/page changed/i);

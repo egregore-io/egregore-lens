@@ -1,7 +1,7 @@
 /**
- * RED pins (Prism m_54fb80c3, revised m_9e074404 — evidence-driver auth drift).
+ * RED pins (Maintainer m_54fb80c3, revised m_9e074404 — evidence-driver auth drift).
  *
- * Root cause confirmed on rebuilt run v015-20260721T141729Z: the ocular
+ * Root cause confirmed on rebuilt run v015-T141729Z: the ocular
  * evidence helper `gatewayGet()` in live-drivers.mjs is an ANONYMOUS fetch
  * aimed at PROTECTED gateway reads (/api/v1/members, /api/v1/threads,
  * thread/DM /history) -> HTTP 401 under default-on edge auth, even though
@@ -115,7 +115,7 @@ describe("REST provenance driver helpers (revised contract)", () => {
     // Simulate the product's own refresh appending a fresh row.
     fs.appendFileSync(
       path.join(root, "lab", "rest-provenance.jsonl"),
-      JSON.stringify(row({ ts: 2, payload: { members: [{ name: "osprey" }] } })) + "\n",
+      JSON.stringify(row({ ts: 2, payload: { members: [{ name: "organizer" }] } })) + "\n",
     );
     const got = await mod.waitForRestProvenance({
       path: "/api/v1/members",
@@ -163,14 +163,14 @@ describe("REST provenance driver helpers (revised contract)", () => {
 
   it("combineRoster: human from whoami, agents from members, zero-human roster valid", async () => {
     const mod = await driverModule();
-    const whoami = { name: "owner", kind: "human", session_id: "s1" };
+    const whoami = { name: "host", kind: "human", session_id: "s1" };
     const members = [
-      { name: "osprey", kind: "agent" },
-      { name: "harbor", kind: "agent" },
+      { name: "organizer", kind: "agent" },
+      { name: "helper", kind: "agent" },
     ]; // NO human row — authenticated /members holds agents only.
     const roster = mod.combineRoster(whoami, members);
-    expect(roster.human.name).toBe("owner");
-    expect(roster.members.map((m) => m.name).sort()).toEqual(["harbor", "osprey"]);
+    expect(roster.human.name).toBe("host");
+    expect(roster.members.map((m) => m.name).sort()).toEqual(["helper", "organizer"]);
   });
 
   it("waitFor refuses rows missing the run readinessSha256 (strict equality)", async () => {
@@ -209,25 +209,25 @@ describe("REST provenance driver helpers (revised contract)", () => {
 
   it("combineRoster admits only exact kind=agent members", async () => {
     const mod = await driverModule();
-    const whoami = { name: "owner", kind: "human", session_id: "s1" };
+    const whoami = { name: "host", kind: "human", session_id: "s1" };
     const members = [
-      { name: "osprey", kind: "agent" },
+      { name: "organizer", kind: "agent" },
       { name: "ghost" }, // missing kind — never an agent
       { name: "watcher", kind: "viewer" }, // unknown kind — never an agent
     ];
     const roster = mod.combineRoster(whoami, members);
-    expect(roster.members.map((m) => m.name)).toEqual(["osprey"]);
+    expect(roster.members.map((m) => m.name)).toEqual(["organizer"]);
   });
 
-  // -- durable sender resolution (Prism m_757a65ac): human via identities.human,
+  // -- durable sender resolution (Maintainer m_757a65ac): human via identities.human,
   //    agents via exact-kind members — resolved from a history payload, not a pin.
   it("resolveDurableSender: human history row resolves via canonical identities.human", async () => {
     const mod = await driverModule();
-    const whoami = { name: "owner", kind: "human", session_id: "s1" };
+    const whoami = { name: "host", kind: "human", session_id: "s1" };
     const identities = mod.combineRoster(whoami, [
-      { name: "osprey", kind: "agent" },
+      { name: "organizer", kind: "agent" },
     ]); // roster members hold agents ONLY — human must NOT come from here
-    const historyRow = { from: "owner", body: "human turn" };
+    const historyRow = { from: "host", body: "human turn" };
     const sender = mod.resolveDurableSender(historyRow, identities);
     expect(sender.kind).toBe("human");
     expect(sender.sessionId).toBe("s1");
@@ -235,20 +235,20 @@ describe("REST provenance driver helpers (revised contract)", () => {
 
   it("resolveDurableSender: agent history row resolves via exact-kind member lookup", async () => {
     const mod = await driverModule();
-    const whoami = { name: "owner", kind: "human", session_id: "s1" };
+    const whoami = { name: "host", kind: "human", session_id: "s1" };
     const identities = mod.combineRoster(whoami, [
-      { name: "osprey", kind: "agent" },
-      { name: "harbor", kind: "agent" },
+      { name: "organizer", kind: "agent" },
+      { name: "helper", kind: "agent" },
     ]);
-    const sender = mod.resolveDurableSender({ from: "osprey", body: "reply" }, identities);
+    const sender = mod.resolveDurableSender({ from: "organizer", body: "reply" }, identities);
     expect(sender.kind).toBe("agent");
-    expect(sender.name).toBe("osprey");
+    expect(sender.name).toBe("organizer");
   });
 
   it("resolveDurableSender rejects unknown senders and senderless rows", async () => {
     const mod = await driverModule();
-    const whoami = { name: "owner", kind: "human", session_id: "s1" };
-    const identities = mod.combineRoster(whoami, [{ name: "osprey", kind: "agent" }]);
+    const whoami = { name: "host", kind: "human", session_id: "s1" };
+    const identities = mod.combineRoster(whoami, [{ name: "organizer", kind: "agent" }]);
     expect(() => mod.resolveDurableSender({ from: "ghost" }, identities))
       .toThrow(/neither the canonical human nor an exact-kind agent/);
     expect(() => mod.resolveDurableSender({ body: "no sender" }, identities))

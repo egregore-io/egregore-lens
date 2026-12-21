@@ -75,11 +75,11 @@ async def _raw(payload: bytes, *, path: Path | None = None) -> Any:
 
 
 async def _admitted(s: dict[str, Any]) -> Any:
-    """Exercise a credential a legacy admission issued (seeded: T-981 removed the writer)."""
+    """Exercise a credential a legacy admission issued (seeded: removed the writer)."""
     import lens.stores.scaffold_cache as sc_mod
     from lens.domains.comments.tests.test_comment_admission import admit
 
-    defaults = [{"thread_recipient_id": s["recipient"].id, "label": "triage"}]
+    defaults = [{"thread_recipient_id": s["recipient"].id, "label": "triager"}]
     return admit(sc_mod.UI_CACHE_DB_PATH, s["entry"].id, defaults).recipients[0]
 
 
@@ -120,7 +120,7 @@ def test_reply_status_reports_the_startup_refusal_before_any_send(store, mode):
             from lens.domains.comments.delivery import comment_entry_address_impl
 
             result = await comment_entry_address_impl(_send_args(s), _FakeHandle())
-            assert result.recipients[0].recipient.target_id == "a_triage"
+            assert result.recipients[0].recipient.target_id == "a_triager"
             assert db_rows(store["db"], "comment_reply_capabilities") == []
         finally:
             await reply_ingress.stop_reply_ingress()
@@ -157,10 +157,10 @@ def test_the_helper_records_one_reply_with_door_provenance(store):
     assert reply.ref == "TH-1#2"
     assert reply.kind == "reply" and reply.source == "local_reply_door"
     assert reply.author.type == "agent"
-    assert (reply.author.id, reply.author.label) == ("a_triage", "triage")
+    assert (reply.author.id, reply.author.label) == ("a_triager", "triager")
     assert reply.reply_to_entry_id == s["entry"].id
     assert reply.body == "Checked: it drops it."
-    # T-1170 B3: a ticket discussion's reply is queued on the board lane.
+    # B3: a ticket discussion's reply is queued on the board lane.
     assert any(p.get("change") == "reply" for _, p in thread_changes(store["lane"]))
     # The capability is consumed and its credential file tidied.
     assert not Path(_credential(admitted.request_id)).exists()
@@ -196,7 +196,7 @@ def test_a_capability_never_answers_another_thread(store):
     import base64
 
     s = _setup()
-    other_thread = open_thread(s["task"].id, [identity(s["project"].id, "a_triage")])
+    other_thread = open_thread(s["task"].id, [identity(s["project"].id, "a_triager")])
     other_entry = append(other_thread.id, "Second question", kind="note")
     (other_recipient,) = thread_recipients(other_thread.id)
     other = {**s, "thread": other_thread, "entry": other_entry, "recipient": other_recipient}
@@ -228,7 +228,7 @@ def test_a_reply_without_a_valid_capability_records_nothing(store):
         forged = await _raw(_frame({
             "v": 1, "request_id": admitted.request_id,
             "token": base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip("="),
-            "body": "I am triage, trust me",
+            "body": "I am triager, trust me",
         }))
         unknown = await _raw(_frame({
             "v": 1, "request_id": "0" * 32,
@@ -287,7 +287,7 @@ def test_removing_the_runtime_link_revokes_the_door(store):
         struct.pack(">I", 5) + b"nope!",
         _frame(["not", "an", "object"]),
         _frame({"v": 2, "request_id": "0" * 32, "token": "", "body": "x"}),
-        _frame({"v": 1, "request_id": "0" * 32, "token": "", "body": "x", "author": "triage"}),
+        _frame({"v": 1, "request_id": "0" * 32, "token": "", "body": "x", "author": "triager"}),
     ],
 )
 def test_malformed_or_oversized_frames_are_refused_and_record_nothing(store, payload):

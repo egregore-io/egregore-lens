@@ -29,11 +29,11 @@ function snapshot(): WireSnapshot {
   return {
     capturedAt: 1,
     gatewayUrl: "http://gateway.test",
-    identity: "Operator",
-    threads: [{ name: "egregore-features", members: ["Operator"], lastAt: 10 }],
+    identity: "Operator One",
+    threads: [{ name: "egregore-features", members: ["Operator One"], lastAt: 10 }],
     members: [
       {
-        name: "Operator",
+        name: "Operator One",
         sessionId: "s_human",
         kind: "human",
         agent: "human",
@@ -142,7 +142,7 @@ describe("wire snapshot backend", () => {
     await expect(wire.invoke("status")).resolves.toMatchObject({
       connected: true,
       gatewayUrl: "http://gateway.test",
-      identity: "Operator",
+      identity: "Operator One",
     });
     await expect(wire.invoke("threads")).resolves.toEqual({
       threads: backing.threads,
@@ -181,7 +181,7 @@ describe("wire snapshot backend", () => {
 
     expect(backing.threads.some((thread) => thread.name === "new-thread")).toBe(true);
     expect(backing.histories["new-thread"]?.at(-1)).toMatchObject({
-      from: "Operator",
+      from: "Operator One",
       body: "hello",
     });
     expect(
@@ -190,7 +190,7 @@ describe("wire snapshot backend", () => {
       }),
     ).toMatchObject({
       live: false,
-      events: [{ role: "operator", from: "Operator", text: "continue" }],
+      events: [{ role: "operator", from: "Operator One", text: "continue" }],
     });
   });
 

@@ -506,7 +506,7 @@ export function ProjectDocumentPane({
   const openTicket = useCallback(
     (alias: string) => {
       try {
-        // A ticket link opens over the window (Owner: "Modal overlay"); else the rail.
+        // A ticket link opens over the window (Operator: "Modal overlay"); else the rail.
         if (!openReferenceOverlay({ kind: "ticket", alias })) openTaskTab?.(alias);
       } catch (err) {
         surfaceUserActionError(err, {

@@ -10,7 +10,7 @@ import {
 import { surfaceFrameActions } from "../surfaceFrameActions";
 import { surfaceFramePolicyFor } from "../surfaceFrameLayout";
 
-// v23 B-094 (floating surface roster): agent chat, channel, shell, Files,
+// B-094 (floating surface roster): agent chat, channel, shell, Files,
 // Browser, Nerve Center, Action Board and Projects can pop out as a floating
 // pane; the Brief stays docked (tickets open their own dialog). B-095: the
 // main chat lane never floats or closes.
@@ -33,7 +33,7 @@ const popOut = (actions: ReturnType<typeof surfaceFrameActions>) => actions.find
 
 describe("floating roster", () => {
   it.each<[string, SurfaceOpenInput]>([
-    ["agent chat / channel (extension lane)", { kind: "extension", title: "Timber", extensionId: "lens.nexus", extensionSurfaceId: "nexus" }],
+    ["agent chat / channel (extension lane)", { kind: "extension", title: "Tech", extensionId: "lens.nexus", extensionSurfaceId: "nexus" }],
     ["shell", { kind: "terminal", title: "Shell" }],
     ["Files", { kind: "files", title: "Files" }],
     ["Browser", { kind: "browser", title: "Browser" }],

@@ -22,7 +22,7 @@ LINK = {
     "direction": "outbound",
     "mode": "talk",
     "approvalState": "approved",
-    "ownerName": "Milan",
+    "ownerName": "Outpost",
     "generation": 3,
     "status": "disconnected",
     "rosterSynced": False,
@@ -47,7 +47,7 @@ def _nexus(routes: dict[tuple[str, str], tuple[int, object]]) -> Nexus:
 async def test_links_list_and_detail_carry_versions_and_queue_count():
     nexus = _nexus({
         ("GET", "/api/v1/links"): (200, {
-            "node": "desktop", "ownerName": "Owner", "fingerprint": "ab12",
+            "node": "desktop", "ownerName": "Overseer", "fingerprint": "ab12",
             "localNexusVersion": "0.2.5", "links": [LINK],
         }),
         ("GET", "/api/v1/links/laptop"): (200, {
@@ -87,7 +87,7 @@ async def test_older_gateway_fields_stay_absent_not_invented():
 async def test_queued_dm_201_is_accepted_with_waiting_reason():
     nexus = _nexus({("POST", "/api/v1/messages"): (201, {
         "messageId": "m_q1", "queued": True, "deliveryStatus": "waiting_for_peer",
-        "waitingReason": "waiting for Milan's machine",
+        "waitingReason": "waiting for Outpost's machine",
     })})
     sent = await nexus.messages.dm_agent("a_echo", "hello", name="echo@laptop", idempotency_key="k1")
     result = NexusDmAgentResult(
@@ -103,7 +103,7 @@ async def test_queued_dm_201_is_accepted_with_waiting_reason():
         "reason": "",
         "queued": True,
         "deliveryStatus": "waiting_for_peer",
-        "waitingReason": "waiting for Milan's machine",
+        "waitingReason": "waiting for Outpost's machine",
     }
 
 
@@ -121,16 +121,16 @@ async def test_ordinary_dm_ack_has_no_queue_fields():
 @pytest.mark.asyncio
 async def test_dm_history_keeps_delivery_state_when_the_gateway_sends_it():
     nexus = _nexus({("GET", "/api/v1/dms/echo/history"): (200, [
-        {"messageId": "m_q1", "from": "owner", "when": 1, "body": "a",
-         "deliveryStatus": "waiting_for_peer", "waitingReason": "waiting for Milan's machine"},
-        {"messageId": "m_q2", "from": "owner", "when": 2, "body": "b",
+        {"messageId": "m_q1", "from": "overseer", "when": 1, "body": "a",
+         "deliveryStatus": "waiting_for_peer", "waitingReason": "waiting for Outpost's machine"},
+        {"messageId": "m_q2", "from": "overseer", "when": 2, "body": "b",
          "deliveryStatus": "not_delivered", "deliveryError": "peer refused the DM"},
-        {"messageId": "m_q3", "from": "owner", "when": 3, "body": "c"},
+        {"messageId": "m_q3", "from": "overseer", "when": 3, "body": "c"},
     ])})
     page = await nexus.messages.dm_history("echo")
     entries = NexusHistoryResult.model_validate(page.model_dump(by_alias=True)).model_dump(by_alias=True)["entries"]
     assert entries[0]["deliveryStatus"] == "waiting_for_peer"
-    assert entries[0]["waitingReason"] == "waiting for Milan's machine"
+    assert entries[0]["waitingReason"] == "waiting for Outpost's machine"
     assert entries[1]["deliveryStatus"] == "not_delivered"
     assert entries[1]["deliveryError"] == "peer refused the DM"
     assert "deliveryStatus" not in entries[2]

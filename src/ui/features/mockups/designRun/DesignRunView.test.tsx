@@ -107,7 +107,7 @@ describe("DesignRunView (3.1)", () => {
     expect(within(nav).getByText("03")).toBeTruthy();
     expect(within(nav).getByRole("button", { name: /C3 · Activity/ }).className).toContain("is-active");
     expect(screen.getByText("5 artboards")).toBeTruthy();
-    // V2 draws Branch in the navigator footer and in the board head; the pane's ⋯ menu adds a third.
+    // draws Branch in the navigator footer and in the board head; the pane's ⋯ menu adds a third.
     expect(screen.getAllByRole("button", { name: "Branch from C3" })).toHaveLength(3);
   });
 
@@ -137,7 +137,7 @@ describe("DesignRunView (3.1)", () => {
   });
 
   it("uses V2's keys and never takes typing from a focused control", () => {
-    // T-1764: a wide pane, so the Canvas tiles hold the note card and N notes on the Canvas.
+    // a wide pane, so the Canvas tiles hold the note card and N notes on the Canvas.
     if (!globalThis.CSS?.escape) vi.stubGlobal("CSS", { escape: (value: string) => value });
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(2400);
     vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(1600);
@@ -230,14 +230,14 @@ describe("DesignRunView (3.1)", () => {
   });
 
   it("puts the live board's owner chip in the Notes panel header and opens no second notes list (G2, 5.2)", () => {
-    hostHeader.owner = "Owner: Tester";
+    hostHeader.owner = "Owner: Steward";
     // The structured board is live (on the map a board is live under Note and Edit text).
     setup({ mode: "structured" });
     fireEvent.click(screen.getByRole("button", { name: "Notes" }));
     const notes = screen.getByRole("complementary", { name: "Notes" });
-    expect(within(screen.getByTestId("design-run-owner")).getByRole("button", { name: "Owner: Tester" })).toBeTruthy();
+    expect(within(screen.getByTestId("design-run-owner")).getByRole("button", { name: "Owner: Steward" })).toBeTruthy();
     expect(notes.contains(screen.getByTestId("design-run-owner"))).toBe(true);
-    // V2's Notes panel is the one list: the live board never opens its own notes panel beside it.
+    // 's Notes panel is the one list: the live board never opens its own notes panel beside it.
     for (const board of screen.getAllByTestId("live-board")) expect(board.getAttribute("data-notes-open")).toBe("false");
   });
 
@@ -261,7 +261,7 @@ describe("DesignRunView (3.1)", () => {
   it("counts a note in the Notes panel from the live board's save result, without waiting for a read (5.1)", () => {
     hostHeader.saved = { path: "", versions: [{ number: 1 }], marks: [{
       number: 1, thread: { id: "t1", state: "open" }, version: 1, page: 1, rect: [0.2, 0.3, 0.1, 0.05], sent: false,
-      entries: [{ author: { type: "user", id: "user", label: "Operator" }, body: "Tighten the heading" }],
+      entries: [{ author: { type: "user", id: "user", label: "Director" }, body: "Tighten the heading" }],
     }] };
     // One file per board, as a published run has (the sample shares entries across revisions).
     const run = { ...sampleRun, revisions: sampleRun.revisions.map((r) => ({ ...r, boards: r.boards.map((b) => ({ ...b, entry: `revisions/${r.id}/${b.screen}-${b.state}.html` })) })) };
@@ -310,7 +310,7 @@ describe("DesignRunView (3.1)", () => {
 describe("DesignRunView narrow pane and touch (7.1)", () => {
   // The pane is measured, not the window: give every element a 400 px phone-width box.
   function narrowPane(width = 400) {
-    // jsdom has no CSS.escape; a measured stage reaches V2's reveal(), which uses it.
+    // jsdom has no CSS.escape; a measured stage reaches 's reveal, which uses it.
     if (!globalThis.CSS?.escape) vi.stubGlobal("CSS", { escape: (value: string) => value });
     const w = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(width);
     const h = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(780);

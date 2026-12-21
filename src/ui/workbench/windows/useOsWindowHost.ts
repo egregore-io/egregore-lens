@@ -1,15 +1,15 @@
 /**
- * T-1806 (re-ported from T-910 story 4, d70175f57): what every OS window (the main window and each pop-out) runs to take part
+ * (shared window handling, d70175f57): what every OS window (the main window and each pop-out) runs to take part
  * in the window model:
  * - take tabs Lens main delivers (from another window, or a closed pop-out's saved tabs)
  *   and acknowledge them, so the source can let go;
  * - focus a tab when another window opens something this window holds (one instance per
- *   thing across windows), and show a file in its Files tab (jump-v4 frame C);
+ *   thing across windows), and show a file in its Files tab (jump design frame C);
  * - tell Lens main what this window holds (debounced) and keep the other windows' list;
  * - a pop-out: return every tab to the main window when it is closed (its title-bar ×,
  *   Esc, or the OS close: all three go through Lens main's close interception), and close
  *   itself once it holds nothing;
- * - a pop-out whose storage lost its layout restores the copy Lens main mirrored (T-1724).
+ * - a pop-out whose storage lost its layout restores the copy Lens main mirrored.
  */
 import { useEffect, useRef } from "react";
 import type { LayoutPort } from "@/ports";
@@ -133,7 +133,7 @@ export function useOsWindowHost(
           });
         })
       : undefined;
-    // T-1799 in a real OS window: Esc (when nothing else in the window takes it) closes
+    // in a real OS window: Esc (when nothing else in the window takes it) closes
     // the pop-out the same way its × and the OS close do.
     const offEscape = popout
       ? registerWindowEscapeDismissal(() => {

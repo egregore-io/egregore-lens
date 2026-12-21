@@ -179,7 +179,7 @@ function RailSurfaceContextMenuContent({
   port: LayoutPort;
 }) {
   const decl = useSurfaceHeaderDeclaration(surface.id);
-  // T-910 r2: the header and the move items read ONE placement, from the
+  // the header and the move items read ONE placement, from the
   // layout (a strip's tab may sit in main, a split or the rail).
   const placement = placementOfTiledSurface(port, surface.id) ?? "rail";
   const input = surfaceFramePolicyFor({ port, surface, placement, decl });

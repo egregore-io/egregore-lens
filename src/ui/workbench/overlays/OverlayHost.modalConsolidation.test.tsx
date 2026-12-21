@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-639 Step 6: One centralized modal host (OverlayHost) + escapeCoordinator.
+// Step 6: One centralized modal host (OverlayHost) + escapeCoordinator.
 // Proves all 4 previously separate modal/portal systems (OverlayHost palettes,
 // Action Board ticket pop-up, Reference overlays, and Overview Decision pop-up)
 // share ONE portal host, ONE LIFO Escape stack, ONE backdrop dismissal handler,

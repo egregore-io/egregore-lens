@@ -57,7 +57,7 @@ it("ignores obsolete period responses and distinguishes missing measurements fro
   expect(screen.queryByText(/999 eligible/)).toBeNull();
   // Median cycle + 4 Model usage figures (no analytics runtime in this test) + one more Board dash.
   expect(screen.getAllByText("—")).toHaveLength(6);
-  // Model usage and Work (T-1776) both say so; Work keeps its groupings.
+  // Model usage and Work both say so; Work keeps its groupings.
   expect(screen.getAllByText(/needs the desktop app's analytics engine/)).toHaveLength(2);
   const work = screen.getByTestId("project-work-usage");
   expect(within(within(work).getByRole("group", { name: "Group by" })).getAllByRole("button").map(b => b.textContent))

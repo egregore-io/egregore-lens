@@ -1,4 +1,4 @@
-"""Project Overview Activity Feed (T-306).
+"""Project Overview Activity Feed.
 
 Reads directly from existing ``ui-cache.sqlite3`` tables via a bounded SQL
 union query with deterministic keyset cursor pagination

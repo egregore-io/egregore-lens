@@ -83,7 +83,7 @@ the first extension slices honest while the contract layer settles.
 ## Composition Contracts
 
 Lens windows compose through explicit contracts (see
-[Window Composition Contracts plan](../internal/plans/lens-window-composition-contracts/00-index.md)).
+Window Composition Contracts plan).
 For extension authors the rule is: **declare intent at registration, consume
 scoped capabilities at render, never reach into the layout store or runtime.**
 
@@ -213,7 +213,6 @@ Action Board is the first installed bundled extension:
 
 See:
 
-- [Action Board Extension Plan](action-board-extension-plan.md)
 - [Action Board Assistant](action-board-assistant.md)
 
 ## Surface Layout

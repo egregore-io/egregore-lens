@@ -32,7 +32,7 @@ export function renderDecisionDiscuss(decision: AdmittedDecision): ReactNode {
 
 /**
  * Where a decision card's notes and recorded answers go. A Discuss note is saved on the
- * decision's own comment thread and sent, as every comment is (T-981, Owner 12-10), to the
+ * decision's own comment thread and sent, as every comment is, to the
  * owner (the recorded asker, by exact id) plus each agent it @mentions, resolved from the
  * delivery held at Send. A recorded answer's outcome goes to the asking agent directly.
  */

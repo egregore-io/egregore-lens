@@ -137,7 +137,7 @@ export function DevInspector() {
       const railControl = `${headerSelector} > div:nth-child(1)`;
       const titleSection = `${headerSelector} > div:nth-child(2)`;
 
-      // v4 marks each panel element with `data-panel`. We grab them in
+      // revision 4 marks each panel element with `data-panel`. We grab them in
       // document order under the outer group and label by the layout's
       // known shape: rail | content (where content holds chat + side + dock).
       const allPanels = Array.from(

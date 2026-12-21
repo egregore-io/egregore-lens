@@ -1,7 +1,7 @@
-"""Review notes on PDF and HTML documents (T-981, Owner 12-10): each saved note is sent as
+"""Review notes on PDF and HTML documents: each saved note is sent as
 its TEXT, one ordinary message per agent (the owner, then each agent it @mentions), with no
-screenshot, attachment, batch, dispatch key, admission or replay. Screenshots are T-1035's
-own ticket, redone later on top of this send. The T-1035 batch suites this file held are
+screenshot, attachment, batch, dispatch key, admission or replay. Screenshots are 's
+own ticket, redone later on top of this send. The batch suites this file held are
 replaced test for test by the ones below."""
 from __future__ import annotations
 
@@ -135,7 +135,7 @@ def test_project_html_review_note_is_sent_and_the_agent_can_return_a_rendition(s
 
 
 def test_a_review_note_send_never_reads_or_attaches_a_snapshot(store):
-    """Replaces the snapshot-validation tests: a Send carries no image at all (T-1035 later)."""
+    """Replaces the snapshot-validation tests: a Send carries no image at all (later)."""
     path = _pdf(store["tmp"] / "review.pdf")
     owner = _standalone_owner()
     set_owner(path, owner)
@@ -208,17 +208,17 @@ def test_a_mentioned_agent_on_a_standalone_pdf_or_html_is_sent_without_a_stored_
     """Replaces 'a direct review recipient admits a standalone PDF or HTML without a stored owner'."""
     path = store["tmp"] / f"unowned{suffix}"
     _pdf(path) if suffix == ".pdf" else _html(path)
-    thread, entry = _entry(path, "@triage make this blue")
+    thread, entry = _entry(path, "@triager make this blue")
     assert db_rows(store["db"], "file_owners") == []
-    (row,) = _send(entry.id, (_agent("a_triage"), "triage")).recipients
-    assert row.label == "triage" and row.recipient.kind == "direct-agent:lens.nexus"
-    assert _text_only(row.message)["content"] == "@triage make this blue"
+    (row,) = _send(entry.id, (_agent("a_triager"), "triager")).recipients
+    assert row.label == "triager" and row.recipient.kind == "direct-agent:lens.nexus"
+    assert _text_only(row.message)["content"] == "@triager make this blue"
     assert db_rows(store["db"], "file_owners") == []
     # A project-owned document goes the same way (no project route to refuse it).
     proj_doc = store["tmp"] / f"owned{suffix}"
     _pdf(proj_doc) if suffix == ".pdf" else _html(proj_doc)
-    _, proj_entry = _entry(proj_doc, "@triage project doc", project_id=project("Proj").id)
-    assert len(_send(proj_entry.id, (_agent("a_triage"), "triage")).recipients) == 1
+    _, proj_entry = _entry(proj_doc, "@triager project doc", project_id=project("Proj").id)
+    assert len(_send(proj_entry.id, (_agent("a_triager"), "triager")).recipients) == 1
 
 
 @pytest.mark.parametrize("suffix", [".pdf", ".html"])
@@ -228,19 +228,19 @@ def test_a_review_note_send_does_no_name_matching(store, suffix):
     path = store["tmp"] / f"plain{suffix}"
     _pdf(path) if suffix == ".pdf" else _html(path)
     _thread, entry = _entry(path, "no mention here")
-    (row,) = _send(entry.id, (_agent("a_triage"), "triage")).recipients
-    assert row.label == "triage" and row.recipient.target_id == json.dumps(["a_triage", None], separators=(",", ":"))
+    (row,) = _send(entry.id, (_agent("a_triager"), "triager")).recipients
+    assert row.label == "triager" and row.recipient.target_id == json.dumps(["a_triager", None], separators=(",", ":"))
 
 
 def test_review_send_entry_binds_exact_entry_id_under_concurrent_local_note(store):
-    """T-1035 r2 (H1): review.send_entry with entry_id returns that exact entry even after
+    """(H1): review.send_entry with entry_id returns that exact entry even after
     a newer concurrent local note lands on the same thread."""
     from lens.domains.comments import review as review_mod, threads as comment_threads
     from lens.schemas import CommentEntryAppendArgs
     from lens.schemas.reviews import ReviewSendEntryArgs
 
     path = _pdf(store["tmp"] / "concurrent.pdf")
-    thread, first = _entry(path, "@triage original mentioned note")
+    thread, first = _entry(path, "@triager original mentioned note")
     # Concurrent local note lands on the same thread before send_entry runs.
     concurrent = run(comment_threads.comment_entry_append_impl(
         CommentEntryAppendArgs(thread_id=thread.id, kind="note", body="Private concurrent local draft"),
@@ -253,7 +253,7 @@ def test_review_send_entry_binds_exact_entry_id_under_concurrent_local_note(stor
         _FakeHandle(),
     )
     assert resolved.id == first.id
-    assert resolved.body == "@triage original mentioned note"
+    assert resolved.body == "@triager original mentioned note"
 
     with pytest.raises(ValueError, match="Unknown review note entry"):
         review_mod.send_entry(
@@ -278,18 +278,18 @@ def test_a_saved_review_note_waits_unsent_until_nexus_accepts_its_send(store):
 
 @pytest.mark.parametrize("suffix", [".pdf", ".html"])
 def test_a_review_note_goes_to_its_owner_then_each_mentioned_agent(store, suffix):
-    """Replaces 'T-981 r3: one admission carries the file owner plus the mentioned agents':
+    """Replaces 'one admission carries the file owner plus the mentioned agents':
     the owner first, then the mention, each its own text message; a later Send with another
     audience is never refused."""
     path = store["tmp"] / f"owned-mention{suffix}"
     _pdf(path) if suffix == ".pdf" else _html(path)
     owner = _standalone_owner()
     set_owner(path, owner)
-    _thread, entry = _entry(path, "@triage make this blue")
-    first = _send(entry.id, (_owner_identity(owner), "box"), (_agent("a_triage"), "triage"))
-    assert [item.label for item in first.recipients] == ["box", "triage"]
+    _thread, entry = _entry(path, "@triager make this blue")
+    first = _send(entry.id, (_owner_identity(owner), "box"), (_agent("a_triager"), "triager"))
+    assert [item.label for item in first.recipients] == ["box", "triager"]
     for item in first.recipients:
-        assert _text_only(item.message)["content"] == "@triage make this blue"
+        assert _text_only(item.message)["content"] == "@triager make this blue"
     later = _send(entry.id, (_owner_identity(owner), "box"), (_agent("a_other"), "other"))
     assert later.recipients[0].snapshot_id == first.recipients[0].snapshot_id
     assert [item.label for item in later.recipients] == ["box", "other"]
@@ -300,9 +300,9 @@ def test_owner_first_then_owner_plus_mention_adds_the_mention(store):
     path = _pdf(store["tmp"] / "owner-first.pdf")
     owner = _standalone_owner()
     set_owner(path, owner)
-    _thread, entry = _entry(path, "@triage check")
+    _thread, entry = _entry(path, "@triager check")
     (alone,) = _send(entry.id, (_owner_identity(owner), "box")).recipients
     assert alone.label == "box"
-    both = _send(entry.id, (_owner_identity(owner), "box"), (_agent("a_triage"), "triage"))
+    both = _send(entry.id, (_owner_identity(owner), "box"), (_agent("a_triager"), "triager"))
     assert [item.snapshot_id for item in both.recipients][0] == alone.snapshot_id
-    assert [item.label for item in both.recipients] == ["box", "triage"]
+    assert [item.label for item in both.recipients] == ["box", "triager"]

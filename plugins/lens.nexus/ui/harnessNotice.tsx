@@ -169,7 +169,7 @@ function AgentTile({
       <span className="u-truncate">{shortId(agent.from)}</span>
     </StatusBadge>
   );
-  // D-45 (Owner, 2026-11-25): "the pm makes the report". A subagent's report
+  // D-45: "the pm makes the report". A subagent's report
   // is a quiet, folded row: which subagent, that it reported, when. Its text
   // is one click away; the parent agent's own message after it is what
   // reads as the report. Never drawn as the person's own text.

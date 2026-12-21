@@ -13,6 +13,7 @@ import {
   isLivePresence,
   isSignInRequiredPresence,
   SIGN_IN_REQUIRED_LABEL,
+  agentMembers,
   visibleMembers,
 } from "../model";
 import { HarnessMark, Presence } from "../shared";
@@ -59,7 +60,7 @@ export function makeNexusPane(ui: NexusUi) {
     const roster = visibleMembers(snapshot.members);
     const members = thread
       ? roster.filter((member) => thread.members.includes(member.name))
-      : roster;
+      : agentMembers(snapshot.members, snapshot.runtimes);
 
     return (
       <div className="nx-side" data-testid="nexus-pane">
@@ -83,7 +84,7 @@ export function makeNexusPane(ui: NexusUi) {
           ) : null}
           {members.map((member) => {
             const isOperator = harnessKind(member.agent) === "human";
-            // T-198: the shared sign-in mapping; the row's brief holds the sign-in action.
+            // the shared sign-in mapping; the row's brief holds the sign-in action.
             const signIn = !snapshot.gatewayOffline && !isOperator && isSignInRequiredPresence(member.presence);
             const row = (
               <>

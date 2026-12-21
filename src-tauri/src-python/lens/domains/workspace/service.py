@@ -368,7 +368,7 @@ class WorkspaceService(CommandService):
             expected_sha256=body.expected_sha256,
         )
         if result.status == "saved" and result.path:
-            # A copy result carries no sha256 (T-1773 found this raising after every saved copy).
+            # A copy result carries no sha256 (found this raising after every saved copy).
             sha256 = getattr(result, "sha256", None)
             from lens.bridge_events import emit_change
             from lens.domains.workspace.project_documents import project_document_target

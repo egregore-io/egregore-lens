@@ -1,4 +1,4 @@
-// D5 "signal tile" — Owner's picked rendering (2026-07-05) for nexus BUS
+// D5 "signal tile" — Operator's picked rendering for nexus BUS
 // messages inside agent session lanes and for Action Board comments.
 // A session turn carries bus traffic as <nexus from="…" kind="…"
 // [thread="…"]>body</nexus> blocks; each block renders as a tinted tile with
@@ -91,14 +91,14 @@ function parseSegments(content: string): NexusSegment[] {
 
 /** Where a bus block "lives": the thread channel, or (for DMs/posts) the
  * sender's session lane. Clicking the lane opens it as a right-rail side
- * chat (Owner's "side chat" — inspect without leaving the current view). */
+ * chat (Operator's "side chat" — inspect without leaving the current view). */
 function sideChatTarget(
   block: NexusBlock,
   laneOwner: string | null,
 ): { mode: "thread" | "session" | "dm"; target: string; me?: string } {
   if (block.thread) return { mode: "thread", target: block.thread };
   // DMs and bare posts open the SYNTHETIC DM THREAD with the sender —
-  // viewed AS the lane owner (cara's lane + DM from harbor => cara<->harbor).
+  // viewed AS the lane owner (author's lane + DM from editor => author<->editor).
   return {
     mode: "dm",
     target: block.from,
@@ -231,8 +231,8 @@ function SignalTile({
     );
   }
   // The head names the sender and the place; the message text always shows
-  // under it, as a conversation row (Owner, 2026-11-25). The envelope details
-  // (from, received) stay collapsed by default (Owner, 2026-11-22). The shell
+  // under it, as a conversation row. The envelope details
+  // (from, received) stay collapsed by default. The shell
   // (glyph, head toggle, caret button, body) is shared with the harness
   // notice tiles.
   // Today's bus marks a DM by scope="dm" (kind is the sender's kind).
@@ -374,7 +374,7 @@ export function makeNexusSignalTurn(
     const discussion = discussionOf(metadata, content);
     const comment = discussion && isDmRow(metadata) ? actionBoardCommentOf(discussion.message) : null;
     if (discussion && comment) {
-      // T-1732: an Action Board comment in a DM lane is the board relaying a
+      // an Action Board comment in a DM lane is the board relaying a
       // person's comment, drawn as the comment card the Brief's DM preview uses.
       return (
         <div className="nx-signal-turn u-stack u-min-w-0" data-testid="nexus-signal">

@@ -9,12 +9,12 @@ def test_decide_then_notify_uses_a_durable_direct_message_without_an_open_thread
     from lens.domains.projects.action_decision_outcomes import prepare_impl, receipt_impl
     from lens.schemas import ActionDecisionCreateArgs, ActionDecisionAnswerArgs, DecisionOutcomePrepareArgs, DecisionOutcomeReceiptArgs
     monkeypatch.setattr("lens.domains.projects.action_decisions.emit_change", lambda *a: None, raising=False)
-    p = project(); link(p.id, "triage")
-    d = run(action_decision_create_impl(ActionDecisionCreateArgs(project_id=p.id, title="Pick", asker={"kind":"agent", "id":"triage"}), _FakeHandle()))
+    p = project(); link(p.id, "triager")
+    d = run(action_decision_create_impl(ActionDecisionCreateArgs(project_id=p.id, title="Pick", asker={"kind":"agent", "id":"triager"}), _FakeHandle()))
     thread = open_decision_thread(d.id)
     answered = run(action_decision_answer_impl(ActionDecisionAnswerArgs(id=d.id, expected_revision=1, via="change", text="Yes"), _FakeHandle())).decision
     assert _entries(thread.id).entries[-1].kind == "system"
-    args = DecisionOutcomePrepareArgs(id=d.id, expected_revision=answered.revision, recipient={"project_id":p.id,"kind":"nexus-agent","source":GATEWAY,"target_id":"triage"})
+    args = DecisionOutcomePrepareArgs(id=d.id, expected_revision=answered.revision, recipient={"project_id":p.id,"kind":"nexus-agent","source":GATEWAY,"target_id":"triager"})
     message = run(prepare_impl(args, _FakeHandle()))
     assert message.body == f"Decided {d.ref}: Yes"
     assert message.delivery_key and message.status == "pending"
@@ -27,7 +27,7 @@ def test_decide_then_notify_uses_a_durable_direct_message_without_an_open_thread
     # An older failure arriving last cannot downgrade acceptance.
     assert run(receipt_impl(DecisionOutcomeReceiptArgs(id=message.id, status="failed", detail="late"), _FakeHandle())).status == "accepted_by_bus"
     with pytest.raises(RuntimeError, match="asking identity|linked"):
-        run(prepare_impl(args.model_copy(update={"recipient":args.recipient.model_copy(update={"target_id":"bravo"})}), _FakeHandle()))
+        run(prepare_impl(args.model_copy(update={"recipient":args.recipient.model_copy(update={"target_id":"builder"})}), _FakeHandle()))
 
 
 def test_answer_owns_its_original_asker_even_after_metadata_and_a_later_answer(store, monkeypatch):

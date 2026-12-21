@@ -1,5 +1,5 @@
 /**
- * T-1170 audit D4: Lens core's change notices, `lens.core/settings` and
+ * audit D4: Lens core's change notices, `lens.core/settings` and
  * `lens.core/sessions`, into the window. Same pattern as the board lane: one
  * subscription per window turns each notice into a window event, and
  * `subscribe(channel)` / `useSubscribe(channel)` listen to that event. Pages
@@ -17,6 +17,7 @@ import {
   LENS_COMMENT_THREADS_REFRESH_EVENT,
   LENS_NEEDS_YOU_NOTIFY_EVENT,
   LENS_NEEDS_YOU_REFRESH_EVENT,
+  LENS_PROJECTS_NEEDS_BADGE_EVENT,
   LENS_PROJECTS_REFRESH_EVENT,
 } from "@/lib/protocol";
 import {
@@ -178,6 +179,10 @@ function subscribeNeedsYouLane(): () => void {
   void subscribeLane(
     NEEDS_YOU_LANE,
     (event) => {
+      if (event.type === "needs_badge.changed") {
+        dispatchWindowEvent(LENS_PROJECTS_NEEDS_BADGE_EVENT, event.payload);
+        return;
+      }
       dispatchWindowEvent(LENS_NEEDS_YOU_REFRESH_EVENT, event.payload);
       if (event.type === "needs_you.created") {
         dispatchWindowEvent(LENS_NEEDS_YOU_NOTIFY_EVENT, event.payload);
@@ -187,6 +192,7 @@ function subscribeNeedsYouLane(): () => void {
       pluginId: "lens.core",
       onGap: (reason) => {
         dispatchWindowEvent(LENS_NEEDS_YOU_REFRESH_EVENT, { resync: true, reason });
+        dispatchWindowEvent(LENS_PROJECTS_NEEDS_BADGE_EVENT, { resync: true, reason });
       },
     },
   )

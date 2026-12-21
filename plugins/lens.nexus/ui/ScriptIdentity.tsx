@@ -1,4 +1,4 @@
-// Script system identities on the existing Jobs rows and job page (scripts-v6).
+// Script system identities on the existing Jobs rows and job page (scripts design).
 // The only control is Revoke or Restore of the whole script; every action shows
 // its `nexus admin scripts` counterpart.
 import { useState, type ReactNode } from "react";
@@ -24,7 +24,7 @@ export function IdentityBadge({ identity }: { identity: SystemIdentity }) {
   return null;
 }
 
-/** The identity line under a job row: "stuck-watch · System  Owned by Owner · Seen 2 min [Changed]". */
+/** The identity line under a job row: "stuck-watch · System Owned by Operator · Seen 2 min [Changed]". */
 export function IdentityLine({ identity, jobName }: { identity: SystemIdentity; jobName?: string }) {
   const named = jobName !== undefined && identity.name !== jobName;
   return <span className="nxj-identity-line">
@@ -110,7 +110,7 @@ export function IdentityRecord({ identity }: { identity: SystemIdentity }) {
   </>;
 }
 
-/** A confirmation over the Jobs page (scripts-v6 draws these as overlays, not pages). */
+/** A confirmation over the Jobs page (scripts design draws these as overlays, not pages). */
 export function ConfirmOverlay({ title, busy, close, actions, children }: {
   title: string; busy: boolean; close(): void; actions: ReactNode; children: ReactNode;
 }) {

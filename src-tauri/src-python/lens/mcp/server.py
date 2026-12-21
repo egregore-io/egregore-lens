@@ -105,7 +105,7 @@ def _ensure_command_service(command: str, args: dict[str, Any]) -> None:
     """Lazily construct only the domain service needed for *command*.
 
     Avoids importing Egregore, bundled plugins, and unrelated services for
-    idle MCP sidecars and lightweight read-only log/session queries (T-610).
+    idle MCP sidecars and lightweight read-only log/session queries.
     """
     if _SERVICES_READY:
         return
@@ -178,7 +178,7 @@ class ToolSpec:
 async def _turn_status(args: dict[str, Any]) -> dict[str, Any]:
     # Declare Lens appspace roots via _ensure_services() BEFORE importing
     # egregore or runtime_registry so a cold lens_turn_status never truncates
-    # another application's default XDG egregore-debug.log (T-610).
+    # another application's default XDG egregore-debug.log.
     _ensure_services()
     from lens.runtime.egregore_adapter import runtime_registry
     from egregore import appspace
@@ -358,7 +358,7 @@ _LOADED_PLUGIN_IDS: set[str] = set()
 
 def _ensure_plugin_tools(tool_name: str | None = None) -> None:
     """Lazily load only the bundled plugin declaring *tool_name* (or all plugins if
-    unspecified) without importing Egregore or ``lens.runtime.app`` (T-610 / T-1874)."""
+    unspecified) without importing Egregore or ``lens.runtime.app`` ."""
     global _PLUGINS_READY
     if _PLUGINS_READY or _SERVICES_READY:
         return
@@ -634,7 +634,7 @@ async def handle_call_tool(name: str, arguments: dict[str, Any]) -> list[TextCon
 
 async def _run() -> None:
     # Keep startup lazy: do not construct domain services or import Egregore
-    # until a tool is actually invoked (T-610).
+    # until a tool is actually invoked.
     async with stdio_server() as (read_stream, write_stream):
         await server.run(
             read_stream,

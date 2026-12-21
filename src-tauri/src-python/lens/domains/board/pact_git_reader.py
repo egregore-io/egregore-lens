@@ -1,4 +1,4 @@
-"""Unified deterministic PACT git-work reader for live incremental capture and 7-day backfill (T-1443).
+"""Unified deterministic PACT git-work reader for live incremental capture and 7-day backfill.
 
 Design invariants (D-87, D-88, D-89):
 - Single reader for both live incremental attribution and historical backfill.
@@ -29,7 +29,7 @@ from typing import Any
 from lens.appspace import SESSIONS_ROOT
 from lens.context_artifact_reader import pact_projection as pp
 from lens.domains.board import attribution as board_attribution
-from lens.stores.board_schema import ensure_board_v2_schema
+from lens.stores.board_schema import ensure_board_schema
 from lens.stores.scaffold_cache import _connect_ui_cache_db
 
 logger = logging.getLogger(__name__)
@@ -41,7 +41,7 @@ DEFAULT_INCREMENTAL_WALL_MS = 150
 DEFAULT_INCREMENTAL_MAX_FILES = 8
 DEFAULT_INCREMENTAL_MAX_TRACES_PER_FILE = 500
 DEFAULT_INCREMENTAL_MAX_ENVELOPES = 40
-# T-662: Unbounded handle.traces() deserializes every historical trace in a .pact
+# Unbounded handle.traces deserializes every historical trace in a.pact
 # file at once (~25-30x file size in Python/Rust RAM: a 66 MiB agent.pact spikes
 # to ~1.8 GiB RSS + 4.8s CPU). Only fall back to handle.traces() on small legacy
 # files when handle.extensions() is unavailable or corrupt.
@@ -1008,7 +1008,7 @@ def scan_pact_git_incremental(
     Uses O(batch) ``handle.extensions(kind="nexus.recording.hook.v1", cursor=..., direction="after")``
     paging as the primary path and falls back to ``handle.traces()`` only for small legacy
     trace-embedded hook recordings or standard ``session.pact`` node-event files within
-    ``max_trace_fallback_bytes`` (T-662).
+    ``max_trace_fallback_bytes``.
     """
     if os.environ.get("LENS_PACT_GIT_SCAN_DISABLED") == "1" and roots is None:
         return {
@@ -1029,7 +1029,7 @@ def scan_pact_git_incremental(
 
     conn = _connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         runtime_prov = _load_runtime_provenance_index_conn(conn)
         cursors: dict[str, dict[str, Any] | None] = {
             str(c["pactPath"]): _load_cursor_conn(conn, str(c["pactPath"]))
@@ -1117,7 +1117,7 @@ def scan_pact_git_incremental(
                         saved_rev = max(saved_rev, int(after_cursor["revision"]))
                 reached_eof = (not hit_env_cap) and (not has_after)
             elif cand["fileSize"] > trace_fallback_cap:
-                # T-662: Refuse unbounded handle.traces() on large files when paged
+                # Refuse unbounded handle.traces on large files when paged
                 # handle.extensions() is unavailable/corrupt; record cursor size/mtime
                 # so the scheduler does not re-open the same unchanged file every tick.
                 skipped_oversized_trace_fallback += 1
@@ -1208,7 +1208,7 @@ def scan_pact_git_incremental(
 
         conn = _connect_ui_cache_db()
         try:
-            ensure_board_v2_schema(conn)
+            ensure_board_schema(conn)
             conn.execute("BEGIN IMMEDIATE")
             _save_cursor_conn(
                 conn,
@@ -1361,7 +1361,7 @@ def backfill_git_work_from_pact(
 
     conn = _connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         runtime_prov = _load_runtime_provenance_index_conn(conn)
     finally:
         conn.close()
@@ -1403,7 +1403,7 @@ def backfill_git_work_from_pact(
                 )
                 conn = _connect_ui_cache_db()
                 try:
-                    ensure_board_v2_schema(conn)
+                    ensure_board_schema(conn)
                     for seg in parsed_list:
                         sim_env = dict(env)
                         sim_payload = dict(payload)

@@ -2,7 +2,7 @@ import type { JiraIssueLink } from "@/runtime/types/projects";
 import { readJiraLink } from "./readJiraLink";
 
 /**
- * T-1733: what a ticket shows about Jira.
+ * what a ticket shows about Jira.
  *
  * - `linked`: a Jira issue exists (synced, pending a push, or last push failed).
  * - `syncing`: a brand-new ticket is queued but has no issue key yet.

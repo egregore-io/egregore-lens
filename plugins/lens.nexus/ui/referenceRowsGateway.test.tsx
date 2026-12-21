@@ -36,15 +36,15 @@ async function harness() {
   const held: Array<() => void> = [];
   const page = () => {
     const id = backend.gateway === A ? ID_A : ID_B;
-    return { entries: [{ messageId: id, from: "triage", when: 1, summary: null, body: `from ${backend.gateway}` }] };
+    return { entries: [{ messageId: id, from: "planner", when: 1, summary: null, body: `from ${backend.gateway}` }] };
   };
   const invoke = vi.fn(async (verb: string) => {
     if (verb === "status") {
       return { configured: true, connected: true, writeAuthenticated: true, gatewayUrl: backend.gateway, recordingMode: "gateway" };
     }
-    if (verb === "members") return { members: [{ name: "triage", agentId: "a_t", sessionId: "s_t", agent: "claude", presence: "online" }] };
-    if (verb === "threads") return { threads: [{ name: "lens", members: ["triage"], lastAt: 1 }] };
-    if (verb === "channel_roster") return { members: [{ name: "triage", kind: "agent" }] };
+    if (verb === "members") return { members: [{ name: "planner", agentId: "a_t", sessionId: "s_t", agent: "claude", presence: "online" }] };
+    if (verb === "threads") return { threads: [{ name: "lens", members: ["planner"], lastAt: 1 }] };
+    if (verb === "channel_roster") return { members: [{ name: "planner", kind: "agent" }] };
     if (verb === "thread_history" || verb === "dm_history") {
       const result = page();
       if (backend.hold) return new Promise((resolve) => held.push(() => resolve(result)));
@@ -79,7 +79,7 @@ const ids = (ui: NexusUi, gateway: string) => [...loadedMessagesOf(ui).forGatewa
 // under B); a DM pane keeps the rows it has until its next read, linking none.
 describe.each([
   ["a channel", { mode: "thread", target: "lens" }, true],
-  ["a direct message", { mode: "dm", target: "triage" }, false],
+  ["a direct message", { mode: "dm", target: "planner" }, false],
 ] as const)("%s pane bound to no Gateway", (_label, params, rereads) => {
   it("never lists the old Gateway's message ids under the new one", async () => {
     const { ui, switchTo, held } = await harness();

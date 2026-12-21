@@ -1,4 +1,4 @@
-"""T-1561 1.2: the design run manifest refuses what C47 R says it must refuse."""
+"""1.2: the design run manifest refuses what C47 R says it must refuse."""
 
 import copy
 import json
@@ -133,7 +133,7 @@ def test_a_run_opens_from_its_manifest_folder_or_board_file(six, tmp_path):
         "revision": "c2", "screen": "manager", "state": "empty", "viewport": "desktop"}
     # A run file no board uses is reported, not replaced by a guess.
     assert runs.open_run(six / "revisions/c2/fonts.css")["missing"] == "revisions/c2/fonts.css"
-    # T-1743: a plain folder (no manifest) opens too, derived at read time (tests/test_folder.py).
+    # a plain folder (no manifest) opens too, derived at read time (tests/test_folder.py).
     fixtures.legacy_folder(tmp_path / "old-mockups")
     plain = runs.open_run(tmp_path / "old-mockups" / "home-v1.html")
     assert plain["derived"] is True and plain["board"]["revision"] == "home-v1"

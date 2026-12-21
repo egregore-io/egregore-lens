@@ -21,8 +21,8 @@ GATEWAY = "http://localhost:19999"
 
 def _args(**overrides) -> NexusDmAgentArgs:
     values = {
-        "agentId": "a_triage",
-        "name": "triage",
+        "agentId": "a_translator",
+        "name": "translator",
         "message": '{"type":"message-thread","source":"action-board","payload":{"id":"T-1/TH-1","type":"task","seq":0,"content":"Check this"}}',
         "idempotencyKey": "lens-comment:snap1",
         "expectedGatewayUrl": GATEWAY,
@@ -53,7 +53,7 @@ def test_an_accepted_dm_returns_the_gateway_message_id(monkeypatch):
         "path": "/api/v1/messages",
         "auth": "Bearer tok_routes",
         "body": {
-            "to": {"verb": "dm", "agentId": "a_triage", "name": "triage"},
+            "to": {"verb": "dm", "agentId": "a_translator", "name": "translator"},
             "body": _args().message,
             "idempotencyKey": "lens-comment:snap1",
         },
@@ -61,7 +61,7 @@ def test_an_accepted_dm_returns_the_gateway_message_id(monkeypatch):
 
 
 def test_an_action_board_relay_is_marked_in_metadata_and_its_body_is_unchanged(monkeypatch):
-    """T-1732: the comment still goes as the operator's DM; metadata marks it as the
+    """the comment still goes as the operator's DM; metadata marks it as the
     Action Board relaying it. Agents receive exactly the envelope Lens built."""
     backend = _backend(monkeypatch)
     seen = []
@@ -71,7 +71,7 @@ def test_an_action_board_relay_is_marked_in_metadata_and_its_body_is_unchanged(m
         return httpx.Response(201, json={"messageId": "m_43", "fanout": 1})
 
     _mock_async_client(monkeypatch, handler)
-    relay = {"source": "action-board", "thread": "T-1/TH-1", "author": "Operator"}
+    relay = {"source": "action-board", "thread": "T-1/TH-1", "author": "Director One"}
     voice = {"before": "b", "selection": "", "after": "", "cue": "sorry"}
     _run(backend.dm_agent(_args(metadata={"relay": relay}), object()))
     _run(backend.dm_agent(_args(metadata={"origin": "voice", "voiceContext": voice, "relay": relay}), object()))
@@ -84,11 +84,11 @@ def test_an_action_board_relay_is_marked_in_metadata_and_its_body_is_unchanged(m
 @pytest.mark.parametrize(
     "metadata",
     [
-        {"relay": {"source": "ci", "thread": "T-1/TH-1", "author": "Owner"}},
-        {"relay": {"source": "action-board", "thread": "TH-1", "author": "Owner"}},
+        {"relay": {"source": "ci", "thread": "T-1/TH-1", "author": "Director"}},
+        {"relay": {"source": "action-board", "thread": "TH-1", "author": "Director"}},
         {"relay": {"source": "action-board", "thread": "T-1/TH-1", "author": ""}},
-        {"relay": {"source": "action-board", "thread": "T-1/TH-1", "author": "Owner", "kind": "human"}},
-        {"origin": "voice", "relay": {"source": "action-board", "thread": "T-1/TH-1", "author": "Owner"}},
+        {"relay": {"source": "action-board", "thread": "T-1/TH-1", "author": "Director", "kind": "human"}},
+        {"origin": "voice", "relay": {"source": "action-board", "thread": "T-1/TH-1", "author": "Director"}},
     ],
 )
 def test_a_malformed_relay_mark_is_rejected(metadata):
@@ -112,7 +112,7 @@ def test_a_dm_for_another_gateway_is_refused_before_anything_is_sent(monkeypatch
 @pytest.mark.parametrize(
     ("respond", "status", "words"),
     [
-        (lambda request: httpx.Response(404, json={"error": "unknown agent a_triage"}), "refused", "unknown agent"),
+        (lambda request: httpx.Response(404, json={"error": "unknown agent a_translator"}), "refused", "unknown agent"),
         (lambda request: httpx.Response(403, text="forbidden"), "refused", "403"),
         (lambda request: httpx.Response(503, text="daemon busy"), "unknown", "may have been sent"),
         (lambda request: httpx.Response(201, json={"ok": True}), "unknown", "no message id"),
@@ -213,7 +213,7 @@ async def test_fleet_message_notification_does_not_fetch_or_file_comment_replies
     await emit(event)
     assert reads == ["/api/v1/members"]
     receive.assert_not_awaited()
-    # T-1170 B1: the notice goes to lens.nexus/messages (was app.emit(FLEET_EVENT)).
+    # B1: the notice goes to lens.nexus/messages (was app.emit(FLEET_EVENT)).
     assert published == [("lens.nexus/messages", {"kind": "message", "messageId": "msg", "gatewayUrl": "http://localhost:19999"})]
 
 
@@ -254,8 +254,8 @@ async def test_fleet_ticket_update_event_forwards_proved_sender_and_fails_closed
         "v": 1,
         "ticket": "T-278",
         "kind": "sent_to_review",
-        "body": "Round 2 sent to prism",
-        "author": "owner",
+        "body": "Round 2 sent to proctor",
+        "author": "director",
     })
     # Inline event on ticket-updates -> ingested with proved sender + channel,
     # and suppressed from FLEET_EVENT (quiet: no UI unread/notification bump).
@@ -264,7 +264,7 @@ async def test_fleet_ticket_update_event_forwards_proved_sender_and_fails_closed
         "topic": "sys.message.thread.ticket-updates",
         "thread": "ticket-updates",
         "messageId": "m_901",
-        "from": "nimbus",
+        "from": "moderator",
         "body": envelope,
     }
     await emit(event)
@@ -272,7 +272,7 @@ async def test_fleet_ticket_update_event_forwards_proved_sender_and_fails_closed
         "nexus",
         kind="nexus-agent",
         source=GATEWAY,
-        sender_id="nimbus",
+        sender_id="moderator",
         message_id="m_901",
         body=envelope,
         app_handle=app,
@@ -298,7 +298,7 @@ async def test_fleet_ticket_update_event_forwards_proved_sender_and_fails_closed
         "topic": "sys.message.thread.ticket-updates",
         "thread": "ticket-updates",
         "messageId": "m_903",
-        "from": "nimbus",
+        "from": "moderator",
         "body": envelope,
     })
     app.emit.assert_not_called()
@@ -334,17 +334,17 @@ async def test_ticket_update_rejected_from_dm_and_other_channels_and_lightweight
         if path == "/api/v1/threads/ticket-updates/history":
             history_calls.append(path)
             return httpx.Response(200, json={"entries": [
-                {"messageId": "m_hist_1", "from": "nimbus", "body": envelope, "when": 1_000},
+                {"messageId": "m_hist_1", "from": "moderator", "body": envelope, "when": 1_000},
             ]})
         if path == "/api/v1/threads/general/history":
             history_calls.append(path)
             return httpx.Response(200, json={"entries": [
-                {"messageId": "m_gen_1", "from": "nimbus", "body": envelope, "when": 1_000},
+                {"messageId": "m_gen_1", "from": "moderator", "body": envelope, "when": 1_000},
             ]})
-        if path == "/api/v1/dms/nimbus/history":
+        if path == "/api/v1/dms/moderator/history":
             history_calls.append(path)
             return httpx.Response(200, json={"entries": [
-                {"messageId": "m_dm_1", "from": "nimbus", "body": envelope, "when": 1_000},
+                {"messageId": "m_dm_1", "from": "moderator", "body": envelope, "when": 1_000},
             ]})
         return httpx.Response(404)
 
@@ -357,19 +357,19 @@ async def test_ticket_update_rejected_from_dm_and_other_channels_and_lightweight
 
     # DMs, other channels, and untagged events must NEVER ingest ticket-updates
     for ignored_event in [
-        {"kind": "message", "topic": "sys.dm.owner", "dm": "nimbus", "messageId": "m_d1", "from": "nimbus", "body": envelope},
-        {"kind": "message", "dm": "nimbus", "messageId": "m_d2", "from": "nimbus", "body": envelope},
-        {"kind": "message", "topic": "sys.message.thread.general", "thread": "general", "messageId": "m_g1", "from": "nimbus", "body": envelope},
-        {"kind": "message", "topic": "sys.message.thread.ops", "thread": "ops", "messageId": "m_o1", "from": "nimbus", "body": envelope},
-        {"kind": "message", "topic": "sys.message.thread.ticket-updates-2", "thread": "ticket-updates-2", "messageId": "m_t2", "from": "nimbus", "body": envelope},
-        {"kind": "message", "messageId": "m_no_chan", "from": "nimbus", "body": envelope},
+        {"kind": "message", "topic": "sys.dm.director", "dm": "moderator", "messageId": "m_d1", "from": "moderator", "body": envelope},
+        {"kind": "message", "dm": "moderator", "messageId": "m_d2", "from": "moderator", "body": envelope},
+        {"kind": "message", "topic": "sys.message.thread.general", "thread": "general", "messageId": "m_g1", "from": "moderator", "body": envelope},
+        {"kind": "message", "topic": "sys.message.thread.ops", "thread": "ops", "messageId": "m_o1", "from": "moderator", "body": envelope},
+        {"kind": "message", "topic": "sys.message.thread.ticket-updates-2", "thread": "ticket-updates-2", "messageId": "m_t2", "from": "moderator", "body": envelope},
+        {"kind": "message", "messageId": "m_no_chan", "from": "moderator", "body": envelope},
     ]:
         await emit(ignored_event)
     receive.assert_not_awaited()
     assert route_fleet.call_count == 6
 
     # dm_history and other thread_history must NEVER ingest ticket-updates
-    await backend.dm_history(backend_module.NexusDmHistoryArgs(name="nimbus", me="owner"), app)
+    await backend.dm_history(backend_module.NexusDmHistoryArgs(name="moderator", me="director"), app)
     await backend.thread_history(backend_module.NexusThreadHistoryArgs(name="general"), app)
     receive.assert_not_awaited()
 
@@ -391,7 +391,7 @@ async def test_ticket_update_rejected_from_dm_and_other_channels_and_lightweight
         "nexus",
         kind="nexus-agent",
         source=GATEWAY,
-        sender_id="nimbus",
+        sender_id="moderator",
         message_id="m_hist_1",
         body=envelope,
         app_handle=app,

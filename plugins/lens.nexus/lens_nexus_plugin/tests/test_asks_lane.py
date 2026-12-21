@@ -1,4 +1,4 @@
-"""T-1170 B2: lens.nexus/asks. The asks table is the state; the lane is its
+"""B2: lens.nexus/asks. The asks table is the state; the lane is its
 declared change feed. A record and its event commit together, carry ids and
 state only (never the command line, tool input or form content), survive a
 reload, and resume by last_seq with tombstones (plan sections 4.3, 7 and 12)."""
@@ -244,7 +244,7 @@ def test_the_asks_store_is_bound_at_register_before_any_subscriber(bus, tmp_path
 
 
 def test_subscriber_before_bind_upgrades_empty_default_store_and_still_refuses_explicit_rebind(bus, tmp_path):
-    """T-1876: Renderer subscribing to lens.nexus/asks before backend.register()
+    """Renderer subscribing to lens.nexus/asks before backend.register
     calls bind_store() must not leave the lane permanently stuck on the bus
     default store (store_rebind). Explicit rebinds to a different file remain refused."""
     from unittest.mock import patch
@@ -283,7 +283,7 @@ def test_subscriber_before_bind_upgrades_empty_default_store_and_still_refuses_e
 
 
 def test_lanes_subscribe_waits_for_lazy_plugin_domain(monkeypatch):
-    """T-1876: LanesService.subscribe() ensures the lane's owning plugin domain
+    """LanesService.subscribe ensures the lane's owning plugin domain
     is loaded off the event loop before bus.subscribe() runs."""
     import asyncio
     from unittest.mock import MagicMock, patch

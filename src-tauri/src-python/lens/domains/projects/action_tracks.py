@@ -6,7 +6,7 @@ project. Membership is validated in code inside each write transaction; the
 store does not enforce foreign keys.
 
 Each write stages its change on ``lens.action-board/items`` inside its own
-write transaction (T-1170 B3), with the C37 payload discriminated by
+write transaction (B3), with the C37 payload discriminated by
 ``kind: "track"``; the event is delivered after commit, never on rollback.
 """
 from __future__ import annotations

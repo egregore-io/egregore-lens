@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// One action opens a ticket (Owner 2026-11-25, v3 and v4): the right rail by
+// One action opens a ticket (revision 3 and revision 4): the right rail by
 // default, swapping the board's one rail tab; the pop-up on Ctrl or middle
 // click, drawn by a mounted host, else the rail; every open publishes the cue.
 import { act, renderHook } from "@testing-library/react";

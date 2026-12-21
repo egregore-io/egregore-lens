@@ -1,7 +1,7 @@
 /**
  * Test-only: a `ctx.lanes` for harnesses that drive the Nexus runtime with a
  * fake `ctx.events`. The agents lane is fed by the harness's "fleet" emitter, so
- * existing tests exercise the same fleet handling through the T-1170 lanes
+ * existing tests exercise the same fleet handling through the lanes
  * door. Real lane routing is covered by nexusLanes.test.ts and the backend's
  * test_bus_lanes.py.
  */

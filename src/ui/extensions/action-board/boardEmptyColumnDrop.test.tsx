@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Board successor 7 (live check 2026-11-24): dropping a card onto an EMPTY
+// Board successor 7 (live check): dropping a card onto an EMPTY
 // column. An empty column is drawn as a strip and opens as the drop target on
 // dragover; opening it puts a different element under the pointer, and
 // Chromium then fires dragleave on the old one with NO relatedTarget. That

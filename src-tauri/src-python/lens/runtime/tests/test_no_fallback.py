@@ -1,6 +1,6 @@
 """Phase 8 no-fallback audit — the bridge-era antipatterns stay dead.
 
-Executable guard (Owner: treat any compat shim as a defect). Greps the lens tree
+Executable guard (Operator: treat any compat shim as a defect). Greps the lens tree
 for the machinery the rebuild removed, asserts a single command registry, and
 holds the R5 seam invariant (``egregore_adapter`` never imports ``lens.domains``).
 Fails the build the moment one reappears.

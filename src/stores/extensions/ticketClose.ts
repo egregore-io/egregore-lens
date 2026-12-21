@@ -155,7 +155,7 @@ export function resolveTicketOwnerTarget(
     };
   }
 
-  // T-981 r3 (Owner): owners are exact ids only, never matched by name.
+  // (Operator): owners are exact ids only, never matched by name.
   return {
     status: "unavailable",
     owner,

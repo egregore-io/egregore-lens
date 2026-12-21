@@ -1,7 +1,7 @@
-"""Lane declarations from ``lens-plugin.json`` (T-1170 plan §4.2).
+"""Lane declarations from ``lens-plugin.json`` (plan §4.2).
 
 ``lanes`` declares the lanes a plugin owns; ``laneUses`` declares the lanes it
-subscribes to (a dependency, Owner 2026-12-09). Violations are plugin-gate errors
+subscribes to (a dependency). Violations are plugin-gate errors
 with the exact fix, raised when the manifest loads.
 """
 

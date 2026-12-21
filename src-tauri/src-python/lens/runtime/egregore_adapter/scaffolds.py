@@ -104,7 +104,7 @@ class Scaffolds:
 
 
 # A UI write whose text carries the Electron bridge's transport truncation note
-# is refused (T-517): that text is a shortened preview, and writing it would cut
+# is refused: that text is a shortened preview, and writing it would cut
 # the file's tail. Text only: this check opens nothing. The authorised scaffold
 # resolves the target; Lens never reads a renderer-supplied path to compare.
 # A file that really contains the note is saved through the workspace door or

@@ -20,9 +20,9 @@ const SET = readAskUserToolCall({ args: ARGS, result: RESULT, status: "done" })!
 
 function row(partial: Partial<NexusConversationRow> & { key: string }): NexusConversationRow {
   return {
-    author: "triage",
+    author: "coordinator",
     authorKind: "claude",
-    sessionId: "s_triage",
+    sessionId: "s_coordinator",
     mine: false,
     when: 1000,
     body: "",
@@ -167,7 +167,7 @@ describe("Nexus interactive element projection", () => {
     const contract = buildNexusChatContract({
       chatPlane: createChatPlaneContract(),
       mode: "session",
-      target: "triage",
+      target: "coordinator",
       operatorName: "me",
       inFlight: false,
       onSubmit: async () => {},
@@ -190,7 +190,7 @@ describe("Nexus interactive element projection", () => {
   });
 
   describe("ask-user Lens commands sent as ordinary messages", () => {
-    const ENVELOPE = JSON.stringify({ type: "ask-user", source: "triage", payload: { id: "ask_0123456789ab", ...ARGS } });
+    const ENVELOPE = JSON.stringify({ type: "ask-user", source: "coordinator", payload: { id: "ask_0123456789ab", ...ARGS } });
     const envelopeRow = (key = "m1", partial: Partial<NexusConversationRow> = {}) =>
       row({ key, body: ENVELOPE, messageId: key, ...partial });
 
@@ -198,20 +198,20 @@ describe("Nexus interactive element projection", () => {
       for (const mode of ["session", "dm", "thread"] as const) {
         const projection = projectNexusInteractive([envelopeRow()], { mode });
         expect(projection.elements.map((element) => element.set)).toEqual([SET]);
-        expect(projection.elements[0]?.askedBy).toBe("triage");
+        expect(projection.elements[0]?.askedBy).toBe("coordinator");
         expect(projection.rowRoles.get("m1")).toMatchObject({ kind: "element", elementId: "ask_0123456789ab" });
       }
     });
 
     it("never makes a card of the operator's own message, or of anything that does not validate", () => {
       const invalid = JSON.stringify({
-        type: "ask-user", source: "triage",
+        type: "ask-user", source: "coordinator",
         payload: { id: "ask_x", questions: [{ header: "H", question: "Q?", options: [{ label: "Only one" }] }] },
       });
       const bare = JSON.stringify({ set_id: "ask_bare", ...ARGS });
       for (const mode of ["session", "dm", "thread"] as const) {
         const projection = projectNexusInteractive([
-          envelopeRow("mine", { mine: true, author: "Owner" }),
+          envelopeRow("mine", { mine: true, author: "Principal" }),
           row({ key: "invalid", body: invalid }),
           row({ key: "prose", body: `Here is my ask: ${ENVELOPE}` }),
           row({ key: "unknown", body: JSON.stringify({ type: "ask-users", source: "x", payload: { id: "a", ...ARGS } }) }),
@@ -226,7 +226,7 @@ describe("Nexus interactive element projection", () => {
       const answers: AskUserAnswers = { widgets: "Core", layouts: ["Bento", "Rail"] };
       const rows = [
         envelopeRow(),
-        row({ key: "a1", mine: true, author: "Owner", sessionId: null, when: 2000, body: formatAnswersMessage(SET, answers) }),
+        row({ key: "a1", mine: true, author: "Principal", sessionId: null, when: 2000, body: formatAnswersMessage(SET, answers) }),
       ];
       const first = projectNexusInteractive(rows, { mode: "thread" });
       expect(first.elements[0]?.resolution).toEqual({ status: "accept", answers, at: 2000 });
@@ -235,7 +235,7 @@ describe("Nexus interactive element projection", () => {
       expect(projectNexusInteractive(rows.map((each) => ({ ...each })), { mode: "thread" })).toEqual(first);
 
       const declined = projectNexusInteractive(
-        [envelopeRow(), row({ key: "d1", mine: true, author: "Owner", sessionId: null, body: formatDeclineMessage(SET) })],
+        [envelopeRow(), row({ key: "d1", mine: true, author: "Principal", sessionId: null, body: formatDeclineMessage(SET) })],
         { mode: "dm" },
       );
       expect(declined.elements[0]?.resolution?.status).toBe("decline");
@@ -245,9 +245,9 @@ describe("Nexus interactive element projection", () => {
       const question = SET.questions[0]!;
       const rows = [
         envelopeRow("m1", { sessionId: null }),
-        row({ key: "u1", mine: true, author: "Owner", sessionId: null, body: formatQuestionThreadMessage(SET, question, "Why all?") }),
-        row({ key: "x1", author: "beacon", sessionId: null, body: formatQuestionThreadMessage(SET, question, "Not mine to answer") }),
-        row({ key: "t1", author: "triage", sessionId: null, body: formatQuestionThreadMessage(SET, question, "Because the core four hide the board") }),
+        row({ key: "u1", mine: true, author: "Principal", sessionId: null, body: formatQuestionThreadMessage(SET, question, "Why all?") }),
+        row({ key: "x1", author: "helper", sessionId: null, body: formatQuestionThreadMessage(SET, question, "Not mine to answer") }),
+        row({ key: "t1", author: "coordinator", sessionId: null, body: formatQuestionThreadMessage(SET, question, "Because the core four hide the board") }),
       ];
       const projection = projectNexusInteractive(rows, { mode: "thread" });
       expect(projection.elements[0]?.threads.widgets?.map((entry) => entry.rowKey)).toEqual(["u1", "t1"]);
@@ -257,7 +257,7 @@ describe("Nexus interactive element projection", () => {
     it("feeds a channel's chat contract the card row, as it does a session's", () => {
       const rows = [envelopeRow()];
       const chat = buildNexusChatContract({
-        chatPlane: createChatPlaneContract(), mode: "thread", target: "general", operatorName: "Owner",
+        chatPlane: createChatPlaneContract(), mode: "thread", target: "general", operatorName: "Principal",
         inFlight: false, onSubmit: async () => {}, rows, interactive: projectNexusInteractive(rows, { mode: "thread" }),
       });
       const projected = chat.core.transcript.rows.find((candidate) => candidate.id === "m1");
@@ -267,7 +267,7 @@ describe("Nexus interactive element projection", () => {
 
   it("changes nothing for a lane without interactive rows", () => {
     const rows = [row({ key: "a", body: "hello" }), askRow("t", "bash")];
-    const base = { chatPlane: createChatPlaneContract(), mode: "session" as const, target: "triage", operatorName: "me", inFlight: false, onSubmit: async () => {}, rows };
+    const base = { chatPlane: createChatPlaneContract(), mode: "session" as const, target: "coordinator", operatorName: "me", inFlight: false, onSubmit: async () => {}, rows };
     const plain = buildNexusChatContract(base);
     const projected = buildNexusChatContract({ ...base, interactive: projectNexusInteractive(rows) });
     expect(projected.core.transcript.rows).toEqual(plain.core.transcript.rows);

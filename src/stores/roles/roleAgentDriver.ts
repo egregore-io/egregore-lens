@@ -52,13 +52,79 @@ export type RoleSkillWarning = Readonly<{
   action: RoleSkillWarningAction | null;
 }>;
 
-/** The one scope write a skill warning's Turn on makes: its `action`, as is
- *  (a Hub grant `allow` or a custom server `{ enabled: true }`). */
-export function skillWarningWrite(action: RoleSkillWarningAction): RoleAgentConfigSetScopeInput {
-  return action.field === "hubGrants"
-    ? { scope: action.scope, hubGrants: { [action.target]: "allow" } }
-    : { scope: action.scope, mcpServers: { [action.target]: { enabled: true } } };
+/** The one scope write a skill warning's Turn on makes for custom MCP servers.
+ *  Hub grants are owned exclusively by Nexus MCP Hub (`mcp_grants_grant`), never
+ *  written to agentConfig scopes. */
+export function skillWarningWrite(action: RoleSkillWarningAction): RoleAgentConfigSetScopeInput | null {
+  if (action.field === "hubGrants") return null;
+  return { scope: action.scope, mcpServers: { [action.target]: { enabled: true } } };
 }
+
+export type RoleMcpGrantEffectiveTool = Readonly<{
+  toolId: string;
+  wireName: string;
+  allowed: boolean;
+  effect: "allow" | "deny";
+  reason: string;
+  matchedTarget?: string | null;
+  isOverride: boolean;
+  globalEnabled?: boolean;
+  blockedBy?: string | null;
+  canGrantForAgent?: boolean;
+}>;
+
+export type RoleMcpGrantEffectiveProvider = Readonly<{
+  providerId: string;
+  displayName: string;
+  online: boolean;
+  allowed: boolean;
+  effect: "allow" | "deny";
+  reason: string;
+  matchedTarget?: string | null;
+  isOverride: boolean;
+  globalEnabled?: boolean;
+  blockedBy?: string | null;
+  canGrantForAgent?: boolean;
+  tools: readonly RoleMcpGrantEffectiveTool[];
+}>;
+
+export type RoleMcpGrantEntry = Readonly<{
+  agentId: string;
+  agentName?: string | null;
+  target: string;
+  effect: "allow" | "deny";
+  updatedAt: number;
+  updatedBy: string;
+  note?: string | null;
+}>;
+
+export type RoleMcpGrantEffectiveResult = Readonly<{
+  revision: number;
+  agentId: string;
+  agentName?: string | null;
+  origin: string;
+  defaultPolicy: string;
+  overrides: readonly RoleMcpGrantEntry[];
+  providers: readonly RoleMcpGrantEffectiveProvider[];
+}>;
+
+export type RoleAgentToolRequirementSource = Readonly<{
+  kind: "role" | "skill";
+  id: string;
+  label: string;
+}>;
+
+export type RoleAgentToolRequirement = Readonly<{
+  target: string;
+  providerId: string;
+  toolId?: string | null;
+  sources: readonly RoleAgentToolRequirementSource[];
+}>;
+
+export type RoleAgentToolRequirementsResult = Readonly<{
+  agentId: string;
+  requirements: readonly RoleAgentToolRequirement[];
+}>;
 
 export type RoleLibrarySkillEntry = Readonly<{
   name: string;
@@ -365,7 +431,7 @@ export type RoleAgentDriver = Readonly<{
   /**
    * Writes the agent's Lens job role on `agent.gatewayUrl` only, and only if
    * the stored value is still `fence.expected` (else RoleChangedElsewhereError,
-   * nothing written). When `fence.projectId` is provided (T-1770), writes the
+   * nothing written). When `fence.projectId` is provided, writes the
    * per-project `(projectId, agentId)` assignment without touching other
    * projects, global fleet `metadata.role`, or authorization.
    */
@@ -395,7 +461,7 @@ export type RoleAgentDriver = Readonly<{
     cwd?: string | null;
     expectedGatewayUrl?: string | null;
   }>): Promise<RoleAgentConfigReadResult>;
-  /** Read full available library of skills, Hub MCP providers, and custom MCP servers (T-1612). */
+  /** Read full available library of skills, Hub MCP providers, and custom MCP servers. */
   readAgentConfigLibrary?(args?: Readonly<{
     harness?: string;
     cwd?: string | null;
@@ -403,7 +469,7 @@ export type RoleAgentDriver = Readonly<{
     agentId?: string | null;
     expectedGatewayUrl?: string | null;
   }>): Promise<RoleAgentConfigLibraryResult>;
-  /** Read honest, read-only folder access and permission summary enforced for an agent (D-119a, T-1613). */
+  /** Read honest, read-only folder access and permission summary enforced for an agent (D-119a). */
   readAgentAccessSummary?(args: Readonly<{
     agentId: string;
     harness?: string | null;
@@ -411,13 +477,60 @@ export type RoleAgentDriver = Readonly<{
     project?: string | null;
     expectedGatewayUrl?: string | null;
   }>): Promise<RoleAgentAccessSummaryResult>;
-  /** Update or reset one config scope (`role:<id>`, `agent:<id>`, `project:<pid>/agent:<aid>`) (D-116/T-1612). */
+  /** Update or reset one config scope (`role:<id>`, `agent:<id>`, `project:<pid>/agent:<aid>`) for non-Hub config (skills, custom MCP servers, instructions). */
   setAgentConfigScope?(args: RoleAgentConfigSetScopeInput): Promise<unknown>;
-  /** Assign, update, or remove one agent's per-project role membership (T-1610/T-1612). */
+  /** Read authoritative live MCP Hub effective grants for one agent. */
+  readMcpGrantsEffective?(
+    agentId: string,
+    opts?: Readonly<{ expectedGatewayUrl?: string | null }>,
+  ): Promise<RoleMcpGrantEffectiveResult>;
+  /** Grant an agent access to a live MCP Hub provider or tool. */
+  grantMcpAccess?(
+    args: Readonly<{
+      agent: string;
+      target: string;
+      note?: string;
+      expectedRevision?: number;
+      expectedGatewayUrl?: string | null;
+    }>,
+  ): Promise<unknown>;
+  /** Revoke (deny) an agent's access to a live MCP Hub provider or tool. */
+  revokeMcpAccess?(
+    args: Readonly<{
+      agent: string;
+      target: string;
+      note?: string;
+      expectedRevision?: number;
+      expectedGatewayUrl?: string | null;
+    }>,
+  ): Promise<unknown>;
+  /** Reset one or all live MCP Hub overrides for an agent back to default policy. */
+  resetMcpAccess?(
+    args: Readonly<{
+      agent: string;
+      target?: string;
+      expectedRevision?: number;
+      expectedGatewayUrl?: string | null;
+    }>,
+  ): Promise<unknown>;
+  /** Read-only advisory tool requirements from roles and enabled skills. */
+  readAgentToolRequirements?(
+    args: Readonly<{
+      agentId: string;
+      projectId?: string | null;
+      harness?: string | null;
+      cwd?: string | null;
+      role?: string | null;
+      expectedGatewayUrl?: string | null;
+    }>,
+  ): Promise<RoleAgentToolRequirementsResult>;
+  /** Subscribe to live `mcp_hub.changed` invalidation pushes. */
+  subscribeMcpHubChanged?(listener: () => void): () => void;
+  /** Assign, update, or remove one agent's per-project role membership. */
   setProjectMember?(args: RoleAgentConfigSetProjectMemberInput): Promise<unknown>;
-  /** True only when the connected Gateway advertises avatar metadata support (T-1645). */
+  /** True only when the connected Gateway advertises avatar metadata support. */
   supportsAgentAvatar?(gatewayUrl?: string | null): boolean;
-  /** Persist or clear optional custom avatar metadata on static Nexus agent identity (D-118a, T-1615). */
+  /** Persist or clear optional custom avatar metadata on static Nexus agent identity (D-118a). */
   setAgentAvatar?(
     agent: RoleAgentRef,
     avatar: RoleAgentAvatarMetadata | null,

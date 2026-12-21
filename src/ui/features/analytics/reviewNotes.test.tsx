@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// runner's review notes on 88f90bf37 (T-1632): global budget scope and request-log paging.
+// maintainer's review notes on 88f90bf37: global budget scope and request-log paging.
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BudgetRule } from "@/runtime";
@@ -35,14 +35,14 @@ describe("global budgets", () => {
         limit: "500",
         rule: rule({ id: "b3", label: "Egregore Lens", scopeKind: "project", scopeId: "p_lens" }),
       },
-      { key: "a", isNew: true, label: "runner", scopeKind: "agent", period: "daily", limit: "25", rule: rule() },
+      { key: "a", isNew: true, label: "smith", scopeKind: "agent", period: "daily", limit: "25", rule: rule() },
     ];
     const saved = buildConfig(base, [], budgets, "80");
     if (typeof saved === "string") throw new Error(saved);
     expect(saved.budgets.map((b) => [b.label, b.scopeKind, b.scopeId])).toEqual([
       ["Everything", "global", ""],
       ["Egregore Lens", "global", ""],
-      ["runner", "agent", "runner"],
+      ["smith", "agent", "smith"],
     ]);
   });
 });
@@ -73,7 +73,7 @@ describe("request log paging", () => {
     await toPage3();
     rerender(view("30d", { projectId: "p_lens" }));
     await waitFor(() => expect(api.requestLog).toHaveBeenLastCalledWith(expect.objectContaining({ projectId: "p_lens", offset: 0 })));
-    // Nexus Analytics is ticket-agnostic (T-1776): the log never filters by ticket.
+    // Nexus Analytics is ticket-agnostic: the log never filters by ticket.
     expect(api.requestLog.mock.calls.every(([a]) => a?.ticketRef == null)).toBe(true);
   });
 });

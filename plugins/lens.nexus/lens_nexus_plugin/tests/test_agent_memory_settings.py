@@ -1,4 +1,4 @@
-"""T-661 per-agent and per-harness memory limit bridge tests."""
+"""per-agent and per-harness memory limit bridge tests."""
 from __future__ import annotations
 
 import asyncio
@@ -28,7 +28,7 @@ SAMPLE_SETTINGS = {
     },
     "global": {"memoryHigh": "2G", "memoryMax": "3G"},
     "harnesses": {"agy": {"env": {"GOMEMLIMIT": "1500MiB", "GOGC": "50"}}},
-    "agents": {"a_alpha": {"memoryHigh": "4G", "memoryMax": "6G"}},
+    "agents": {"a_aide": {"memoryHigh": "4G", "memoryMax": "6G"}},
     "applyPolicy": "next_natural_restart",
 }
 
@@ -85,7 +85,7 @@ def test_agent_memory_settings_get_and_set_roundtrip(monkeypatch):
     )
     assert got.global_settings.memory_high == "2G"
     assert got.global_settings.memory_max == "3G"
-    assert got.agents["a_alpha"].memory_max == "6G"
+    assert got.agents["a_aide"].memory_max == "6G"
     assert got.apply_policy == "next_natural_restart"
 
     saved = asyncio.run(
@@ -102,7 +102,7 @@ def test_agent_memory_settings_get_and_set_roundtrip(monkeypatch):
                         )
                     },
                     "agents": {
-                        "a_alpha": NexusMemoryProfileOverride(
+                        "a_aide": NexusMemoryProfileOverride(
                             memoryHigh="5G", memoryMax="7G"
                         )
                     },
@@ -113,13 +113,13 @@ def test_agent_memory_settings_get_and_set_roundtrip(monkeypatch):
     )
     assert saved.global_settings.memory_high == "2.5G"
     assert saved.harnesses["agy"].env["GOGC"] == "100"
-    assert saved.agents["a_alpha"].memory_max == "7G"
+    assert saved.agents["a_aide"].memory_max == "7G"
     assert seen[0][0] == "GET"
     assert seen[1][0] == "PUT"
     assert seen[1][2] == {
         "global": {"memoryHigh": "2.5G", "memoryMax": "4G"},
         "harnesses": {"agy": {"env": {"GOMEMLIMIT": "1800MiB", "GOGC": "100"}}},
-        "agents": {"a_alpha": {"memoryHigh": "5G", "memoryMax": "7G"}},
+        "agents": {"a_aide": {"memoryHigh": "5G", "memoryMax": "7G"}},
     }
 
 

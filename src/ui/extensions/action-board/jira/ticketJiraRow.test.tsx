@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-1733: the Jira row in Ticket details and the chip on board cards.
+// the Jira row in Ticket details and the chip on board cards.
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, render, within } from "@testing-library/react";
 import type { LensRuntimeContract } from "@/runtime";

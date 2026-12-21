@@ -1,4 +1,4 @@
-// Cross-project fallback comment delivery for project-less files (T-947).
+// Cross-project fallback comment delivery for project-less files.
 //
 // Used ONLY when a file belongs to no linked project folder AND no active
 // surface declares a project. Aggregates live Fleet-deliverable links across

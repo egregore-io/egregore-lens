@@ -8,7 +8,7 @@ afterEach(cleanup);
 it("seats telemetry persistently without replacing Compact or duplicating context numbers", async () => {
   const compact = vi.fn().mockRejectedValueOnce(new Error("binding changed")).mockResolvedValue(undefined);
   const contract: SessionBriefContract = {
-    hero: { name: "Bravo", avatar: { kind: "identicon", seed: "Bravo" }, status: { state: "online", label: "Online" },
+    hero: { name: "Bot", avatar: { kind: "identicon", seed: "Bot" }, status: { state: "online", label: "Online" },
       model: { id: "native-model" }, provenance: { id: "nexus", logo: { kind: "text", value: "N" }, title: "Nexus" } },
     context: { compact }, tasks: { subagents: [], background: [] }, session: [], details: [],
     drilldown: { latest: [], history: { initial: [] }, search: async () => [] },

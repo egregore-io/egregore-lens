@@ -52,7 +52,7 @@ export type LiveResponseChannel =
   | typeof CHANNEL_INTERNAL_THOUGHT;
 
 // --- Task-control channels (bridge -> frontend forwarders) ------------------
-// See internal/plans (egregore-v2): 2026-06-10-lens-task-control-integration.
+// See internal/plans (egregore-v2): lens-task-control-integration.
 
 export const CONTROL_REQUEST_CHANNEL = "control-request";
 export const CONTROL_RESOLVED_CHANNEL = "control-resolved";
@@ -117,3 +117,11 @@ export const LENS_NEEDS_YOU_REFRESH_EVENT = "lens:needs-you-refresh";
  * item fires (`needs_you.created`), for desktop notification / toast hooks.
  */
 export const LENS_NEEDS_YOU_NOTIFY_EVENT = "lens:needs-you-notify";
+
+/**
+ * Window event dispatched when `lens.core/needs-you` pushes `needs_badge.changed`
+ * (or emits a resync gap). Carries `{ count, decisions, tickets, revision }`
+ * directly on live changes (zero follow-up RPCs) or `{ resync: true, reason }`
+ * on reconnect gaps.
+ */
+export const LENS_PROJECTS_NEEDS_BADGE_EVENT = "lens:projects-needs-badge";

@@ -1,3 +1,5 @@
+/* Workspace rail, Tide Meridian. Sizes follow the mock at the
+   default 17px UI size (1rem = 16px) and scale with the UI font knob. */
 @layer lens-features {
   .lens-rail-merged:has(.lens-ws-body) {
     padding: 0;
@@ -9,74 +11,80 @@
     container-type: inline-size;
   }
   .lens-rail-merged:has(.lens-ws-body) .lens-rl-head {
-    padding: 14px 17px 12px 24px;
-    gap: 6px;
+    min-height: 2.9375rem;
+    padding: 0 0.875rem 0 1.3125rem;
+    gap: 0.375rem;
     border: none;
+  }
+  .lens-rail-merged:has(.lens-ws-body) .lens-rl-head .lens-rl-ib {
+    width: 1.875rem;
+    height: 1.875rem;
+    color: var(--lens-ws-sub);
+    border-radius: var(--rail-radius-control);
   }
   .lens-rl-head strong {
     font-weight: 550;
     flex: 1;
-    margin-left: 6px;
-    font-size: 16px;
-    letter-spacing: -0.03em;
+    margin-left: 0.3125rem;
+    font-size: var(--lens-text-xs);
+    letter-spacing: -0.03125rem;
+    color: var(--lens-ws-ink);
   }
-  .lens-ws-title,
-  .lens-ws-bar,
-  .lens-ws-tab,
-  .lens-ws-title button,
-  .lens-ws-bar button {
-    display: flex;
-    align-items: center;
-    min-width: 0;
-  }
+
+  /* The headline band: full bleed, hairline pattern, quiet title. */
   .lens-ws-title {
     flex: none;
-    padding: 12px 20px 16px 23px;
-    gap: 6px;
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+    min-width: 0;
+    height: 5.1875rem;
+    margin: 0 0 0.75rem;
+    padding: 0 1rem 0 1.25rem;
+    border-block: 1px solid var(--lens-ws-band-rule);
+    background:
+      linear-gradient(95deg, var(--lens-ws-band-from), transparent),
+      repeating-linear-gradient(
+        90deg,
+        var(--lens-ws-band-hairline) 0 1px,
+        transparent 1px 1.5rem
+      );
   }
-  .lens-ws-title strong {
+  .lens-ws-title h2 {
     flex: 1;
+    margin: 0;
+    min-width: 0;
+    font-size: 1.4375rem;
     font-weight: 550;
-    font-size: 1.25rem;
-    letter-spacing: -0.045em;
-    line-height: 1.3;
+    letter-spacing: -0.0625rem;
+    line-height: 1.2;
+    color: var(--lens-ws-ink);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .lens-ws-title button,
-  .lens-ws-bar button {
-    background: transparent;
-    border: 0;
-    padding: 0 8px;
-    color: var(--lens-text-secondary);
-    min-height: var(--lens-space-8);
+  .lens-ws-title button {
+    display: flex;
+    align-items: center;
     justify-content: center;
-    gap: 6px;
+    min-width: 1.875rem;
+    min-height: 1.875rem;
+    padding: 0 0.6875rem;
+    color: var(--lens-ws-settings-ink);
+    border: 1px solid var(--lens-ws-line);
+    border-radius: var(--rail-radius-pill);
+    background: transparent;
     font-size: var(--lens-text-micro);
     cursor: pointer;
-    border-radius: 18px;
   }
-  .lens-ws-title button {
-    background: color-mix(in srgb, var(--lens-text-primary) 6%, transparent);
-    border: 1px solid var(--lens-border-subtle);
+  .lens-ws-title button:hover {
+    background: var(--lens-ws-tile-active);
   }
-  .lens-ws-title button:first-of-type {
-    padding-inline: 10px;
+  .lens-ws-title svg {
+    width: 0.875rem;
+    height: 0.875rem;
   }
-  .lens-ws-title button:hover,
-  .lens-ws-bar button:hover,
-  .lens-ws-tab:hover,
-  .lens-ws-follow[aria-pressed="true"] {
-    background: color-mix(in srgb, var(--lens-text-primary) 9%, transparent);
-    color: var(--lens-text-primary);
-  }
-  .lens-ws-title svg,
-  .lens-ws-bar svg {
-    width: 14px;
-    height: 14px;
-    stroke-width: 1.6;
-  }
+
   .lens-ws-body {
     flex: 1;
     min-height: 0;
@@ -84,6 +92,20 @@
     scrollbar-width: thin;
     padding: 0 15px;
     overscroll-behavior: contain;
+  }
+  /* Sections sit on a two-column grid: full sections span both columns,
+     Channels and Projects share a row while both fit. */
+  .lens-ws-body[data-view="workspace"] {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-auto-rows: max-content;
+    align-content: start;
+    gap: 0.375rem;
+    padding: 0 0.875rem 1rem;
+  }
+  .lens-rail-merged[data-editing] .lens-ws-body[data-view="workspace"] {
+    display: block;
+    padding-top: 0.5625rem;
   }
   .lens-ws-body:has(
     > .lens-rail-domain-panel,
@@ -106,42 +128,422 @@
     text-align: left;
     font-size: var(--lens-text-xs);
     color: var(--lens-text-secondary);
-    border-radius: 9px;
+    border-radius: var(--rail-radius-entry);
     overflow-wrap: anywhere;
   }
   .lens-ws-companion[data-kind="contents"] button:is([aria-current], :hover) {
     color: var(--lens-text-primary);
     background: color-mix(in srgb, var(--lens-text-primary) 7%, transparent);
   }
+
   .lens-ws-section {
-    margin-bottom: 20px;
+    grid-column: span 2;
+    min-width: 0;
+    padding: 0 0.125rem 0.25rem;
+  }
+  .lens-ws-section[data-section="agents"] {
+    padding: 0 0.25rem;
+  }
+  .lens-ws-section[data-half] {
+    grid-column: span 1;
+  }
+  .lens-ws-section[data-half] + .lens-ws-section[data-half] {
+    padding-inline-start: 0.6875rem;
+    border-inline-start: 1px solid var(--lens-ws-line);
   }
   .lens-ws-section .lens-rail-domain-panel {
     overflow: visible;
   }
+
   .lens-ws-bar {
-    margin-bottom: 4px;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-width: 0;
+    /* min-height: the 44px touch heading must grow the bar, not spill onto the first row. */
+    min-height: 1.75rem;
+    margin: 0 0 0.1875rem;
   }
   .lens-ws-bar button {
-    color: color-mix(in srgb, var(--lens-text-primary) 70%, transparent);
-    font-size: 13px;
-    font-weight: 500;
+    display: flex;
+    align-items: center;
+    gap: 0.3125rem;
+    min-width: 0;
+    max-width: 100%;
+    min-height: 1.75rem;
+    padding: 0 0.1875rem;
+    border: 0;
+    border-radius: var(--rail-radius-entry);
+    background: transparent;
+    color: var(--lens-ws-heading);
+    font-size: 0.6875rem;
+    font-weight: 600;
+    letter-spacing: 0.075rem;
+    text-transform: uppercase;
+    cursor: pointer;
   }
-  .lens-ws-bar button:first-child svg {
-    width: 12px;
+  .lens-ws-bar button span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
-  .lens-ws-bar button[aria-expanded="false"] svg {
-    transform: rotate(-90deg);
+  .lens-ws-bar button:hover {
+    background: var(--lens-ws-hover);
   }
-  .lens-ws-bar span {
+  .lens-ws-bar button svg {
+    flex: none;
+    width: 0.8125rem;
+    height: 0.8125rem;
+    color: var(--lens-ws-glyph);
+  }
+  .lens-ws-rule {
+    position: relative;
     flex: 1;
     height: 1px;
-    background: var(--lens-border-subtle);
-    margin-left: 12%;
+    background: linear-gradient(90deg, var(--lens-ws-rule-start), var(--lens-ws-rule-end));
   }
+  .lens-ws-rule::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: -1px;
+    width: 3px;
+    height: 3px;
+    transform: rotate(45deg);
+    background: var(--lens-ws-glyph);
+  }
+  .lens-ws-section[data-half] .lens-ws-bar {
+    gap: 0;
+  }
+  .lens-ws-section[data-half] .lens-ws-bar button {
+    padding-inline: 1px;
+  }
+  .lens-ws-section[data-half] .lens-ws-rule {
+    visibility: hidden;
+  }
+  .lens-ws-count {
+    flex: none;
+    margin-left: auto;
+    font: 0.6875rem var(--lens-font-mono);
+    letter-spacing: 0;
+    color: var(--lens-ws-sub);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Plain rows: tickets and projects. */
+  .lens-ws-entry {
+    display: flex;
+    align-items: center;
+    gap: 0.625rem;
+    width: 100%;
+    min-width: 0;
+    min-height: 1.875rem;
+    padding: 0.3125rem;
+    border: 0;
+    border-radius: var(--rail-radius-entry);
+    background: transparent;
+    color: var(--lens-ws-entry);
+    font-size: 0.8125rem;
+    letter-spacing: -0.00625rem;
+    line-height: 1.35;
+    text-align: left;
+    cursor: pointer;
+  }
+  .lens-ws-entry:hover {
+    background: var(--lens-ws-hover);
+  }
+  .lens-ws-entry[aria-current] {
+    background: linear-gradient(120deg, var(--lens-ws-selected-from), var(--lens-ws-selected-to));
+    box-shadow: inset 0 0 0 1px var(--lens-ws-selected-ring);
+  }
+  .lens-ws-entry > svg {
+    flex: none;
+    width: 0.9375rem;
+    height: 0.9375rem;
+    color: var(--lens-ws-entry-icon);
+  }
+  .lens-ws-entry > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .lens-ws-entry em {
+    margin-left: auto;
+    font-style: normal;
+    font-size: 0.6875rem;
+    color: var(--lens-ws-sub);
+    white-space: nowrap;
+  }
+  .lens-ws-dot {
+    flex: none;
+    width: 7px;
+    height: 7px;
+    margin: 0 0.25rem;
+    border-radius: 50%;
+    background: var(--lens-ws-dot-active);
+    box-shadow:
+      0 0 0 2px var(--lens-ws-dot-gap),
+      0 0 0 3px var(--lens-ws-dot-ring);
+  }
+  .lens-ws-dot:is([data-status="review"], [data-status="blocked"]) {
+    background: var(--lens-ws-dot-review);
+  }
+  .lens-ws-dot[data-status="todo"] {
+    background: var(--lens-ws-dot-idle);
+  }
+  .lens-ws-section[data-half] .lens-ws-entry {
+    min-height: 1.625rem;
+    gap: 0.4375rem;
+    padding-inline: 0.25rem;
+    font-size: 0.75rem;
+  }
+  .lens-ws-section[data-half] .lens-ws-entry > svg {
+    width: 0.8125rem;
+    height: 0.8125rem;
+    opacity: 0.75;
+  }
+  .lens-ws-section[data-half] .lens-ws-entry em {
+    display: none;
+  }
+  .lens-ws-more {
+    display: flex;
+    align-items: center;
+    gap: 0.3125rem;
+    min-height: 1.5rem;
+    padding: 0 0.25rem;
+    border: 0;
+    border-radius: var(--rail-radius-entry);
+    background: transparent;
+    color: var(--lens-ws-sub);
+    font-size: 0.75rem;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .lens-ws-more svg {
+    width: 0.8125rem;
+    height: 0.8125rem;
+  }
+  .lens-ws-empty {
+    display: block;
+    padding: 0.5rem 0.25rem;
+    color: var(--lens-ws-sub);
+    font-size: 0.75rem;
+    line-height: 1.5;
+  }
+
+  /* Edit: the section list replaces the sections in place. */
+  .lens-ws-editor {
+    font-size: 0.8125rem;
+    color: var(--lens-ws-ink);
+  }
+  .lens-ws-editor h3 {
+    margin: 0.5rem 0;
+    font-size: 0.875rem;
+    font-weight: 550;
+    letter-spacing: -0.03125rem;
+  }
+  .lens-ws-config {
+    display: flex;
+    align-items: center;
+    gap: 0.3125rem;
+    width: 100%;
+    padding: 0.5rem 0.125rem;
+    border: 0;
+    border-bottom: 1px solid var(--lens-ws-line);
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+  }
+  button.lens-ws-config {
+    cursor: pointer;
+    border-radius: 0;
+  }
+  button.lens-ws-config:hover {
+    background: var(--lens-ws-hover);
+  }
+  .lens-ws-config > svg {
+    flex: none;
+    width: 1rem;
+    height: 1rem;
+    margin-right: 0.375rem;
+    color: var(--lens-ws-sub);
+  }
+  .lens-ws-config > div {
+    min-width: 0;
+  }
+  .lens-ws-config small {
+    display: block;
+    margin-top: 0.25rem;
+    font-size: 0.6875rem;
+    color: var(--lens-ws-sub);
+  }
+  .lens-ws-config button {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 1.875rem;
+    min-height: 1.875rem;
+    border: 0;
+    border-radius: var(--rail-radius-entry);
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+  }
+  .lens-ws-config button:hover:not(:disabled) {
+    background: var(--lens-ws-hover);
+  }
+  .lens-ws-config button:disabled {
+    opacity: 0.22;
+    cursor: default;
+  }
+  .lens-ws-config button svg,
+  .lens-ws-config > .lens-ws-push {
+    width: 1rem;
+    height: 1rem;
+  }
+  .lens-ws-push {
+    margin-left: auto;
+  }
+  .lens-ws-add {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-height: 1.875rem;
+    margin: 0.375rem 0;
+    padding: 0.125rem 0.4375rem;
+    border: 0;
+    border-radius: var(--rail-radius-entry);
+    background: transparent;
+    color: var(--lens-ws-sub);
+    font-size: 0.75rem;
+    cursor: pointer;
+  }
+  .lens-ws-add-section {
+    grid-column: 1 / -1;
+    justify-self: start;
+    min-height: 1.5rem;
+    margin: 0;
+  }
+  .lens-ws-add svg {
+    width: 0.8125rem;
+    height: 0.8125rem;
+  }
+  .lens-ws-add:hover {
+    background: var(--lens-ws-hover);
+    color: var(--lens-ws-ink);
+  }
+
+  /* Footer: plugin footer, dock, then Settings with Edit beside it. */
+  .lens-ws-footer {
+    flex: none;
+    margin-top: auto;
+    padding: 0 0.875rem 0.375rem;
+    background: linear-gradient(transparent, var(--lens-ws-footer-fade) 67%);
+  }
+  .lens-ws-footer .lens-workspace-dock {
+    padding: 0;
+  }
+  .lens-rail-merged .lens-rl-foot {
+    flex-direction: row;
+    align-items: center;
+    margin: 0;
+    background: none;
+    border: 0;
+    padding: 0 0.5625rem;
+    min-height: 2.125rem;
+  }
+  .lens-rl-foot .lens-rl-footer-plugins {
+    flex: 1;
+    min-width: 0;
+  }
+  .lens-rl-foot-row.lens-ws-utilities {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 0.5rem;
+  }
+  .lens-ws-utilities .lens-rl-row {
+    flex: 1;
+    min-width: 0;
+    min-height: 2.5rem;
+    padding: 0 0.625rem;
+    gap: 0.6875rem;
+    font-size: 0.8125rem;
+    font-weight: 500;
+    color: var(--lens-ws-settings-ink);
+    border-radius: var(--rail-radius-entry);
+  }
+  .lens-ws-utilities .lens-rl-row:hover {
+    background: var(--lens-ws-hover);
+  }
+  .lens-ws-utilities .lens-rl-row > svg {
+    width: 1rem;
+    height: 1rem;
+  }
+  .lens-ws-utilities .lens-rl-kbd {
+    margin-left: auto;
+    opacity: 1;
+    color: var(--lens-ws-glyph);
+  }
+  .lens-ws-customize,
+  .lens-ws-cancel {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+    min-width: 2rem;
+    min-height: 2rem;
+    padding: 0;
+    border: 0;
+    border-radius: var(--rail-radius-entry);
+    background: transparent;
+    color: var(--lens-ws-sub);
+    font-size: 0.75rem;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .lens-ws-customize svg {
+    width: 0.875rem;
+    height: 0.875rem;
+  }
+  .lens-ws-customize:hover,
+  .lens-ws-cancel:hover {
+    background: var(--lens-ws-hover);
+    color: var(--lens-ws-ink);
+  }
+  .lens-ws-customize[aria-pressed="true"] {
+    padding-inline: 0.5625rem;
+    color: var(--lens-ws-pressed);
+    background: var(--lens-ws-pressed-bg);
+  }
+  .lens-ws-cancel {
+    padding-inline: 0.5625rem;
+  }
+  :is(.lens-ws-customize, .lens-ws-cancel, .lens-ws-bar button, .lens-ws-entry,
+    .lens-ws-more, .lens-ws-config, .lens-ws-config button, .lens-ws-add,
+    .lens-ws-utilities .lens-rl-row, .lens-ws-title button):focus-visible {
+    outline: 2px solid var(--lens-ws-pressed);
+    outline-offset: -2px;
+  }
+
+  .lens-ws-launcher {
+    width: min(265px, 90vw);
+    max-height: min(70vh, var(--radix-popover-content-available-height));
+    overflow: auto;
+  }
+
+  /* Plugin tab lists that still use the plain tab row. */
   .lens-ws-tab {
     position: relative;
+    display: flex;
+    align-items: center;
     width: 100%;
+    min-width: 0;
     padding: 0 10px;
     gap: 12px;
     min-height: var(--rail-row, var(--lens-space-8));
@@ -151,8 +553,13 @@
     text-align: left;
     font-size: var(--lens-text-xs);
     font-weight: 500;
-    border-radius: 11px;
+    border-radius: var(--rail-radius);
     cursor: pointer;
+  }
+  .lens-ws-tab:hover,
+  .lens-ws-follow[aria-pressed="true"] {
+    background: color-mix(in srgb, var(--lens-text-primary) 9%, transparent);
+    color: var(--lens-text-primary);
   }
   .lens-ws-tab span {
     flex: 1;
@@ -165,88 +572,76 @@
     height: 1rem;
     stroke-width: 1.65;
   }
-  .lens-ws-tab[aria-current] {
-    background: color-mix(in srgb, var(--lens-text-primary) 7%, transparent);
-    --mark: color-mix(in srgb, var(--lens-text-muted) 90%, var(--lens-accent));
-  }
-  .lens-ws-tab[aria-current] svg {
-    color: color-mix(
-      in srgb,
-      var(--lens-text-secondary) 88%,
-      var(--lens-accent)
-    );
-  }
-  .lens-ws-tab[aria-current]::before,
-  .lens-ws-tab i {
-    content: "";
-    position: absolute;
-    left: -8px;
-    width: 3px;
-    height: 19px;
-    background: var(--mark);
-    border-radius: 4px;
-  }
-  .lens-ws-tab i {
-    position: static;
-    width: 2px;
-    height: 14px;
-    margin-right: 6px;
-  }
-  .lens-ws-tab i::after {
-    display: block;
-    content: "";
-    height: 8px;
-    margin-top: 3px;
-    box-shadow:
-      4px 0 var(--mark),
-      -4px 0 var(--mark);
-  }
-  .lens-ws-empty {
-    display: block;
-    padding: 10px;
-    color: var(--lens-text-muted);
-    font-size: 13px;
-  }
-  .lens-rail-merged .lens-rl-foot {
-    flex-direction: row;
-    align-items: center;
-    margin: 0;
-    background: none;
-    border: 0;
-    padding: 6px 16px;
-  }
-  .lens-rl-foot .lens-rl-footer-plugins {
-    flex: 1;
-    min-width: 0;
-  }
-  .lens-rail-merged .lens-workspace-dock:has(+ .lens-rl-foot-row) {
-    padding-bottom: 4px;
-  }
-  .lens-rail-merged > .lens-rl-foot-row {
-    flex: none;
-    padding: 0 15px 8px;
-  }
-  .lens-rl-foot-row .lens-rl-row {
-    min-height: var(--rail-row, var(--lens-space-8));
-    gap: 12px;
-    font: var(--rail-row-font);
-    color: var(--lens-text-secondary);
-    border-radius: var(--rail-radius);
-  }
-  .lens-rl-foot-row .lens-rl-kbd { opacity: 1; }
-  .lens-ws-launcher {
-    width: min(265px, 90vw);
-    max-height: min(70vh, var(--radix-popover-content-available-height));
-    overflow: auto;
-  }
-  @media (pointer: coarse) {
-    .lens-ws-title button,
-    .lens-ws-bar button,
-    .lens-ws-tab {
-      min-height: 42px;
+
+  /* Narrow rail: tighter gutters; half rows drop their icons. */
+  @container (max-width: 22.5rem) {
+    .lens-ws-body[data-view="workspace"] {
+      padding-inline: 0.5625rem;
+      column-gap: 0.25rem;
     }
-    .lens-ws-bar button:last-child {
-      min-width: 42px;
+    .lens-ws-section[data-half] .lens-ws-entry {
+      gap: 0.25rem;
+      padding-inline: 0.125rem;
+    }
+    .lens-ws-section[data-half] + .lens-ws-section[data-half] {
+      padding-inline-start: 0.3125rem;
+    }
+    .lens-ws-section[data-half] .lens-ws-bar button {
+      letter-spacing: 0.028rem;
+      gap: 0.1875rem;
+    }
+    .lens-ws-section[data-half] .lens-ws-entry > svg {
+      display: none;
+    }
+    .lens-rail-merged:has(.lens-ws-body) .lens-rl-head {
+      padding-inline: 0.75rem;
+    }
+    .lens-ws-footer {
+      padding-inline: 0.625rem;
+    }
+  }
+  /* At a rail of 301px or less at the default size (Tide), the pair stacks
+     in reading order. In rem, so a larger UI font stacks earlier. */
+  @container (max-width: 18.8125rem) {
+    .lens-ws-section[data-half] {
+      grid-column: 1 / -1;
+    }
+    .lens-ws-section[data-half] + .lens-ws-section[data-half] {
+      border-inline-start: 0;
+      padding-inline-start: 0.125rem;
+    }
+    .lens-ws-section[data-half] .lens-ws-entry {
+      gap: 0.4375rem;
+    }
+    .lens-ws-section[data-half] .lens-ws-entry > svg {
+      display: block;
+    }
+    .lens-ws-section[data-half] .lens-ws-rule {
+      visibility: visible;
+    }
+    .lens-ws-section[data-half] .lens-ws-bar {
+      gap: 0.5rem;
+    }
+    .lens-ws-title h2 {
+      font-size: 1.25rem;
+    }
+    .lens-ws-utilities .lens-rl-kbd {
+      display: none;
+    }
+  }
+
+  @media (pointer: coarse) {
+    .lens-ws-bar button,
+    .lens-ws-entry,
+    .lens-ws-tab,
+    .lens-ws-more {
+      min-height: 2.75rem;
+    }
+    .lens-ws-customize,
+    .lens-ws-cancel,
+    .lens-ws-utilities .lens-rl-row {
+      min-height: 2.75rem;
+      min-width: 2.5rem;
     }
   }
 }

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 //
-// T-969: every session action writes pane state only in the pane visit it
+// every session action writes pane state only in the pane visit it
 // started in. Each case starts an action on session A, moves the pane to B
 // while the action's await is held (the navigation epoch advances and the
 // pane's session changes, as production navigation does), settles the await,

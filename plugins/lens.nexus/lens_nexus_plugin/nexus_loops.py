@@ -126,7 +126,7 @@ def _same_schedule(new, old):
 def merge_preserved_fields(data, draft, old):
     """Preserve adopted/owner/working_dir/access metadata across edits when omitted from draft.
 
-    The schedule's zone and days belong to its schedule (T-1528, T-1621): they carry over
+    The schedule's zone and days belong to its schedule: they carry over
     only when the edit omits them AND keeps the same schedule. An explicit null clears them,
     and choosing another schedule (a preset, or daily) drops them.
     """
@@ -277,7 +277,7 @@ class LoopService:
     def _unit_files(self, record):
         service, activation = self._units(record)
         marker = self._marker(record["id"])
-        program = self.state_dir / "runner-v1.py"
+        program = self.state_dir / "loop-runner.py"
         # The runner and CLI must remain reachable outside Lens's process.
         python = shutil.which("python3", path=os.defpath) or os.path.realpath(sys.executable)
         argv = (python, "-I", str(program), str(self._manifest(record["id"])))
@@ -365,7 +365,7 @@ class LoopService:
                 before[manifest] = manifest.read_bytes()
             after[manifest] = json.dumps(record, ensure_ascii=False, indent=2).encode()
             # Deploy beside the manifests so moving the checkout does not break existing units.
-            program = self.state_dir / "runner-v1.py"
+            program = self.state_dir / "loop-runner.py"
             code = Path(__file__).with_name("nexus_loops_runner.py").read_bytes()
             if not program.exists() or program.read_bytes() != code:
                 atomic_write(program, code)

@@ -1,12 +1,12 @@
 /**
- * v23 rail header (register A-004, B-074): the right rail's tab strip IS the
+ * rail header (register A-004, B-074): the right rail's tab strip IS the
  * header. The active rail pane's frame row is seated at the end of the strip,
  * without its identity (the tab names the pane): the pane's own items, then
  * the corner capsule. The pane draws no second row of its own. When two rail
  * panes are paired in a split, each keeps its own row (the companion header).
  */
 import type { LayoutPort } from "@/ports";
-import { surfaceIdsInTree, type SurfaceInstance } from "@/ui/workbench/protocol";
+import type { SurfaceInstance } from "@/ui/workbench/protocol";
 import { SurfaceFrameRow } from "./SurfaceFrameRow";
 import { SurfaceMark } from "./SurfaceMark";
 import { surfaceFrameActions, surfaceFrameMenuActions } from "./surfaceFrameActions";
@@ -53,10 +53,10 @@ export function RailStripSeat({ port }: { port: LayoutPort }) {
 export function railStripSeatSurface(port: LayoutPort): SurfaceInstance | null {
   const right = port.state.regions.right;
   if (right.mode !== "open" || right.tree?.type !== "leaf" || !right.activeSurfaceId) return null;
-  // While any right-rail pane is expanded (even a background tab), that pane
-  // draws its own row; the strip seat would act on a pane not on screen.
-  const expanded = port.state.maximized?.surfaceId;
-  if (expanded && (expanded === right.activeSurfaceId || surfaceIdsInTree(right.tree).includes(expanded))) return null;
+  // While any pane is expanded the strip seat would act on a pane not on
+  // screen: an expanded right-rail pane (even a background tab) draws its own
+  // row, and a pane expanded elsewhere covers the rail, which paints nothing.
+  if (port.state.maximized?.surfaceId) return null;
   const surface = surfaceForDisplay(port.state.surfaces[right.activeSurfaceId]);
   return surface && usesRailStripSeat(surface) ? surface : null;
 }

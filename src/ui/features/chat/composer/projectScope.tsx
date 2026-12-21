@@ -11,7 +11,7 @@ import type {
   ChatProjectScopeAction,
 } from "@/ui/workbench/contracts";
 
-// T-969: the project picker of THIS pane's session. The pane's session
+// the project picker of THIS pane's session. The pane's session
 // contract owns the project (`composer.projectScope`): it says what the
 // session's project is and records a choice for that session only. The
 // picker itself only lists Lens projects. Two doors open the same picker:

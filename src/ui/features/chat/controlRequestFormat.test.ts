@@ -681,7 +681,7 @@ describe("extractControlRequestDetails and normalizeControlRequestDetails", () =
   });
 
   it("preserves unconsumed scalar fields across rawInput and extraContent by failing closed to combined details", () => {
-    // 1. Bravo's exact repro: rawInput { replace_all: true } + notes.md diff in toolCall.content
+    // 1. Reviewer's exact repro: rawInput { replace_all: true } + notes.md diff in toolCall.content
     const replaceAllPlusExtraDiff = extractControlRequestDetails(
       { replace_all: true },
       [{ type: "diff", path: "notes.md", oldText: "a", newText: "b" }],

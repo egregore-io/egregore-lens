@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-662: Reference chips must stay lazy (viewport/hover), deduped/cached, and
+// Reference chips must stay lazy (viewport/hover), deduped/cached, and
 // strictly concurrency-bounded so a long chat with hundreds of chips can never
 // saturate Electron's 96-slot PendingInvokeRegistry or block board writes.
 import { createRequire } from "node:module";
@@ -166,7 +166,7 @@ function createBridgedRuntime(delayMs = 8) {
           title: `Task ${ref}`,
           description: "",
           status: "todo",
-          assignee: { type: "profile", id: "vector" },
+          assignee: { type: "profile", id: "verifier" },
           project: "Lens",
           egregoreProjectId: "p1",
           updatedAt: Date.now(),
@@ -226,7 +226,7 @@ describe("reference chip bridge budget & lazy resolution", () => {
     );
 
     const bridge = createBridgedRuntime(2);
-    const path = "/home/developer/Downloads/temp/handoff.md";
+    const path = "/home/operator/Downloads/temp/handoff.md";
     render(
       <div>
         <StreamdownMarkdown
@@ -556,7 +556,7 @@ describe("reference chip bridge budget & lazy resolution", () => {
           title: "Shared owner task",
           description: "",
           status: "todo",
-          assignee: { type: "profile", id: "vector" },
+          assignee: { type: "profile", id: "verifier" },
           project: "Lens",
           egregoreProjectId: "p1",
           updatedAt: Date.now(),
@@ -637,7 +637,7 @@ describe("reference chip bridge budget & lazy resolution", () => {
           title: "Task 44",
           description: "",
           status: "todo",
-          assignee: { type: "profile", id: "vector" },
+          assignee: { type: "profile", id: "verifier" },
           project: "Lens",
           egregoreProjectId: "p1",
           updatedAt: Date.now(),
@@ -711,7 +711,7 @@ describe("reference chip bridge budget & lazy resolution", () => {
           title: `Ticket ${ref}`,
           description: "",
           status: "todo",
-          assignee: { type: "profile", id: "runner" },
+          assignee: { type: "profile", id: "tester" },
           project: "Lens",
           egregoreProjectId: "p1",
           updatedAt: Date.now(),
@@ -760,8 +760,142 @@ describe("reference chip bridge budget & lazy resolution", () => {
       await waitFor(() => {
         expect(lookupRef.mock.calls.length).toBe(beforeBurst + 1);
       });
-      // Only T-101 was re-read; unrelated T-102 was not churned.
+      // Only was re-read; unrelated was not churned.
       expect(lookupRef.mock.calls.slice(beforeBurst)).toEqual([["T-101"]]);
+    } finally {
+      window.requestAnimationFrame = origRaf;
+      window.cancelAnimationFrame = origCancelRaf;
+    }
+  });
+
+  it("patches TicketChip status in place from item.status_changed (0 RPCs, single-chip re-render) and ignores Jira/unmatched board events", async () => {
+    const origRaf = window.requestAnimationFrame;
+    const origCancelRaf = window.cancelAnimationFrame;
+    const rafQueue: FrameRequestCallback[] = [];
+    window.requestAnimationFrame = (cb: FrameRequestCallback) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    };
+    window.cancelAnimationFrame = () => {};
+    let primaryChipRenders = 0;
+    let secondaryChipRenders = 0;
+    let parentRenders = 0;
+    function SpyTicketChip({ alias, onRender }: { alias: string; onRender: () => void }) {
+      onRender();
+      return <TicketChip alias={alias} />;
+    }
+    const MemoRow = ({ onRender }: { onRender: () => void }) => {
+      onRender();
+      return (
+        <div>
+          <SpyTicketChip alias="T-1897" onRender={() => { primaryChipRenders += 1; }} />
+          <SpyTicketChip alias="T-1898" onRender={() => { secondaryChipRenders += 1; }} />
+        </div>
+      );
+    };
+    try {
+      const lookupRef = vi.fn(async (alias: string) => ({
+        kind: "task" as const,
+        task: {
+          id: alias === "T-1897" ? "uuid-1897" : "uuid-1898",
+          ref: alias,
+          title: `Ticket ${alias}`,
+          status: "in_review",
+          priority: "high",
+          egregoreProjectId: "egregore",
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      }));
+      installLensRuntime(
+        createTestRuntime({
+          projects: { lookupRef },
+          workspace: { getUserHomePath: async () => "/home/u", readFile: vi.fn() },
+        } as never),
+      );
+      const view = render(
+        <WorkbenchEngineProvider>
+          <LayoutStoreProvider>
+            <MemoRow onRender={() => { parentRenders += 1; }} />
+          </LayoutStoreProvider>
+        </WorkbenchEngineProvider>,
+      );
+      await waitFor(() => {
+        const chips = view.container.querySelectorAll<HTMLElement>(".lens-refchip--ticket");
+        expect(chips).toHaveLength(2);
+        expect(chips[0]?.getAttribute("aria-description")).toBe("In Review");
+        expect(chips[1]?.getAttribute("aria-description")).toBe("In Review");
+      });
+
+      const callsAfterInit = lookupRef.mock.calls.length;
+      const parentBefore = parentRenders;
+      const secondaryChipBefore = secondaryChipRenders;
+
+      // 1. Jira chatter and unrelated ticket UUIDs must trigger 0 refetches and 0 re-renders.
+      act(() => {
+        window.dispatchEvent(
+          new CustomEvent(LENS_ACTION_ITEMS_REFRESH_EVENT, {
+            detail: { id: "jira:133b", jira: true },
+          }),
+        );
+        window.dispatchEvent(
+          new CustomEvent(LENS_ACTION_ITEMS_REFRESH_EVENT, {
+            detail: { kind: "item", id: "uuid-unseen-999", updated: true },
+          }),
+        );
+      });
+      act(() => {
+        while (rafQueue.length > 0) rafQueue.shift()?.(performance.now());
+      });
+      expect(lookupRef.mock.calls.length).toBe(callsAfterInit);
+
+      // 2. Closing emits BOTH board.changed (UUID) and item.status_changed (itemId + itemRef + after.status).
+      // Chip must flip to done IMMEDIATELY in place with 0 extra lookupRef calls and 0 parent/sibling re-renders!
+      act(() => {
+        window.dispatchEvent(
+          new CustomEvent(LENS_ACTION_ITEMS_REFRESH_EVENT, {
+            detail: { kind: "item", id: "uuid-1897", updated: true },
+          }),
+        );
+        window.dispatchEvent(
+          new CustomEvent(LENS_ACTION_ITEMS_REFRESH_EVENT, {
+            detail: {
+              itemId: "uuid-1897",
+              itemRef: "T-1897",
+              before: { status: "in_review" },
+              after: { status: "done" },
+            },
+          }),
+        );
+      });
+      act(() => {
+        while (rafQueue.length > 0) rafQueue.shift()?.(performance.now());
+      });
+
+      const chipsAfter = view.container.querySelectorAll<HTMLElement>(".lens-refchip--ticket");
+      expect(chipsAfter[0]?.dataset.chipState).toBe("done");
+      expect(chipsAfter[0]?.getAttribute("aria-description")).toBe("Done");
+      expect(chipsAfter[1]?.getAttribute("aria-description")).toBe("In Review");
+      expect(lookupRef.mock.calls.length).toBe(callsAfterInit);
+      expect(parentRenders).toBe(parentBefore);
+      expect(secondaryChipRenders).toBe(secondaryChipBefore);
+      expect(primaryChipRenders).toBeGreaterThan(0);
+
+      // 3. UUID-only board.changed for (without item.status_changed) refreshes ONLY.
+      act(() => {
+        window.dispatchEvent(
+          new CustomEvent(LENS_ACTION_ITEMS_REFRESH_EVENT, {
+            detail: { kind: "item", id: "uuid-1898", updated: true },
+          }),
+        );
+      });
+      act(() => {
+        while (rafQueue.length > 0) rafQueue.shift()?.(performance.now());
+      });
+      await waitFor(() => {
+        expect(lookupRef.mock.calls.length).toBe(callsAfterInit + 1);
+      });
+      expect(lookupRef.mock.calls.slice(callsAfterInit)).toEqual([["T-1898"]]);
     } finally {
       window.requestAnimationFrame = origRaf;
       window.cancelAnimationFrame = origCancelRaf;

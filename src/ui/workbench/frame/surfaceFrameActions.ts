@@ -5,7 +5,7 @@
  * only by policy: which rows are offered, which show as an icon in the row,
  * and which are greyed with a one-line reason.
  *
- * T-1806 (T-910 story 4): in the desktop app "Pop out" moves the tab to a new OS
+ * (story 4): in the desktop app "Pop out" moves the tab to a new OS
  * window (a real window with its own tabs and panes); "Move to ... window" moves
  * it to another open window, one row per window. Where native windows are not
  * available (the browser build, the phone) Pop out keeps the in-window float,
@@ -36,14 +36,14 @@ export type SurfaceFrameActionId =
   | "split-down"
   | "move-to-main"
   | "move-to-right"
-  /** T-910 r2 (Owner): tab in deliberately beside main's one thing. */
+  /** (Operator): tab in deliberately beside main's one thing. */
   | "open-as-tab-in-main"
   | "dock-left"
   | "dock-right"
   | "dock-center"
   | "dock-bottom"
   | "pop-out"
-  /** T-1806: one row per other open OS window. */
+  /** one row per other open OS window. */
   | "move-to-window"
   | "copy-link"
   | "keep-open"
@@ -99,7 +99,7 @@ export type SurfaceFramePolicyInput = Readonly<{
   dockBottomReason?: string;
   /** May open in its own OS window. */
   detachable?: boolean;
-  /** The session/agent brief: never pops out (Owner 2026-07-05). */
+  /** The session/agent brief: never pops out. */
   inspector?: boolean;
   /** Expanded now (the row offers Restore). */
   expanded?: boolean;
@@ -108,19 +108,19 @@ export type SurfaceFramePolicyInput = Readonly<{
   link?: string | null;
   keepOpen?: Readonly<{ kept: boolean }> | null;
   handlers: SurfaceFrameHandlers;
-  /** T-1806: the other open OS windows this tab can move to. */
+  /** the other open OS windows this tab can move to. */
   moveToWindows?: ReadonlyArray<Readonly<{ windowId: string; label: string; run: () => void }>>;
 }>;
 
 /** Which rows each placement offers, and which of them sit in the row as icons.
- * v23 corner capsule (register A-007, B-092): every docked pane carries the
+ * corner capsule (register A-007, B-092): every docked pane carries the
  * same capsule, in this order: Split right, Expand, Pop out, ⋯, Close. Split
  * down stays in the menu. An action that cannot apply here is left out. */
 const POLICY: Readonly<Record<SurfacePlacement, Readonly<{
   menu: readonly SurfaceFrameActionId[];
   row: readonly SurfaceFrameActionId[];
 }>>> = {
-  // T-910 r2 (Owner): every tab menu offers both moves, each disabled only
+  // (Operator): every tab menu offers both moves, each disabled only
   // where the tab already is.
   main: {
     menu: ["expand", "split-right", "split-down", "move-to-main", "move-to-right", "open-as-tab-in-main", "pop-out", "move-to-window", "copy-link", "close", "close-others"],
@@ -205,7 +205,7 @@ function describe(
       return {
         label: "Move to right rail",
         icon: PanelRight,
-        // v23 (B-085): the main chat lane stays in the centre. (A lone
+        // (B-085): the main chat lane stays in the centre. (A lone
         // non-chat surface keeps live Lens's Move to right rail: keep-list.)
         reason: input.locked
           ? "main lane stays open"
@@ -236,7 +236,7 @@ function describe(
         ...(input.dockRightReason ? { reason: input.dockRightReason } : {}),
       };
     case "dock-center":
-      // v23 (B-098): a floating pane's way back to the centre reads "Move to center".
+      // (B-098): a floating pane's way back to the centre reads "Move to center".
       return {
         label: "Move to center",
         icon: ArrowUpToLine,
@@ -252,7 +252,7 @@ function describe(
       return {
         label: "Pop out",
         icon: PictureInPicture2,
-        // v23 (B-086): the Brief never pops out; neither does the main chat lane.
+        // (B-086): the Brief never pops out; neither does the main chat lane.
         ...(input.inspector
           ? { reason: "the brief stays in the rail" }
           : input.locked
@@ -271,14 +271,14 @@ function describe(
       return {
         label: input.keepOpen?.kept ? "Tab kept open" : "Keep tab open",
         icon: Pin,
-        // v23 (B-089): once kept, the row reads "Tab kept open", disabled.
+        // (B-089): once kept, the row reads "Tab kept open", disabled.
         ...(input.keepOpen ? (input.keepOpen.kept ? { reason: "this tab stays open" } : {}) : { reason: "this tab stays open" }),
       };
     case "close":
       return {
         label: input.closeLabel ?? "Close",
         icon: X,
-        // v23 (A-017): the main chat lane cannot be closed.
+        // (A-017): the main chat lane cannot be closed.
         ...(input.locked ? { reason: "main lane stays open" } : {}),
       };
     case "close-others":

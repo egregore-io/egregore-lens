@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from lens.domains.board import attribution as board_attribution
-from lens.stores.board_schema import ensure_board_v2_schema
+from lens.stores.board_schema import ensure_board_schema
 
 logger = logging.getLogger(__name__)
 
@@ -155,7 +155,7 @@ def _call_daemon_bus_query(
 def _load_meta_int(key: str) -> int:
     conn = board_attribution._connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         row = conn.execute(
             "SELECT value FROM board_meta WHERE key = ? LIMIT 1",
             (key,),
@@ -173,7 +173,7 @@ def _load_meta_int(key: str) -> int:
 def _save_meta_int(key: str, value: int) -> None:
     conn = board_attribution._connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         conn.execute("BEGIN IMMEDIATE")
         conn.execute(
             """

@@ -1,5 +1,5 @@
-// T-1765: the Notes panel docked on the right edge of the Mock-ups pane, with a leader line from
-// each note to its spot (docked-notes-v1, variant A, approved by Operator 2026-12-17). It extends the
+// the Notes panel docked on the right edge of the Mock-ups pane, with a leader line from
+// each note to its spot (docked-notes design, variant A, approved by). It extends the
 // run's existing Notes panel (same card parts); notes still come from useRunNotes, unchanged.
 import { type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
@@ -246,9 +246,9 @@ export type NotesDockProps = {
   onNewNote: () => void;
   onStep: (delta: number) => void;
   onList: () => void;
-  /** T-1773: edit the noted element (Edit turns on and selects it, the note pinned in the inspector). */
+  /** edit the noted element (Edit turns on and selects it, the note pinned in the inspector). */
   onEditElement?: (note: RunNote) => void;
-  /** T-1773: the rail shows no peek while the inspector is open (the note is pinned in it). */
+  /** the rail shows no peek while the inspector is open (the note is pinned in it). */
   noPeek?: boolean;
 };
 
@@ -365,7 +365,7 @@ export function NotesDock(props: NotesDockProps) {
               onClick={() => setFilter(f)}>{f === "open" ? "Open" : f === "all" ? "All" : "Mine"}</button>
           ))}
         </div>
-        {/* G2 (Operator, 2026-12-16): the owner chip of the live board's file sits in the Notes panel header. */}
+        {/* G2: the owner chip of the live board's file sits in the Notes panel header. */}
         {props.owner ? <div className="dr-owner" data-testid="design-run-owner">{props.owner}</div> : null}
       </div>
       <div className="dr-notes-list" ref={props.listRef}>

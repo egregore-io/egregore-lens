@@ -1,4 +1,4 @@
-"""End-to-end tests for Action Board <-> Jira Cloud REST v3 sync (T-1733)."""
+"""End-to-end tests for Action Board <-> Jira Cloud REST revision 3 sync."""
 from __future__ import annotations
 
 import asyncio
@@ -28,12 +28,12 @@ from lens.stores import scaffold_cache as sc
 
 
 class MockJiraState:
-    """In-memory Jira Cloud REST v3 server state for hermetic E2E tests."""
+    """In-memory Jira Cloud REST revision 3 server state for hermetic E2E tests."""
 
     def __init__(self, *, valid_email: str, valid_token: str) -> None:
         self.valid_email = valid_email
         self.valid_token = valid_token
-        self.account_name = "Owner Demo"
+        self.account_name = "Operator Demo"
         self.projects: list[dict[str, str]] = [
             {"key": "DEMO", "name": "Action Board Demo"},
             {"key": "ENG", "name": "Engineering"},
@@ -134,7 +134,7 @@ def _start_mock_jira(state: MockJiraState) -> tuple[ThreadingHTTPServer, str]:
 
                 if method == "GET" and path == "/rest/api/3/myself":
                     self._send_json(200, {
-                        "accountId": "acc-owner-1",
+                        "accountId": "acc-operator-1",
                         "displayName": state.account_name,
                         "emailAddress": state.valid_email,
                     })
@@ -263,6 +263,19 @@ def _start_mock_jira(state: MockJiraState) -> tuple[ThreadingHTTPServer, str]:
     return server, f"http://127.0.0.1:{port}"
 
 
+def _seed_test_projects(*project_ids: str) -> None:
+    conn = sc._connect_ui_cache_db()
+    try:
+        for pid in project_ids:
+            conn.execute(
+                "INSERT OR IGNORE INTO projects (id, name, created_at, updated_at, status) VALUES (?, ?, ?, ?, ?)",
+                (pid, pid, 1_760_000_000_000, 1_760_000_000_000, "active"),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 @pytest.fixture
 def isolated_board_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     db_path = tmp_path / "cache" / "ui-cache.sqlite3"
@@ -272,7 +285,7 @@ def isolated_board_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     jira_sync._RETRY_BACKOFF_BY_ITEM.clear()
     conn = sc._connect_ui_cache_db()
     try:
-        board_store.ensure_board_v2_schema(conn)
+        board_store.ensure_board_schema(conn)
     finally:
         conn.close()
     yield db_path
@@ -293,14 +306,14 @@ def test_status_priority_adf_and_kanban_mapping() -> None:
     bad_port = jira_sync.connect_jira(
         "proj-port",
         site_url="https://demo.atlassian.net:abc",
-        email="owner@example.com",
+        email="operator@example.com",
         token="tok_port_secret",
     )
     assert bad_port["ok"] is False
     assert "invalid port" in bad_port["error"].lower()
     assert "tok_port_secret" not in bad_port["error"]
-    assert jira_sync.normalize_site_url("earlsworkspace-44931117.atlassian.net/") == (
-        "https://earlsworkspace-44931117.atlassian.net"
+    assert jira_sync.normalize_site_url("operatorworkspace-44931117.atlassian.net/") == (
+        "https://operatorworkspace-44931117.atlassian.net"
     )
 
     # Company-managed Kanban transitions (Backlog / Selected for Development / In Progress / Done)
@@ -315,7 +328,7 @@ def test_status_priority_adf_and_kanban_mapping() -> None:
     assert jira_sync.pick_jira_transition("in_progress", kanban_transitions)["id"] == "3"
     assert jira_sync.pick_jira_transition("in_review", kanban_transitions)["id"] == "3"  # indeterminate fallback
     assert jira_sync.pick_jira_transition("done", kanban_transitions)["id"] == "4"
-    # T-1754: under auto mode, blocked & cancelled do not force coarse category transitions.
+    # under auto mode, blocked & cancelled do not force coarse category transitions.
     assert jira_sync.pick_jira_transition("blocked", kanban_transitions) is None
     assert jira_sync.pick_jira_transition("cancelled", kanban_transitions) is None
     # Explicit ID-keyed status mapping overrides name & category even after renames.
@@ -356,7 +369,7 @@ def test_status_priority_adf_and_kanban_mapping() -> None:
     assert jira_sync.board_priority_to_jira("urgent") == "Highest"
     assert jira_sync.board_priority_to_jira("high") == "High"
     assert jira_sync.board_priority_to_jira("low") == "Low"
-    assert jira_sync.build_jira_labels(["demo", "my label"], "vector") == ["demo", "my-label", "agent:vector"]
+    assert jira_sync.build_jira_labels(["demo", "my label"], "validator") == ["demo", "my-label", "agent:validator"]
     adf = jira_sync.text_to_adf("First line\nSecond line\n\nSecond paragraph")
     assert adf["type"] == "doc" and adf["version"] == 1
     assert len(adf["content"]) == 2
@@ -366,14 +379,14 @@ def test_status_priority_adf_and_kanban_mapping() -> None:
 @pytest.mark.loopback
 def test_redirect_rejection(isolated_board_env: Path) -> None:
     # 3xx redirects are refused (never forward Basic auth header to redirect target).
-    state = MockJiraState(valid_email="owner@example.com", valid_token="tok_secret_redirect_12345")
+    state = MockJiraState(valid_email="operator@example.com", valid_token="tok_secret_redirect_12345")
     state.redirect_path = "/rest/api/3/myself"
     server, base_url = _start_mock_jira(state)
     try:
         res = jira_sync.connect_jira(
             "proj-1",
             site_url=base_url,
-            email="owner@example.com",
+            email="operator@example.com",
             token="tok_secret_redirect_12345",
         )
         assert res["ok"] is False
@@ -390,10 +403,11 @@ def test_jira_e2e_connect_push_poll_error_and_disconnect(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     secret_token = "ATATT3xFfGF0_SUPER_SECRET_DEMO_TOKEN_987654321"
-    state = MockJiraState(valid_email="owner@example.com", valid_token=secret_token)
+    state = MockJiraState(valid_email="operator@example.com", valid_token=secret_token)
     server, base_url = _start_mock_jira(state)
     svc = BoardService()
     project_id = "proj-demo-1"
+    _seed_test_projects(project_id, "proj-other-2")
 
     # Capture board.changed emissions via monkeypatching board_lane.stage to verify live UI refreshes.
     staged_events: list[tuple[str, str, dict[str, Any]]] = []
@@ -413,7 +427,7 @@ def test_jira_e2e_connect_push_poll_error_and_disconnect(
         # 2. Invalid credentials rejected BEFORE saving anything.
         bad = asyncio.run(
             svc.jira_connect(
-                _AnyArgs(projectId=project_id, siteUrl=base_url, email="owner@example.com", token="wrong_tok_abc"),
+                _AnyArgs(projectId=project_id, siteUrl=base_url, email="operator@example.com", token="wrong_tok_abc"),
                 None,
             )
         )
@@ -426,12 +440,12 @@ def test_jira_e2e_connect_push_poll_error_and_disconnect(
         # 3. Valid connect succeeds, saves token ONLY in 0600 file, never in SQLite or status response.
         ok = asyncio.run(
             svc.jira_connect(
-                _AnyArgs(projectId=project_id, siteUrl=base_url, email="owner@example.com", token=secret_token),
+                _AnyArgs(projectId=project_id, siteUrl=base_url, email="operator@example.com", token=secret_token),
                 None,
             )
         )
         assert ok["ok"] is True
-        assert ok["accountName"] == "Owner Demo"
+        assert ok["accountName"] == "Operator Demo"
         assert ok["siteUrl"] == base_url
         assert str(ok.get("connectionId") or "").startswith("jira_")
         assert ok.get("label")
@@ -446,7 +460,7 @@ def test_jira_e2e_connect_push_poll_error_and_disconnect(
         assert st1["ok"] is True
         assert st1["connected"] is True
         assert st1["tokenSet"] is True
-        assert st1["accountName"] == "Owner Demo"
+        assert st1["accountName"] == "Operator Demo"
         assert st1["polling"] is False  # no Jira project selected yet
         assert secret_token not in json.dumps(st1)
 
@@ -479,7 +493,7 @@ def test_jira_e2e_connect_push_poll_error_and_disconnect(
                         "priority": "high",
                         "egregoreProjectId": project_id,
                         "labels": ["demo", "interview prep"],
-                        "assignee": {"type": "profile", "id": "vector"},
+                        "assignee": {"type": "profile", "id": "validator"},
                         "createdAt": 1_760_000_000_000,
                         "updatedAt": 1_760_000_000_000,
                     },
@@ -504,7 +518,7 @@ def test_jira_e2e_connect_push_poll_error_and_disconnect(
         assert jissue["description"]["version"] == 1
         assert len(jissue["description"]["content"]) == 2
         assert jissue["priority"]["name"] == "High"
-        assert "agent:vector" in jissue["labels"]
+        assert "agent:validator" in jissue["labels"]
         assert "interview-prep" in jissue["labels"]
         assert jissue["status"]["name"] == "In Progress"
 
@@ -650,11 +664,11 @@ def test_jira_e2e_connect_push_poll_error_and_disconnect(
         def _boom_schema(_conn: Any) -> None:
             raise sqlite3.OperationalError("simulated db failure")
 
-        monkeypatch.setattr(board_store, "ensure_board_v2_schema", _boom_schema)
+        monkeypatch.setattr(board_store, "ensure_board_schema", _boom_schema)
         db_fail = jira_sync.connect_jira(
             project_id,
             site_url=base_url,
-            email="owner@example.com",
+            email="operator@example.com",
             token=secret_token,
         )
         assert db_fail["ok"] is False
@@ -693,7 +707,7 @@ def test_cli_allowlist_and_jira_subcommands(tmp_path: Path, capsys: pytest.Captu
             if method == "projects.list_projects":
                 return {"projects": [{"id": "proj-1", "name": "Demo", "status": "active"}]}
             if method == "board.jira_connect":
-                return {"ok": True, "accountName": "Owner", "siteUrl": args["siteUrl"]}
+                return {"ok": True, "accountName": "Operator", "siteUrl": args["siteUrl"]}
             if method == "board.jira_status":
                 return {"ok": True, "connected": True, "tokenSet": True, "polling": True}
             if method == "board.jira_set_project":
@@ -706,8 +720,8 @@ def test_cli_allowlist_and_jira_subcommands(tmp_path: Path, capsys: pytest.Captu
     args = p.parse_args([
         "projects", "jira", "connect",
         "--project", "Demo",
-        "--site-url", "https://earlsworkspace-44931117.atlassian.net",
-        "--email", "developer@example.com",
+        "--site-url", "https://operatorworkspace-44931117.atlassian.net",
+        "--email", "operator@example.com",
         "--token-file", str(tok_file),
     ])
     asyncio.run(cli.execute(args, FakeClient(), io.StringIO("")))
@@ -729,7 +743,7 @@ def test_jira_status_mapping_counts_and_stale_ids(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     secret_token = "ATATT3x_T1754_MAP_TOKEN_999"
-    state = MockJiraState(valid_email="owner@example.com", valid_token=secret_token)
+    state = MockJiraState(valid_email="operator@example.com", valid_token=secret_token)
     state.workflow_statuses = [
         ("11", "Intake Queue", "new"),
         ("21", "Active Dev", "indeterminate"),
@@ -740,6 +754,7 @@ def test_jira_status_mapping_counts_and_stale_ids(
     server, base_url = _start_mock_jira(state)
     svc = BoardService()
     project_id = "proj-t1754-map"
+    _seed_test_projects(project_id)
 
     staged_events: list[tuple[str, str, dict[str, Any]]] = []
     orig_stage = board_lane.stage
@@ -753,7 +768,7 @@ def test_jira_status_mapping_counts_and_stale_ids(
     try:
         assert asyncio.run(
             svc.jira_connect(
-                _AnyArgs(projectId=project_id, siteUrl=base_url, email="owner@example.com", token=secret_token),
+                _AnyArgs(projectId=project_id, siteUrl=base_url, email="operator@example.com", token=secret_token),
                 None,
             )
         )["ok"] is True
@@ -894,15 +909,16 @@ def test_jira_token_rejected_state_and_pause_switch(
 ) -> None:
     initial_token = "ATATT3x_T1754_INITIAL_111"
     rotated_token = "ATATT3x_T1754_ROTATED_222"
-    state = MockJiraState(valid_email="owner@example.com", valid_token=initial_token)
+    state = MockJiraState(valid_email="operator@example.com", valid_token=initial_token)
     server, base_url = _start_mock_jira(state)
     svc = BoardService()
     project_id = "proj-t1754-auth"
+    _seed_test_projects(project_id)
 
     try:
         assert asyncio.run(
             svc.jira_connect(
-                _AnyArgs(projectId=project_id, siteUrl=base_url, email="owner@example.com", token=initial_token),
+                _AnyArgs(projectId=project_id, siteUrl=base_url, email="operator@example.com", token=initial_token),
                 None,
             )
         )["ok"] is True
@@ -967,7 +983,7 @@ def test_jira_token_rejected_state_and_pause_switch(
         # Reconnect on same site with rotated token heals authState while keeping project & statusMapping.
         reconn = asyncio.run(
             svc.jira_connect(
-                _AnyArgs(projectId=project_id, siteUrl=base_url, email="owner@example.com", token=rotated_token),
+                _AnyArgs(projectId=project_id, siteUrl=base_url, email="operator@example.com", token=rotated_token),
                 None,
             )
         )
@@ -990,10 +1006,11 @@ def test_jira_polish_retry_null_key_error_count_and_events(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     secret_token = "ATATT3x_T1754_POLISH_777"
-    state = MockJiraState(valid_email="owner@example.com", valid_token=secret_token)
+    state = MockJiraState(valid_email="operator@example.com", valid_token=secret_token)
     server, base_url = _start_mock_jira(state)
     svc = BoardService()
     project_id = "proj-t1754-polish"
+    _seed_test_projects(project_id)
 
     staged_events: list[tuple[str, str, dict[str, Any]]] = []
     orig_stage = board_lane.stage
@@ -1013,7 +1030,7 @@ def test_jira_polish_retry_null_key_error_count_and_events(
 
         assert asyncio.run(
             svc.jira_connect(
-                _AnyArgs(projectId=project_id, siteUrl=base_url, email="owner@example.com", token=secret_token),
+                _AnyArgs(projectId=project_id, siteUrl=base_url, email="operator@example.com", token=secret_token),
                 None,
             )
         )["ok"] is True
@@ -1063,18 +1080,21 @@ def test_jira_polish_retry_null_key_error_count_and_events(
         assert retried_item["metadata"]["jira"]["issueKey"] == "DEMO-1"
         assert retried_item["metadata"]["jira"]["syncState"] == "synced"
 
-        # Polish #4: Background poll emits board.changed even when pulled == 0 so lastSyncAt refreshes live.
+        # Polish #4 (no-churn): Background poll emits ZERO board.changed events when pulled == 0
+        # and connection health did not change (lastSyncAt must not ride on board.changed).
         staged_events.clear()
         poll_noop = jira_sync.poll_project(project_id)
         assert poll_noop["ok"] is True
         assert poll_noop["pulled"] == 0
-        assert any(k == "jira" and rid == project_id for k, rid, _ in staged_events)
+        assert staged_events == []
 
-        # Polish #1: sync_now returns errorCount == 0 on clean sync.
+        # Polish #1: sync_now returns errorCount == 0 on clean sync and emits nothing on no-op.
+        staged_events.clear()
         sync_ok = asyncio.run(svc.jira_sync_now(_AnyArgs(projectId=project_id), None))
         assert sync_ok["ok"] is True
         assert sync_ok["errorCount"] == 0
         assert sync_ok["errors"] == []
+        assert staged_events == []
     finally:
         server.shutdown()
 
@@ -1104,7 +1124,7 @@ async def test_cli_jira_live_unix_socket_bridge(
 
     conn = sc._connect_ui_cache_db()
     try:
-        board_store.ensure_board_v2_schema(conn)
+        board_store.ensure_board_schema(conn)
         conn.execute(
             "INSERT INTO projects (id, name, created_at, updated_at, status) VALUES (?, ?, ?, ?, ?)",
             ("proj-cli-live", "Demo", 1_760_000_000_000, 1_760_000_000_000, "active"),
@@ -1118,7 +1138,7 @@ async def test_cli_jira_live_unix_socket_bridge(
     board_svc = BoardService()
 
     secret_token = "ATATT3x_LIVE_SOCKET_BRIDGE_SECRET_9001"
-    state = MockJiraState(valid_email="owner@example.com", valid_token=secret_token)
+    state = MockJiraState(valid_email="operator@example.com", valid_token=secret_token)
     server, base_url = _start_mock_jira(state)
 
     ingress = reply_ingress.ReplyIngress(app_handle=None)
@@ -1170,12 +1190,12 @@ async def test_cli_jira_live_unix_socket_bridge(
             "--site-url",
             base_url,
             "--email",
-            "owner@example.com",
+            "operator@example.com",
             "--token-file",
             str(tok_file),
         )
         assert conn_res["ok"] is True
-        assert conn_res["accountName"] == "Owner Demo"
+        assert conn_res["accountName"] == "Operator Demo"
         assert jira_sync.has_jira_token("proj-cli-live")
 
         # 3. `projects jira projects` over live reply.sock
@@ -1262,7 +1282,7 @@ async def test_cli_jira_live_unix_socket_bridge(
             "--site-url",
             base_url,
             "--email",
-            "owner@example.com",
+            "operator@example.com",
             "--token-file",
             str(tok_file),
         )
@@ -1321,10 +1341,10 @@ def test_jira_multi_connection_routing_shared_project_and_disconnect_impact(
 ) -> None:
     tok_a = "ATATT3x_MULTI_SITE_A_SECRET_111"
     tok_b = "ATATT3x_MULTI_SITE_B_SECRET_222"
-    state_a = MockJiraState(valid_email="owner@work.example", valid_token=tok_a)
-    state_a.account_name = "Owner Work"
-    state_b = MockJiraState(valid_email="owner@client.example", valid_token=tok_b)
-    state_b.account_name = "Owner Client"
+    state_a = MockJiraState(valid_email="operator@work.example", valid_token=tok_a)
+    state_a.account_name = "Operator Work"
+    state_b = MockJiraState(valid_email="operator@client.example", valid_token=tok_b)
+    state_b.account_name = "Operator Client"
     state_b.projects = [{"key": "ENG", "name": "Client Engineering"}]
     srv_a, url_a = _start_mock_jira(state_a)
     srv_b, url_b = _start_mock_jira(state_b)
@@ -1350,7 +1370,7 @@ def test_jira_multi_connection_routing_shared_project_and_disconnect_impact(
         # 1. Create two distinct board-level Jira connections.
         ca = asyncio.run(
             svc.jira_connect(
-                _AnyArgs(label="Work Jira", siteUrl=url_a, email="owner@work.example", token=tok_a),
+                _AnyArgs(label="Work Jira", siteUrl=url_a, email="operator@work.example", token=tok_a),
                 None,
             )
         )
@@ -1361,7 +1381,7 @@ def test_jira_multi_connection_routing_shared_project_and_disconnect_impact(
         # Duplicate (siteUrl, email) rejected on create without connectionId.
         dup = asyncio.run(
             svc.jira_connect(
-                _AnyArgs(label="Dup Work", siteUrl=url_a, email="OWNER@WORK.EXAMPLE", token=tok_a),
+                _AnyArgs(label="Dup Work", siteUrl=url_a, email="OPERATOR@WORK.EXAMPLE", token=tok_a),
                 None,
             )
         )
@@ -1370,7 +1390,7 @@ def test_jira_multi_connection_routing_shared_project_and_disconnect_impact(
 
         cb = asyncio.run(
             svc.jira_connect(
-                _AnyArgs(label="Client Jira", siteUrl=url_b, email="owner@client.example", token=tok_b),
+                _AnyArgs(label="Client Jira", siteUrl=url_b, email="operator@client.example", token=tok_b),
                 None,
             )
         )
@@ -1521,7 +1541,7 @@ def test_jira_lossless_legacy_migration_from_jira_connections(
     migrate losslessly into jira_configs + jira_project_links with zero duplicate issues."""
     tok_a = "ATATT3x_LEGACY_MIGRATE_A_777"
     tok_b = "ATATT3x_LEGACY_MIGRATE_B_888"
-    state_a = MockJiraState(valid_email="owner@demo.example", valid_token=tok_a)
+    state_a = MockJiraState(valid_email="operator@demo.example", valid_token=tok_a)
     state_b = MockJiraState(valid_email="other@siteb.example", valid_token=tok_b)
     state_b.projects = [{"key": "OPS", "name": "Ops"}]
     srv_a, url_a = _start_mock_jira(state_a)
@@ -1560,9 +1580,9 @@ def test_jira_lossless_legacy_migration_from_jira_connections(
              status_mapping_json, cached_statuses_json, auth_state, auth_error,
              last_pushed_count, last_pulled_count, total_pushed_count, total_pulled_count)
             VALUES
-            ('proj-1', ?, 'owner@demo.example', 'Owner Demo', 'DEMO', 'Action Board Demo',
+            ('proj-1', ?, 'operator@demo.example', 'Operator Demo', 'DEMO', 'Action Board Demo',
              1, 1760000100000, NULL, 1760000200000, '{"done":"10041"}', '[]', 'ok', NULL, 2, 1, 5, 3),
-            ('proj-2', ?, 'owner@demo.example', 'Owner Demo', 'ENG', 'Engineering',
+            ('proj-2', ?, 'operator@demo.example', 'Operator Demo', 'ENG', 'Engineering',
              1, 1760000050000, NULL, 1760000150000, '{}', '[]', 'ok', NULL, 0, 0, 1, 0),
             ('proj-3', ?, 'other@siteb.example', 'Other User', 'OPS', 'Ops',
              1, 1760000000000, NULL, 1760000100000, '{}', '[]', 'ok', NULL, 0, 0, 0, 0)
@@ -1657,7 +1677,7 @@ def test_jira_lossless_legacy_migration_from_jira_connections(
 def test_jira_migrates_exact_legacy_schema_without_connection_id_column(
     isolated_board_env: Path,
 ) -> None:
-    """Regression: opening an existing pre-T-1754 board DB whose jira_issue_links lacks
+    """Regression: opening an existing pre-board DB whose jira_issue_links lacks
     connection_id (and lacks jira_configs / jira_project_links) must migrate cleanly on open
     without throwing `no such column: connection_id`."""
     from lens.stores import scaffold_cache
@@ -1665,8 +1685,8 @@ def test_jira_migrates_exact_legacy_schema_without_connection_id_column(
     _ = isolated_board_env
     scaffold_cache._UI_CACHE_INITIALIZED.clear()
 
-    # Bootstrap full DB first so all unrelated v2 tables exist, then downgrade Jira tables + meta
-    # to the exact pre-T-1754 (v2) production schema.
+    # Bootstrap full DB first so all unrelated revision 2 tables exist, then downgrade Jira tables + meta
+    # to the exact pre-(revision 2) production schema.
     conn = scaffold_cache._connect_ui_cache_db()
     try:
         conn.executescript(
@@ -1764,7 +1784,7 @@ def test_jira_migrates_exact_legacy_schema_without_connection_id_column(
 def test_jira_gaps_pre_save_statuses_port_label_and_check_timestamps(
     isolated_board_env: Path,
 ) -> None:
-    """Covers T-1768/T-1754 live-run backend gaps:
+    """Covers live-run backend gaps:
     1. PAUSE_SYNC_ON_TOKEN_REJECTED defaults to True.
     2. jira_list_statuses supports {connectionId, jiraProjectKey} before any Lens project is linked.
     3. Per-connection lastCheckAt vs lastSuccessfulCheckAt: 401 updates lastCheckAt only, never lastSuccessfulCheckAt.
@@ -1772,14 +1792,14 @@ def test_jira_gaps_pre_save_statuses_port_label_and_check_timestamps(
     """
     _ = isolated_board_env
     assert jira_sync.PAUSE_SYNC_ON_TOKEN_REJECTED is True
-    assert jira_sync._default_label_for_site("https://owner.atlassian.net") == "owner.atlassian.net"
-    assert jira_sync._default_label_for_site("https://owner.atlassian.net:443") == "owner.atlassian.net"
+    assert jira_sync._default_label_for_site("https://operator.atlassian.net") == "operator.atlassian.net"
+    assert jira_sync._default_label_for_site("https://operator.atlassian.net:443") == "operator.atlassian.net"
     assert jira_sync._default_label_for_site("http://127.0.0.1:18768") == "127.0.0.1:18768"
     assert jira_sync._default_label_for_site("http://[::1]:18768") == "[::1]:18768"
 
     tok1 = "ATATT3x_GAP_TOK_1"
     tok2 = "ATATT3x_GAP_TOK_2"
-    state = MockJiraState(valid_email="owner@example.com", valid_token=tok1)
+    state = MockJiraState(valid_email="operator@example.com", valid_token=tok1)
     server, base_url = _start_mock_jira(state)
     svc = BoardService()
 
@@ -1787,7 +1807,7 @@ def test_jira_gaps_pre_save_statuses_port_label_and_check_timestamps(
         # Connect at board level WITHOUT specifying a custom label -> label must keep host:port.
         conn_res = asyncio.run(
             svc.jira_connect(
-                _AnyArgs(siteUrl=base_url, email="owner@example.com", token=tok1),
+                _AnyArgs(siteUrl=base_url, email="operator@example.com", token=tok1),
                 None,
             )
         )
@@ -1850,5 +1870,195 @@ def test_jira_gaps_pre_save_statuses_port_label_and_check_timestamps(
         assert c4["tokenRejected"] is False
         assert c4["lastSuccessfulCheckAt"] > second_ok_ts
         assert c4["lastCheckAt"] == c4["lastSuccessfulCheckAt"]
+    finally:
+        server.shutdown()
+
+
+@pytest.mark.loopback
+def test_jira_sync_no_noop_churn_explicit_kind_60s_poll_and_board_open_pull(
+    isolated_board_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Jira sync churn fix:
+    1. No board.changed event on no-op poll (no links or pulled == 0) — lastSyncAt never rides on board.changed.
+    2. Real changes carry explicit kind ('item' for ticket updates, 'jira' for real connection state transitions).
+    3. Default fallback poll cadence is backed off to >= 60s (Jira Cloud webhooks require public HTTPS).
+    4. Immediate pull-only refresh runs when Operator opens the Action Board (with short cooldown and zero unlinked pushes).
+    """
+    assert jira_sync.DEFAULT_JIRA_POLL_INTERVAL_SEC >= 60.0
+
+    secret_token = "ATATT3x_NO_CHURN_60S_999"
+    state = MockJiraState(valid_email="operator@example.com", valid_token=secret_token)
+    server, base_url = _start_mock_jira(state)
+    svc = BoardService()
+    project_id = "proj-no-churn"
+    _seed_test_projects(project_id)
+
+    staged_events: list[tuple[str, str, dict[str, Any]]] = []
+    orig_stage = board_lane.stage
+
+    def _spy_stage(conn: Any, kind: str, record_id: str, payload: dict[str, Any]) -> None:
+        staged_events.append((kind, record_id, dict(payload)))
+        orig_stage(conn, kind, record_id, payload)
+
+    monkeypatch.setattr(board_lane, "stage", _spy_stage)
+
+    try:
+        assert asyncio.run(
+            svc.jira_connect(
+                _AnyArgs(projectId=project_id, siteUrl=base_url, email="operator@example.com", token=secret_token),
+                None,
+            )
+        )["ok"] is True
+        assert asyncio.run(svc.jira_set_project(_AnyArgs(projectId=project_id, projectKey="DEMO"), None))["ok"] is True
+
+        # 1. Poll with zero linked issues emits ZERO board.changed events.
+        staged_events.clear()
+        empty_poll = jira_sync.poll_project(project_id)
+        assert empty_poll["ok"] is True
+        assert empty_poll["pulled"] == 0
+        assert staged_events == []
+
+        # Create one ticket and push it to Jira so we have a linked issue.
+        asyncio.run(
+            svc.item_create(
+                _AnyArgs(
+                    projection="lens",
+                    item={
+                        "id": "item-churn-1",
+                        "title": "Linked ticket",
+                        "description": "Tracks pull churn",
+                        "status": "todo",
+                        "priority": "medium",
+                        "egregoreProjectId": project_id,
+                        "createdAt": 1_760_000_000_000,
+                        "updatedAt": 1_760_000_000_000,
+                    },
+                ),
+                None,
+            )
+        )
+        t0 = 1_760_100_000_000
+        first_tick = jira_sync.scheduler_tick(now_ms=t0)
+        assert first_tick["pushed"] == 1
+        assert first_tick["pulled"] == 0
+
+        # 2. Scheduler fallback cadence is >= 60s: 30s later does NOT poll Jira; 60s later DOES.
+        def _search_count() -> int:
+            return sum(1 for _, path, _ in state.requests if "/search" in path)
+
+        searches_before = _search_count()
+        staged_events.clear()
+        early_tick = jira_sync.scheduler_tick(now_ms=t0 + 30_000)
+        assert early_tick["pulled"] == 0
+        assert _search_count() == searches_before
+        assert staged_events == []
+
+        due_tick = jira_sync.scheduler_tick(now_ms=t0 + 60_000)
+        assert due_tick["pulled"] == 0
+        assert _search_count() == searches_before + 1
+        # No-op poll with pulled == 0 emits ZERO board.changed events!
+        assert staged_events == []
+
+        # 3. Real inbound status change emits ONLY explicit kind='item' (zero spurious kind='jira').
+        issue_key = next(iter(state.issues.keys()))
+        state.issues[issue_key]["fields"]["status"] = {
+            "id": "10002",
+            "name": "In Progress",
+            "statusCategory": {"key": "indeterminate"},
+        }
+        state.issues[issue_key]["fields"]["updated"] = "2026-12-21T01:05:00.000+0000"
+
+        staged_events.clear()
+        changed_poll = jira_sync.poll_project(project_id)
+        assert changed_poll["ok"] is True
+        assert changed_poll["pulled"] == 1
+        assert len(staged_events) == 1
+        ev_kind, ev_id, ev_payload = staged_events[0]
+        assert ev_kind == "item"
+        assert ev_id == "item-churn-1"
+        assert ev_payload.get("kind") == "item"
+        assert not any(k == "jira" for k, _, _ in staged_events)
+
+        # 4. Connection error transition emits kind='jira' ONCE; identical repeated error emits 0;
+        #    recovery emits kind='jira' ONCE.
+        state.fail_next_status = 500
+        staged_events.clear()
+        err_1 = jira_sync.poll_project(project_id)
+        assert err_1["ok"] is False
+        assert len(staged_events) == 1
+        assert staged_events[0][0] == "jira"
+        assert staged_events[0][2].get("kind") == "jira"
+        assert staged_events[0][2].get("jira") is True
+
+        state.fail_next_status = 500
+        staged_events.clear()
+        err_2 = jira_sync.poll_project(project_id)
+        assert err_2["ok"] is False
+        assert staged_events == []
+
+        staged_events.clear()
+        recovered = jira_sync.poll_project(project_id)
+        assert recovered["ok"] is True
+        assert recovered["pulled"] == 0
+        assert len(staged_events) == 1
+        assert staged_events[0][0] == "jira"
+        assert staged_events[0][2].get("kind") == "jira"
+
+        # 5. Board-open pull (pullOnly=True) pulls immediately even within 60s, respects short
+        #    cooldown, resets the 60s timer, and does NOT push unlinked tickets.
+        asyncio.run(
+            svc.item_create(
+                _AnyArgs(
+                    projection="lens",
+                    item={
+                        "id": "item-unlinked-on-open",
+                        "title": "Unlinked ticket must not push on board open",
+                        "description": "",
+                        "status": "todo",
+                        "priority": "medium",
+                        "egregoreProjectId": project_id,
+                        "createdAt": 1_760_000_000_001,
+                        "updatedAt": 1_760_000_000_001,
+                    },
+                ),
+                None,
+            )
+        )
+        # Move issue to Done in Jira while only 10s have elapsed since last poll (< 60s fallback).
+        state.issues[issue_key]["fields"]["status"] = {
+            "id": "10004",
+            "name": "Done",
+            "statusCategory": {"key": "done"},
+        }
+        state.issues[issue_key]["fields"]["updated"] = "2026-12-21T01:06:00.000+0000"
+        issues_before_open = len(state.issues)
+
+        staged_events.clear()
+        open_res = jira_sync.pull_on_board_open(project_id, now_ms=t0 + 70_000)
+        assert open_res["ok"] is True
+        assert open_res["pulled"] == 1
+        assert open_res["pushed"] == 0
+        assert open_res["polledProjects"] == 1
+        assert len(state.issues) == issues_before_open  # did NOT create Jira issue for unlinked ticket
+        assert any(p.get("kind") == "item" and rid == "item-churn-1" for _, rid, p in staged_events)
+
+        # Immediate repeat open within cooldown (1s later) is coalesced with zero Jira HTTP call.
+        searches_after_open = _search_count()
+        burst_res = jira_sync.pull_on_board_open(project_id, now_ms=t0 + 71_000)
+        assert burst_res["ok"] is True
+        assert burst_res["polledProjects"] == 0
+        assert burst_res["skippedProjects"] == 1
+        assert _search_count() == searches_after_open
+
+        # RPC wire board.jira_sync_now with pullOnly=True delegates cleanly to pull_on_board_open.
+        jira_sync._LAST_POLL_BY_PROJECT.clear()
+        staged_events.clear()
+        wire_open = asyncio.run(svc.jira_sync_now(_AnyArgs(projectId=project_id, pullOnly=True), None))
+        assert wire_open["ok"] is True
+        assert wire_open["pushed"] == 0
+        assert wire_open["pulled"] == 0
+        assert wire_open["polledProjects"] == 1
+        assert staged_events == []
     finally:
         server.shutdown()

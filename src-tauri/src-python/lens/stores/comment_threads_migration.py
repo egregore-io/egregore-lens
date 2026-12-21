@@ -1,10 +1,10 @@
-"""The one ratified comment store migration: C39 v1 -> v2.
+"""The one ratified comment store migration: C39 revision 1 -> revision 2.
 
 Contract exception (C39): exactly ``comment_entries`` and
 ``comment_entry_recipients`` are reconstructed once, inside one
 ``BEGIN IMMEDIATE`` transaction, in SQLite's documented order (create
 replacement, copy, verify, drop old, rename). It runs only from a fully
-recognised v1 state after a dependency preflight. Anything partial or unknown
+recognised revision 1 state after a dependency preflight. Anything partial or unknown
 is refused with no writes. There is never a reset, a fallback rebuild or
 ``writable_schema``, and no other table is ever rebuilt. This module is not a
 generic destructive-upgrade door: the step list, the copied columns and the
@@ -49,7 +49,7 @@ CURRENT_NEW_TABLES = ("comment_entry_admissions", "comment_reply_capabilities", 
 CURRENT_TABLES = LEGACY_TABLES + CURRENT_NEW_TABLES
 
 # ---------------------------------------------------------------------------
-# Frozen v1: the C39 definitions exactly as main shipped them (37891824).
+# Frozen revision 1: the C39 definitions exactly as main shipped them (37891824).
 # ---------------------------------------------------------------------------
 
 _LEGACY_OBJECTS: tuple[tuple[str, str, str], ...] = (
@@ -200,7 +200,7 @@ _LEGACY_OBJECTS: tuple[tuple[str, str, str], ...] = (
 _LEGACY_BY_NAME = {name: sql for _kind, name, sql in _LEGACY_OBJECTS}
 
 # ---------------------------------------------------------------------------
-# v2: the rebuilt tables, their owned objects, and the new tables.
+# revision 2: the rebuilt tables, their owned objects, and the new tables.
 # ---------------------------------------------------------------------------
 
 _CURRENT_TABLE_TEMPLATES = {
@@ -290,7 +290,7 @@ _REPLY_CAPABILITY_IMMUTABLE = (
     "issued_at_ms", "expires_at_ms",
 )
 
-#: Tables new in v2 (created additively, in the same transaction).
+#: Tables new in revision 2 (created additively, in the same transaction).
 _CURRENT_NEW_OBJECTS: tuple[tuple[str, str, str], ...] = (
     (
         "table",
@@ -449,7 +449,7 @@ _CURRENT_NEW_OBJECTS: tuple[tuple[str, str, str], ...] = (
 
 
 def current_table_sql(table: str) -> str:
-    """The canonical v2 CREATE statement of a rebuilt table."""
+    """The canonical revision 2 CREATE statement of a rebuilt table."""
     return _CURRENT_TABLE_TEMPLATES[table].format(name=table)
 
 
@@ -473,7 +473,7 @@ def _owner_of(step: tuple[str, str, str]) -> str:
     return "comment_entry_recipients" if "comment_entry_recipients" in step[1] else "comment_entries"
 
 
-#: Every v2 object in creation order (the live DDL builds a fresh store from this).
+#: Every revision 2 object in creation order (the live DDL builds a fresh store from this).
 CURRENT_OBJECTS: tuple[tuple[str, str, str], ...] = _current_objects()
 
 # ---------------------------------------------------------------------------
@@ -606,7 +606,7 @@ class TableShape:
 
 @dataclass(frozen=True)
 class Recognition:
-    state: str  # "absent" | "v1" | "v2" | "unknown"
+    state: str  # "absent" | "revision 1" | "revision 2" | "unknown"
     reason: str = ""
 
 
@@ -652,11 +652,12 @@ def table_shape(conn: Any, table: str) -> TableShape | None:
 
 @lru_cache(maxsize=None)
 def _reference(version: str) -> dict[str, TableShape]:
-    from lens.plugin.data import open_memory_sqlite
+    # Stdlib only: lens_thread.py imports this under a bare system python3 -I.
+    from lens.stores.standalone_sqlite import open_memory
 
     objects = _LEGACY_OBJECTS if version == "v1" else CURRENT_OBJECTS
     tables = LEGACY_TABLES if version == "v1" else CURRENT_TABLES
-    mem = open_memory_sqlite(reason="comment_threads_v2_migration")
+    mem = open_memory()
     try:
         for _kind, _name, sql in objects:
             mem.execute(sql)
@@ -675,7 +676,7 @@ def table_state(conn: Any, table: str) -> str:
 
     - "absent": no object of any type holds the name in main or TEMP (ASCII
       case-insensitive) and nothing in TEMP is attached to it;
-    - "exact": the name is the v2 table with exactly its owned indexes and
+    - "exact": the name is the revision 2 table with exactly its owned indexes and
       triggers (``table_shape``), and nothing in TEMP holds or shadows it.
       Exactness is about the table and its owned dependencies: an unrelated
       main trigger that merely shares the name while attached to another
@@ -823,7 +824,7 @@ def _reference_problem(conn: Any) -> str | None:
     return None
 
 
-#: Every object v1 attaches to the two rebuilt tables (automatic indexes aside).
+#: Every object revision 1 attaches to the two rebuilt tables (automatic indexes aside).
 _LEGACY_ATTACHED = {
     "comment_entries": {
         ("table", "comment_entries"),
@@ -928,7 +929,7 @@ def _mismatch_condition(columns: tuple[str, ...]) -> str:
 
 
 def verify_copy(conn: Any, table: str) -> None:
-    """Storage-class-aware comparison of every v1 column, in rowid batches."""
+    """Storage-class-aware comparison of every revision 1 column, in rowid batches."""
     old, new = table, REPLACEMENT_NAMES[table]
     if conn.execute(f"SELECT COUNT(*) FROM {old}").fetchone() != conn.execute(
         f"SELECT COUNT(*) FROM {new}"
@@ -1002,8 +1003,8 @@ def seed_store_identity(conn: Any) -> None:
 
 
 def migrate_legacy_comment_threads(conn: Any) -> None:
-    """Rebuild the two tables and add the v2 objects. The caller holds
-    ``BEGIN IMMEDIATE``, has recognised exact v1 under that lock, and rolls
+    """Rebuild the two tables and add the revision 2 objects. The caller holds
+    ``BEGIN IMMEDIATE``, has recognised exact revision 1 under that lock, and rolls
     back on any exception."""
     preflight(conn)
     counts, orphans = _baseline(conn)

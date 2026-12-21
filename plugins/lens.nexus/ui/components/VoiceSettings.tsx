@@ -1,4 +1,4 @@
-// Settings · Voice (v5): microphone test, dictation, voice models, the
+// Settings · Voice: microphone test, dictation, voice models, the
 // voice model page and the Read aloud page. The phone shows the read-only
 // model registry and never endpoint controls.
 import { AccessLead, InsetBox } from "./access/AccessKit";
@@ -13,6 +13,7 @@ import {
 } from "@/ui/design/primitives/overlays";
 import { Button, Input, Select } from "@/ui/design/primitives/controls";
 import { chooseDictationSource, useDictationSource } from "../phoneDictation";
+import { saveDictationCleanup, useDictationCleanup } from "../dictationCleanup";
 import type { NexusUi } from "../runtime";
 import { useNexusSnapshot } from "../hooks";
 import { visibleMembers } from "../model";
@@ -40,7 +41,7 @@ type Entry = {
   name: string;
   endpoint: string;
   keyRef?: string | null;
-  /** Off models stay stored but are never chosen (T-1532). */
+  /** Off models stay stored but are never chosen. */
   enabled?: boolean;
 };
 type Cleanup = "codex" | "claude" | "off";
@@ -267,6 +268,9 @@ function VoiceMain({
   const [dictation, setDictation] = useState(source);
   const [cleanup, setCleanup] = useState<Cleanup | null>(null);
   const [readReplies, setReadReplies] = useState(readAloud.mode === "always");
+  const tidySaved = useDictationCleanup();
+  const [tidy, setTidy] = useState(tidySaved);
+  useEffect(() => setTidy(tidySaved), [tidySaved]);
   const [notice, setNotice] = useState<{ error: boolean; text: string } | null>(null);
   const [saving, setSaving] = useState(false);
   const [sample, setSample] = useState<"idle" | "playing" | "failed">("idle");
@@ -307,6 +311,7 @@ function VoiceMain({
     setNotice(null);
     try {
       chooseDictationSource(dictation);
+      saveDictationCleanup(tidy);
       saveReadAloudPrefs({
         ...readAloud,
         mode: readReplies ? "always" : readAloud.mode === "always" ? "request" : readAloud.mode,
@@ -372,6 +377,15 @@ function VoiceMain({
                 </Select>
               </FormField>
             ) : null}
+            <div className="nx-voice-toggle" data-settings-row="dictation-cleanup">
+              <ToggleRow
+                title="Clean up dictation"
+                subtitle="Tidy dictated words in the composer · This device"
+                checked={tidy}
+                disabled={saving}
+                onChange={setTidy}
+              />
+            </div>
             <div className="nx-voice-toggle">
               <ToggleRow
                 title={

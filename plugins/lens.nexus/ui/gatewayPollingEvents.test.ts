@@ -1,4 +1,4 @@
-/** T-1902 regression tests: eliminate Gateway polling & roster.changed amplification storms. */
+/** regression tests: eliminate Gateway polling & roster.changed amplification storms. */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PluginContext } from "./plugin-api";
@@ -20,7 +20,7 @@ function makeStore(options?: ConstructorParameters<typeof NexusStore>[1]) {
         connected: true,
         gatewayUrl: "http://127.0.0.1:4100",
         writeAuthenticated: true,
-        localOperatorName: "Owner",
+        localOperatorName: "Supervisor",
         localOperatorProject: "egregore",
       };
     }
@@ -204,7 +204,7 @@ describe("event-driven roster coalescing and scoped refresh", () => {
   });
 
   it("ensurePeerLinksCached uses slow fallback TTL instead of 15s polling and refreshes immediately on peer-links.changed", async () => {
-    const invoke = vi.fn(async () => ({ node: "pop-os", links: [] }));
+    const invoke = vi.fn(async () => ({ node: "workstation", links: [] }));
     const backend = { invoke: invoke as <T = unknown>(verb: string, args?: Record<string, unknown>) => Promise<T> };
 
     ensurePeerLinksCached(backend, "http://127.0.0.1:4100", "scope-1");

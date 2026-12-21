@@ -15,10 +15,10 @@ const uiWith = (result: unknown) =>
 
 describe("AgentActivity", () => {
   it("draws 42 bars scaled to the busiest hour from agent_activity_history", async () => {
-    const ui = uiWith({ available: true, agentId: "a_timber", bucket: "1h", end: points[41].start, points });
-    render(<AgentActivity ui={ui} agentId="a_timber" testId="bars" fallback={<p>Activity history is not available yet</p>} />);
+    const ui = uiWith({ available: true, agentId: "a_designer", bucket: "1h", end: points[41].start, points });
+    render(<AgentActivity ui={ui} agentId="a_designer" testId="bars" fallback={<p>Activity history is not available yet</p>} />);
     const bars = await screen.findByTestId("bars");
-    expect(ui.ctx.backend.invoke).toHaveBeenCalledWith("agent_activity_history", { agentId: "a_timber", buckets: 42, bucket: "1h" });
+    expect(ui.ctx.backend.invoke).toHaveBeenCalledWith("agent_activity_history", { agentId: "a_designer", buckets: 42, bucket: "1h" });
     const marks = bars.querySelectorAll("i");
     expect(marks).toHaveLength(42);
     expect((marks[40] as HTMLElement).style.height).toBe("100%");
@@ -29,7 +29,7 @@ describe("AgentActivity", () => {
 
   it("keeps the not-available state when the Gateway has no reading", async () => {
     const ui = uiWith({ available: false });
-    render(<AgentActivity ui={ui} agentId="a_timber" testId="bars" fallback={<p>Activity history is not available yet</p>} />);
+    render(<AgentActivity ui={ui} agentId="a_designer" testId="bars" fallback={<p>Activity history is not available yet</p>} />);
     await waitFor(() => expect(ui.ctx.backend.invoke).toHaveBeenCalled());
     expect(screen.getByText("Activity history is not available yet")).toBeTruthy();
     expect(screen.queryByTestId("bars")).toBeNull();

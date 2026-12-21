@@ -15,7 +15,7 @@ def _string_key(value: Any, fallback: str) -> str:
 
 
 def _publish_known_lane(kind: str, payload: dict[str, Any]) -> bool:
-    """Route core change kinds onto their declared Lens event-bus lanes (T-1481).
+    """Route core change kinds onto their declared Lens event-bus lanes.
 
     Returns True when the event was handled by a core bus lane so the caller
     does not duplicate it onto the legacy global ``agui`` channel.

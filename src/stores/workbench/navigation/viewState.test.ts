@@ -142,8 +142,8 @@ describe("deriveViewState", () => {
     const terminalBinding = {
       endpoint: {
         providerId: "lens.plugins.nexus.terminal",
-        endpointId: "agent:harbor",
-        title: "harbor",
+        endpointId: "agent:helper",
+        title: "helper",
         writable: true,
       },
     };
@@ -153,7 +153,7 @@ describe("deriveViewState", () => {
         surface({
           id: "s-term",
           kind: "terminal",
-          title: "harbor terminal",
+          title: "helper terminal",
           terminalBinding,
         }),
       ]),
@@ -161,7 +161,7 @@ describe("deriveViewState", () => {
     expect(result.ref).toEqual({
       kind: "terminal",
       terminalBinding,
-      title: "harbor terminal",
+      title: "helper terminal",
     });
     expect(result.surfaceIds).toEqual(["s-term"]);
   });

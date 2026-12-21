@@ -51,7 +51,7 @@ import { useDesignRun } from "./designRun/useDesignRun";
 import { folderApprovalLink, folderApprovals, folderPageApproval, folderPageState, folderScopeKey } from "./designRun/folderApproval";
 import "./mockups.css";
 
-// T-332 (C47): the Mock-ups pane. Lens serves the mock-up itself (electron/mockupHost.cjs) and the
+// (C47): the Mock-ups pane. Lens serves the mock-up itself (electron/mockupHost.cjs) and the
 // pane shows it as an artboard on a canvas, reviewed with the file review's layer (MockupReviewHost).
 // The address the webview loads is internal: the pane names a mock-up by its file and ticket only.
 
@@ -187,7 +187,7 @@ export function MockupsSurface({ contract }: Partial<PaneContributionRenderProps
   const runProbePath = doc && view !== "list" ? (runLink?.manifestPath ?? doc.path) : null;
   const runLoad = useDesignRun(runProbePath);
   const isRun = runLoad.status === "ready";
-  // T-1743: a plain mock-up folder read as boards; approvals stay on each page, nothing is written.
+  // a plain mock-up folder read as boards; approvals stay on each page, nothing is written.
   const isFolderRun = isRun && runLoad.read.derived === true;
   const runProbing = Boolean(runProbePath) && runLoad.status === "probing";
   // C47 R6 rollback: with the run reader off, a run link has no page of its own; show All
@@ -307,9 +307,9 @@ export function MockupsSurface({ contract }: Partial<PaneContributionRenderProps
     [projectMockups.selectedProjectId, projectMockups.projectTickets, projectMockups.tickets, currentWitness],
   );
 
-  // T-1774: with no ticket named, Approve preselects one: (1) the ticket whose Design field links this
+  // with no ticket named, Approve preselects one: (1) the ticket whose Design field links this
   // file or its folder, (2) the `t<N>-…` folder name's ticket, (3) the folder's recorded ticket
-  // (T-1185 catalog). The same matches lead the picker, which stays the fallback (Change).
+  // (catalog). The same matches lead the picker, which stays the fallback (Change).
   const pickerShown = Boolean(isRun && !runLoad.read.manifest.ticket);
   const findByAttachment = Boolean(doc) && (!ticketRef || pickerShown);
   const attachedDocuments = useTicketDocuments(availableTickets, visit, findByAttachment);
@@ -322,7 +322,7 @@ export function MockupsSurface({ contract }: Partial<PaneContributionRenderProps
     });
   }, [doc, findByAttachment, pickFolder, attachedDocuments, availableTickets, catalogEntryForDoc]);
 
-  // The single-page Approve has no Change: a Design-field tie there still asks (T-1185).
+  // The single-page Approve has no Change: a Design-field tie there still asks.
   const designTie = !pickerShown && autoPick.likely.filter((l) => l.source === "design").length > 1;
   const linkedTicket = !doc
     ? null
@@ -343,7 +343,7 @@ export function MockupsSurface({ contract }: Partial<PaneContributionRenderProps
 
   const canRecord = Boolean(review && currentWitness &&
     (!linkedTicket || (linkedTicket.egregoreProjectId && currentWitness.items.includes(linkedTicket))));
-  // T-1561 6.1: run approvals. Each revision's newest decision is approved only while its scope
+  // 6.1: run approvals. Each revision's newest decision is approved only while its scope
   // hash equals the revision's current scope; otherwise it is superseded and never borrowed.
   const [runApproval, setRunApproval] = useState<{
     approved: Set<string>; superseded: Set<string>; history: RunApprovalEvent[]; key: string; forKey: string;
@@ -354,7 +354,7 @@ export function MockupsSurface({ contract }: Partial<PaneContributionRenderProps
   const runGeneration = isRun ? runLoad.read.manifest.generation : 0;
   const reviewRuntime = runtime?.comments?.review;
   const [runApprovalSerial, setRunApprovalSerial] = useState(0);
-  // HOLD r2 (Tester): approvals belong to one run, project and ticket. Choosing another ticket for a
+  // HOLD r2 (Sender): approvals belong to one run, project and ticket. Choosing another ticket for a
   // ticketless run never borrows the first ticket's approvals or history.
   const runApprovalKey = runRoot && linkedTicket ? `${linkedTicket.egregoreProjectId ?? ""}|${linkedTicket.id}|${runRoot}` : "";
   // Decisions this window wrote, until the ticket read carries them (mergeRunDecisions).
@@ -414,7 +414,7 @@ export function MockupsSurface({ contract }: Partial<PaneContributionRenderProps
   }
   const handleRunApprove = useCallback(async (revision: string, expectedHash?: string, shownTicket?: string | null) => {
     const ticket = linkedTicket;
-    // T-1774: record on exactly the ticket the sheet showed; a preselect that moved since refuses.
+    // record on exactly the ticket the sheet showed; a preselect that moved since refuses.
     if (shownTicket !== undefined && (!ticket || shownTicket !== (ticket.ref ?? ticket.id))) {
       throw new Error("The ticket changed. Check it and approve again.");
     }
@@ -429,7 +429,7 @@ export function MockupsSurface({ contract }: Partial<PaneContributionRenderProps
     }
     const addLink = runtime?.actionItems?.addBoardLink;
     if (isFolderRun && runManifest && addLink && reviewRuntime) {
-      // T-1743: the same link the single-page Approve writes, on this page's file and version.
+      // the same link the single-page Approve writes, on this page's file and version.
       if (!runApprovalCurrent) throw new Error("Checking this ticket's approvals… Try again in a moment.");
       const page = await folderPageState(reviewRuntime.open, runManifest, runRoot, revision);
       if (expectedHash !== undefined && folderScopeKey(page) !== expectedHash) {
@@ -723,7 +723,7 @@ export function MockupsSurface({ contract }: Partial<PaneContributionRenderProps
   return (
     <section aria-label="Mock-ups" className="mockups-surface" data-testid="mockups-surface">
       {closeDrawer && doc && isRun ? (
-        // G6 (Operator, as G1): Lens's own drawer header; the run's controls sit in it, no V2 header below.
+        // G6 (Operator, as G1): Lens's own drawer header; the run's controls sit in it, no header below.
         <header data-phone-drawer-header="mockups">
           {header.identity?.leading}
           {runHeader ? (

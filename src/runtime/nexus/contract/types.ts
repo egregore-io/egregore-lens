@@ -2,9 +2,9 @@
 //
 // PROVENANCE (do not invent fields): the parked OpenAPI snapshot is
 // registry-level (routes + operationIds, no field schemas yet), so each type
-// below is sourced from either (a) harbor's stated contract (nexus lead, DMs
-// 2026-07-03) or (b) shapes observed from the LIVE daemon (this machine's
-// bus). When harbor freezes the authoritative deploy snapshot with schemas,
+// below is sourced from either (a) editor's stated contract (nexus lead, DMs
+// context) or (b) shapes observed from the LIVE daemon (this machine's
+// bus). When editor freezes the authoritative deploy snapshot with schemas,
 // regenerate against it and delete any divergence — the snapshot wins.
 //
 // JSON is camelCase on the wire (nexus-contracts convention).
@@ -18,10 +18,10 @@ export type NexusAgentKind =
   | "hermes"
   | "other";
 
-/** Heartbeat-derived presence. (source: harbor — runtime rows) */
+/** Heartbeat-derived presence. (source: editor — runtime rows) */
 export type NexusPresence = "online" | "offline" | "away";
 
-/** Runtime transport. (source: harbor — runtime rows; attach-ability is
+/** Runtime transport. (source: editor — runtime rows; attach-ability is
  * currently INFERRED from transport until the declared capabilities[]
  * addition lands on agent.runtimes) */
 export type NexusTransport =
@@ -81,7 +81,7 @@ export type NexusAgentShowResult = {
   runtimes: readonly NexusRuntime[];
 };
 
-/** Live runtime row — read `agent.runtimes`. (source: harbor) */
+/** Live runtime row — read `agent.runtimes`. (source: editor) */
 export type NexusRuntime = {
   name: string;
   transport: NexusTransport;
@@ -90,7 +90,7 @@ export type NexusRuntime = {
   cwd: string;
   startedAt: number;
   lastHeartbeat: number;
-  /** Declared ACP capability set — pending harbor's agent.runtimes addition;
+  /** Declared ACP capability set — pending editor's agent.runtimes addition;
    * absent today (attach inferred from transport). */
   capabilities?: readonly ("prompt" | "observe" | "attach")[];
   subagents?: readonly NexusSubagent[];

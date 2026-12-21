@@ -1,4 +1,4 @@
-"""Tests for T-781: Lens Plugin MCP Contract, local-direct policy, focus switches, remote refusal, and Action Board tools."""
+"""Tests for Lens Plugin MCP Contract, local-direct policy, focus switches, remote refusal, and Action Board tools."""
 
 from __future__ import annotations
 
@@ -100,8 +100,8 @@ def action_board_registry(isolated_env: Path) -> PluginToolRegistry:
 
 
 def _caller(
-    agent_id: str = "agent-triage",
-    name: str = "Triage",
+    agent_id: str = "agent-triager",
+    name: str = "Triager",
     *,
     session_id: str | None = "sess-1",
     origin: str = "local",
@@ -303,7 +303,7 @@ async def test_registry_enforces_enable_disable_timeout_output_schema_and_size(t
         assert len(reg.list_tools()) == 3
 
         # Audit log recorded all three failures
-        audits = store.list_audit(agent_id="agent-triage", limit=10)
+        audits = store.list_audit(agent_id="agent-triager", limit=10)
         error_codes = {a["errorCode"] for a in audits}
         assert {"timeout", "invalid_output", "response_too_large"} <= error_codes
     finally:
@@ -747,7 +747,7 @@ async def test_action_board_full_lifecycle_and_agent_attribution(
 ) -> None:
     app = FakeAppHandle()
     nel = _caller("agent-nel", "Nel", session_id="s-nel", role="pm")
-    agent_caller = _caller("agent-bravo", "Bravo", session_id="s-bravo", role="agent")
+    agent_caller = _caller("agent-builder", "Builder", session_id="s-builder", role="agent")
 
     # No grants or rules needed: local agents execute directly with attribution!
     # 1. Create two tickets attributed to Nel
@@ -790,7 +790,7 @@ async def test_action_board_full_lifecycle_and_agent_attribution(
     assert searched["structuredContent"]["total"] == 1
     assert searched["structuredContent"]["items"][0]["ref"] == "T-1"
 
-    # 3. O12: non-PM agent caller (Bravo) is refused start/pause; PM (Nel) succeeds
+    # 3. O12: non-PM agent caller (Reviewer) is refused start/pause; PM (Nel) succeeds
     with pytest.raises(PluginToolError) as pm_only_exc:
         await action_board_registry.call_tool(
             "action_board__update_item",
@@ -806,9 +806,9 @@ async def test_action_board_full_lifecycle_and_agent_attribution(
             "itemId": "T-1",
             "status": "in_progress",
             "priority": "urgent",
-            "assigneeId": "bravo",
+            "assigneeId": "builder",
             "assigneeType": "agent",
-            "updateNote": "Handing off to Bravo for independent verification.",
+            "updateNote": "Handing off to Builder for independent verification.",
         },
         nel,
         app_handle=app,
@@ -817,7 +817,7 @@ async def test_action_board_full_lifecycle_and_agent_attribution(
     assert upd["structuredContent"]["item"]["priority"] == "urgent"
     assert upd["structuredContent"]["updatedByAgentName"] == "Nel"
 
-    # 4. Add typed progress update (held with findings) attributed to Bravo
+    # 4. Add typed progress update (held with findings) attributed to Reviewer
     held = await action_board_registry.call_tool(
         "action_board__add_update",
         {
@@ -829,11 +829,11 @@ async def test_action_board_full_lifecycle_and_agent_attribution(
         agent_caller,
         app_handle=app,
     )
-    assert held["structuredContent"]["update"]["author"] == "Bravo"
+    assert held["structuredContent"]["update"]["author"] == "Builder"
     assert held["structuredContent"]["update"]["kind"] == "held"
     assert len(held["structuredContent"]["update"]["findings"]) == 2
 
-    # 5. Open a task comment thread (Nel) and reply to it (Bravo)
+    # 5. Open a task comment thread (Nel) and reply to it (Reviewer)
     opened = await action_board_registry.call_tool(
         "action_board__comment_item",
         {
@@ -860,8 +860,8 @@ async def test_action_board_full_lifecycle_and_agent_attribution(
         app_handle=app,
     )
     assert replied["structuredContent"]["action"] == "replied"
-    assert replied["structuredContent"]["authorId"] == "agent-bravo"
-    assert replied["structuredContent"]["authorName"] == "Bravo"
+    assert replied["structuredContent"]["authorId"] == "agent-builder"
+    assert replied["structuredContent"]["authorName"] == "Builder"
 
     # Foreign thread check: replying to T-1's thread while targeting T-2 must fail!
     with pytest.raises(ToolInvalidInputError, match="does not belong to ticket"):
@@ -913,13 +913,13 @@ async def test_action_board_full_lifecycle_and_agent_attribution(
     assert ("status_change", "Nel") in authors_by_kind
     assert ("assignee_change", "Nel") in authors_by_kind
     assert ("note", "Nel") in authors_by_kind
-    assert ("held", "Bravo") in authors_by_kind
+    assert ("held", "Builder") in authors_by_kind
     assert len(d["associations"]["documents"]) == 1
     assert len(d["associations"]["links"]) == 1
     assert len(d["threads"]) == 1
     thread_entries = d["threads"][0]["entries"]
-    assert [e["author"]["label"] for e in thread_entries] == ["Nel", "Bravo"]
-    assert [e["author"]["id"] for e in thread_entries] == ["agent-nel", "agent-bravo"]
+    assert [e["author"]["label"] for e in thread_entries] == ["Nel", "Builder"]
+    assert [e["author"]["id"] for e in thread_entries] == ["agent-nel", "agent-builder"]
 
     # T-2 shows blocked by T-1
     detail2 = await action_board_registry.call_tool(
@@ -934,7 +934,7 @@ async def test_action_board_full_lifecycle_and_agent_attribution(
     # 8. Close T-1 with a closing note attributed to Nel
     closed = await action_board_registry.call_tool(
         "action_board__close_item",
-        {"itemId": "T-1", "note": "Shipped and verified by Bravo.", "disposition": "done"},
+        {"itemId": "T-1", "note": "Shipped and verified by Builder.", "disposition": "done"},
         nel,
         app_handle=app,
     )
@@ -970,10 +970,10 @@ async def test_action_board_full_lifecycle_and_agent_attribution(
     assert deleted["structuredContent"]["deletedByAgentId"] == "agent-nel"
     assert deleted["structuredContent"]["deletedByAgentName"] == "Nel"
 
-    # Audit log has full trail attributed to Nel and Bravo
+    # Audit log has full trail attributed to Nel and Reviewer
     audits = action_board_registry.permissions.list_audit(limit=50)
     assert len(audits) >= 12
-    assert {a["agentName"] for a in audits} >= {"Nel", "Bravo"}
+    assert {a["agentName"] for a in audits} >= {"Nel", "Builder"}
 
 
 # ---------------------------------------------------------------------------
@@ -995,7 +995,7 @@ async def test_plugin_tools_ipc_commands_and_mcp_server_dispatch(
         # IPC catalog listing: all 12 Action Board tools allowed directly for local caller
         listed = await dispatch(
             "plugins.tools_list",
-            {"caller": {"agentId": "agent-triage", "name": "Triage", "origin": "local"}},
+            {"caller": {"agentId": "agent-triager", "name": "Triager", "origin": "local"}},
             app,
         )
         assert len(listed["tools"]) == 12
@@ -1011,7 +1011,7 @@ async def test_plugin_tools_ipc_commands_and_mcp_server_dispatch(
             {
                 "tool": "action_board__create_item",
                 "arguments": {"title": "Via IPC bridge", "projectId": "proj-x"},
-                "caller": {"agentId": "agent-triage", "name": "Triage", "origin": "local"},
+                "caller": {"agentId": "agent-triager", "name": "Triager", "origin": "local"},
             },
             app,
         )
@@ -1023,7 +1023,7 @@ async def test_plugin_tools_ipc_commands_and_mcp_server_dispatch(
         focus_off = await dispatch(
             "plugins.tools_focus_set",
             {
-                "agentId": "agent-triage",
+                "agentId": "agent-triager",
                 "toolName": "action_board__delete_item",
                 "enabled": False,
             },
@@ -1032,7 +1032,7 @@ async def test_plugin_tools_ipc_commands_and_mcp_server_dispatch(
         assert focus_off["ok"] is True
         focus_list = await dispatch(
             "plugins.tools_focus_list",
-            {"agentId": "agent-triage"},
+            {"agentId": "agent-triager"},
             app,
         )
         assert len(focus_list["toolFocus"]) == 1
@@ -1041,7 +1041,7 @@ async def test_plugin_tools_ipc_commands_and_mcp_server_dispatch(
         filtered_list = await dispatch(
             "plugins.tools_list",
             {
-                "caller": {"agentId": "agent-triage", "name": "Triage", "origin": "local"},
+                "caller": {"agentId": "agent-triager", "name": "Triager", "origin": "local"},
                 "filterDenied": True,
             },
             app,
@@ -1055,7 +1055,7 @@ async def test_plugin_tools_ipc_commands_and_mcp_server_dispatch(
             {
                 "tool": "action_board__create_item",
                 "arguments": {"title": "Delete me while hidden", "projectId": "proj-x"},
-                "caller": {"agentId": "agent-triage", "name": "Triage", "origin": "local"},
+                "caller": {"agentId": "agent-triager", "name": "Triager", "origin": "local"},
             },
             app,
         )
@@ -1065,7 +1065,7 @@ async def test_plugin_tools_ipc_commands_and_mcp_server_dispatch(
             {
                 "tool": "action_board__delete_item",
                 "arguments": {"itemId": temp_id},
-                "caller": {"agentId": "agent-triage", "name": "Triage", "origin": "local"},
+                "caller": {"agentId": "agent-triager", "name": "Triager", "origin": "local"},
             },
             app,
         )
@@ -1076,7 +1076,7 @@ async def test_plugin_tools_ipc_commands_and_mcp_server_dispatch(
         reset_res = await dispatch(
             "plugins.tools_focus_reset",
             {
-                "agentId": "agent-triage",
+                "agentId": "agent-triager",
                 "toolName": "action_board__delete_item",
             },
             app,
@@ -1107,7 +1107,7 @@ async def test_plugin_tools_ipc_commands_and_mcp_server_dispatch(
 
         audit_res = await dispatch(
             "plugins.tools_audit_list",
-            {"agentId": "agent-triage", "limit": 10},
+            {"agentId": "agent-triager", "limit": 10},
             app,
         )
         assert any(e["toolName"] == "action_board__create_item" and e["ok"] for e in audit_res["entries"])
@@ -1133,8 +1133,8 @@ async def test_plugin_tools_ipc_commands_and_mcp_server_dispatch(
         assert unauth["errorCode"] == "unauthenticated"
 
         # MCP server lists all 9 client-neutral Action Board tools for local caller
-        monkeypatch.setenv("LENS_MCP_AGENT_ID", "agent-triage")
-        monkeypatch.setenv("LENS_MCP_AGENT_NAME", "Triage")
+        monkeypatch.setenv("LENS_MCP_AGENT_ID", "agent-triager")
+        monkeypatch.setenv("LENS_MCP_AGENT_NAME", "Triager")
         monkeypatch.setenv("LENS_MCP_ORIGIN", "local")
         mcp_tools = await mcp_server.handle_list_tools()
         mcp_names = {t.name for t in mcp_tools}

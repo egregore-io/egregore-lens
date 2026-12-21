@@ -115,9 +115,9 @@ describe("createPaletteItemSource (lens.nexus)", () => {
     const harness = makeFakeUi({
       members: [
         {
-          agentId: "a_rover",
-          name: "rover",
-          sessionId: "s_rover",
+          agentId: "a_reviewer",
+          name: "reviewer",
+          sessionId: "s_reviewer",
           agent: "claude",
           role: "builder",
           presence: "online",
@@ -133,8 +133,8 @@ describe("createPaletteItemSource (lens.nexus)", () => {
           currentWork: null,
         },
         {
-          name: "owner",
-          sessionId: "s_owner",
+          name: "principal",
+          sessionId: "s_principal",
           agent: "human",
           kind: "human",
           role: null,
@@ -143,8 +143,8 @@ describe("createPaletteItemSource (lens.nexus)", () => {
         },
       ],
       threads: [
-        { name: "general", members: ["rover", "owner"], lastAt: 1_700_000_000 },
-        { name: "archived-chan", members: ["rover"], lastAt: 1_700_000_005 },
+        { name: "general", members: ["reviewer", "principal"], lastAt: 1_700_000_000 },
+        { name: "archived-chan", members: ["reviewer"], lastAt: 1_700_000_005 },
       ],
     });
     harness.setArchived(["archived-chan"]);
@@ -153,24 +153,24 @@ describe("createPaletteItemSource (lens.nexus)", () => {
     const items = source.getSnapshot();
 
     // Internal egregore member and archived channel are excluded.
-    expect(items.map((item) => item.label)).toEqual(["rover", "owner", "#general", "Add account"]);
+    expect(items.map((item) => item.label)).toEqual(["reviewer", "principal", "#general", "Add account"]);
 
-    const agentItem = items.find((item) => item.label === "rover")!;
+    const agentItem = items.find((item) => item.label === "reviewer")!;
     expect(agentItem.kind).toBe("person");
     expect(agentItem.avatarSeed).toBeTruthy();
     expect(agentItem.harness?.label).toBe("Claude Code");
     expect(agentItem.state).toEqual({ label: "online", tone: "positive" });
 
     agentItem.run();
-    expect(harness.openAgentSession).toHaveBeenCalledWith("rover", {
-      agentId: "a_rover",
-      sessionId: "s_rover",
+    expect(harness.openAgentSession).toHaveBeenCalledWith("reviewer", {
+      agentId: "a_reviewer",
+      sessionId: "s_reviewer",
     });
 
-    const humanItem = items.find((item) => item.label === "owner")!;
+    const humanItem = items.find((item) => item.label === "principal")!;
     expect(humanItem.harness?.label).toBe("Human");
     humanItem.run();
-    expect(harness.openConversation).toHaveBeenCalledWith("dm", "owner");
+    expect(harness.openConversation).toHaveBeenCalledWith("dm", "principal");
     expect(harness.openAgentSession).toHaveBeenCalledTimes(1);
 
     const general = items.find((item) => item.label === "#general")!;
@@ -187,9 +187,9 @@ describe("createPaletteItemSource (lens.nexus)", () => {
     const harness = makeFakeUi({
       members: [
         {
-          agentId: "a_rover_original",
-          name: "rover",
-          sessionId: "s_rover_1",
+          agentId: "a_reviewer_original",
+          name: "reviewer",
+          sessionId: "s_reviewer_1",
           agent: "claude",
           role: null,
           presence: "online",
@@ -205,9 +205,9 @@ describe("createPaletteItemSource (lens.nexus)", () => {
     harness.setSnapshot({
       members: [
         {
-          agentId: "a_rover_replacement",
-          name: "rover",
-          sessionId: "s_rover_2",
+          agentId: "a_reviewer_replacement",
+          name: "reviewer",
+          sessionId: "s_reviewer_2",
           agent: "codex",
           role: null,
           presence: "online",
@@ -227,9 +227,9 @@ describe("createPaletteItemSource (lens.nexus)", () => {
     const harness = makeFakeUi({
       members: [
         {
-          agentId: "a_rover",
-          name: "rover",
-          sessionId: "s_rover",
+          agentId: "a_reviewer",
+          name: "reviewer",
+          sessionId: "s_reviewer",
           agent: "codex",
           role: null,
           presence: "busy",
@@ -244,9 +244,9 @@ describe("createPaletteItemSource (lens.nexus)", () => {
 
     harness.setActiveLane({
       mode: "session",
-      target: "rover",
-      agentId: "a_rover",
-      sessionId: "s_rover",
+      target: "reviewer",
+      agentId: "a_reviewer",
+      sessionId: "s_reviewer",
       gatewayUrl: "http://127.0.0.1:4300",
     });
 

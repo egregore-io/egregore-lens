@@ -727,7 +727,7 @@ export function PluginNavBridge() {
     [],
   );
   // Binding identity belongs to this mounted shell, not its reactive nav value.
-  // T-1771: access reviews open in the Plugins marketplace page on the exact
+  // access reviews open in the Plugins marketplace page on the exact
   // pair; Back returns to the view that asked, unless that was this page.
   useEffect(() => bindPluginAccessReviewNavigation((pair) => {
     const { navigation: nav, layout: current } = reviewTarget.current;
@@ -888,7 +888,7 @@ export function PluginNavBridge() {
         detail.placement,
         detail.paneContextBinding,
       );
-      // T-910 r2.1: the plugin's public door for "Open as tab in main": the
+      // the plugin's public door for "Open as tab in main": the
       // same open, run as a deliberate tab-in (one open path).
       if (detail.placement?.asTab === true) openAsTabInMain(run);
       else run();
@@ -998,7 +998,7 @@ function wrapInvokeForDevProof(
 }
 
 // --- ctx (provisional P1-8 shim) ----------------------------------------------
-// TODO(P1-8/oscar+warden): this is the MINIMAL ctx the surface plane needs to
+// TODO(P1-8/oscar+operator): this is the MINIMAL ctx the surface plane needs to
 // activate plugins. oscar's P1-8 replaces the internals (capability-gated
 // events, chatPlane, sessions) behind the SAME PluginContext type — plugins
 // don't change.
@@ -1165,7 +1165,7 @@ function buildCtx(
               ...(openPeekSession ? { openPeekSession: (token: string, entry: ScopedReferenceEntry, scope: ReferenceScope) => openPeekSession.call(rawOwner, token, entry, scope) } : {}),
               // Live channel peek session (scoped to this activation and surface scope).
               ...(openChannelPeekSession ? { openChannelPeekSession: (token: string, entry: ScopedReferenceEntry, scope: ReferenceScope) => openChannelPeekSession.call(rawOwner, token, entry, scope) } : {}),
-              // Shared peek protocol provider (T-1739).
+              // Shared peek protocol provider.
               ...(peekProvider ? {
                 peekProvider: {
                   resolve: (target, scope, signal) => peekProvider.resolve(target, scope, signal),
@@ -1301,7 +1301,7 @@ function buildCtx(
         }
       },
     },
-    // ONE invoke path (beatrice's P1-8 note): warden's primitive owns wire
+    // ONE invoke path (reviewer's P1-8 note): operator's primitive owns wire
     // derivation + verb validation + fail routing. The dev proof seam wraps
     // it (DEV-only) so forced failures stay drivable by the harness.
     backend: wrapInvokeForDevProof(
@@ -1722,8 +1722,8 @@ async function deactivateManifestPlugin(pluginId: string): Promise<void> {
 }
 
 
-// --- DEV-ONLY proof seam (liv's acceptance ask; never ships) -------------------
-// window.__lensPluginProof lets warden's harness drive the two remaining Wave-1
+// --- DEV-ONLY proof seam (editor's acceptance ask; never ships) -------------------
+// window.__lensPluginProof lets operator's harness drive the two remaining Wave-1
 // acceptance items without monkey-patching the frozen lensElectron bridge:
 //   forceBackendFailure -> proves ctx.fail -> toast + no-blank
 //   disable/enablePlugin -> proves namespace unload/reload (FE lifecycle;
@@ -1805,7 +1805,7 @@ function installDevProofSeam(): void {
       return lastRegistrationResult;
     },
     /** LIVE registry state (not history): manifest-fed plugin ids currently
-     * registered — disable drops the id, enable re-adds it (warden's 4th
+     * registered — disable drops the id, enable re-adds it (operator's 4th
      * acceptance check needs the round-trip observable). */
     get railDebug(): unknown {
       // DEV diagnosis: what the rail-slot resolver would see right now.
@@ -2795,6 +2795,11 @@ function makeLazyProjectActionItems(
     // unknown shape, or a retirement during the read also reports nothing.
     // Never a fabricated status.
     readStatus: () => readProjectActionItemsStatus(manifest.id, integrationId),
+    get pushedNeedsBadge(): boolean {
+      const bound = boundProjectActionItems(manifest.id, integrationId);
+      if (bound) return bound.pushedNeedsBadge === true;
+      return manifest.id === "lens.action-board";
+    },
     subscribe: (listener) => {
       let source: ProjectActionItemsSource | undefined;
       let unsubscribeSource: () => void = () => undefined;

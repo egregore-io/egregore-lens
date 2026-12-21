@@ -149,7 +149,7 @@ export function useActiveSessionSync(deps: Deps) {
       forgetRememberedActiveSessionId(eventSessionId);
       removeLocalSessionCaches(eventSessionId);
       coldSessionIdsRef.current.delete(eventSessionId);
-      // T-969: a queue is that session's state; it goes only with the session.
+      // a queue is that session's state; it goes only with the session.
       sessionQueues?.drop(eventSessionId);
     }
     if (payload?.deleted && payload.was_current) {

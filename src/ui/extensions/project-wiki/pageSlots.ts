@@ -1,4 +1,4 @@
-// Page slots (iteration 6, T-808): where other lanes plug into a Nerve Center page
+// Page slots (iteration 6): where other lanes plug into a Nerve Center page
 // without editing the page's files.
 //
 // - pageCommentsSlot (lane A4, rows C-056 to C-058): the owner chip in the page's top

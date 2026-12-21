@@ -34,7 +34,7 @@ export type NexusNativeDeliveryPosition = {
   tsMs?: number;
 };
 
-/** Extract all non-empty deduplicated clientMessageIds carried by a delivery_status event (T-1897). */
+/** Extract all non-empty deduplicated clientMessageIds carried by a delivery_status event. */
 export function deliveryStatusClientIds(
   event: NexusDeliveryStatusEvent | undefined | null,
 ): string[] {
@@ -52,7 +52,7 @@ export function deliveryStatusClientIds(
   return out;
 }
 
-/** Resolve the normalized T-1897 stage from either new `stage` or legacy `state`/`kind` fields. */
+/** Resolve the normalized stage from either new `stage` or legacy `state`/`kind` fields. */
 export function deliveryStatusStage(
   event: NexusDeliveryStatusEvent | undefined | null,
 ): NexusDeliveryNormalizedStage | undefined {
@@ -79,7 +79,7 @@ export function isNexusDeliveryQueuedInHarness(
 }
 
 /**
- * Single Lens helper interpreting Nexus's unified delivery-confirmation signal (T-1786 / T-1897).
+ * Single Lens helper interpreting Nexus's unified delivery-confirmation signal.
  *
  * Nexus owns delivery confirmation via its single normalized DeliveryStatus contract.
  * `queued_in_tui` proves terminal admission (holding the queue row without timing out)
@@ -508,7 +508,7 @@ function findPrimaryPositionSlot(
       rowOriginalIndex !== undefined &&
       candOrigIdx >= 0 &&
       candOrigIdx < rowOriginalIndex;
-    // T-1909: An unsettled live agent/tool row from an earlier turn that was
+    // An unsettled live agent/tool row from an earlier turn that was
     // ALREADY visible at or before this user message's timestamp (msg1 ->
     // reply1 -> msg2 while reply1 is still streaming/unrecorded in PACT) MUST
     // stay ahead of msg2 so msg2 never transiently sorts above reply1 and
@@ -526,7 +526,7 @@ function findPrimaryPositionSlot(
     //    projected `when` is 0 on Back/Forward remount): align by shared PACT file order.
     //    - Earlier PACT predecessors (`candPact < myPact`) establish a lower bound `minSlot = i + 1`
     //      so timestamp skew on an earlier row can NEVER teleport `row` above its own PACT
-    //      predecessors (T-1891: prevented -210 jump to index 0).
+    // predecessors (prevented -210 jump to index 0).
     //    - Later PACT successors (`candPact > myPact`) establish an upper bound `pactMatch = i`.
     if (myPact !== null) {
       if (candPact && candPact.fileIdentity === myPact.fileIdentity) {
@@ -548,7 +548,7 @@ function findPrimaryPositionSlot(
         // Only treat an unrecorded live assistant/tool row as a streaming reply to this
         // prompt if its timestamp is unknown or >= myTs; earlier non-PACT rows (e.g. a
         // previous turn's unrecorded reply or an earlier channel message from another
-        // agent) must stay BEFORE this prompt (T-1891 review r1).
+        // agent) must stay BEFORE this prompt (review r1).
         if (candTs === null || myTs === null || candTs >= myTs) {
           liveReplyMatch = i;
         }
@@ -705,10 +705,36 @@ function findArrivalSlot(
   return position;
 }
 
+// A live producer can resume the same display item as "id#1" after a
+// queued prompt. Keep adjacent blocks together until the recording arrives.
+// Only reorder the projection, preserving both block keys and their bodies.
+function keepLiveReplyTogether<T extends NexusConversationRow>(rows: T[]): T[] {
+  for (let i = 2; i < rows.length; i++) {
+    const prompt = rows[i - 1]!;
+    if (!prompt.mine || prompt.gapBefore || prompt.tool || prompt.channel) continue;
+    const first = rows[i - 2]!;
+    const next = rows[i]!;
+    if (!first.messageId || !next.messageId || next.gapBefore ||
+        first.projection !== "live-aggregate" || next.projection !== "live-aggregate" ||
+        first.mine || next.mine || first.channel || next.channel || first.tool || next.tool ||
+        first.author !== next.author || first.sessionId !== next.sessionId ||
+        first.sessionId !== prompt.sessionId || first.nativeTurnId !== next.nativeTurnId ||
+        !(first.when > 0) || first.when !== next.when ||
+        hasPactOrder(first) || hasPactOrder(next)) continue;
+    const match = /^(.*)#([1-9]\d*)$/.exec(next.messageId);
+    if (!match) continue;
+    const index = Number(match[2]);
+    if (first.messageId !== (index === 1 ? match[1] : match[1] + "#" + (index - 1))) continue;
+    rows[i - 1] = next;
+    rows[i] = prompt;
+  }
+  return rows;
+}
+
 /**
  * THE ONE unified conversation-row ordering module across EVERY surface in Lens
  * (session chat live + reload, Nexus channels/DMs, agent peeks, local chat cache, phone)
- * (T-1786 / T-1803). Never branches on harness name.
+ *. Never branches on harness name.
  *
  * Priority chain:
  *   1. `proxy`: position at which the message reached the model in the proxy request
@@ -745,7 +771,6 @@ export function orderConversationRows<T extends NexusConversationRow>(
     slots.push(i);
   }
 
-  let changed = false;
   const result = [...rows];
   for (const slots of slotsByFile.values()) {
     if (slots.length <= 1) continue;
@@ -759,7 +784,6 @@ export function orderConversationRows<T extends NexusConversationRow>(
       }
     }
     if (alreadySorted) continue;
-    changed = true;
     const sorted = slots
       .map((slot, idx) => ({ row: result[slot]!, coord: pactOrderOf(result[slot]!)!, idx }))
       .sort((a, b) => comparePactOrder(a.coord, b.coord) || a.idx - b.idx)
@@ -829,7 +853,7 @@ export function orderConversationRows<T extends NexusConversationRow>(
   }
 
   if (primaryRows.length === 0 && placedArrival.length === 0) {
-    return changed ? result : [...rows];
+    return keepLiveReplyTogether(result);
   }
 
   const movingRows = new Set<T>([
@@ -899,7 +923,7 @@ export function orderConversationRows<T extends NexusConversationRow>(
     placedMovingKeys.add(entry.row.key);
   }
 
-  return base;
+  return keepLiveReplyTogether(base);
 }
 
 /**
@@ -932,7 +956,7 @@ export function orderEvidenceRowIds(
 /**
  * Order a `NexusSessionStreamStore` row map using the exact same proxy -> transcript -> pact -> arrival
  * rule as `orderConversationRows` so live `upsert` / `delivery_status` mutations in the store
- * never remain in stale arrival order (T-1803).
+ * never remain in stale arrival order.
  */
 export function orderStreamRowsMap(
   rows: ReadonlyMap<string, NexusStreamRow>,
@@ -979,7 +1003,7 @@ export function orderStreamRowsMap(
 
 /**
  * Order lightweight peek messages (e.g. `AgentPeekMessage`) through the exact same
- * `orderConversationRows` engine so agent peeks never keep a bespoke splice path (T-1803).
+ * `orderConversationRows` engine so agent peeks never keep a bespoke splice path.
  */
 export function orderPeekMessages<
   T extends { id: string; mine: boolean; author: string; body: string; when?: number | null },
@@ -1106,7 +1130,7 @@ function primaryPosKeyOf(row: NexusConversationRow): string | null {
 
 export interface SessionOrderAuditContext {
   session: string;
-  /** Optional per-view identifier so concurrently mounted panes/peeks for the same session do not cross-contaminate indices (T-1891). */
+  /** Optional per-view identifier so concurrently mounted panes/peeks for the same session do not cross-contaminate indices. */
   viewerId?: string | null;
   harness?: string | null;
   isReload?: boolean;
@@ -1115,7 +1139,7 @@ export interface SessionOrderAuditContext {
 }
 
 /**
- * Per-session chat order auditor (T-1803).
+ * Per-session chat order auditor.
  *
  * Tracks each row's initial rendered index vs its current rendered index as live
  * events, proxy/transcript position, PACT coordinates, and reloads arrive:
@@ -1262,15 +1286,26 @@ export class SessionOrderAuditor {
   private readonly sessions = new Map<string, TrackedSessionState>();
   private readonly pendingReloadSessions = new Set<string>();
   private readonly MAX_TRACKED_ROWS_PER_SESSION = 600;
+  private readonly MAX_TRACKED_SESSIONS = 16;
+
+  trackedSessionCount(): number {
+    return this.sessions.size;
+  }
 
   markReload(session: string | null | undefined): void {
     const clean = typeof session === "string" ? session.trim() : "";
     if (clean) this.pendingReloadSessions.add(clean);
   }
 
-  clear(session?: string): void {
+  clear(session?: string, viewerId?: string): void {
     if (session) {
       const clean = session.trim();
+      const cleanViewer =
+        typeof viewerId === "string" && viewerId.trim() ? viewerId.trim() : null;
+      if (cleanViewer) {
+        this.sessions.delete(`${clean}\0${cleanViewer}`);
+        return;
+      }
       for (const key of [...this.sessions.keys()]) {
         if (key === clean || key.startsWith(`${clean}\0`)) {
           this.sessions.delete(key);
@@ -1305,6 +1340,15 @@ export class SessionOrderAuditor {
     let state = this.sessions.get(stateKey);
     if (!state) {
       state = { seeded: false, epoch: 0, rows: new Map() };
+      this.sessions.set(stateKey, state);
+      while (this.sessions.size > this.MAX_TRACKED_SESSIONS) {
+        const oldest = this.sessions.keys().next().value;
+        if (oldest === undefined || oldest === stateKey) break;
+        this.sessions.delete(oldest);
+      }
+    } else {
+      // Promote active session to MRU so open chats are never evicted.
+      this.sessions.delete(stateKey);
       this.sessions.set(stateKey, state);
     }
 
@@ -1370,7 +1414,7 @@ export class SessionOrderAuditor {
     // Only compare relative positions among rows that were ALL present in the
     // immediately preceding observation (`prev.lastObservedEpoch === prevEpoch`).
     // Mixing a row's stale `lastIndex` from an earlier window size against freshly
-    // updated indices from `prevEpoch` produces phantom inversions (T-1891).
+    // updated indices from `prevEpoch` produces phantom inversions.
     const sharedEntries: Array<{
       id: string;
       prevIndex: number;

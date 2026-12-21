@@ -29,7 +29,7 @@ it("keys only real session identity, not the display name or project, and separa
   expect(operatorSessionShellKey({ ...one, gatewayUrl: "" })).toBeNull();
 });
 
-// T-910 story 3: the session Shell is a tab; the selection names which chat's Shell the
+// story 3: the session Shell is a tab; the selection names which chat's Shell the
 // header and Run use, and no Shell follows it (replaces "only the selected chat drives the drawer").
 it("only the selected chat is the Shell selection, its own Shell tab keeps it, and switching away and back retires an old approval's selection", () => {
   installLensRuntime(createTestRuntime());
@@ -122,7 +122,7 @@ it("follows the main chat when its exact Brief receives focus, but does not let 
     kind: "extension", title: `Brief ${id}`, regionAffinity: "right", presentation: "inspector",
     extensionId: "lens.nexus", extensionSurfaceId: "nexus-agent-brief", params,
   });
-  // T-910 story 3: Shell tabs never follow the selection.
+  // story 3: Shell tabs never follow the selection.
   const shellTabs = () => Object.values(layout.getState!().surfaces)
     .flatMap((surface) => surface.terminalBinding?.endpoint.endpointId ?? []);
   act(() => {

@@ -1,19 +1,20 @@
 import { useCallback, useEffect, useState } from "react";
-import { Plus, ShieldCheck, X } from "lucide-react";
+import { Lock, Plus, ShieldCheck, X } from "lucide-react";
 import { Button, Textarea } from "@/ui/design/primitives/controls";
 import { humanErrorMessage } from "@/lib/humanErrors";
 import type {
   RoleAgentConfigReadResult,
   RoleAgentDriver,
+  RoleMcpGrantEffectiveResult,
 } from "@/ui/extensions/host";
 import { SectionHead } from "./RoleParts";
 
 /**
- * Loose MCP / Hub tool grant defaults for a Role (`scope="role:<id>"`) or per-agent
- * overrides & standing-instructions addendum (`scope="agent:<id>"`) (D-115 / D-116).
- *
- * Bundling is strictly for convenience, never shackles: agents inherit role defaults
- * on next boot and can freely allow, deny, or add tools without leaving the role.
+ * Live MCP Hub grants (for `agent:<id>` scopes) & standing-instructions addendum
+ * (D-115 / D-116). Nexus MCP Hub is the sole grant authority: Hub grants are
+ * read from `mcp_grants_effective` and written strictly through
+ * `mcp_grants_{grant,revoke,reset}` (never written to `agentConfig` scopes).
+ * Role layers (`role:<id>`) display read-only tool requirements only.
  */
 export function LooseBundlePanel({
   scope,
@@ -35,6 +36,7 @@ export function LooseBundlePanel({
   allowAddendum?: boolean;
 }) {
   const [data, setData] = useState<RoleAgentConfigReadResult | null>(null);
+  const [hubEffective, setHubEffective] = useState<RoleMcpGrantEffectiveResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [targetInput, setTargetInput] = useState("");
@@ -42,59 +44,128 @@ export function LooseBundlePanel({
   const [addendumDraft, setAddendumDraft] = useState("");
   const [addendumDirty, setAddendumDirty] = useState(false);
 
-  const canUse = Boolean(driver?.readAgentConfig && driver?.setAgentConfigScope);
+  const isAgentScope = Boolean(agentId?.trim());
+  const canEditHub = Boolean(
+    isAgentScope &&
+      driver?.grantMcpAccess &&
+      driver?.revokeMcpAccess &&
+      driver?.resetMcpAccess,
+  );
+  const canUse = Boolean(driver?.readAgentConfig && (driver?.setAgentConfigScope || canEditHub));
 
   const reload = useCallback(async () => {
     if (!driver?.readAgentConfig) return;
     setError(null);
     try {
-      const next = await driver.readAgentConfig({
-        harness: "claude",
-        project: projectId,
-        role: roleId ?? null,
-        agentId: agentId ?? null,
-      });
+      const [next, eff] = await Promise.all([
+        driver.readAgentConfig({
+          harness: "claude",
+          project: projectId,
+          role: roleId ?? null,
+          agentId: agentId ?? null,
+        }),
+        agentId?.trim() && driver.readMcpGrantsEffective
+          ? driver.readMcpGrantsEffective(agentId.trim()).catch(() => null)
+          : Promise.resolve(null),
+      ]);
       setData(next);
+      setHubEffective(eff);
       const storedInst = next.scopes?.[scope]?.instructions ?? "";
       setAddendumDraft(storedInst);
       setAddendumDirty(false);
     } catch (err) {
-      setError(humanErrorMessage(err, "Could not read MCP & tool defaults."));
+      setError(humanErrorMessage(err, "Could not read MCP & tool configuration."));
     }
   }, [agentId, driver, projectId, roleId, scope]);
 
   useEffect(() => {
     if (!canUse) {
       setData(null);
+      setHubEffective(null);
       return;
     }
     void reload();
   }, [canUse, reload]);
 
+  useEffect(() => {
+    if (!canUse || !isAgentScope || !driver?.subscribeMcpHubChanged) return;
+    return driver.subscribeMcpHubChanged(() => {
+      void reload();
+    });
+  }, [canUse, isAgentScope, driver, reload]);
+
   if (!canUse) return null;
 
-  const ownGrants = data?.scopes?.[scope]?.hubGrants ?? {};
-  const effectiveGrants = data?.effective?.provenance?.hubGrants ?? {};
-  const allTargets = Array.from(
-    new Set([...Object.keys(effectiveGrants), ...Object.keys(ownGrants)]),
-  ).sort();
   const sources = data?.effective?.provenance?.instructions?.sources ?? [];
 
-  async function saveGrant(target: string, effect: "allow" | "deny" | null) {
-    if (!driver?.setAgentConfigScope) return;
+  // For agent scopes: live MCP Hub overrides + providers.
+  // For role scopes: strictly read-only legacy/declarative hints.
+  const roleHintTargets = isAgentScope
+    ? []
+    : Array.from(
+        new Set([
+          ...Object.keys(data?.scopes?.[scope]?.hubGrants ?? {}),
+          ...Object.keys(data?.effective?.provenance?.hubGrants ?? {}),
+        ]),
+      ).sort();
+
+  const liveHubRows = isAgentScope
+    ? (() => {
+        const overrideByTarget = new Map(
+          (hubEffective?.overrides ?? []).map((o) => [o.target, o]),
+        );
+        const providerById = new Map(
+          (hubEffective?.providers ?? []).map((p) => [p.providerId, p]),
+        );
+        const targets = Array.from(
+          new Set([
+            ...providerById.keys(),
+            ...overrideByTarget.keys(),
+          ]),
+        ).sort();
+        return targets.map((target) => {
+          const ov = overrideByTarget.get(target);
+          const prov = providerById.get(target);
+          const locked = prov
+            ? prov.globalEnabled === false || prov.canGrantForAgent === false
+            : false;
+          const effect: "allow" | "deny" = ov
+            ? ov.effect
+            : prov
+              ? prov.allowed
+                ? "allow"
+                : "deny"
+              : "deny";
+          return {
+            target,
+            effect,
+            hasOverride: Boolean(ov),
+            locked,
+            sub: prov?.reason ?? (ov ? `Live Hub ${ov.effect} override` : "Live Hub default"),
+          };
+        });
+      })()
+    : [];
+
+  async function saveHubGrant(target: string, effect: "allow" | "deny" | null) {
+    const cleanAgent = agentId?.trim();
     const clean = target.trim();
-    if (!clean) return;
+    if (!cleanAgent || !clean || !canEditHub || !driver) return;
     setBusy(true);
     setError(null);
     try {
-      await driver.setAgentConfigScope({
-        scope,
-        hubGrants: { [clean]: effect },
-      });
+      const expectedRevision = hubEffective?.revision;
+      if (effect === "allow") {
+        await driver.grantMcpAccess!({ agent: cleanAgent, target: clean, expectedRevision });
+      } else if (effect === "deny") {
+        await driver.revokeMcpAccess!({ agent: cleanAgent, target: clean, expectedRevision });
+      } else {
+        await driver.resetMcpAccess!({ agent: cleanAgent, target: clean, expectedRevision });
+      }
       setTargetInput("");
       await reload();
     } catch (err) {
-      setError(humanErrorMessage(err, "Could not update MCP tool grant."));
+      setError(humanErrorMessage(err, "Could not update live MCP Hub grant."));
     } finally {
       setBusy(false);
     }
@@ -120,90 +191,123 @@ export function LooseBundlePanel({
 
   return (
     <section className="lens-roles-bundle" aria-label={title}>
-      <SectionHead title={title} count={allTargets.length} />
+      <SectionHead
+        title={title}
+        count={isAgentScope ? liveHubRows.length : roleHintTargets.length}
+      />
       <p className="lens-roles-note">{subtitle}</p>
       {error ? <p className="lens-roles-error" role="alert">{error}</p> : null}
 
-      {allTargets.length > 0 ? (
-        <ul className="lens-roles-rows" aria-label={`${title} grants`}>
-          {allTargets.map((target) => {
-            const own = ownGrants[target];
-            const eff = effectiveGrants[target];
-            const effect = own ?? eff?.effect ?? "allow";
-            const inheritedFrom = !own && eff ? eff.source : null;
-            return (
-              <li key={target} className="lens-roles-row">
-                <ShieldCheck size={13} aria-hidden="true" className="lens-roles-muted-ico" />
-                <div className="lens-roles-row-mid">
-                  <span className="lens-roles-row-title lens-roles-mono">{target}</span>
-                  <span className="lens-roles-row-sub">
-                    {own
-                      ? `${own} · set on ${scope}`
-                      : `${effect} · inherited from ${inheritedFrom}`}
-                  </span>
-                </div>
-                <Button
-                  size="xs"
-                  variant="outline"
-                  disabled={busy}
-                  onClick={() => void saveGrant(target, effect === "allow" ? "deny" : "allow")}
-                >
-                  {effect === "allow" ? "Deny" : "Allow"}
-                </Button>
-                {own ? (
-                  <Button
-                    size="icon-xs"
-                    variant="quiet"
-                    disabled={busy}
-                    aria-label={`Remove ${target} override`}
-                    title="Remove override (inherit default)"
-                    onClick={() => void saveGrant(target, null)}
-                  >
-                    <X size={12} aria-hidden="true" />
-                  </Button>
-                ) : null}
-              </li>
-            );
-          })}
-        </ul>
-      ) : (
-        <p className="lens-roles-empty">No MCP / Hub tool defaults configured at this layer yet.</p>
-      )}
+      {isAgentScope ? (
+        <>
+          {liveHubRows.length > 0 ? (
+            <ul className="lens-roles-rows" aria-label={`${title} grants`}>
+              {liveHubRows.map((row) => (
+                <li key={row.target} className="lens-roles-row">
+                  {row.locked ? (
+                    <Lock size={13} aria-hidden="true" className="lens-roles-muted-ico" />
+                  ) : (
+                    <ShieldCheck size={13} aria-hidden="true" className="lens-roles-muted-ico" />
+                  )}
+                  <div className="lens-roles-row-mid">
+                    <span className="lens-roles-row-title lens-roles-mono">{row.target}</span>
+                    <span className="lens-roles-row-sub">
+                      {row.effect} · {row.sub}
+                    </span>
+                  </div>
+                  {canEditHub ? (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      disabled={busy || (row.effect !== "allow" && row.locked)}
+                      onClick={() =>
+                        void saveHubGrant(row.target, row.effect === "allow" ? "deny" : "allow")
+                      }
+                    >
+                      {row.effect === "allow" ? "Deny" : "Allow"}
+                    </Button>
+                  ) : null}
+                  {canEditHub && row.hasOverride ? (
+                    <Button
+                      size="icon-xs"
+                      variant="quiet"
+                      disabled={busy}
+                      aria-label={`Remove ${row.target} override`}
+                      title="Reset live Hub override to default"
+                      onClick={() => void saveHubGrant(row.target, null)}
+                    >
+                      <X size={12} aria-hidden="true" />
+                    </Button>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="lens-roles-empty">
+              No live MCP Hub grants reported for this agent yet.
+            </p>
+          )}
 
-      <div className="lens-roles-grant-add">
-        <input
-          type="text"
-          className="lens-roles-grant-input"
-          aria-label={`MCP tool or provider for ${scope}`}
-          placeholder="provider or provider/tool (e.g. memory, playwright)"
-          value={targetInput}
-          disabled={busy}
-          onChange={(event) => setTargetInput(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && targetInput.trim()) {
-              void saveGrant(targetInput, effectInput);
-            }
-          }}
-        />
-        <select
-          className="lens-roles-grant-select"
-          aria-label="Grant effect"
-          value={effectInput}
-          disabled={busy}
-          onChange={(event) => setEffectInput(event.target.value === "deny" ? "deny" : "allow")}
-        >
-          <option value="allow">Allow</option>
-          <option value="deny">Deny</option>
-        </select>
-        <Button
-          size="xs"
-          variant="outline"
-          disabled={busy || !targetInput.trim()}
-          onClick={() => void saveGrant(targetInput, effectInput)}
-        >
-          <Plus size={12} aria-hidden="true" /> Add grant
-        </Button>
-      </div>
+          {canEditHub ? (
+            <div className="lens-roles-grant-add">
+              <input
+                type="text"
+                className="lens-roles-grant-input"
+                aria-label={`MCP tool or provider for ${scope}`}
+                placeholder="provider or provider/tool (e.g. memory, playwright)"
+                value={targetInput}
+                disabled={busy}
+                onChange={(event) => setTargetInput(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && targetInput.trim()) {
+                    void saveHubGrant(targetInput, effectInput);
+                  }
+                }}
+              />
+              <select
+                className="lens-roles-grant-select"
+                aria-label="Grant effect"
+                value={effectInput}
+                disabled={busy}
+                onChange={(event) => setEffectInput(event.target.value === "deny" ? "deny" : "allow")}
+              >
+                <option value="allow">Allow</option>
+                <option value="deny">Deny</option>
+              </select>
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={busy || !targetInput.trim()}
+                onClick={() => void saveHubGrant(targetInput, effectInput)}
+              >
+                <Plus size={12} aria-hidden="true" /> Add grant
+              </Button>
+            </div>
+          ) : null}
+        </>
+      ) : (
+        <>
+          {roleHintTargets.length > 0 ? (
+            <ul className="lens-roles-rows" aria-label={`${title} requirements`}>
+              {roleHintTargets.map((target) => (
+                <li key={target} className="lens-roles-row">
+                  <ShieldCheck size={13} aria-hidden="true" className="lens-roles-muted-ico" />
+                  <div className="lens-roles-row-mid">
+                    <span className="lens-roles-row-title lens-roles-mono">{target}</span>
+                    <span className="lens-roles-row-sub">
+                      Role tool requirement (read-only · managed in Nexus MCP Hub)
+                    </span>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="lens-roles-empty">
+              MCP Hub access is managed live per agent and globally in Nexus MCP Hub.
+            </p>
+          )}
+        </>
+      )}
 
       {allowAddendum ? (
         <div className="lens-roles-addendum">

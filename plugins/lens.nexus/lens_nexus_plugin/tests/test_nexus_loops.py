@@ -12,7 +12,7 @@ from lens_nexus_plugin.nexus_loops_systemd import SystemdAdapter
 
 
 TIMERS = {
-    "triage-stale-check-reminder": "*-*-* 00,06,12,18:00:00",
+    "translator-stale-check-reminder": "*-*-* 00,06,12,18:00:00",
     "pm-notice": "*-*-* *:00,15,30,45:00",
     "nexus-nightly-build": "*-*-* 03:00:00",
 }
@@ -35,14 +35,14 @@ def make_machine_jobs(home: Path, unit_dir: Path) -> str:
             path.write_text(
                 "import subprocess\n"
                 f"subprocess.run(['nexus', 'notify', '--source', '{stem}', "
-                "'--target', 'triage', 'fixture'])\n"
+                "'--target', 'translator', 'fixture'])\n"
             )
         else:
             path.write_text("#!/bin/sh\nnexus push nightly --summary Build\n")
 
     commands = {
-        "triage-stale-check-reminder": (
-            "/opt/node/bin/nexus notify --target triage --source stale-check-reminder fixture"
+        "translator-stale-check-reminder": (
+            "/opt/node/bin/nexus notify --target translator --source stale-check-reminder fixture"
         ),
         "pm-notice": "/usr/bin/python3 -I %h/.local/state/pm-notice/watch.py --once",
         "nexus-nightly-build": str(home / wrappers["nexus-nightly-build"]),
@@ -161,7 +161,7 @@ def test_existing_timers_watchers_and_cron_are_discovered_without_writes(tmp_pat
         assert found[f"{name}.service"]["schedule"] is None
     assert found["nexus-nightly-build.timer"]["attention"]
     assert not found["pm-notice.timer"]["attention"]
-    assert found["triage-stale-check-reminder.timer"]["target"] == "agent:triage"
+    assert found["translator-stale-check-reminder.timer"]["target"] == "agent:translator"
 
     cron, = [entry for entry in snapshot["candidates"] if entry["origin"] == "cron"]
     assert cron["schedule"] == "*/10 * * * *"
@@ -238,7 +238,7 @@ def reminder(**fields):
     return {
         "name": "Inbox check",
         "kind": "reminder",
-        "target": "triage",
+        "target": "translator",
         "delivery": "wake",
         "schedule": "hourly",
         "command": "Review the inbox",
@@ -264,7 +264,7 @@ def test_managed_timer_can_be_created_reopened_run_edited_paused_and_deleted(man
     row, = fresh.snapshot(project="project-test")["loops"]
     assert row["id"] == loop_id
     assert row["name"] == "Inbox check" and row["origin"] == "managed"
-    assert row["target"] == "triage" and row["delivery"] == "wake"
+    assert row["target"] == "translator" and row["delivery"] == "wake"
     assert row["made_by"]
     assert not fresh.snapshot(project="other")["loops"]
     assert not fresh.snapshot()["candidates"]
@@ -326,8 +326,8 @@ def test_project_scan_keeps_machine_wide_discovered_jobs_in_all_jobs(tmp_path, m
     _, adapter, _ = machine
     service = LoopService(state_dir=tmp_path / "state", adapter=adapter)
     all_candidates = service.snapshot()["candidates"]
-    assert "triage-stale-check-reminder.timer" in {row["unit"] for row in all_candidates}
-    assert service.snapshot(project="project-test", targets=["triage"])["candidates"] == []
+    assert "translator-stale-check-reminder.timer" in {row["unit"] for row in all_candidates}
+    assert service.snapshot(project="project-test", targets=["translator"])["candidates"] == []
     assert service.snapshot(project="different", targets=[])["candidates"] == []
 
 

@@ -25,7 +25,7 @@ describe("shared human labelers", () => {
     expect(isOpaqueAgentId("a_orion")).toBe(true);
     expect(isOpaqueAgentId("a_s_9f8e7d6c")).toBe(true);
     expect(isOpaqueAgentId("agt_01J9XYZ")).toBe(true);
-    expect(isOpaqueAgentId("vector")).toBe(false);
+    expect(isOpaqueAgentId("verifier")).toBe(false);
     expect(isOpaqueSessionId("s_aria")).toBe(true);
     expect(isOpaqueSessionId("aria")).toBe(false);
   });
@@ -66,8 +66,8 @@ describe("shared human labelers", () => {
       author: "You",
       authorType: "user",
     });
-    expect(reviewEntryAuthor({ type: "user", id: "local_user", label: "" }, "Owner")).toEqual({
-      author: "Owner",
+    expect(reviewEntryAuthor({ type: "user", id: "local_user", label: "" }, "Host")).toEqual({
+      author: "Host",
       authorType: "user",
     });
     expect(reviewEntryAuthor({ type: "agent", id: "a_orion", label: "" })).toEqual({
@@ -83,13 +83,13 @@ describe("shared human labelers", () => {
 
   it("resolves decision asker names instead of generic User or raw agent IDs", () => {
     const resolve = (id: string) =>
-      id === "a_vector" ? { name: "Vector", unknown: false } : { name: "Unknown agent", unknown: true };
+      id === "a_verifier" ? { name: "Verifier", unknown: false } : { name: "Unknown agent", unknown: true };
     expect(
       humanDecisionAskerLabel(
-        { askedBy: { type: "user", id: "user", label: "User" }, asker: { kind: "agent", id: "a_vector" } },
+        { askedBy: { type: "user", id: "user", label: "User" }, asker: { kind: "agent", id: "a_verifier" } },
         resolve,
       ),
-    ).toEqual({ label: "Vector", isAgent: true });
+    ).toEqual({ label: "Verifier", isAgent: true });
     expect(
       humanDecisionAskerLabel({ askedBy: { type: "user", id: "user", label: "User" }, asker: null }, resolve),
     ).toEqual({ label: "You", isAgent: false });

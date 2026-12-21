@@ -1,4 +1,4 @@
-"""T-1561 6.1: an approval names one immutable scope that a later edit or a fork cannot borrow."""
+"""6.1: an approval names one immutable scope that a later edit or a fork cannot borrow."""
 
 import json
 import os
@@ -25,7 +25,7 @@ def test_scope_is_exact_immutable_and_not_borrowable(store):  # noqa: F811
     call("open", path=agents)
     edit = {"key": "html:0.0", "page": 1, "before": "Agents", "after": "Team",
             "anchor": {"x": 0.1, "y": 0.1, "width": 0.5, "height": 0.1, "page": 1}}
-    call("edit", path=agents, version=1, edits=[edit], author={"id": "user", "label": "Owner"})
+    call("edit", path=agents, version=1, edits=[edit], author={"id": "user", "label": "Operator"})
     assert approval.scope(manifest, "c3", write=False)["sourceHash"] != first["sourceHash"]
     # A fork is another revision: its scope never names c3.
     made = branch.branch(manifest, "c3", "Quiet rail", runs.read(root)["generation"])

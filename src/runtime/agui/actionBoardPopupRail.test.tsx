@@ -70,7 +70,7 @@ it.each([
         expect(screen.queryByRole("dialog", { name: child.ref })).toBeNull();
         expect(layout.state.regions.right.activeSurfaceId).toBe(before.activeSurfaceId);
       } else {
-        // T-910 (main-v3; was: the right rail opens on the ticket): a plain click opens the
+        // (main design; was: the right rail opens on the ticket): a plain click opens the
         // ticket as a tab in the top (chat) pane of the work area.
         await waitFor(() => {
           const pane = layout.state.regions.main;

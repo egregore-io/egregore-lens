@@ -1,6 +1,6 @@
-"""Agent pseudo-mailbox inbox & 15-minute digest / turn-end flush with overflow spill (T-1297 D5).
+"""Agent pseudo-mailbox inbox & 15-minute digest / turn-end flush with overflow spill (D5).
 
-Owner's settled D5 + Inbox rules (2026-12-12):
+Operator's settled D5 + Inbox rules:
 - Urgent messages are delivered immediately (skip inbox).
 - Non-urgent messages (notifications and DMs) carry a topic (like an email subject) and go into
   the recipient's inbox instead of interrupting.
@@ -29,7 +29,7 @@ from typing import Any, Callable
 logger = logging.getLogger(__name__)
 
 from lens.domains.projects.role_policies import DEFAULT_INBOX_DIGEST_SEC
-from lens.stores.board_schema import ensure_board_v2_schema
+from lens.stores.board_schema import ensure_board_schema
 from lens.stores.scaffold_cache import _connect_ui_cache_db
 
 SenderFn = Callable[..., str]
@@ -250,7 +250,7 @@ def send_message(
 
     conn = _connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         conn.execute("BEGIN IMMEDIATE")
         msg = enqueue_inbox_message_conn(
             conn,
@@ -281,7 +281,7 @@ def list_inbox(recipient_id: str, *, unread_only: bool = True) -> list[dict[str,
     """List inbox messages for a recipient, ordered by topic then creation time."""
     conn = _connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         clause = "AND read_at_ms IS NULL" if unread_only else ""
         rows = conn.execute(
             f"""
@@ -316,7 +316,7 @@ def mark_inbox_read(recipient_id: str, *, message_ids: list[str] | None = None, 
     ts_ms = now_ms if now_ms is not None else int(time.time() * 1000)
     conn = _connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         conn.execute("BEGIN IMMEDIATE")
         if message_ids:
             placeholders = ",".join("?" for _ in message_ids)
@@ -374,7 +374,7 @@ def evaluate_inbox_digests(
     overflow_max_chars: int = DEFAULT_OVERFLOW_MAX_CHARS,
     overflow_dir: Path | None = None,
 ) -> list[dict[str, Any]]:
-    """Apply Owner's Inbox rules (2 & 3) across all recipients with unread inbox items:
+    """Apply Operator's Inbox rules (2 & 3) across all recipients with unread inbox items:
     - Rule 2: An idle agent gets an immediate inbox notice ONLY if they have active tickets.
       An idle agent with NO tickets does NOT get an inbox notice (PM idle-alert rule applies).
     - Rule 3: Busy agents get their pending inbox flushed at turn end (turnActive True -> False)
@@ -388,7 +388,7 @@ def evaluate_inbox_digests(
 
     conn = _connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         db_key = _db_identity(conn)
         from lens.domains.board import store as board_store
 

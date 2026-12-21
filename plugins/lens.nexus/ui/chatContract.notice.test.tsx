@@ -24,9 +24,9 @@ function projectRow(body: string, options: { mine?: boolean; mode?: Conversation
   const mine = options.mine ?? true;
   const row: NexusConversationRow = {
     key: "r1",
-    author: mine ? "Owner" : "prism",
+    author: mine ? "Principal" : "inspector",
     authorKind: mine ? "human" : "claude",
-    sessionId: "s_prism",
+    sessionId: "s_inspector",
     mine,
     when: 1,
     body,
@@ -34,8 +34,8 @@ function projectRow(body: string, options: { mine?: boolean; mode?: Conversation
   const contract = buildNexusChatContract({
     chatPlane: createChatPlaneContract(),
     mode: options.mode ?? "session",
-    target: "prism",
-    operatorName: "Owner",
+    target: "inspector",
+    operatorName: "Principal",
     rows: [row],
     inFlight: false,
     onSubmit: async () => {},
@@ -50,9 +50,9 @@ function projectRows(body: string): Array<string | null> {
   const contract = buildNexusChatContract({
     chatPlane: createChatPlaneContract(),
     mode: "session",
-    target: "prism",
-    operatorName: "Owner",
-    rows: [{ key: "r1", author: "Owner", authorKind: "human", sessionId: "s_prism", mine: true, when: 1, body }],
+    target: "inspector",
+    operatorName: "Principal",
+    rows: [{ key: "r1", author: "Principal", authorKind: "human", sessionId: "s_inspector", mine: true, when: 1, body }],
     inFlight: false,
     onSubmit: async () => {},
   });
@@ -125,9 +125,9 @@ describe("session projection: harness notices reach the plugin notice tile", () 
   });
 
   it.each([
-    ["a reported from inside another attribute", AGENT_SHAPE_A.replace(/<agent-message [^>]*>/, '<agent-message note="reported from=Atlas">')],
+    ["a reported from inside another attribute", AGENT_SHAPE_A.replace(/<agent-message [^>]*>/, '<agent-message note="reported from=Assessor">')],
     ["an empty from", AGENT_SHAPE_A.replace(/<agent-message [^>]*>/, '<agent-message from="">')],
-    ["an agent envelope followed by the user's question", `<agent-message from="Atlas">done</agent-message>\nCan you review my notes?`],
+    ["an agent envelope followed by the user's question", `<agent-message from="Assessor">done</agent-message>\nCan you review my notes?`],
     ["an invented lead-in", AGENT_SHAPE_A.replace("Another Claude session sent a message:", "Another Claude session sent a message to everyone:")],
     ["framing with extra text", `${AGENT_SHAPE_A}\n\nCan you review my notes?`],
     ["the user's question after the mid-turn after-sentence", AGENT_SHAPE_B.replace(
@@ -171,7 +171,7 @@ describe("session projection: harness notices reach the plugin notice tile", () 
 
   it("a harness notice is never taken for a Nexus delivery, even with a bus block inside it", () => {
     expect(projectRows(WRAPPED_TASK)).toEqual([NEXUS_HARNESS_NOTICE_KIND]);
-    const body = WRAPPED_TASK.replace("[SYSTEM", '<nexus from="Bravo" kind="agent">hi</nexus> [SYSTEM');
+    const body = WRAPPED_TASK.replace("[SYSTEM", '<nexus from="Implementer" kind="agent">hi</nexus> [SYSTEM');
     expect(projectRows(body)).toHaveLength(1);
   });
 });

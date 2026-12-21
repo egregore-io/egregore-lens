@@ -46,7 +46,7 @@ function deferred() {
 describe("ComposerInput submit boundary", () => {
   afterEach(cleanup);
 
-  // T-910 story 2: one composer for every chat (the slim variant retired).
+  // story 2: one composer for every chat (the slim variant retired).
   it(
     "keeps the busy Send slot locked until acceptance",
     async () => {
@@ -112,7 +112,7 @@ describe("ComposerInput submit boundary", () => {
       expect(button).toHaveProperty("disabled", true);
       const error = new Error("stop rejected");
       await act(async () => pending.reject(error));
-      // T-1789: Do not eagerly toast while awaiting turn settlement within the stop window,
+      // Do not eagerly toast while awaiting turn settlement within the stop window,
       // and keep repeat clicks idempotent while cancel is still pending.
       expect(surfaceUserActionError).not.toHaveBeenCalled();
       await act(async () => fireEvent.click(button));
@@ -206,9 +206,13 @@ describe("ComposerInput submit boundary", () => {
     },
   );
 
-  it.each(["newer draft", "   ", ""])(
-    "does not overwrite a newer edited draft on rejection (%j)",
-    async (newerDraft) => {
+  it.each([
+    ["newer draft", "original draft\n\nnewer draft"],
+    ["   ", "original draft"],
+    ["", "original draft"],
+  ])(
+    "brings a rejected send's text back ahead of a newer edited draft, never replacing it (%j)",
+    async (newerDraft, expected) => {
       const pending = deferred();
       const contract = createChatPlaneContract().buildConversation({
         identity: { chatId: "rejected-newer-draft", scope: "primary" },
@@ -226,7 +230,7 @@ describe("ComposerInput submit boundary", () => {
       fireEvent.change(textbox, { target: { value: "intermediate edit" } });
       fireEvent.change(textbox, { target: { value: newerDraft } });
       await act(async () => pending.reject(new Error("rejected")));
-      expect(textbox).toHaveProperty("value", newerDraft);
+      expect(textbox).toHaveProperty("value", expected);
     },
   );
 

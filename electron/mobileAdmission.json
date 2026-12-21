@@ -18,8 +18,10 @@
     "nexus.owner_auth_state",
     "nexus.link_invites_list",
     "nexus.accounts_list",
+    "nexus.agent_doctor",
     "nexus.agent_activity_history",
     "nexus.session_subagents",
+    "nexus.session_transcript_recording",
     "nexus.notifications_list",
     "nexus.hook_requests_global",
     "nexus.hook_requests_capacity",
@@ -73,6 +75,7 @@
     "projects.project_roles_read",
     "projects.global_role_defaults_read",
     "projects.needs_you_list",
+    "projects.needs_badge_count",
     "projects.needs_you_push_vapid_key",
     "comments.decision_summaries",
     "comments.task_summaries",
@@ -118,7 +121,9 @@
     "uploadAttachmentChunk",
     "uploadAttachmentFinish",
     "uploadAttachmentAbort",
-    "sessions.stop_send"
+    "sessions.stop_send",
+    "nexus.dlq_retry",
+    "nexus.dlq_discard"
   ],
   "sendCommands": [
     "sessions.send_message",

@@ -139,7 +139,7 @@ export function useBannerBounds(viewport: HTMLDivElement | null, hasToasts = fal
 
     // Only observe the tiny toast/banner lane itself while empty so idle phone
     // chat switches, hydrations and terminal bursts incur zero document.body
-    // MutationObserver scans or forced composer getBoundingClientRect() reflows (T-1909).
+    // MutationObserver scans or forced composer getBoundingClientRect reflows.
     const viewportChanges = new MutationObserver(syncActive);
     viewportChanges.observe(viewport, { childList: true, subtree: true });
     syncActive();

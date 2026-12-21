@@ -102,12 +102,12 @@ describe("useOperatorIdentity", () => {
   });
 
   it("subscribes to operator updates, preserves snapshot stability, and cleans up", () => {
-    const op = makeOperatorSource({ name: "Owner" });
+    const op = makeOperatorSource({ name: "Host" });
     registry.integrations = [
       { extension: { id: "lens.nexus" }, integration: { id: "nexus", operator: op.source } },
     ];
     const { result, rerender, unmount } = renderHook(() => useOperatorIdentity());
-    expect(result.current).toEqual({ name: "Owner" });
+    expect(result.current).toEqual({ name: "Host" });
     expect(op.listenerCount()).toBe(1);
 
     const firstSnap = result.current;
@@ -115,9 +115,9 @@ describe("useOperatorIdentity", () => {
     expect(result.current).toBe(firstSnap);
 
     act(() => {
-      op.set({ name: "Operator" });
+      op.set({ name: "Operator One" });
     });
-    expect(result.current).toEqual({ name: "Operator" });
+    expect(result.current).toEqual({ name: "Operator One" });
 
     act(() => {
       op.set(null);
@@ -137,7 +137,7 @@ describe("useOperatorIdentity", () => {
         throw new Error("boom");
       },
     };
-    const healthy = makeOperatorSource({ name: "Owner" });
+    const healthy = makeOperatorSource({ name: "Host" });
     registry.integrations = [
       { extension: { id: "lens.broken" }, integration: { id: "broken", operator: throwingSource } },
     ];
@@ -151,12 +151,12 @@ describe("useOperatorIdentity", () => {
       ];
       notifyRegistry();
     });
-    expect(result.current).toEqual({ name: "Owner" });
+    expect(result.current).toEqual({ name: "Host" });
   });
 
   it("ignores competing untrusted integrations registered before lens.nexus and returns null when lens.nexus is absent", () => {
     const spoofer = makeOperatorSource({ name: "Spoofer" });
-    const nexus = makeOperatorSource({ name: "Owner" });
+    const nexus = makeOperatorSource({ name: "Host" });
 
     // Competing integration only -> null
     registry.integrations = [
@@ -166,7 +166,7 @@ describe("useOperatorIdentity", () => {
     expect(result.current).toBeNull();
     expect(spoofer.listenerCount()).toBe(0);
 
-    // Competing integration registered FIRST, trusted lens.nexus registered AFTER -> picks Owner
+    // Competing integration registered FIRST, trusted lens.nexus registered AFTER -> picks Operator
     act(() => {
       registry.integrations = [
         { extension: { id: "lens.spoofer" }, integration: { id: "spoofer", operator: spoofer.source } },
@@ -175,21 +175,21 @@ describe("useOperatorIdentity", () => {
       notifyRegistry();
     });
     rerender();
-    expect(result.current).toEqual({ name: "Owner" });
+    expect(result.current).toEqual({ name: "Host" });
     expect(spoofer.listenerCount()).toBe(0);
     expect(nexus.listenerCount()).toBe(1);
   });
 
   it("requires unambiguous trusted lens.nexus link when projectId is provided", async () => {
     const spoofer = makeOperatorSource({ name: "Spoofer" });
-    const nexus = makeOperatorSource({ name: "Owner", source: "http://127.0.0.1:4100" });
+    const nexus = makeOperatorSource({ name: "Host", source: "http://127.0.0.1:4100" });
     registry.integrations = [
       { extension: { id: "lens.spoofer" }, integration: { id: "spoofer", operator: spoofer.source } },
       { extension: { id: "lens.nexus" }, integration: { id: "nexus", operator: nexus.source } },
     ];
     runtimeStub.present = true;
 
-    // 1. Project linked exclusively to lens.nexus on matching gateway -> returns Owner
+    // 1. Project linked exclusively to lens.nexus on matching gateway -> returns Operator
     runtimeStub.get.mockResolvedValue({
       project: { id: "p1" },
       runtime_links: [makeLink()],
@@ -201,7 +201,7 @@ describe("useOperatorIdentity", () => {
     // Before links settle -> null
     expect(result.current).toBeNull();
     await waitFor(() =>
-      expect(result.current).toEqual({ name: "Owner", source: "http://127.0.0.1:4100" }),
+      expect(result.current).toEqual({ name: "Host", source: "http://127.0.0.1:4100" }),
     );
 
     // 2. Project linked ONLY to competing integration -> null
@@ -248,7 +248,7 @@ describe("useOperatorIdentity", () => {
   });
 
   it("fails closed when projectId is explicitly null while allowing unscoped omitted/undefined projectId", () => {
-    const nexus = makeOperatorSource({ name: "Owner", source: "http://gateway-a:4100" });
+    const nexus = makeOperatorSource({ name: "Host", source: "http://gateway-a:4100" });
     registry.integrations = [
       { extension: { id: "lens.nexus" }, integration: { id: "nexus", operator: nexus.source } },
     ];
@@ -260,10 +260,10 @@ describe("useOperatorIdentity", () => {
     expect(runtimeStub.get).not.toHaveBeenCalled();
 
     const omitted = renderHook(() => useOperatorIdentity());
-    expect(omitted.result.current).toEqual({ name: "Owner", source: "http://gateway-a:4100" });
+    expect(omitted.result.current).toEqual({ name: "Host", source: "http://gateway-a:4100" });
 
     const undefinedProp = renderHook(() => useOperatorIdentity({ projectId: undefined }));
-    expect(undefinedProp.result.current).toEqual({ name: "Owner", source: "http://gateway-a:4100" });
+    expect(undefinedProp.result.current).toEqual({ name: "Host", source: "http://gateway-a:4100" });
   });
 
   it("rejects gateway mismatch and accepts matching normalized gateway for project-scoped operator", async () => {
@@ -273,7 +273,7 @@ describe("useOperatorIdentity", () => {
     ];
     runtimeStub.present = true;
 
-    // projectB is linked to gateway-b while Nexus is connected to gateway-a as Alice -> null
+    // projectB is linked to gateway-b while Nexus is connected to gateway-a as Sender -> null
     runtimeStub.get.mockResolvedValue({
       project: { id: "projectB" },
       runtime_links: [
@@ -287,21 +287,21 @@ describe("useOperatorIdentity", () => {
     await waitFor(() => expect(runtimeStub.get).toHaveBeenCalledWith("projectB"));
     expect(result.current).toBeNull();
 
-    // Switching active Nexus gateway to gateway-b as Owner -> matches normalized link.source
+    // Switching active Nexus gateway to gateway-b as Operator -> matches normalized link.source
     act(() => {
-      nexus.set({ name: "Owner", source: "http://gateway-b:4100" });
+      nexus.set({ name: "Host", source: "http://gateway-b:4100" });
     });
-    expect(result.current).toEqual({ name: "Owner", source: "http://gateway-b:4100" });
+    expect(result.current).toEqual({ name: "Host", source: "http://gateway-b:4100" });
 
     // Dropping operator source -> fails closed to null
     act(() => {
-      nexus.set({ name: "Owner", source: null });
+      nexus.set({ name: "Host", source: null });
     });
     expect(result.current).toBeNull();
   });
 
   it("drops operator proof immediately during held refresh/unlink and same-ID runtime replacement", async () => {
-    const nexus = makeOperatorSource({ name: "Owner", source: "http://127.0.0.1:4100" });
+    const nexus = makeOperatorSource({ name: "Host", source: "http://127.0.0.1:4100" });
     registry.integrations = [
       { extension: { id: "lens.nexus" }, integration: { id: "nexus", operator: nexus.source } },
     ];
@@ -316,7 +316,7 @@ describe("useOperatorIdentity", () => {
       { initialProps: { projectId: "p1" } },
     );
     await waitFor(() =>
-      expect(result.current).toEqual({ name: "Owner", source: "http://127.0.0.1:4100" }),
+      expect(result.current).toEqual({ name: "Host", source: "http://127.0.0.1:4100" }),
     );
 
     // Held refresh (e.g., in-flight unlink): drops to null immediately while pending
@@ -348,7 +348,7 @@ describe("useOperatorIdentity", () => {
     await act(async () => {
       window.dispatchEvent(new CustomEvent(LENS_PROJECTS_REFRESH_EVENT, { detail: { id: "p1" } }));
     });
-    expect(result.current).toEqual({ name: "Owner", source: "http://127.0.0.1:4100" });
+    expect(result.current).toEqual({ name: "Host", source: "http://127.0.0.1:4100" });
 
     // Same-ID runtime replacement with held fetch: drops to null immediately, then recovers on settle
     let resolveRuntime2!: (value: { project: { id: string }; runtime_links: ProjectRuntimeLink[] }) => void;
@@ -367,7 +367,7 @@ describe("useOperatorIdentity", () => {
     await act(async () => {
       resolveRuntime2({ project: { id: "p1" }, runtime_links: [makeLink()] });
     });
-    expect(result.current).toEqual({ name: "Owner", source: "http://127.0.0.1:4100" });
+    expect(result.current).toEqual({ name: "Host", source: "http://127.0.0.1:4100" });
   });
 
   it("never matches a 260-char operator URL sharing a 256-char prefix with a 256-char linked URL", async () => {
@@ -377,7 +377,7 @@ describe("useOperatorIdentity", () => {
     expect(url256.length).toBe(256);
     expect(url260.length).toBe(260);
 
-    const nexus = makeOperatorSource({ name: "Owner", source: url260 });
+    const nexus = makeOperatorSource({ name: "Host", source: url260 });
     registry.integrations = [
       { extension: { id: "lens.nexus" }, integration: { id: "nexus", operator: nexus.source } },
     ];
@@ -393,14 +393,14 @@ describe("useOperatorIdentity", () => {
 
     // Host-rejected overlong URL forwarded as source: null also fails closed
     act(() => {
-      nexus.set({ name: "Owner", source: null });
+      nexus.set({ name: "Host", source: null });
     });
     expect(result.current).toBeNull();
 
     // Exact 256-char URL matches
     act(() => {
-      nexus.set({ name: "Owner", source: url256 });
+      nexus.set({ name: "Host", source: url256 });
     });
-    expect(result.current).toEqual({ name: "Owner", source: url256 });
+    expect(result.current).toEqual({ name: "Host", source: url256 });
   });
 });

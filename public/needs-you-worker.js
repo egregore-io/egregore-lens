@@ -1,4 +1,4 @@
-// Needs-you phone Web Push service worker (T-1252).
+// Needs-you phone Web Push service worker.
 // Cache only the release's fingerprinted code and styles. The entry, manifest,
 // sign-in, RPC and other user-specific traffic always go through the Gateway.
 const ASSET_CACHE = "lens-renderer-assets-v1";

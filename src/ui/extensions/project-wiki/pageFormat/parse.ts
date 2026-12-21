@@ -1,5 +1,5 @@
 import { bindLocalComponents } from "./local";
-// Nerve Center page parser (iteration 6, T-808, row C-044): frontmatter plus Markdown
+// Nerve Center page parser (iteration 6, row C-044): frontmatter plus Markdown
 // with component tags, as described in ./types.ts. Pages stay `.md`; nothing here runs
 // code. The parser never throws: every problem is reported in `errors` and the best
 // page it can read is still returned, so a page with a typo still reads.

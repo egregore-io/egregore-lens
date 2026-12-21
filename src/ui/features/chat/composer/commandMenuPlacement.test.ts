@@ -5,7 +5,7 @@ const options = { preferredWidth: 384, maxHeight: 256, desiredHeight: 120, gap: 
 
 describe("placeCommandMenu", () => {
   it("shifts left to stay inside the window for a narrow right-rail input", () => {
-    // Bravo's case: input at x=620, 165px wide, in an 800px window.
+    // the case: input at x=620, 165px wide, in an 800px window.
     const placed = placeCommandMenu({ left: 620, top: 500, bottom: 560 }, { width: 800, height: 700 }, options);
     expect(placed.left + placed.width).toBeLessThanOrEqual(792);
     expect(placed.left).toBeGreaterThanOrEqual(8);

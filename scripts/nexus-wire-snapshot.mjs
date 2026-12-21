@@ -12,7 +12,7 @@
 //     sessions: { [agentName]: {agent, runtimes[], dm[]} } }
 //
 // Re-run whenever you want fresher bus data in the wire; the renderer
-// (scripts/wire-capture-v2.mjs) picks it up on its next run.
+// (scripts/wire-capture-snapshot.mjs) picks it up on its next run.
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";

@@ -1,4 +1,4 @@
-// T-661 per-agent and per-harness memory limits (`GET/PUT /api/v1/admin/settings/agent-memory`).
+// per-agent and per-harness memory limits (`GET/PUT /api/v1/admin/settings/agent-memory`).
 // Contract: Nexus 9b3a82a2 (docs/rest-api.md § Agent memory settings, core/crates/nexus-common/src/agent_memory.rs).
 // Effective precedence: global < harnesses.<harness> < agents.<agentId>, with cross-layer clamp memoryHigh <= memoryMax.
 // Application policy: `next_natural_restart` (saving never kills live agents; changes apply on next launch/restart).
@@ -57,7 +57,7 @@ const UNIT_MULTIPLIERS: Record<string, number> = {
 };
 
 /**
- * Parse a T-661 memory limit value into bytes (`Infinity` for `"infinity"`),
+ * Parse a memory limit value into bytes (`Infinity` for `"infinity"`),
  * or return an error string if invalid. Mirrors `parse_systemd_memory_bytes`
  * in Nexus `core/crates/nexus-common/src/agent_memory.rs`.
  */
@@ -505,7 +505,7 @@ export function useAgentMemorySettings(ui: NexusUi, snapshot: NexusSnapshot, ena
   };
 }
 
-/** A limit as the v5 "· GB" fields show it: "4G" reads "4"; any other
+/** A limit as the "· GB" fields show it: "4G" reads "4"; any other
  * unit (1500MiB, off) is shown as written. */
 export function toGbField(raw: string | null | undefined): string {
   const match = /^\s*(\d+(?:\.\d+)?)\s*(?:G|GB|GiB)\s*$/i.exec(raw ?? "");

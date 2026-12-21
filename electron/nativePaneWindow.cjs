@@ -1,4 +1,4 @@
-// Payload checks for OS pop-out windows (T-1806, re-ported from T-910 story 4,
+// Payload checks for OS pop-out windows (shared window handling,
 // c91577e42). Restored from Gate W (5e2386265: plain-JSON state transfer, bounded
 // sizes, exact ids) and extended from one pane per window to tabs moving between
 // full workbench windows.
@@ -149,10 +149,10 @@ function validateFocusTab(input) {
 }
 
 /**
- * `lens:window-save-layout` (T-1806): a pop-out's serialized layout, mirrored in Lens
+ * `lens:window-save-layout`: a pop-out's serialized layout, mirrored in Lens
  * main beside its window record, so a storage failure in the renderer (denied read,
  * quota) does not lose the window's layout across a restart or a fallback close
- * (the T-1724 pattern: storage carries it; a second copy wins when storage fails).
+ * (the pattern: storage carries it; a second copy wins when storage fails).
  * A bounded string that parses as a JSON object; never interpreted here.
  */
 function validateSavedLayout(value) {

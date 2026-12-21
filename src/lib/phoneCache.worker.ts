@@ -1,6 +1,6 @@
 /**
  * Dedicated Web Worker for off-main-thread JSON serialization of phone IndexedDB
- * cache payloads (T-1909). Keeps `JSON.stringify` of large session/board/fleet
+ * cache payloads. Keeps `JSON.stringify` of large session/board/fleet
  * objects completely off the renderer main thread.
  */
 

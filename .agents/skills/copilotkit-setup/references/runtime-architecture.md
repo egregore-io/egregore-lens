@@ -21,7 +21,7 @@ const runtime = new CopilotRuntime({
 const runtime = new CopilotRuntime({
   agents: { default: myAgent },
   intelligence: new CopilotKitIntelligence({ ... }),
-  identifyUser: (request) => ({ id: "user-123", name: "Alpha Lovelace" }),
+  identifyUser: (request) => ({ id: "user-123", name: "Ada Lovelace" }),
 });
 ```
 

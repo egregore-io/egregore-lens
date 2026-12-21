@@ -24,12 +24,12 @@ describe("paste envelope: real harness turns", () => {
   it("keeps the text typed after the envelope in the same turn", () => {
     const text = unwrapPastedContent(PASTED_WITH_TRAILING_TEXT_TURN);
     expect(text).not.toContain("pasted_content");
-    expect(text).toMatch(/<\/nexus-batch>\n\ncan you run two subagents\?/);
+    expect(text).toMatch(/<\/nexus-batch>\n\ncan you start two helpers\?/);
   });
 
   it("shows pasted plain text as the text itself", () => {
     expect(unwrapPastedContent(PASTED_PLAIN_TEXT_TURN)).toBe(
-      "https://github.com/thesysdev/openui\n\nI think we can use this? can we?",
+      "https://example.com/widgets\n\ncould this work for our page?",
     );
   });
 });

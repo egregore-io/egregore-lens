@@ -1,4 +1,4 @@
-"""Prototype ``lens projects ticket|thread`` commands (T-1171).
+"""Prototype ``lens projects ticket|thread`` commands.
 
 The running Lens owns all data access. This command never opens its database.
 """
@@ -71,7 +71,7 @@ async def _resolve_ticket_project(
     explicit_project: str,
     env: Mapping[str, str] | None = None,
 ) -> tuple[str, str]:
-    """Resolve (egregoreProjectId, project_display_name) for CLI ticket creation (T-1673 / T-1879).
+    """Resolve (egregoreProjectId, project_display_name) for CLI ticket creation.
 
     Precedence:
       1. Explicit `--project` (matched by id or unambiguous name against `projects.list_projects`).
@@ -195,7 +195,7 @@ class LensClient:
     """One local CDP connection; no fallback target and no mutation retries.
 
     CDP access is the interim command's trusted local-user transport, not agent
-    authentication. --who is attribution only until T-1108 supplies identity.
+    authentication. --who supplies attribution only.
     """
     def __init__(self, home: Path, endpoint: str):
         from lens.domains.comments.authority import profile_binding_for_home
@@ -290,7 +290,7 @@ def _recv_exact(sock: socket.socket, size: int) -> bytes:
 class UnixSocketBoardClient:
     """Pure-stdlib (Python 3.10+, zero third-party deps) client over the running Lens's
     0600 Unix socket (``<home>/comment-reply/reply.sock``). Used for ``inbox``, ``msg``,
-    ``attention``, and fast ``projects`` ticket/thread/page CLI calls (T-1692).
+    ``attention``, and fast ``projects`` ticket/thread/page CLI calls.
     Never opens ui-cache.sqlite3 directly."""
 
     _CLI_RESPONSE_FRAME_MAX = 16 * 1024 * 1024
@@ -561,7 +561,7 @@ async def execute(args, client, stdin) -> None:
             print(json.dumps(res, ensure_ascii=False))
             return
     if args.noun == "mockups":
-        # T-1747: each project's own mock-ups folder (`<project home>/mockups/<topic>-mockups/`).
+        # each project's own mock-ups folder (`<project home>/mockups/<topic>-mockups/`).
         project_id = await _resolve_project_id(client, args.project)
         if verb == "path":
             result = await client.invoke("projects.project_mockups_path", {"project_id": project_id})
@@ -1357,7 +1357,7 @@ def main(argv: list[str] | None = None) -> int:
             and not (getattr(args, "noun", None) == "page" and getattr(args, "verb", None) == "link-decisions")
         )
         if use_fast_socket:
-            # T-1692: route `lens projects ticket|thread|page save|rename` through the pure-stdlib
+            # route `lens projects ticket|thread|page save|rename` through the pure-stdlib
             # 0600 Unix socket (`reply.sock`), avoiding ~320ms of pydantic/aiohttp/CDP overhead.
             # Falls back to CDP ONLY if the running Lens predates `cli_invoke` (before execution).
             sock_client = UnixSocketBoardClient(home)

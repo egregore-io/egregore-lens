@@ -7,8 +7,8 @@ const GATEWAY = "http://127.0.0.1:4100";
 describe("Nexus commentDelivery.roster includes humans while fileOwners stays agent-only", () => {
   it("exposes both agents and humans on roster and delivers to a human member's exact agentId", async () => {
     const agent = {
-      agentId: "a_triage",
-      name: "triage",
+      agentId: "a_coordinator",
+      name: "coordinator",
       sessionId: "s_t",
       agent: "claude",
       kind: "local.agent",
@@ -17,8 +17,8 @@ describe("Nexus commentDelivery.roster includes humans while fileOwners stays ag
       currentWork: null,
     };
     const human = {
-      agentId: "a_owner",
-      name: "Owner",
+      agentId: "a_principal",
+      name: "Principal",
       sessionId: "s_e",
       agent: "human",
       kind: "local.human",
@@ -52,18 +52,18 @@ describe("Nexus commentDelivery.roster includes humans while fileOwners stays ag
 
     await binding.commentDelivery!.roster!.refresh();
     expect(binding.commentDelivery!.fileOwners!.getSnapshot()).toEqual([
-      { gatewayUrl: GATEWAY, agentId: "a_triage", node: null, label: "triage", state: "online" },
+      { gatewayUrl: GATEWAY, agentId: "a_coordinator", node: null, label: "coordinator", state: "online" },
     ]);
     expect(binding.commentDelivery!.roster!.getSnapshot()).toEqual([
-      { gatewayUrl: GATEWAY, agentId: "a_triage", node: null, label: "triage", state: "online", memberKind: "agent" },
-      { gatewayUrl: GATEWAY, agentId: "a_owner", node: null, label: "Owner", state: "online", memberKind: "human" },
+      { gatewayUrl: GATEWAY, agentId: "a_coordinator", node: null, label: "coordinator", state: "online", memberKind: "agent" },
+      { gatewayUrl: GATEWAY, agentId: "a_principal", node: null, label: "Principal", state: "online", memberKind: "human" },
     ]);
     await expect(
       binding.commentDelivery!.roster!.send({
         gatewayUrl: GATEWAY,
-        agentId: "a_owner",
+        agentId: "a_principal",
         node: null,
-        label: "Owner",
+        label: "Principal",
         message: "FYI",
         idempotencyKey: "lens-comment:human-1",
       }),

@@ -6,10 +6,10 @@ import { registerAgentHealthSource, useAgentHealthAlerts } from "@/stores/attent
 import { AgentHealthGroup } from "./WaitingAgentRequests";
 
 const alert = (over: Partial<AgentHealthAlert> = {}): AgentHealthAlert => ({
-  key: "health:gw:a_nimbus:unreachable",
+  key: "health:gw:a_navigator:unreachable",
   kind: "unreachable",
-  title: "nimbus is running but not taking input",
-  agent: { name: "nimbus", harnessLabel: "Antigravity" },
+  title: "navigator is running but not taking input",
+  agent: { name: "navigator", harnessLabel: "Antigravity" },
   sinceMs: Date.now() - 5 * 60_000,
   ...over,
 });
@@ -28,14 +28,14 @@ describe("Agent health group", () => {
 
   it("lists each alert with its wait, omits Open when unavailable, and opens the agent lane", () => {
     const open = vi.fn();
-    render(<AgentHealthGroup alerts={[alert({ open }), alert({ key: "k2", kind: "setup", title: "Plank needs setup in its terminal", agent: { name: "Plank", harnessLabel: "Claude" } })]} />);
+    render(<AgentHealthGroup alerts={[alert({ open }), alert({ key: "k2", kind: "setup", title: "Planner needs setup in its terminal", agent: { name: "Planner", harnessLabel: "Claude" } })]} />);
     const group = within(screen.getByRole("region", { name: "Agent health" }));
-    expect(group.getByText("nimbus is running but not taking input")).toBeTruthy();
+    expect(group.getByText("navigator is running but not taking input")).toBeTruthy();
     expect(group.getAllByText("5m")).toHaveLength(2);
     expect(group.getByRole("img", { name: "Needs setup or sign-in" })).toBeTruthy();
     const openButtons = group.getAllByRole("button", { name: "Open" });
     expect(openButtons).toHaveLength(1);
-    expect(openButtons[0]!.getAttribute("title")).toBe("Open nimbus’s lane");
+    expect(openButtons[0]!.getAttribute("title")).toBe("Open navigator’s lane");
     fireEvent.click(openButtons[0]!);
     expect(open).toHaveBeenCalledOnce();
   });
@@ -48,7 +48,7 @@ describe("Agent health group", () => {
       subscribe: (listener) => { listeners.add(listener); return () => listeners.delete(listener); },
     });
     render(<Live />);
-    expect(screen.getByText("nimbus is running but not taking input")).toBeTruthy();
+    expect(screen.getByText("navigator is running but not taking input")).toBeTruthy();
     rows = [];
     act(() => listeners.forEach((listener) => listener()));
     expect(screen.queryByTestId("agent-health-group")).toBeNull();

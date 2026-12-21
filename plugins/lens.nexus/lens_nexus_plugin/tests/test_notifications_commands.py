@@ -1,4 +1,4 @@
-"""notifications_list & notifications_mark_read (T-1524): Gateway shape & unavailable fallback."""
+"""notifications_list & notifications_mark_read: Gateway shape & unavailable fallback."""
 from __future__ import annotations
 
 import pytest
@@ -43,17 +43,17 @@ def _commands(transport: _Transport) -> NotificationsCommands:
 FEED = {
     "items": [
         {
-            "id": "df:m_dm_failed:a_triage",
+            "id": "df:m_dm_failed:a_translator",
             "kind": "delivery_failure",
-            "source": "owner",
+            "source": "director",
             "topic": None,
-            "summary": "Delivery failed to triage",
+            "summary": "Delivery failed to translator",
             "body": "Did the build pass?",
             "when": 40_500,
             "targetKind": "dm",
-            "agentId": "a_triage",
-            "agentName": "triage",
-            "sessionId": "s_triage_live",
+            "agentId": "a_translator",
+            "agentName": "translator",
+            "sessionId": "s_translator_live",
             "threadId": None,
             "node": None,
             "deliveryState": "error",
@@ -72,9 +72,9 @@ FEED = {
             "body": "Build feed.",
             "when": 10_000,
             "targetKind": "agent",
-            "agentId": "a_triage",
-            "agentName": "triage",
-            "sessionId": "s_triage_live",
+            "agentId": "a_translator",
+            "agentName": "translator",
+            "sessionId": "s_translator_live",
             "threadId": None,
             "node": None,
             "deliveryState": "delivered",
@@ -102,7 +102,7 @@ async def test_notifications_list_forwards_filters_validates_shape_and_handles_u
         NotificationsListArgs(
             limit=25,
             before=50_000,
-            agentId="a_triage",
+            agentId="a_translator",
             source="lens.action-board",
             kind="notification",
             needsAttention=True,
@@ -115,7 +115,7 @@ async def test_notifications_list_forwards_filters_validates_shape_and_handles_u
             {
                 "limit": 25,
                 "before": 50_000,
-                "agentId": "a_triage",
+                "agentId": "a_translator",
                 "source": "lens.action-board",
                 "kind": "notification",
                 "needsAttention": "true",
@@ -136,18 +136,18 @@ async def test_notifications_list_forwards_filters_validates_shape_and_handles_u
 
 @pytest.mark.asyncio
 async def test_notifications_mark_read_posts_ids_and_validates_strictly():
-    transport = _Transport({"ok": True, "readAt": 99_000, "markedIds": ["n_1", "df:m_1:a_triage"]})
+    transport = _Transport({"ok": True, "readAt": 99_000, "markedIds": ["n_1", "df:m_1:a_translator"]})
     got = await _commands(transport).notifications_mark_read(
-        NotificationsMarkReadArgs(ids=[" n_1 ", "df:m_1:a_triage", "n_1"])
+        NotificationsMarkReadArgs(ids=[" n_1 ", "df:m_1:a_translator", "n_1"])
     )
     assert transport.calls == [
-        ("POST", "/api/v1/notifications/read", {"ids": ["n_1", "df:m_1:a_triage"]})
+        ("POST", "/api/v1/notifications/read", {"ids": ["n_1", "df:m_1:a_translator"]})
     ]
     assert got == {
         "available": True,
         "ok": True,
         "readAt": 99_000,
-        "markedIds": ["n_1", "df:m_1:a_triage"],
+        "markedIds": ["n_1", "df:m_1:a_translator"],
     }
 
     for status in (403, 404, 405, 501):

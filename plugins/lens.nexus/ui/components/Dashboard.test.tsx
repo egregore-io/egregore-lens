@@ -20,7 +20,7 @@ import type { NexusSnapshot } from "../store";
 import type { NexusUi } from "../runtime";
 import { makeDashboard } from "./Dashboard";
 
-/** The v5 harness card's own "View status" button. */
+/** The harness card's own "View status" button. */
 function viewStatus(harness: string) {
   const card = document.querySelector<HTMLElement>(`[data-nxh="${harness}"]`);
   if (!card) throw new Error(`no ${harness} harness card`);
@@ -51,7 +51,7 @@ function makeUi(snapshot: NexusSnapshot) {
             return { loops: [], candidates: [] };
           }
           if (verb === "peer_links_list") {
-            return { localNode: "desktop", localOwnerName: "owner", links: [], invites: [] };
+            return { localNode: "desktop", localOwnerName: "principal", links: [], invites: [] };
           }
           return {};
         }),
@@ -76,7 +76,7 @@ const baseSnapshot: NexusSnapshot = {
     writeAuthenticated: true,
     gatewayUrl: "http://127.0.0.1:4551",
   },
-  // One channel: an empty Gateway shows the v5 "Your first conversation"
+  // One channel: an empty Gateway shows the "Your first conversation"
   // page instead of the dashboard (see the home-state tests below).
   threads: [{ name: "general", threadId: "t_general", members: [], lastAt: 1 }],
   members: [],
@@ -124,7 +124,7 @@ describe("Nexus Dashboard navigation (nav invariant §5.6.3)", () => {
 
     const view = render(<Dashboard params={{}} active updateParams={updateParams} />);
     await act(async () => { await Promise.resolve(); });
-    // v5 home: the census opens Agents, Sessions, Jobs and Harnesses; the
+    // home: the census opens Agents, Sessions, Jobs and Harnesses; the
     // panels' own buttons open All agents and All jobs.
     const entries: Array<[RegExp, Record<string, string>]> = [
       [/^Online/, { view: "agents" }],
@@ -430,7 +430,7 @@ describe("Nexus Dashboard navigation (nav invariant §5.6.3)", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(800);
     });
-    // v5 directory pages carry no in-page back button: the Nexus rail item
+    // directory pages carry no in-page back button: the Nexus rail item
     // opens the home, as the host navigation does here.
     act(() => {
       first.navigation.to({

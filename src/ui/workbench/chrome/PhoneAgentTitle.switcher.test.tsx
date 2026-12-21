@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-1750: the phone chat header opens the agent switcher (tap or swipe up);
+// the phone chat header opens the agent switcher (tap or swipe up);
 // agent settings move to the current agent's row.
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -32,21 +32,21 @@ function stubSwitcher(seen = vi.fn()): PhoneAgentSwitcher {
     subtitle: "3 agents",
     seen,
     render: ({ close, settings }) => <div className="lens-agent-switcher">
-      <button onClick={close}>Pick vega</button>
+      <button onClick={close}>Pick verifier</button>
       <button onClick={settings}>Agent settings</button>
     </div>,
   };
 }
 
-function Title({ switcher = stubSwitcher(), title = "Orbit" }: { switcher?: PhoneAgentSwitcher; title?: string }) {
+function Title({ switcher = stubSwitcher(), title = "Observer" }: { switcher?: PhoneAgentSwitcher; title?: string }) {
   return <PhoneAgentTitle
     agent={{ key: title, subtitle: "Claude Code · working", settings: <span>Model row</span>, switcher }}
     surfaceId="s1" title={title} identity={{ title }} files={vi.fn()} tabs={vi.fn()} />;
 }
 
-const header = (name = "Orbit") => screen.getByRole("button", { name: `Switch agent: ${name}` });
+const header = (name = "Observer") => screen.getByRole("button", { name: `Switch agent: ${name}` });
 const switcherOpen = () => screen.queryByRole("dialog", { name: "Switch agent" });
-const settingsOpen = () => screen.queryByRole("dialog", { name: "Orbit" });
+const settingsOpen = () => screen.queryByRole("dialog", { name: "Observer" });
 
 function swipe(target: HTMLElement, travel: number, { ms = 200 } = {}) {
   fireEvent.pointerDown(target, { button: 0, isPrimary: true, pointerId: 1, clientX: 100, clientY: 30 });
@@ -83,8 +83,8 @@ describe("phone header switcher", () => {
 
   it("without a switcher the header still opens agent settings", () => {
     render(<PhoneAgentTitle agent={{ key: "k", subtitle: "Claude Code", settings: <span>Model row</span> }}
-      surfaceId="s1" title="Orbit" identity={{ title: "Orbit" }} files={vi.fn()} tabs={vi.fn()} />);
-    fireEvent.click(screen.getByRole("button", { name: "Agent settings: Orbit" }));
+      surfaceId="s1" title="Observer" identity={{ title: "Observer" }} files={vi.fn()} tabs={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Agent settings: Observer" }));
     expect(settingsOpen()).toBeTruthy();
   });
 
@@ -187,10 +187,10 @@ describe("phone header switcher", () => {
 
   it("switching changes the chat and the header", () => {
     function Lane() {
-      const [agent, setAgent] = useState("Orbit");
+      const [agent, setAgent] = useState("Observer");
       const switcher: PhoneAgentSwitcher = {
         render: ({ close }) => <div className="lens-agent-switcher">
-          <button onClick={() => { close(); setAgent("vector"); }}>vector</button>
+          <button onClick={() => { close(); setAgent("verifier"); }}>verifier</button>
         </div>,
       };
       // The surface remounts the title per agent, as MobileHeader keys it.
@@ -200,10 +200,10 @@ describe("phone header switcher", () => {
       </>;
     }
     render(<Lane />);
-    fireEvent.click(header("Orbit"));
-    fireEvent.click(screen.getByRole("button", { name: "vector" }));
+    fireEvent.click(header("Observer"));
+    fireEvent.click(screen.getByRole("button", { name: "verifier" }));
     expect(switcherOpen()).toBeNull();
-    expect(header("vector")).toBeTruthy();
-    expect(screen.getByText("Chat with vector")).toBeTruthy();
+    expect(header("verifier")).toBeTruthy();
+    expect(screen.getByText("Chat with verifier")).toBeTruthy();
   });
 });

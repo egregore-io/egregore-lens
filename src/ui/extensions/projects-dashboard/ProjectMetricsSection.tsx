@@ -1,5 +1,5 @@
 // Overview's Metrics section (ruling 8: the Metrics tab folds into Overview;
-// v27 draws it as a folded row, "Metrics · last 24 hours", that opens to the
+// draws it as a folded row, "Metrics · last 24 hours", that opens to the
 // figures). The runtime reports none of the three figures yet, so each says
 // why it is missing instead of showing a number.
 import { useId, useState } from "react";

@@ -1,9 +1,9 @@
-"""Host-owned comment thread reply transaction (T-1288).
+"""Host-owned comment thread reply transaction.
 
 Used by both ``comments.agent_reply`` and the local Unix-socket reply door
 (``reply_ingress.py`` ``thread_reply``) so ``lens_thread.py reply`` never opens
 Lens SQLite directly, and every saved reply publishes ``comment.added`` on the
-T-1170 Lens event bus (``lens.core/comments``).
+Lens event bus (``lens.core/comments``).
 """
 from __future__ import annotations
 
@@ -180,7 +180,7 @@ def execute_thread_reply(
             if pending:
                 warning = str(pending)
 
-    # Publish on the T-1170 Lens event bus so all open thread views (file reader,
+    # Publish on the Lens event bus so all open thread views (file reader,
     # PDF/image/HTML reviews, Action Board, decisions, peek) update live.
     publish_core(COMMENTS_LANE, COMMENT_ADDED_EVENT, event, by="lens.comments")
     if emit_legacy_change and app_handle is not None:

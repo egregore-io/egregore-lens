@@ -1,5 +1,5 @@
 /**
- * T-1806 (re-ported from T-910 story 4, d70175f57): "moving a tab moves its state",
+ * (shared window handling, d70175f57): "moving a tab moves its state",
  * across OS windows too.
  *
  * Inside one window a tab keeps its surface id when it moves, so everything keyed by that
@@ -27,7 +27,7 @@ export type TabStateCarrier = {
 
 const carriers = new Map<string, TabStateCarrier>();
 
-// T-1806: a new pop-out takes its first tabs as soon as its renderer boots, before a
+// a new pop-out takes its first tabs as soon as its renderer boots, before a
 // plugin's carrier (the Nexus drafts) has registered. Parts with no carrier yet wait
 // here, bounded in time and size, and go to the carrier when it registers.
 const PENDING_TTL_MS = 60_000;

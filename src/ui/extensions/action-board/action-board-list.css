@@ -240,7 +240,7 @@
   .lens-board-detail-ring { display: grid; place-items: center; flex: 0 0 auto; align-self: center; }
   .lens-board-detail-head-actions { flex: 0 0 auto; align-items: center; gap: 2px; margin-inline-start: auto; align-self: flex-start; }
 
-  /* ---------- the pop-up (v4 screens 18 to 24) ---------- */
+  /* ---------- the pop-up (revision 4 screens 18 to 24) ---------- */
   .lens-ticket-popup-layer {
     position: fixed;
     z-index: var(--lens-z-modal);

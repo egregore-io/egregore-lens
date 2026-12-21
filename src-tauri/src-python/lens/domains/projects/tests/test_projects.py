@@ -220,7 +220,7 @@ status: draft
 importance: critical
 category: workbench
 repo: egregore-lens
-owner: triage
+owner: triager
 date: 2026-11-23
 depends_on: []
 related: [T-119, T-115, T-114]
@@ -270,7 +270,7 @@ def test_project_doc_summary_reads_date_depends_on_related_header_and_progress(t
     path = tmp_path / "control-center.md"
     path.write_text(CONTROL_CENTER_HEADER.replace("depends_on: []", "depends_on: [01-nerve-center]"), encoding="utf-8")
     summary = _project_doc_summary("project-1", "docs", path)
-    assert (summary.status, summary.importance, summary.owner) == ("draft", "critical", "triage")
+    assert (summary.status, summary.importance, summary.owner) == ("draft", "critical", "triager")
     assert summary.date == "2026-11-23"
     assert summary.depends_on == ["01-nerve-center"]
     assert summary.related == ["T-119", "T-115", "T-114"]
@@ -287,7 +287,7 @@ def test_project_doc_title_from_heading():
 
 
 def test_project_doc_title_fallback_to_slug():
-    # Display titles come from front matter or `# `, never from the file name (T-1419).
+    # Display titles come from front matter or `# `, never from the file name.
     assert _project_doc_title("some body without heading", "my-plan") == "Untitled page"
 
 

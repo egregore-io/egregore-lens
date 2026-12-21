@@ -1,4 +1,4 @@
-/* T-1732: an Action Board comment relayed as a DM (chat DM lane, Agent Brief DM preview). */
+/* an Action Board comment relayed as a DM (chat DM lane, Agent Brief DM preview). */
 .nx-abc {
   min-width: 0;
   margin-block: var(--lens-space-1, 4px);

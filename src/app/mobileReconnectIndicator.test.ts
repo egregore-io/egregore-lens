@@ -57,7 +57,7 @@ describe("phone Reconnecting… indicator and open chat resume", () => {
     expect(message.hidden).toBe(false);
     expect(message.textContent).toBe("Reconnecting (trying now)");
 
-    // T-1810: on reconnect it says Connected briefly, then hides.
+    // on reconnect it says Connected briefly, then hides.
     setStatus("connected");
     expect(message.textContent).toBe("Connected");
     expect(bar!.hidden).toBe(false);
@@ -67,7 +67,7 @@ describe("phone Reconnecting… indicator and open chat resume", () => {
 
   it("ChannelLanes.syncAll catches up missed messages on reconnect with zero duplicates", async () => {
     let serverEntries = [
-      { messageId: "m1", from: "vector", body: "before drop", when: 1000 },
+      { messageId: "m1", from: "verifier", body: "before drop", when: 1000 },
     ];
     let rev = 1;
     const lanes = new ChannelLanes({
@@ -88,7 +88,7 @@ describe("phone Reconnecting… indicator and open chat resume", () => {
 
     // While disconnected, a new message arrives on the server.
     serverEntries = [
-      { messageId: "m1", from: "vector", body: "before drop", when: 1000 },
+      { messageId: "m1", from: "verifier", body: "before drop", when: 1000 },
       { messageId: "m2", from: "triage", body: "arrived during outage", when: 2000 },
     ];
     rev = 2;

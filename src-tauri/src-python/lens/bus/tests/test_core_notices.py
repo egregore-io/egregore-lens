@@ -1,4 +1,4 @@
-"""T-1170 audit step 1, defect 1 (D4): profile, agent, scaffold, instruction,
+"""audit step 1, defect 1 (D4): profile, agent, scaffold, instruction,
 agent-setting and display-shape changes reach windows on Lens core's lanes.
 
 Before: each service called ``emit_change`` (an AG-UI custom event on the

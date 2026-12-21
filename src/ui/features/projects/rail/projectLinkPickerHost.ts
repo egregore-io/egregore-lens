@@ -1,4 +1,4 @@
-// The project bar's Fleet + (T-33, v27 link picker): one chooser for an
+// The project bar's Fleet + (T-33, link picker): one chooser for an
 // agent, a channel or an agent session. Agents and channels belong to the
 // provider (the Nexus plugin draws and links them); the host adds what only
 // it knows: the native Lens agent sessions it can link without moving them,

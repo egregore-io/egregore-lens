@@ -44,7 +44,7 @@ async def test_public_lifecycle_restart_delta_and_earlier(tmp_path, monkeypatch)
     from lens_nexus_plugin.channel_history import channel_viewer
     recording = Recording(6)
     current = True
-    identity = ("owner", "default")
+    identity = ("overseer", "default")
     gateway = "http://127.0.0.1:4100"
     auth = NexusAuth(gateway=gateway, bearer="test")
     cache_key = channel_viewer(gateway, *identity)
@@ -68,7 +68,7 @@ async def test_public_lifecycle_restart_delta_and_earlier(tmp_path, monkeypatch)
                             lambda body: recording.read(body.anchor_row_id, body.limit))
         return instance
 
-    args = NexusSessionTranscriptArgs(name="Prism", agentId=LANE[1], sessionId=LANE[2],
+    args = NexusSessionTranscriptArgs(name="Recipient", agentId=LANE[1], sessionId=LANE[2],
                                      expectedGatewayUrl="http://127.0.0.1:4100", syncLatest=True, limit=3)
     initial_backend = backend()
     first = await initial_backend.session_transcript(args, None)
@@ -78,11 +78,11 @@ async def test_public_lifecycle_restart_delta_and_earlier(tmp_path, monkeypatch)
     restarted = backend()
     cached = await restarted.session_transcript_cached(args, None)
     assert cached["events"] == first["events"] and len(recording.reads) == 1
-    assert cached["viewer"] == {"gatewayUrl": gateway, "localOperatorName": "owner", "localOperatorProject": "default"}
+    assert cached["viewer"] == {"gatewayUrl": gateway, "localOperatorName": "overseer", "localOperatorProject": "default"}
     # A newly authenticated viewer cannot label an earlier viewer's disk read.
     with monkeypatch.context() as changed:
         async def rotate_viewer(*_args):
-            changed.setattr(restarted._control_auth, "identity", lambda _scope: ("owner", "another-project"))
+            changed.setattr(restarted._control_auth, "identity", lambda _scope: ("overseer", "another-project"))
         changed.setattr(restarted, "_check_captured_source", rotate_viewer)
         assert await restarted.session_transcript_cached(args, None) is None
     held = args.model_copy(update={"direction": "after", "anchor_row_id": "6:6", "anchor_seq": 6})
@@ -94,7 +94,7 @@ async def test_public_lifecycle_restart_delta_and_earlier(tmp_path, monkeypatch)
     suffix = await restarted.session_transcript(held, None)
     assert suffix["mode"] == "append"
     assert [r["id"] for r in suffix["events"]] == ["first-file-7", "first-file-8", "first-file-9"]
-    # T-946: after the probe, one full page reaches the copy's last row (6).
+    # after the probe, one full page reaches the copy's last row (6).
     assert recording.reads[-2:] == [(None, 1, [9]), ("9:9", 3, [6, 7, 8])]
     cached = await restarted.session_transcript_cached(args, None)
     assert cached["cursors"] == {"before": {"row_id": "6:4"}, "after": {"row_id": "9:9"}}
@@ -178,7 +178,7 @@ async def test_unproved_viewer_reads_authoritative_history_only(tmp_path, monkey
     monkeypatch.setattr(instance, "_has_explicit_credentials", lambda: True)
     recording = Recording()
     monkeypatch.setattr(instance, "_gateway_session_transcript", lambda body: recording.read(None, body.limit))
-    args = NexusSessionTranscriptArgs(name="Prism", agentId=LANE[1], sessionId=LANE[2],
+    args = NexusSessionTranscriptArgs(name="Recipient", agentId=LANE[1], sessionId=LANE[2],
                                       expectedGatewayUrl="http://127.0.0.1:4100", syncLatest=True, limit=3)
     assert await instance.session_transcript_cached(args, None) is None
     assert len((await instance.session_transcript(args, None))["events"]) == 3
@@ -217,7 +217,7 @@ async def test_current_observer_proof_excludes_restored_tool(tmp_path, monkeypat
     monkeypatch.setattr(instance, "_scoped_pair", lambda _url: (None, None))
     monkeypatch.setattr(instance, "_check_captured_source", lambda *_: asyncio.sleep(0))
     monkeypatch.setattr(instance, "_bind_session_stream_emitter", lambda _handle: None)
-    args = NexusObserveArgs(name="Prism", agentId=LANE[1], sessionId=LANE[2],
+    args = NexusObserveArgs(name="Recipient", agentId=LANE[1], sessionId=LANE[2],
                             expectedGatewayUrl=gateway, probeToolId="call-one")
     full = await instance.observe_tail(args, None)
     held = NexusObserveArgs.model_validate({**args.model_dump(by_alias=True), "ifTailUnchanged": full.tail_revision})
@@ -424,23 +424,23 @@ async def test_observe_reader_bound_resync_sequence_retires_rejected_cursor_acro
     reader = ObserveReader(
         "http://127.0.0.1:4100",
         {},
-        "osprey",
+        "organizer",
         recorder=object(),
-        expected_session_id="s_osprey",
-        expected_agent_id="a_osprey",
+        expected_session_id="s_organizer",
+        expected_agent_id="a_organizer",
         initial_last_stream_id=c42,
     )
     # Seed is used only on the handshake `after` param, never exported as a committed checkpoint.
     assert parse_qs(urlparse(reader._display_ws_url()).query)["after"] == [c42]
     assert "afterId" not in parse_qs(urlparse(reader._display_ws_url()).query)
     assert reader.last_stream_id is None
-    reader._consume_message(json.dumps({"t": "session.bound", "agentId": "a_osprey", "sessionId": "s_osprey"}))
+    reader._consume_message(json.dumps({"t": "session.bound", "agentId": "a_organizer", "sessionId": "s_organizer"}))
     assert reader._initial_stream_id_unconfirmed is True
     reader._consume_message(
         json.dumps({
             "t": "queue.snapshot",
-            "target": "osprey",
-            "sessionId": "s_osprey",
+            "target": "organizer",
+            "sessionId": "s_organizer",
             "turnActive": False,
             "steerCapability": "none",
             "seq": 1,
@@ -464,13 +464,13 @@ async def test_observe_reader_bound_resync_sequence_retires_rejected_cursor_acro
     confirmed = ObserveReader(
         "http://127.0.0.1:4100",
         {},
-        "osprey",
+        "organizer",
         recorder=object(),
-        expected_session_id="s_osprey",
-        expected_agent_id="a_osprey",
+        expected_session_id="s_organizer",
+        expected_agent_id="a_organizer",
         initial_last_stream_id=c77,
     )
-    confirmed._consume_message(json.dumps({"t": "session.bound", "agentId": "a_osprey", "sessionId": "s_osprey"}))
+    confirmed._consume_message(json.dumps({"t": "session.bound", "agentId": "a_organizer", "sessionId": "s_organizer"}))
     assert confirmed._initial_stream_id_unconfirmed is True
     confirmed._consume_message(
         json.dumps({
@@ -508,7 +508,7 @@ async def test_observe_reader_bound_resync_sequence_retires_rejected_cursor_acro
 
     # 3. Cold reopen after SQLite persistence of a rejected checkpoint also clears after from disk.
     gateway = "http://127.0.0.1:4100"
-    identity = ("owner", "default")
+    identity = ("overseer", "default")
     viewer = channel_viewer(gateway, *identity)
     lane = (viewer, LANE[1], LANE[2])
     store = lanes.LaneHistoryStore(tmp_path, gateway)
@@ -535,7 +535,7 @@ async def test_observe_reader_bound_resync_sequence_retires_rejected_cursor_acro
     monkeypatch.setattr(instance, "_bind_session_stream_emitter", lambda _handle: None)
 
     args = NexusObserveArgs(
-        name="Prism", agentId=LANE[1], sessionId=LANE[2], expectedGatewayUrl=gateway, gateway=gateway,
+        name="Recipient", agentId=LANE[1], sessionId=LANE[2], expectedGatewayUrl=gateway, gateway=gateway,
     )
     await instance.observe_tail(args, None)
     first_reader = instance._observers.lookup(gateway, LANE[1], LANE[2])
@@ -580,7 +580,7 @@ async def test_parked_observer_reply_eviction_and_reopen_preserves_rows_with_cur
     from lens_nexus_plugin.projections.observe import ObserveReader, ObserveRegistry
 
     gateway = "http://127.0.0.1:4100"
-    identity = ("owner", "default")
+    identity = ("overseer", "default")
     viewer = channel_viewer(gateway, *identity)
     auth = NexusAuth(gateway=gateway, bearer="tok-a")
     c88 = _boot_cursor("boot-1", 88)
@@ -605,7 +605,7 @@ async def test_parked_observer_reply_eviction_and_reopen_preserves_rows_with_cur
 
     monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
     instance = make_backend()
-    args = NexusObserveArgs(name="Prism", agentId=LANE[1], sessionId=LANE[2], expectedGatewayUrl=gateway, gateway=gateway)
+    args = NexusObserveArgs(name="Recipient", agentId=LANE[1], sessionId=LANE[2], expectedGatewayUrl=gateway, gateway=gateway)
     await instance.observe_tail(args, None)
     parked = instance._observers.lookup(gateway, LANE[1], LANE[2])
 
@@ -624,7 +624,7 @@ async def test_parked_observer_reply_eviction_and_reopen_preserves_rows_with_cur
 
     # Reopen on a fresh backend while Gateway saved history is delayed (empty): cached reply + opaque `after=c88` both survive.
     reopened = make_backend()
-    tx_args = NexusSessionTranscriptArgs(name="Prism", agentId=LANE[1], sessionId=LANE[2], expectedGatewayUrl=gateway)
+    tx_args = NexusSessionTranscriptArgs(name="Recipient", agentId=LANE[1], sessionId=LANE[2], expectedGatewayUrl=gateway)
     cached = await reopened.session_transcript_cached(tx_args, None)
     assert cached is not None and [row["text"] for row in cached["liveEvents"]] == ["Parked reply text"]
 
@@ -649,7 +649,7 @@ async def test_concurrent_frame_after_atomic_snapshot_is_not_skipped_on_reopen(t
     from lens_nexus_plugin.projections.observe import ObserveReader, ObserveRegistry
 
     gateway = "http://127.0.0.1:4100"
-    viewer = channel_viewer(gateway, "owner", "default")
+    viewer = channel_viewer(gateway, "overseer", "default")
     lane = (viewer, LANE[1], LANE[2])
     c1 = _boot_cursor("boot-1", 1)
     c2 = _boot_cursor("boot-1", 2)
@@ -667,7 +667,7 @@ async def test_concurrent_frame_after_atomic_snapshot_is_not_skipped_on_reopen(t
     monkeypatch.setattr(instance, "_check_captured_source", lambda *_: asyncio.sleep(0))
     monkeypatch.setattr(instance, "_bind_session_stream_emitter", lambda _handle: None)
 
-    args = NexusObserveArgs(name="Prism", agentId=LANE[1], sessionId=LANE[2], expectedGatewayUrl=gateway, gateway=gateway)
+    args = NexusObserveArgs(name="Recipient", agentId=LANE[1], sessionId=LANE[2], expectedGatewayUrl=gateway, gateway=gateway)
     await instance.observe_tail(args, None)
     reader = instance._observers.lookup(gateway, LANE[1], LANE[2])
     reader._consume_message(json.dumps({
@@ -761,14 +761,14 @@ async def test_deferred_read_fences_retired_credentials_before_ensure_and_interr
         if op == "observe_tail":
             task = asyncio.create_task(
                 instance.observe_tail(
-                    NexusObserveArgs(name="Prism", agentId=LANE[1], sessionId=LANE[2], expectedGatewayUrl=gateway),
+                    NexusObserveArgs(name="Recipient", agentId=LANE[1], sessionId=LANE[2], expectedGatewayUrl=gateway),
                     None,
                 )
             )
         else:
             task = asyncio.create_task(
                 instance.interrupt(
-                    NexusInterruptArgs(name="Prism", agentId=LANE[1], sessionId=LANE[2], expectedGatewayUrl=gateway),
+                    NexusInterruptArgs(name="Recipient", agentId=LANE[1], sessionId=LANE[2], expectedGatewayUrl=gateway),
                     None,
                 )
             )
@@ -779,7 +779,7 @@ async def test_deferred_read_fences_retired_credentials_before_ensure_and_interr
         state["viewer"] = "viewer-B"
         instance._session_source_generation = "gen-B"
         reader_b = instance._observers.ensure(
-            gateway, {"Authorization": "Bearer tok-B"}, "Prism", LANE[2], expected_agent_id=LANE[1]
+            gateway, {"Authorization": "Bearer tok-B"}, "Recipient", LANE[2], expected_agent_id=LANE[1]
         )
         sent_interrupts = []
         reader_b.send_interrupt = lambda **kw: sent_interrupts.append(kw)
@@ -805,7 +805,7 @@ async def test_deferred_observe_stop_does_not_close_reopened_reader(tmp_path, mo
     from lens_nexus_plugin.projections.observe import ObserveReader, ObserveRegistry
 
     gateway = "http://127.0.0.1:4100"
-    viewer = channel_viewer(gateway, "owner", "default")
+    viewer = channel_viewer(gateway, "overseer", "default")
     monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
 
     instance = NexusBackend.__new__(NexusBackend)
@@ -820,7 +820,7 @@ async def test_deferred_observe_stop_does_not_close_reopened_reader(tmp_path, mo
     monkeypatch.setattr(instance, "_check_captured_source", lambda *_: asyncio.sleep(0))
     monkeypatch.setattr(instance, "_bind_session_stream_emitter", lambda _handle: None)
 
-    args = NexusObserveArgs(name="Prism", agentId=LANE[1], sessionId=LANE[2], expectedGatewayUrl=gateway, gateway=gateway)
+    args = NexusObserveArgs(name="Recipient", agentId=LANE[1], sessionId=LANE[2], expectedGatewayUrl=gateway, gateway=gateway)
     await instance.observe_tail(args, None)
     reader1 = instance._observers.lookup(gateway, LANE[1], LANE[2])
     reader1._consume_message(json.dumps({
@@ -846,7 +846,7 @@ async def test_deferred_observe_stop_does_not_close_reopened_reader(tmp_path, mo
 
     # R1 was already stopped synchronously; lane reopens R2 while observe_stop awaits SQLite flush.
     assert reader1._stop.is_set()
-    reader2 = instance._observers.ensure(gateway, {}, "Prism", LANE[2], expected_agent_id=LANE[1])
+    reader2 = instance._observers.ensure(gateway, {}, "Recipient", LANE[2], expected_agent_id=LANE[1])
     assert reader2 is not reader1
 
     release.set()
@@ -868,7 +868,7 @@ async def test_same_id_siblings_and_mid_item_checkpoint_never_skip_unread_text(t
     from lens_nexus_plugin.projections.observe import ObserveReader, ObserveRegistry
 
     gateway = "http://127.0.0.1:4100"
-    viewer = channel_viewer(gateway, "owner", "default")
+    viewer = channel_viewer(gateway, "overseer", "default")
     lane = (viewer, LANE[1], LANE[2])
     c40 = _boot_cursor("boot-1", 40)
     c42 = _boot_cursor("boot-1", 42)
@@ -899,7 +899,7 @@ async def test_same_id_siblings_and_mid_item_checkpoint_never_skip_unread_text(t
     monkeypatch.setattr(instance, "_check_captured_source", lambda *_: asyncio.sleep(0))
     monkeypatch.setattr(instance, "_bind_session_stream_emitter", lambda _handle: None)
 
-    args = NexusObserveArgs(name="Prism", agentId=LANE[1], sessionId=LANE[2], expectedGatewayUrl=gateway, gateway=gateway)
+    args = NexusObserveArgs(name="Recipient", agentId=LANE[1], sessionId=LANE[2], expectedGatewayUrl=gateway, gateway=gateway)
     await instance.observe_tail(args, None)
     reader = instance._observers.lookup(gateway, LANE[1], LANE[2])
 
@@ -1021,7 +1021,7 @@ async def test_stale_sqlite_write_cannot_undo_cursor_retirement(tmp_path, monkey
     # 2. Delayed observe_stop flush from stopped reader R1 after successor R2 writes newer state:
     # cursor MUST stay c90 AND unique reply "from r1" MUST survive alongside "from r2".
     gateway = "http://127.0.0.1:4100"
-    viewer = channel_viewer(gateway, "owner", "default")
+    viewer = channel_viewer(gateway, "overseer", "default")
     lane = (viewer, LANE[1], LANE[2])
     monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
 
@@ -1037,7 +1037,7 @@ async def test_stale_sqlite_write_cannot_undo_cursor_retirement(tmp_path, monkey
     monkeypatch.setattr(instance, "_check_captured_source", lambda *_: asyncio.sleep(0))
     monkeypatch.setattr(instance, "_bind_session_stream_emitter", lambda _handle: None)
 
-    args = NexusObserveArgs(name="Prism", agentId=LANE[1], sessionId=LANE[2], expectedGatewayUrl=gateway, gateway=gateway)
+    args = NexusObserveArgs(name="Recipient", agentId=LANE[1], sessionId=LANE[2], expectedGatewayUrl=gateway, gateway=gateway)
     await instance.observe_tail(args, None)
     reader1 = instance._observers.lookup(gateway, LANE[1], LANE[2])
     reader1._consume_message(json.dumps({
@@ -1054,14 +1054,14 @@ async def test_stale_sqlite_write_cannot_undo_cursor_retirement(tmp_path, monkey
     release = asyncio.Event()
     real_to_thread = asyncio.to_thread
 
-    async def pause_r1_stop(fn, *fargs, **fkwargs):
+    async def pause_old_reader_stop(fn, *fargs, **fkwargs):
         if fn is lanes.keep_live and fkwargs.get("last_stream_id") == c88 and not entered.is_set():
             entered.set()
             await release.wait()
         return await real_to_thread(fn, *fargs, **fkwargs)
 
-    monkeypatch.setattr(asyncio, "to_thread", pause_r1_stop)
-    stop_r1_task = asyncio.create_task(instance.observe_stop(args, None))
+    monkeypatch.setattr(asyncio, "to_thread", pause_old_reader_stop)
+    stop_old_reader_task = asyncio.create_task(instance.observe_stop(args, None))
     await asyncio.wait_for(entered.wait(), 1)
 
     # Successor R2 opens, advances to c90, and persists while R1's stop flush is paused.
@@ -1078,13 +1078,13 @@ async def test_stale_sqlite_write_cannot_undo_cursor_retirement(tmp_path, monkey
         "type": "TEXT_MESSAGE_END", "messageId": "m-2", "timestamp": 202,
     }))
     await instance.observe_tail(args, None)
-    r2_store = lanes.LaneHistoryStore(tmp_path, gateway)
-    assert r2_store.live_stream_id(lane) == c90
+    new_reader_store = lanes.LaneHistoryStore(tmp_path, gateway)
+    assert new_reader_store.live_stream_id(lane) == c90
 
     release.set()
-    await stop_r1_task
-    assert r2_store.live_stream_id(lane) == c90
-    saved_texts = {r["text"] for r in r2_store.live_snapshot(lane)[1]}
+    await stop_old_reader_task
+    assert new_reader_store.live_stream_id(lane) == c90
+    saved_texts = {r["text"] for r in new_reader_store.live_snapshot(lane)[1]}
     assert saved_texts == {"from r1", "from r2"}
     instance._observers.stop_all()
 
@@ -1099,7 +1099,7 @@ async def test_unconfirmed_reopen_never_restores_rejected_cursor(tmp_path, monke
     from lens_nexus_plugin.projections.observe import ObserveReader, ObserveRegistry
 
     gateway = "http://127.0.0.1:4100"
-    viewer = channel_viewer(gateway, "owner", "default")
+    viewer = channel_viewer(gateway, "overseer", "default")
     lane = (viewer, LANE[1], LANE[2])
     c88 = _boot_cursor("boot-1", 88)
     monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
@@ -1127,7 +1127,7 @@ async def test_unconfirmed_reopen_never_restores_rejected_cursor(tmp_path, monke
     monkeypatch.setattr(instance, "_check_captured_source", lambda *_: asyncio.sleep(0))
     monkeypatch.setattr(instance, "_bind_session_stream_emitter", lambda _handle: None)
 
-    args = NexusObserveArgs(name="Prism", agentId=LANE[1], sessionId=LANE[2], expectedGatewayUrl=gateway, gateway=gateway)
+    args = NexusObserveArgs(name="Recipient", agentId=LANE[1], sessionId=LANE[2], expectedGatewayUrl=gateway, gateway=gateway)
     await instance.observe_tail(args, None)
     reader1 = instance._observers.lookup(gateway, LANE[1], LANE[2])
     reader1._consume_message(
@@ -1140,26 +1140,26 @@ async def test_unconfirmed_reopen_never_restores_rejected_cursor(tmp_path, monke
     release = asyncio.Event()
     real_to_thread = asyncio.to_thread
 
-    async def pause_r1_clear(fn, *fargs, **fkwargs):
+    async def pause_old_reader_clear(fn, *fargs, **fkwargs):
         if fn is lanes.keep_live and fkwargs.get("clear_stream_id") is True and not entered.is_set():
             entered.set()
             await release.wait()
         return await real_to_thread(fn, *fargs, **fkwargs)
 
-    monkeypatch.setattr(asyncio, "to_thread", pause_r1_clear)
-    stop_r1_task = asyncio.create_task(instance.observe_stop(args, None))
+    monkeypatch.setattr(asyncio, "to_thread", pause_old_reader_clear)
+    stop_old_reader_task = asyncio.create_task(instance.observe_stop(args, None))
     await asyncio.wait_for(entered.wait(), 1)
 
     # R2 opens while SQLite still holds c88, gets tentative seed c88, and has NOT received any live frame.
     reader2 = instance._observers.ensure(
-        gateway, {}, "Prism", LANE[2], expected_agent_id=LANE[1], initial_last_stream_id=store.live_stream_id(lane)
+        gateway, {}, "Recipient", LANE[2], expected_agent_id=LANE[1], initial_last_stream_id=store.live_stream_id(lane)
     )
     assert reader2 is not reader1
     assert reader2.last_stream_id is None
 
     # R1 completes clear flush -> SQLite becomes None.
     release.set()
-    await stop_r1_task
+    await stop_old_reader_task
     assert store.live_stream_id(lane) is None
 
     # R2 saves its initial empty snapshot with a higher write_epoch: MUST NOT restore c88!
@@ -1184,10 +1184,10 @@ async def test_open_socket_resync_reattaches_cursorless_without_looping(monkeypa
     reader = ObserveReader(
         "http://127.0.0.1:4100",
         {},
-        "osprey",
+        "organizer",
         recorder=object(),
-        expected_session_id="s_osprey",
-        expected_agent_id="a_osprey",
+        expected_session_id="s_organizer",
+        expected_agent_id="a_organizer",
         initial_last_stream_id=c_b1_42,
     )
 
@@ -1236,7 +1236,7 @@ async def test_open_socket_resync_reattaches_cursorless_without_looping(monkeypa
                 self.ws = _ScriptedWs(
                     self.idx,
                     [
-                        {"t": "session.bound", "agentId": "a_osprey", "sessionId": "s_osprey"},
+                        {"t": "session.bound", "agentId": "a_organizer", "sessionId": "s_organizer"},
                         {"type": "CUSTOM", "name": "nexus.session.resync", "value": {"reason": "boot_mismatch"}},
                     ],
                     stay_open=True,
@@ -1248,7 +1248,7 @@ async def test_open_socket_resync_reattaches_cursorless_without_looping(monkeypa
                 self.ws = _ScriptedWs(
                     self.idx,
                     [
-                        {"t": "session.bound", "agentId": "a_osprey", "sessionId": "s_osprey"},
+                        {"t": "session.bound", "agentId": "a_organizer", "sessionId": "s_organizer"},
                         {"type": "TEXT_MESSAGE_START", "messageId": "m-40", "role": "assistant", "timestamp": 10, "streamEventId": 40, "cursor": c_b2_40},
                         {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m-40", "delta": "boot2-40", "timestamp": 11, "streamEventId": 41, "cursor": c_b2_41},
                         {"type": "TEXT_MESSAGE_END", "messageId": "m-40", "timestamp": 12, "streamEventId": 42, "cursor": c_b2_42},
@@ -1312,10 +1312,10 @@ def test_warm_reconnect_urls_never_send_bare_after_id_on_incomplete_start(monkey
         reader = ObserveReader(
             "http://127.0.0.1:4100",
             {},
-            "osprey",
+            "organizer",
             recorder=None,
-            expected_session_id="s_osprey",
-            expected_agent_id="a_osprey",
+            expected_session_id="s_organizer",
+            expected_agent_id="a_organizer",
         )
         reader._separate_recording = separate_recording
         reader._consume_message(json.dumps({
@@ -1441,7 +1441,7 @@ async def test_same_file_burst_over_80_revisions_appends_without_wiping_cache(tm
     from lens_nexus_plugin.backend import NexusBackend
 
     recording = Recording(120)
-    identity = ("owner", "default")
+    identity = ("overseer", "default")
     gateway = "http://127.0.0.1:4100"
     auth = NexusAuth(gateway=gateway, bearer="test")
 
@@ -1469,7 +1469,7 @@ async def test_same_file_burst_over_80_revisions_appends_without_wiping_cache(tm
 
     be = make_backend()
     args = NexusSessionTranscriptArgs(
-        name="nimbus",
+        name="maintainer",
         agentId=LANE[1],
         sessionId=LANE[2],
         expectedGatewayUrl=gateway,
@@ -1505,7 +1505,7 @@ async def test_latest_window_catchup_respects_page_limit_cuts_and_root_replaceme
     recording.n = 260
     suffix, contiguous = await lanes.latest_window(recording.read, old, 80, max_catchup=lanes.MAX_RECORDS)
     assert contiguous is True
-    # T-946: probe, then full 80-row pages; the last page reaches back into
+    # probe, then full 80-row pages; the last page reaches back into
     # the copy (rows 1-10), which callers de-duplicate.
     assert [len(indices) for _cursor, _limit, indices in recording.reads] == [1, 80, 80, 80, 19]
     assert len(suffix["events"]) == 260
@@ -1547,7 +1547,7 @@ async def test_wide_burst_never_certifies_append_past_ipc_wire_budget(tmp_path, 
             return page
 
     recording = WideRecording(49, payload_bytes=35_000)
-    identity = ("owner", "default")
+    identity = ("overseer", "default")
     gateway = "http://127.0.0.1:4100"
     auth = NexusAuth(gateway=gateway, bearer="test")
 
@@ -1572,7 +1572,7 @@ async def test_wide_burst_never_certifies_append_past_ipc_wire_budget(tmp_path, 
     )
 
     args = NexusSessionTranscriptArgs(
-        name="nimbus",
+        name="maintainer",
         agentId=LANE[1],
         sessionId=LANE[2],
         expectedGatewayUrl=gateway,
@@ -1582,7 +1582,7 @@ async def test_wide_burst_never_certifies_append_past_ipc_wire_budget(tmp_path, 
     first = await be.session_transcript(args, None)
     assert len(first["events"]) == 49
 
-    # Bravo's exact repro: 401 new 35 kB rows (14+ MB total > 12 MB Electron bridge line limit).
+    # Reviewer's exact repro: 401 new 35 kB rows (14+ MB total > 12 MB Electron bridge line limit).
     recording.n = 450
     held = args.model_copy(update={"direction": "after", "anchor_row_id": "49:49", "anchor_seq": 49})
     reply = await be.session_transcript(held, None)
@@ -1600,7 +1600,7 @@ async def test_wide_burst_never_certifies_append_past_ipc_wire_budget(tmp_path, 
     assert delivered_revs == list(range(first_delivered_rev, 451))
 
     # Passing through real Electron bridge encoder must keep every row intact with zero truncation.
-    wire = electron_bridge._encode_compacted({"type": "response", "id": "t616", "ok": True, "result": reply})
+    wire = electron_bridge._encode_compacted({"type": "response", "id": "wire-burst", "ok": True, "result": reply})
     decoded = json.loads(wire)
     assert decoded["ok"] is True
     assert "lens_truncated" not in wire
@@ -1659,7 +1659,7 @@ async def test_same_revision_repeated_ordinal_burst_reads_full_pages():
 
     suffix, contiguous = await lanes.latest_window(read, old, 80, max_catchup=lanes.MAX_RECORDS)
     assert contiguous is True
-    # T-946: probe, then full pages: 180 same-revision hooks in four reads. The
+    # probe, then full pages: 180 same-revision hooks in four reads. The
     # last page reaches into the copy (r-1-0 .. r-10-0, its last row included).
     assert [(limit, rows) for _cursor, limit, rows in reads] == [(1, 1), (80, 80), (80, 80), (80, 29)]
     assert len(suffix["events"]) == 190
@@ -1670,7 +1670,7 @@ async def test_same_revision_repeated_ordinal_burst_reads_full_pages():
 
 @pytest.mark.asyncio
 async def test_unicode_ipc_wire_budget_fits_electron_bridge_and_cache(tmp_path, monkeypatch):
-    """Exact Bravo R2 #1 repro: 150 fresh rows of 8,500 astral non-ASCII chars each
+    """Exact Reviewer R2 #1 repro: 150 fresh rows of 8,500 astral non-ASCII chars each
     (~5.1 MiB UTF-8, ~15.3M ASCII-escaped chars in json.dumps). Both live sync and
     session_transcript_cached must fit electron_bridge whole with zero truncation."""
     import json
@@ -1692,7 +1692,7 @@ async def test_unicode_ipc_wire_budget_fits_electron_bridge_and_cache(tmp_path, 
             return page
 
     recording = UnicodeRecording(10)
-    identity = ("owner", "default")
+    identity = ("overseer", "default")
     gateway = "http://127.0.0.1:4100"
     auth = NexusAuth(gateway=gateway, bearer="test")
 
@@ -1717,7 +1717,7 @@ async def test_unicode_ipc_wire_budget_fits_electron_bridge_and_cache(tmp_path, 
     )
 
     args = NexusSessionTranscriptArgs(
-        name="nimbus",
+        name="maintainer",
         agentId=LANE[1],
         sessionId=LANE[2],
         expectedGatewayUrl=gateway,
@@ -1739,7 +1739,7 @@ async def test_unicode_ipc_wire_budget_fits_electron_bridge_and_cache(tmp_path, 
     first_rev = lanes.position(reply["events"][0])[0]
     assert reply["cursors"]["before"] == {"row_id": f"160:{first_rev}"}
 
-    wire = electron_bridge._encode_compacted({"type": "response", "id": "t616-u", "ok": True, "result": reply})
+    wire = electron_bridge._encode_compacted({"type": "response", "id": "wire-unicode", "ok": True, "result": reply})
     decoded = json.loads(wire)
     assert decoded["ok"] is True
     assert "lens_truncated" not in wire
@@ -1750,7 +1750,7 @@ async def test_unicode_ipc_wire_budget_fits_electron_bridge_and_cache(tmp_path, 
     # Cached read must also fit electron_bridge whole without truncation.
     cached = await be.session_transcript_cached(args, None)
     assert cached is not None
-    cached_wire = electron_bridge._encode_compacted({"type": "response", "id": "t616-c", "ok": True, "result": cached})
+    cached_wire = electron_bridge._encode_compacted({"type": "response", "id": "wire-cached", "ok": True, "result": cached})
     cached_decoded = json.loads(cached_wire)
     assert cached_decoded["ok"] is True
     assert "lens_truncated" not in cached_wire
@@ -1778,7 +1778,7 @@ async def test_refuses_oversized_last_cut_before_publishing_sqlite_head(tmp_path
             return page
 
     recording = HugeNewestRecording(10)
-    identity = ("owner", "default")
+    identity = ("overseer", "default")
     gateway = "http://127.0.0.1:4100"
     auth = NexusAuth(gateway=gateway, bearer="test")
 
@@ -1803,7 +1803,7 @@ async def test_refuses_oversized_last_cut_before_publishing_sqlite_head(tmp_path
     )
 
     args = NexusSessionTranscriptArgs(
-        name="nimbus",
+        name="maintainer",
         agentId=LANE[1],
         sessionId=LANE[2],
         expectedGatewayUrl=gateway,
@@ -1852,7 +1852,7 @@ async def test_adaptive_sdk_retry_when_narrow_newest_precedes_wide_rows():
     old = lanes.page_header(await Recording(10).read(None, 10))
     suffix, contiguous = await lanes.latest_window(read, old, 80, max_catchup=lanes.MAX_RECORDS)
     assert contiguous is True
-    # T-946: the last full page reaches the copy's last row (10), de-duplicated by callers.
+    # the last full page reaches the copy's last row (10), de-duplicated by callers.
     assert len(suffix["events"]) == 21
     assert lanes.position(suffix["events"][0])[0] == 10
     assert lanes.position(suffix["events"][-1])[0] == 30
@@ -1862,7 +1862,7 @@ async def test_adaptive_sdk_retry_when_narrow_newest_precedes_wide_rows():
 
 @pytest.mark.asyncio
 async def test_real_sdk_http_503_frame_too_large_retries_catchup_and_load_earlier(tmp_path, monkeypatch):
-    """Exact Bravo R3 #1 repro: real gateway_recording.read_history -> real egregore_nexus.Client ->
+    """Exact Reviewer R3 #1 repro: real gateway_recording.read_history -> real egregore_nexus.Client ->
     real NexusBackend._gateway_session_transcript -> session_transcript.
     Gateway returns HTTP 503 {"error": "frame_too_large"} whenever limit > 20.
     Both cold/catch-up sync AND direct Load Earlier (sync_latest=False, direction='before')
@@ -1875,7 +1875,7 @@ async def test_real_sdk_http_503_frame_too_large_retries_catchup_and_load_earlie
     from lens_nexus_plugin.backend import NexusBackend
 
     gateway = "http://127.0.0.1:4100"
-    identity = ("owner", "default")
+    identity = ("overseer", "default")
     auth = NexusAuth(gateway=gateway, bearer="test")
     binding = {"gateway": gateway, "agentId": LANE[1], "sessionId": LANE[2]}
     file_id = "a" * 64
@@ -1984,7 +1984,7 @@ async def test_real_sdk_http_503_frame_too_large_retries_catchup_and_load_earlie
 
     # 1) Cold sync_latest=True starts at limit=80 -> HTTP 503 frame_too_large -> 40 -> 20 -> succeeds!
     cold_args = NexusSessionTranscriptArgs(
-        name="nimbus",
+        name="maintainer",
         agentId=LANE[1],
         sessionId=LANE[2],
         expectedGatewayUrl=gateway,
@@ -2001,7 +2001,7 @@ async def test_real_sdk_http_503_frame_too_large_retries_catchup_and_load_earlie
     history_calls.clear()
     before_cursor = cold["cursors"]["before"]["row_id"]
     earlier_args = NexusSessionTranscriptArgs(
-        name="nimbus",
+        name="maintainer",
         agentId=LANE[1],
         sessionId=LANE[2],
         expectedGatewayUrl=gateway,
@@ -2020,7 +2020,7 @@ async def test_real_sdk_http_503_frame_too_large_retries_catchup_and_load_earlie
 
 @pytest.mark.asyncio
 async def test_http_error_hook_bounds_read_and_never_retries_429(monkeypatch):
-    """Exact Bravo R4 #3 + #4 repros:
+    """Exact Reviewer R4 #3 + #4 repros:
     - 503 streaming body reads only a bounded prefix (<= 5 KiB), never drains 32 KiB.
     - 413 classifies immediately without reading any body bytes.
     - 429 {"message": "rate limit exceeded"} is NOT classified as a size error and is never retried.
@@ -2114,7 +2114,7 @@ async def test_http_error_hook_bounds_read_and_never_retries_429(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_oversized_older_row_keeps_valid_newest_suffix_without_claiming_continuity():
-    """Bravo R4 adjacent source finding: if a narrow newest suffix fits but an older row
+    """Reviewer R4 adjacent source finding: if a narrow newest suffix fits but an older row
     fails with a typed SDK size error even at count=1, latest_window keeps the valid newest
     suffix with its real before cursor and contiguous=False (mode='replace'). Auth and
     unrelated failures must still abort immediately."""
@@ -2156,8 +2156,8 @@ async def test_oversized_older_row_keeps_valid_newest_suffix_without_claiming_co
 async def test_large_same_file_burst_over_sqlite_copy_cap_appends_contiguously_while_bounding_disk_copy(
     tmp_path, monkeypatch
 ):
-    """Bravo T-645 P2: bounding SQLite copy retention (MAX_RECORDS=300) must NOT
-    shrink live T-616 same-file catch-up below the transport budget. A burst of
+    """Reviewer P2: bounding SQLite copy retention (MAX_RECORDS=300) must NOT
+    shrink live same-file catch-up below the transport budget. A burst of
     325 narrow rows (>300) on a held cursor must append all 325 contiguously
     while the persisted SQLite warm copy stays bounded <= MAX_RECORDS with a
     valid authentic before cursor."""
@@ -2166,7 +2166,7 @@ async def test_large_same_file_burst_over_sqlite_copy_cap_appends_contiguously_w
     from lens_nexus_plugin.backend import NexusBackend
 
     recording = Recording(80)
-    identity = ("owner", "default")
+    identity = ("overseer", "default")
     gateway = "http://127.0.0.1:4100"
     auth = NexusAuth(gateway=gateway, bearer="test")
 
@@ -2191,7 +2191,7 @@ async def test_large_same_file_burst_over_sqlite_copy_cap_appends_contiguously_w
     )
 
     args = NexusSessionTranscriptArgs(
-        name="nimbus",
+        name="maintainer",
         agentId=LANE[1],
         sessionId=LANE[2],
         expectedGatewayUrl=gateway,
@@ -2224,7 +2224,7 @@ async def test_large_same_file_burst_over_sqlite_copy_cap_appends_contiguously_w
 async def test_oversized_initial_page_preserves_anchor_for_held_burst_and_cold_viewer(
     tmp_path, monkeypatch
 ):
-    """Bravo T-645 Round 2 P2: a valid initial page exceeding MAX_COPY_BYTES
+    """Reviewer Round 2 P2: a valid initial page exceeding MAX_COPY_BYTES
     (4 MiB) must preserve its validated anchor header in SQLite without pinning
     the multi-MB body, so a subsequent narrow burst on the exact held cursor
     still appends contiguously (155 rows) instead of falling back to an 80-row
@@ -2235,7 +2235,7 @@ async def test_oversized_initial_page_preserves_anchor_for_held_burst_and_cold_v
     from lens_nexus_plugin.channel_history import channel_viewer
 
     gateway = "http://127.0.0.1:4100"
-    identity = ("owner", "default")
+    identity = ("overseer", "default")
     auth = NexusAuth(gateway=gateway, bearer="test")
 
     class WideThenNarrowRecording:
@@ -2301,7 +2301,7 @@ async def test_oversized_initial_page_preserves_anchor_for_held_burst_and_cold_v
     )
 
     args = NexusSessionTranscriptArgs(
-        name="nimbus",
+        name="maintainer",
         agentId=LANE[1],
         sessionId=LANE[2],
         expectedGatewayUrl=gateway,
@@ -2353,7 +2353,7 @@ async def test_oversized_initial_page_preserves_anchor_for_held_burst_and_cold_v
     # SQLite copy now holds the bounded narrow suffix (<= MAX_RECORDS and <= MAX_COPY_BYTES).
     persisted = store.read(lane, "saved")
     assert persisted is not None
-    # T-946: the last full page reaches back into the anchored rows (115-120);
+    # the last full page reaches back into the anchored rows (115-120);
     # the copy keeps them as one real page from its own cut, the reply did not.
     assert len(persisted["events"]) == 161
     assert persisted["events"][0]["id"] == "first-file-115"
@@ -2362,7 +2362,7 @@ async def test_oversized_initial_page_preserves_anchor_for_held_burst_and_cold_v
 
 
 class BusyRecording:
-    """PA-shaped hook recording (T-946): ~1.7 visible rows per revision.
+    """PA-shaped hook recording: ~1.7 visible rows per revision.
 
     Revisions cycle 2, 2, 1 visible rows; the second row of a revision sits at
     ordinal 2 (ordinal 1 is a hidden fragment), so it never starts a revision.
@@ -2429,7 +2429,7 @@ async def test_unchanged_busy_recording_is_one_row_probe():
 @pytest.mark.parametrize(("revisions", "new_rows"), [(5, 8), (20, 33)])
 @pytest.mark.asyncio
 async def test_small_busy_gap_is_probe_plus_one_page(revisions, new_rows):
-    # Measured before T-946 on PA: 5 revisions -> 7 requests (1, 18, 7, 3, 2, 1, 1);
+    # Measured before on PA: 5 revisions -> 7 requests (1, 18, 7, 3, 2, 1, 1);
     # 20 revisions -> 7 requests (1, 20, 9, 3, 1, 1, 1).
     recording, old = await _busy_copy()
     recording.grow(revisions)
@@ -2515,7 +2515,7 @@ async def test_backend_held_reply_carries_only_new_rows_and_copy_has_no_duplicat
 
     recording = BusyRecording(200)
     gateway = "http://127.0.0.1:4100"
-    identity = ("owner", "default")
+    identity = ("overseer", "default")
     auth = NexusAuth(gateway=gateway, bearer="test")
     instance = NexusBackend.__new__(NexusBackend)
     instance._host = SimpleNamespace(storage_dir=tmp_path)
@@ -2627,7 +2627,7 @@ def test_keep_live_stale_writer_supplement_tail_order_covers_all_returned_events
 
 @pytest.mark.asyncio
 async def test_cold_open_reads_pact_directly_without_reading_or_splicing_sqlite(tmp_path, monkeypatch):
-    """T-1605: cold session_transcript(syncLatest=True, direction='before') reads
+    """cold session_transcript(syncLatest=True, direction='before') reads
     Gateway PACT directly with zero SQLite reads and never splices stale lane_copy
     rows into the response, then mirrors the authoritative PACT page best-effort."""
     from types import SimpleNamespace
@@ -2636,7 +2636,7 @@ async def test_cold_open_reads_pact_directly_without_reading_or_splicing_sqlite(
     from lens_nexus_plugin.channel_history import channel_viewer
 
     gateway = "http://127.0.0.1:4100"
-    identity = ("owner", "default")
+    identity = ("overseer", "default")
     auth = NexusAuth(gateway=gateway, bearer="test")
     recording = Recording(20)
 
@@ -2679,7 +2679,7 @@ async def test_cold_open_reads_pact_directly_without_reading_or_splicing_sqlite(
     )
 
     args = NexusSessionTranscriptArgs(
-        name="triage",
+        name="coordinator",
         agentId=LANE[1],
         sessionId=LANE[2],
         expectedGatewayUrl=gateway,
@@ -2703,14 +2703,14 @@ async def test_cold_open_reads_pact_directly_without_reading_or_splicing_sqlite(
 
 @pytest.mark.asyncio
 async def test_warm_sync_with_anchor_root_id_reads_pact_without_sqlite(tmp_path, monkeypatch):
-    """T-1605: warm incremental sync carrying anchorRootId catches up directly
+    """warm incremental sync carrying anchorRootId catches up directly
     against Gateway PACT with zero SQLite reads even when SQLite is empty."""
     from types import SimpleNamespace
     from lens_nexus import NexusAuth
     from lens_nexus_plugin.backend import NexusBackend
 
     gateway = "http://127.0.0.1:4100"
-    identity = ("owner", "default")
+    identity = ("overseer", "default")
     auth = NexusAuth(gateway=gateway, bearer="test")
     recording = Recording(6)
 
@@ -2745,7 +2745,7 @@ async def test_warm_sync_with_anchor_root_id_reads_pact_without_sqlite(tmp_path,
 
     # 1. Unchanged head: 1-row PACT probe, 0 SQLite reads, mode="append" with 0 events.
     held = NexusSessionTranscriptArgs(
-        name="triage",
+        name="coordinator",
         agentId=LANE[1],
         sessionId=LANE[2],
         expectedGatewayUrl=gateway,
@@ -2777,14 +2777,14 @@ async def test_warm_sync_with_anchor_root_id_reads_pact_without_sqlite(tmp_path,
 
 @pytest.mark.asyncio
 async def test_sqlite_failure_never_breaks_direct_pact_read(tmp_path, monkeypatch):
-    """T-1605: SQLite errors on the non-authoritative cache never fail cold or warm PACT reads."""
+    """SQLite errors on the non-authoritative cache never fail cold or warm PACT reads."""
     import sqlite3
     from types import SimpleNamespace
     from lens_nexus import NexusAuth
     from lens_nexus_plugin.backend import NexusBackend
 
     gateway = "http://127.0.0.1:4100"
-    identity = ("owner", "default")
+    identity = ("overseer", "default")
     auth = NexusAuth(gateway=gateway, bearer="test")
     recording = Recording(8)
 
@@ -2814,7 +2814,7 @@ async def test_sqlite_failure_never_breaks_direct_pact_read(tmp_path, monkeypatc
     )
 
     cold = NexusSessionTranscriptArgs(
-        name="triage",
+        name="coordinator",
         agentId=LANE[1],
         sessionId=LANE[2],
         expectedGatewayUrl=gateway,
@@ -2828,7 +2828,7 @@ async def test_sqlite_failure_never_breaks_direct_pact_read(tmp_path, monkeypatc
 
     recording.n = 10
     warm = NexusSessionTranscriptArgs(
-        name="triage",
+        name="coordinator",
         agentId=LANE[1],
         sessionId=LANE[2],
         expectedGatewayUrl=gateway,
@@ -2848,7 +2848,7 @@ async def test_sqlite_failure_never_breaks_direct_pact_read(tmp_path, monkeypatc
 async def test_session_transcript_returns_without_blocking_on_sqlite_mirror(
     tmp_path, monkeypatch
 ):
-    """T-1823: cold open and warm sync return immediately from PACT without
+    """cold open and warm sync return immediately from PACT without
     waiting for the backup SQLite mirror write to complete."""
     import threading
     from types import SimpleNamespace
@@ -2857,7 +2857,7 @@ async def test_session_transcript_returns_without_blocking_on_sqlite_mirror(
     from lens_nexus_plugin.channel_history import channel_viewer
 
     gateway = "http://127.0.0.1:4100"
-    identity = ("owner", "default")
+    identity = ("overseer", "default")
     auth = NexusAuth(gateway=gateway, bearer="test")
     recording = Recording(20)
 
@@ -2893,7 +2893,7 @@ async def test_session_transcript_returns_without_blocking_on_sqlite_mirror(
     )
 
     args = NexusSessionTranscriptArgs(
-        name="triage",
+        name="coordinator",
         agentId=LANE[1],
         sessionId=LANE[2],
         expectedGatewayUrl=gateway,

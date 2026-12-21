@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
-// Board feature successor (Bravo 2026-11-24): every board write from a UI
+// Board feature successor: every board write from a UI
 // gesture carries an intent taken when its control was displayed or opened
 // ({visit, project scope, target, writable}) and goes through one dispatch
 // helper, which refuses unless that intent is still current and only then
-// takes the writer. The lane's controls beside Bravo's: A to B to A, a stale
+// takes the writer. The lane's controls beside Reviewer's: A to B to A, a stale
 // drag and drop, same-visit positives, and "done" as the scope's done-KIND.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState, type ComponentType } from "react";
@@ -333,7 +333,7 @@ describe("the task detail's writes carry the detail as displayed", () => {
   });
 });
 
-// Board successor 2 (Bravo held 920c3bf8), lane controls: an OPENED control
+// Board successor 2 (Reviewer held 920c3bf8), lane controls: an OPENED control
 // keeps the intent of its opening through rerenders (the card's status menu,
 // a drag, the detail's edit form), and refuses once its target moved; fresh
 // controls on the destination still work. Completion surfaces say why they

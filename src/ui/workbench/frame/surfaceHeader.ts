@@ -61,7 +61,7 @@ export type SurfaceHeaderItem = Readonly<{
   /**
    * The fold level at which the item leaves the row for the top of the "more"
    * menu: 1 (row ≤520 px), 2 (≤440), 3 (≤400), 4 (≤330). 0 or absent: never.
-   * "always": kept in ⋯ at every width (v23: detail one step away, not at rest).
+   * "always": kept in ⋯ at every width (detail one step away, not at rest).
    */
   fold?: number | "always";
   /** Drawn in place of icon + label (an avatar stack, a member menu). */
@@ -72,23 +72,23 @@ export type SurfaceHeaderItem = Readonly<{
   grow?: boolean;
   /**
    * Also drawn on the surface's tab, after its title, the same way as in the
-   * row (T-910 story 2, main-v4 "Timber ●": a chat's presence dot).
+   * row (story 2, main design "Sender ●": a chat's presence dot).
    */
   tab?: boolean;
   /**
-   * Also listed on the surface's tab right-click menu (T-910 story 3: a Shell tab's
+   * Also listed on the surface's tab right-click menu (story 3: a Shell tab's
    * "End shell"). Only a plain action (`onSelect`) is listed there.
    */
   tabMenu?: boolean;
   /**
    * Also drawn in the phone head, after the title (its `content`, or nothing).
-   * For a small status mark the phone must not lose (T-1758: a silenced
+   * For a small status mark the phone must not lose (a silenced
    * banner's dot); keep targets 44px there.
    */
   phone?: boolean;
 }>;
 
-/** T-1750: the phone chat header's agent switcher. The lane's plugin draws the
+/** the phone chat header's agent switcher. The lane's plugin draws the
  * list; the frame owns the sheet, the header tap and the swipe up. */
 export type PhoneAgentSwitcher = Readonly<{
   /** The line under "Switch agent" (how many agents). */
@@ -106,7 +106,7 @@ export type SurfaceHeaderIdentity = Readonly<{
     /** When present, tapping the phone header opens this instead of settings. */
     switcher?: PhoneAgentSwitcher;
   };
-  /** Optional leading control before the mark (v23 A-060: ← Chat while terminal face is open). */
+  /** Optional leading control before the mark (A-060: ← Chat while terminal face is open). */
   leading?: ReactNode;
   /** The leading mark (an avatar, a file glyph); the frame's default otherwise. */
   mark?: ReactNode;

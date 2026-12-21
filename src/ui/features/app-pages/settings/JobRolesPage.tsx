@@ -240,7 +240,7 @@ function JobRoleRow({
 type HydrationState = Readonly<{ projectId: string; status: "loading" | "ready" | "error" }>;
 
 /**
- * T-1768 (Unified Settings v9): Settings > Job roles for the project picked in
+ * (Unified Settings): Settings > Job roles for the project picked in
  * the host Project picker. Loads only that project's roles; every edit writes
  * to that project alone.
  */

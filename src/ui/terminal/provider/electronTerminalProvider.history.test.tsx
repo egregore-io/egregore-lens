@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-910 story 3: the replay fix f6d6d08ab ("Paint replayed terminal scrollback as history
+// story 3: the replay fix f6d6d08ab ("Paint replayed terminal scrollback as history
 // without query replies; bound held output in bytes"), redone on today's registry and provider.
 // Mounted witness: the REAL Ghostty VT engine, the real TerminalPane + session registry and the
 // real Electron provider over a fake preload bridge. Replayed scrollback (history) that contains
@@ -117,7 +117,7 @@ it("a session Shell tab switched away and back reattaches the same PTY (no respa
   // the ring replay inside the attach call (before its reply).
   const handlers = new Set<(frame: Frame) => void>();
   const emit = (frame: Frame) => { for (const handler of [...handlers]) handler(frame); };
-  const endpointId = `local-session-shell:${encodeURIComponent(JSON.stringify(["native", "timber"]))}`;
+  const endpointId = `local-session-shell:${encodeURIComponent(JSON.stringify(["native", "tech"]))}`;
   let ring = "";
   let attaches = 0;
   const bridge = {
@@ -140,8 +140,8 @@ it("a session Shell tab switched away and back reattaches the same PTY (no respa
   Object.defineProperty(window, "lensElectron", { configurable: true, value: bridge });
   registerTerminalProvider(LOCAL_ELECTRON_TERMINAL_PROVIDER_ID, createElectronTerminalProvider());
   const pane = {
-    id: "timber-shell", surfaceId: "timber-shell", kind: "terminal" as const, slot: "main" as const,
-    chrome: "main" as const, active: true, title: "Timber · Shell",
+    id: "tech-shell", surfaceId: "tech-shell", kind: "terminal" as const, slot: "main" as const,
+    chrome: "main" as const, active: true, title: "Tech · Shell",
     terminalBinding: {
       endpoint: {
         providerId: LOCAL_ELECTRON_TERMINAL_PROVIDER_ID, endpointId, writable: true, resizePty: true,
@@ -152,7 +152,7 @@ it("a session Shell tab switched away and back reattaches the same PTY (no respa
 
   const first = render(<TerminalPane pane={pane} />);
   await waitFor(() => expect(bridge.terminalAttach).toHaveBeenCalledTimes(1));
-  const live = "timber$ cargo test\r\ntest result: ok. 4 passed\r\n";
+  const live = "tech$ cargo test\r\ntest result: ok. 4 passed\r\n";
   ring += live;
   emit({ attachId: "pty-1", endpointId, kind: "output", data: live });
   await waitFor(() => expect(renderedText(first.container)).toContain("4 passed"));

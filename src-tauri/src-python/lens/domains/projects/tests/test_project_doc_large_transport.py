@@ -1,4 +1,4 @@
-"""T-517 on the Coding Mode plan path (Bravo's hold of c21db3c3).
+"""on the Coding Mode plan path (Reviewer's hold of c21db3c3).
 
 A 552,029-byte plan read through the Electron bridge arrived as 500,000
 characters plus the truncation note, unmarked; Coding Mode saved that buffer
@@ -103,7 +103,7 @@ def test_the_docs_writer_refuses_a_shortened_plan(plan) -> None:
     project_id, path = plan
     original = _plan_text()
     path.write_bytes(original.encode("utf-8"))
-    # Bravo's control: the old wire shape (preview plus note) with an edit prepended.
+    # Reviewer's control: the old wire shape (preview plus note) with an edit prepended.
     shortened = "plain edit\n" + original[:500_000] + transport_truncation_marker(len(original) - 500_000)
 
     refused = _write(project_id, shortened)

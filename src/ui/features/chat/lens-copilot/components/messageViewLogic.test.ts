@@ -46,16 +46,16 @@ describe("chatScrollThreadKey", () => {
   it("keeps the chat identity even when multiple projections share a session", () => {
     expect(
       chatScrollThreadKey({
-        chatId: "nexus:thread:harbor",
-        sessionId: "nexus:harbor",
+        chatId: "nexus:thread:helper",
+        sessionId: "nexus:helper",
       }),
-    ).toBe("nexus:harbor::nexus:thread:harbor");
+    ).toBe("nexus:helper::nexus:thread:helper");
     expect(
       chatScrollThreadKey({
-        chatId: "nexus:session:harbor",
-        sessionId: "nexus:harbor",
+        chatId: "nexus:session:helper",
+        sessionId: "nexus:helper",
       }),
-    ).toBe("nexus:harbor::nexus:session:harbor");
+    ).toBe("nexus:helper::nexus:session:helper");
   });
 
   it("falls back to the chat id for drafts without a runtime session", () => {

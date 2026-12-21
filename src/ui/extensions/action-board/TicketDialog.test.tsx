@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// The ticket as a dialog (v27; C-118 to C-121, triage's gate-2 close
+// The ticket as a dialog (C-118 to C-121, manager's gate-2 close
 // controls), through the real Action Board extension, layout and overlay
 // host: a click opens the rail tab, a double-click the dialog over it; the
 // dialog carries the story strip, the project and due date with the status,
@@ -94,7 +94,7 @@ it("phone Board restores its subview but neither records search keystrokes nor t
   expect(phonePage.mock.lastCall![1]).toBeNull();
 });
 
-// T-314 asks for the right rail on Board selections, leaving the Board in the centre.
+// asks for the right rail on Board selections, leaving the Board in the centre.
 it("click opens the ticket's tab in the right rail; double-click opens the dialog with the strip, close controls and Dock back to that tab", async () => {
   const backend = createFakeActionItemsBackend();
   backend.install();
@@ -134,10 +134,10 @@ it("click opens the ticket's tab in the right rail; double-click opens the dialo
     expect(strip.textContent).toContain("Subtask of");
     expect(strip.querySelector(".lens-task-path-position")?.textContent).toBe("1 of 1");
 
-    // Ticket v8 pairs the Due label and its value in the details list.
+    // Ticket pairs the Due label and its value in the details list.
     expect(within(dialog).getByText("Due").nextElementSibling?.textContent).toBe("2026-12-09");
 
-    // Close: Done or Abandon, with an optional note (triage's gate 2).
+    // Close: Done or Abandon, with an optional note (manager's gate 2).
     fireEvent.click(within(dialog).getByRole("button", { name: "Close ticket" }));
     const panel = within(dialog).getByRole("form", { name: /^Close T-31/ });
     expect(within(panel).getByRole("button", { name: "Done" }).getAttribute("aria-pressed")).toBe("true");

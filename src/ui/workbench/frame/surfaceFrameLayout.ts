@@ -78,7 +78,7 @@ export function usesRailStripSeat(surface: SurfaceInstance): boolean {
 }
 
 /** Where a tiled surface is drawn now: main alone, a split pane, or a rail
- *  tab. T-910 r2: the one placement lookup for a surface (the frame hotkeys
+ * tab. the one placement lookup for a surface (the frame hotkeys
  *  and every tab menu's header and move items read it). */
 export function placementOfTiledSurface(port: Pick<LayoutPort, "state">, surfaceId: string): SurfacePlacement | null {
   const state = port.state;
@@ -92,7 +92,7 @@ export function placementOfTiledSurface(port: Pick<LayoutPort, "state">, surface
 }
 
 /**
- * v23 rail split (register A-010, A-011, B-080, B-081): in the right rail,
+ * rail split (register A-010, A-011, B-080, B-081): in the right rail,
  * Split right / Split down pair the pane with ANOTHER open tab of its stack
  * (the next tab, else the previous one) instead of opening a copy of it.
  * With no other tab, the second pane is the New pane picker: the prompt to
@@ -155,7 +155,7 @@ export function surfaceFramePolicyFor({
 }): SurfaceFramePolicyInput {
   const regionId = regionOf(port, surface.id) ?? (surface.regionAffinity === "left" ? "main" : surface.regionAffinity);
   const regionTree = effectiveRegionTree(port.state, regionId, surface.id);
-  // v23 (B-091, A-017): Close others keeps the Brief, so the Brief is never
+  // (B-091, A-017): Close others keeps the Brief, so the Brief is never
   // one of the "others" (and alone with the Brief, there is nothing to close).
   const siblings = regionTree
     ? surfaceIdsInTree(regionTree).filter(
@@ -218,7 +218,7 @@ export function surfaceFramePolicyFor({
     : locks.right?.mode === "locked-closed" ? "right rail is closed in this view"
     : regionHasExclusiveOccupant(port.state, "right", surface.id) ? "right rail has an exclusive surface"
     : cardinalOccupant(port.state, "right", surface, surface.id) ? "right rail already has this surface" : undefined;
-  // T-910 r2 (Owner): "Open as tab in main" tabs it in beside main's one
+  // (Operator): "Open as tab in main" tabs it in beside main's one
   // thing (a deliberate tab: main's strip shows).
   const mainLeaf = mainPaneLeaf(port.state);
   const openAsTabInMainReason = !port.moveTab || !mainLeaf ? "no main pane"
@@ -248,7 +248,7 @@ export function surfaceFramePolicyFor({
     setPreviewPlacement(nextMode);
   };
 
-  // T-1806: in the desktop app a tab may leave for another OS window (the same tabs that
+  // in the desktop app a tab may leave for another OS window (the same tabs that
   // may move between panes; never the main lane, the Brief or a takeover).
   const canMoveOut = osWindowsAvailable() && canTabLeaveWindow(port.state, surface.id);
   const moveToWindows = canMoveOut
@@ -311,7 +311,7 @@ export function surfaceFramePolicyFor({
           },
         }
       : {}),
-    // T-1806: Pop out moves the tab to a new OS window (Owner 2026-12-09: pop-outs are
+    // Pop out moves the tab to a new OS window (pop-outs are
     // real OS windows). A surface with its own pop-out keeps it (the ticket's modal
     // pop-up). Where native windows are not available (the browser build, the phone)
     // the in-window float stays the fallback.

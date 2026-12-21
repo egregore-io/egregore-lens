@@ -1,4 +1,4 @@
-"""Branch from selected (C47 R4, T-1561 4.1).
+"""Branch from selected (C47 R4, 4.1).
 
 A branch is a fresh direction whose first revision copies the selected revision's listed files,
 never its review sidecars, and records the exact review version each board started from. Text
@@ -38,7 +38,7 @@ def _latest_edits(paths: list[str]) -> dict[str, tuple[int, list]]:
         for path in paths:
             try:
                 number, _hash, _blob, raw = files.version(conn, files.canonical(path))
-            except Exception:  # noqa: BLE001 - a board never opened for review starts at v1
+            except Exception:  # noqa: BLE001 - a board never opened for review starts at revision 1
                 continue
             out[path] = (number, json.loads(raw) if raw else [])
     return out

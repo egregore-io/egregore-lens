@@ -1,4 +1,4 @@
-// T-1561 (C47 R): the design run model the V2 interface draws. Pure: no React, no runtime.
+// (C47 R): the design run model the interface draws. Pure: no React, no runtime.
 // The backend validates the manifest (lens/domains/design_runs/manifest.py); this file only
 // derives labels, selection, layout and compare pairs from a manifest it was given.
 
@@ -22,7 +22,7 @@ export type DesignRunRevision = {
   files: Record<string, string>;
   boards: DesignRunBoard[];
   publishedAt?: string;
-  /** T-1773: a saved edit of the revision `of` (a folder's `<stem>-edit-N.html`). */
+  /** a saved edit of the revision `of` (a folder's `<stem>-edit-N.html`). */
   edit?: { of: string | null; number: number; changes?: number; by?: string };
 };
 export type DesignRunSelection = { revision: string; screen: string; state: string; viewport: string };
@@ -69,7 +69,7 @@ export function directionRevisions(run: DesignRunManifest, direction: string): D
   return orderedRevisions(run).filter((rev) => rev.direction === direction);
 }
 
-/** The first revision of its direction: its board label is the direction's name (V2: A1 Horizon, C1 Signals). */
+/** The first revision of its direction: its board label is the direction's name (A1 Horizon, C1 Signals). */
 export function isDirectionRoot(run: DesignRunManifest, rev: DesignRunRevision): boolean {
   return directionRevisions(run, rev.direction)[0]?.id === rev.id;
 }
@@ -80,12 +80,12 @@ export function boardTitle(run: DesignRunManifest, rev: DesignRunRevision): stri
   return isDirectionRoot(run, rev) ? runDirection(run, rev).name : rev.title;
 }
 
-/** T-1773: the chip a revision shows: its label, or "e1" for an edit (it sits under its version). */
+/** the chip a revision shows: its label, or "e1" for an edit (it sits under its version). */
 export function revisionChip(rev: DesignRunRevision): string {
   return rev.edit ? `e${rev.edit.number}` : rev.label;
 }
 
-/** Revision select option (V2): "A1 · Horizon" for a lone unbranched direction, else "C2 · Agent cards". */
+/** Revision select option: "A1 · Horizon" for a lone unbranched direction, else "C2 · Agent cards". */
 export function revisionOptionLabel(run: DesignRunManifest, rev: DesignRunRevision): string {
   const direction = runDirection(run, rev);
   const lone = directionRevisions(run, direction.id).length === 1 && !direction.from;
@@ -186,7 +186,7 @@ export type CanvasLayout = {
 };
 
 /**
- * V2's deterministic canvas: boards in display order (lineage, then publish order) fill a grid of
+ * 's deterministic canvas: boards in display order (lineage, then publish order) fill a grid of
  * two or three columns, reserving the cell that starts the base block's last row for the summary card.
  * The base block is sized for at most five boards, so arriving boards extend it without
  * shrinking or moving the others (the camera is kept).
@@ -247,7 +247,7 @@ export function canvasLayout(input: {
 }
 
 /**
- * T-1764: the camera that keeps the board point under `point` (stage pixels) in place when the
+ * the camera that keeps the board point under `point` (stage pixels) in place when the
  * canvas changes from `before` to `after` (a zoom). Tiles scale; the gaps between them do not, so
  * a point inside a tile keeps its fraction of the tile and a point in a gap keeps its offset.
  */
@@ -269,7 +269,7 @@ export function canvasZoomCamera(
   return { dx: point.x - after.originX - nx, dy: point.y - after.originY - ny };
 }
 
-/** V2's single and compare boards: fit width, two side by side from 630 px, capped at natural size. */
+/** 's single and compare boards: fit width, two side by side from 630 px, capped at natural size. */
 export function structuredBoardWidth(paneWidth: number, board: { width: number }, opts: { compact: boolean; two: boolean; zoom: number }) {
   return Math.round(Math.min(board.width, (paneWidth - (opts.compact ? 24 : 46) - (opts.two ? 24 : 0)) / (opts.two ? 2 : 1)) * opts.zoom);
 }
@@ -285,7 +285,7 @@ export function comparePair(run: DesignRunManifest, sel: DesignRunSelection, oth
   return { left: side(other), right: side(sel.revision) };
 }
 
-/** V2 setRev: the other compare side never equals the selected revision. */
+/** setRev: the other compare side never equals the selected revision. */
 export function compareOther(run: DesignRunManifest, selected: string, other: string | null): string {
   const order = orderedRevisions(run).map((r) => r.id);
   if (other && other !== selected && order.includes(other)) return other;
@@ -327,7 +327,7 @@ export function runLink(manifestPath: string, sel?: Partial<DesignRunSelection> 
   return query ? `${base}#${query}` : base;
 }
 
-/** The next free direction letter for a branch (V2: D after A, B and C). */
+/** The next free direction letter for a branch (D after A, B and C). */
 export function nextDirectionLetter(run: DesignRunManifest): string {
   const used = new Set(run.directions.map((d) => d.letter));
   for (let i = 0; i < 26 * 27; i += 1) {

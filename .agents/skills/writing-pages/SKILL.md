@@ -14,7 +14,7 @@ Use this skill whenever you draft, edit, check, save, or rename a Nerve Center p
 3. **One title source:** Front matter `title:` and the leading `# ` heading must match (or omit the duplicate `# ` heading).
 4. **Headings:** Sentence case on all `##` and `###` headings. No inline code spans and no raw tags (`<D-88>`) in headings.
 5. **References and plain prose:** Keep body paragraphs in plain language with at most 3 inline code spans per paragraph. Move file paths, symbols, commands, and field names into clickable references or a closing `## Technical details` section. Never use `file://` or host paths (`/home/...`, `~/.local/...`) in prose — use `lens://project/<id>/<kind>/<slug>` for Nerve Center pages and workspace-relative paths for repository files.
-6. **Live Decision cards:** Questions for Owner inside a plan must use `<Decision id="D-nnn" />` on its own line (with `plugins: [action-board]`), never plain Markdown A/B questions. Every Board decision citing a plan or doc must use `lens://project/<id>/<kind>/<slug>`.
+6. **Live Decision cards:** Questions for the operator inside a plan must use `<Decision id="D-nnn" />` on its own line (with `plugins: [action-board]`), never plain Markdown A/B questions. Every Board decision citing a plan or doc must use `lens://project/<id>/<kind>/<slug>`.
 
 ## Advisory guidance (checker hints — never blocks save)
 

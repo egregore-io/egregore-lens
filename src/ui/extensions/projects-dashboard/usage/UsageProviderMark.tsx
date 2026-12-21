@@ -21,7 +21,7 @@ function AgyMark({ size }: { size: number }) {
   );
 }
 
-/** Z.ai / GLM vector mark — crisp geometric Z matching v27. */
+/** Z.ai / GLM vector mark — crisp geometric Z matching revision 27. */
 function GlmMark({ size }: { size: number }) {
   return (
     <svg
@@ -41,7 +41,7 @@ function GlmMark({ size }: { size: number }) {
 }
 
 /** Harness vendor SVG mark for the left-rail usage strip and Usage quick view
- *  (v27 B-069 / B-070). Never renders bare letter abbreviations. */
+ * (B-069 / B-070). Never renders bare letter abbreviations. */
 export function UsageProviderMark({
   provider,
   size = 13,

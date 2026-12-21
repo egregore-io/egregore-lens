@@ -10,8 +10,8 @@ import type {
 import { redactSecret } from "./jiraText";
 
 /**
- * T-1754 / T-1768: board-level Jira connections and per-project routing, read
- * from vector's `board.jira_*` commands. Live through `board.changed` (the Jira
+ * board-level Jira connections and per-project routing, read
+ * from worker's `board.jira_*` commands. Live through `board.changed` (the Jira
  * key carries `jira: true`); there is no timed status poll.
  *
  * Token rules: a token is an argument of `connect` only. It is handed to the
@@ -173,11 +173,47 @@ export function resolveJiraDoor(explicit?: JiraBoardDoor): JiraBoardDoor | undef
   }
 }
 
-/** A Jira-relevant board change: the Jira key, or a gap resync. */
+/** A Jira-relevant board change: explicit kind='jira', legacy jira=true, or a gap resync. */
 function isJiraChange(event: Event): boolean {
   const detail = (event as CustomEvent).detail as Record<string, unknown> | null | undefined;
   if (!detail || typeof detail !== "object") return true;
-  return detail.jira === true || detail.resync === true;
+  return detail.kind === "jira" || detail.jira === true || detail.resync === true;
+}
+
+const JIRA_BOARD_OPEN_PULL_COOLDOWN_MS = 5_000;
+const lastBoardOpenPullAt = new Map<string, number>();
+
+export function resetJiraBoardOpenPullCooldownForTests(): void {
+  lastBoardOpenPullAt.clear();
+}
+
+/**
+ * Trigger a single non-blocking pull-only Jira refresh when the Action Board opens (or switches
+ * to a project board), compensating for the backed-off 60s fallback poll cadence without polling
+ * from the UI or pushing unlinked tickets.
+ */
+export function useJiraPullOnBoardOpen(
+  active: boolean,
+  projectId?: string | null,
+  explicitDoor?: JiraBoardDoor,
+): void {
+  const cleanProjectId = typeof projectId === "string" && projectId.trim() ? projectId.trim() : undefined;
+  useEffect(() => {
+    if (!active) return;
+    const door = resolveJiraDoor(explicitDoor);
+    if (!door?.jiraSyncNow) return;
+    const scopeKey = cleanProjectId ?? "*";
+    const now = Date.now();
+    const prev = lastBoardOpenPullAt.get(scopeKey) ?? 0;
+    if (now - prev < JIRA_BOARD_OPEN_PULL_COOLDOWN_MS) return;
+    lastBoardOpenPullAt.set(scopeKey, now);
+    void Promise.resolve(
+      door.jiraSyncNow({
+        pullOnly: true,
+        ...(cleanProjectId ? { projectId: cleanProjectId } : {}),
+      }),
+    ).catch(() => {});
+  }, [active, cleanProjectId, explicitDoor]);
 }
 
 export type JiraBoardPhase = "unavailable" | "loading" | "error" | "ready";

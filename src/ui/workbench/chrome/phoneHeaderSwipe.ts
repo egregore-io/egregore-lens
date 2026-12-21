@@ -1,6 +1,6 @@
 import { useMemo, useRef, type MouseEvent, type PointerEvent } from "react";
 
-/** T-1750: release after this much upward travel opens the switcher. */
+/** release after this much upward travel opens the switcher. */
 export const SWITCHER_OPEN_TRAVEL = 32;
 /** The header sits at the top, so the sheet rises faster than the finger. */
 export const SWITCHER_RISE = 6;

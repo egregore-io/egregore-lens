@@ -14,14 +14,14 @@ from lens_nexus.models import (
 
 def test_queue_observation_carrier_is_preserved_at_both_python_boundaries():
     from lens_nexus_plugin.bridge_models import NexusQueueSnapshotResult
-    observation = {"sessionId":"s_osprey", "state":"nativeOpen", "owner":"A", "revision":2, "steerCapability":"none"}
+    observation = {"sessionId":"s_organizer", "state":"nativeOpen", "owner":"A", "revision":2, "steerCapability":"none"}
     for model in (QueueSnapshot, NexusQueueSnapshotResult):
-        assert model.model_validate({"target":"osprey", "sessionId":"s_osprey", "observation":observation}).model_dump(by_alias=True)["observation"] == observation
+        assert model.model_validate({"target":"organizer", "sessionId":"s_organizer", "observation":observation}).model_dump(by_alias=True)["observation"] == observation
         for changed in ({"owner":None}, {"revision":None}, {"revision":True}, {"revision":-1}, {"revision":9007199254740992}, {"state":"idle"}, {"owner":" "}):
             with pytest.raises(ValidationError):
-                model.model_validate({"target":"osprey", "sessionId":"s_osprey", "observation":{**observation, **changed}})
+                model.model_validate({"target":"organizer", "sessionId":"s_organizer", "observation":{**observation, **changed}})
         with pytest.raises(ValidationError):
-            model.model_validate({"target":"osprey", "sessionId":"S2", "observation":observation})
+            model.model_validate({"target":"organizer", "sessionId":"S2", "observation":observation})
 
 
 def test_queue_evidence_fields_are_strict_and_preserved():
@@ -36,7 +36,7 @@ def test_queue_evidence_fields_are_strict_and_preserved():
 def test_queue_cursor_fields_remain_strict_at_both_python_boundaries():
     from lens_nexus.models.sessions import QueueCommand
     from lens_nexus_plugin.bridge_models import NexusQueueCommand, NexusQueueSnapshotResult
-    for model, wire in [(QueueSnapshot,{"target":"Bravo"}), (NexusQueueSnapshotResult,{"target":"Bravo"}), (QueueCommand,{"commandId":"cmd","state":"failed"}), (NexusQueueCommand,{"commandId":"cmd","state":"failed"})]:
+    for model, wire in [(QueueSnapshot,{"target":"Courier"}), (NexusQueueSnapshotResult,{"target":"Courier"}), (QueueCommand,{"commandId":"cmd","state":"failed"}), (NexusQueueCommand,{"commandId":"cmd","state":"failed"})]:
         for field in ("seq", "revision"):
             for invalid in (True, "1", -1, 2**53):
                 with pytest.raises(ValidationError):
@@ -53,20 +53,20 @@ def test_portable_models_parse_real_gateway_envelopes_and_dump_wire_aliases() ->
     )
     member = Member.model_validate(
         {
-            "agentId": "a_bravo",
+            "agentId": "a_courier",
             "kind": "local.agent",
-            "name": "Bravo",
-            "sessionId": "s_bravo",
+            "name": "Courier",
+            "sessionId": "s_courier",
             "presence": "online",
         }
     )
     envelope = AgentEnvelope.model_validate(
         {
-            "agent": {"agentId": "a_bravo", "name": "Bravo", "disabled": False},
+            "agent": {"agentId": "a_courier", "name": "Courier", "disabled": False},
             "runtimes": [
                 {
-                    "runtimeId": "r_bravo",
-                    "agentId": "a_bravo",
+                    "runtimeId": "r_courier",
+                    "agentId": "a_courier",
                     "presence": "online",
                     "harness": "codex",
                 }
@@ -74,12 +74,12 @@ def test_portable_models_parse_real_gateway_envelopes_and_dump_wire_aliases() ->
         }
     )
     history = HistoryPage.model_validate(
-        {"entries": [{"messageId": "m_1", "from": "Bravo", "when": 1, "body": "hi"}]}
+        {"entries": [{"messageId": "m_1", "from": "Courier", "when": 1, "body": "hi"}]}
     )
     queue = QueueSnapshot.model_validate(
         {
-            "target": "Bravo",
-            "sessionId": "s_bravo",
+            "target": "Courier",
+            "sessionId": "s_courier",
             "turnActive": False,
             "steerCapability": "native_steer",
             "commands": [],
@@ -96,8 +96,8 @@ def test_portable_models_parse_real_gateway_envelopes_and_dump_wire_aliases() ->
     )
 
     assert status.model_dump(by_alias=True)["gatewayUrl"].endswith(":4551")
-    assert member.session_id == "s_bravo"
-    assert envelope.runtimes[0].runtime_id == "r_bravo"
+    assert member.session_id == "s_courier"
+    assert envelope.runtimes[0].runtime_id == "r_courier"
     assert history.entries[0].message_id == "m_1"
     assert queue.steer_capability == "native_steer"
     assert catalog.commands[0].command_class == "harness"
@@ -106,7 +106,7 @@ def test_portable_models_parse_real_gateway_envelopes_and_dump_wire_aliases() ->
 def test_portable_agent_envelope_refuses_the_old_flat_shape() -> None:
     with pytest.raises(ValidationError):
         AgentEnvelope.model_validate(
-            {"agentId": "a_bravo", "name": "Bravo", "disabled": False}
+            {"agentId": "a_courier", "name": "Courier", "disabled": False}
         )
 
 
@@ -116,7 +116,7 @@ def test_native_queued_is_preserved_at_both_python_boundaries() -> None:
     wire_command = {
         "commandId": "cmd-native",
         "clientMessageId": "client-native",
-        "sessionId": "s_bravo",
+        "sessionId": "s_courier",
         "text": "queued in agy",
         "state": "completed",
         "nativeQueued": True,
@@ -127,8 +127,8 @@ def test_native_queued_is_preserved_at_both_python_boundaries() -> None:
         "correlationOwned": True,
     }
     wire_snapshot = {
-        "target": "Bravo",
-        "sessionId": "s_bravo",
+        "target": "Courier",
+        "sessionId": "s_courier",
         "turnActive": True,
         "steerCapability": "none",
         "seq": 4,
@@ -159,7 +159,7 @@ def test_queue_command_error_reason_passes_through_and_malformed_is_dropped():
     from lens_nexus_plugin.bridge_models import NexusQueueCommand
 
     wire = {
-        "commandId": "cmd-a", "clientMessageId": "lens:nexus:triage:a", "sessionId": "s_triage",
+        "commandId": "cmd-a", "clientMessageId": "lens:nexus:coordinator:a", "sessionId": "s_coordinator",
         "state": "cancelled", "error": "prompt interrupted before reply", "errorCode": -32004,
         "errorReason": "interrupted", "correlationOwned": True,
     }

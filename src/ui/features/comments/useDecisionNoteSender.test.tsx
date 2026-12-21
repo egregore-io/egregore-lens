@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// "Send to <agent>" for a decision's note (C40 decision host; T-981, Owner 2026-12-10): the
+// "Send to <agent>" for a decision's note (C40 decision host): the
 // note is saved owner-led on the decision's thread, then sent to the owner (the project
 // manager, by exact id) plus each agent it @mentions, resolved from the delivery the host
 // holds AT SEND; one ordinary Nexus send each, owner first, and Nexus's own answer per
@@ -36,8 +36,8 @@ const COORDINATOR: CommentDeliveryTarget = {
 };
 const WORKER: CommentDeliveryTarget = {
   linkId: "link-b",
-  label: "bravo",
-  recipient: { projectId: "p1", kind: "nexus-agent", source: "http://127.0.0.1:4100", targetId: "a_bravo" },
+  label: "bot",
+  recipient: { projectId: "p1", kind: "nexus-agent", source: "http://127.0.0.1:4100", targetId: "a_bot" },
   state: "online",
 };
 
@@ -62,7 +62,7 @@ function delivery(
 ): CommentDelivery & { send: ReturnType<typeof vi.fn> } {
   const send = vi.fn(async () => answer);
   return {
-    // A decision's owner is its project manager (Owner 12-10): every note goes to them.
+    // A decision's owner is its project manager: every note goes to them.
     targets: [COORDINATOR, WORKER], projectManagerLinkId: COORDINATOR.linkId, ownerLinkId: COORDINATOR.linkId, unavailableReason: null,
     ...fields, send,
   } as never;
@@ -115,7 +115,7 @@ describe("useDecisionNoteSender", () => {
     const host = delivery();
     const view = await mounted({ decisionId: decision.id, decisionRef: decision.ref, projectId: "p1", delivery: host });
     expect(view.result.current).toMatchObject({ recipientLabel: "triage", note: null });
-    // The binding and click-key API are gone (T-981, Owner 12-10).
+    // The binding and click-key API are gone.
     expect(view.result.current).not.toHaveProperty("edit");
     expect(view.result.current).not.toHaveProperty("recipientKey");
 
@@ -125,7 +125,7 @@ describe("useDecisionNoteSender", () => {
     expect(wire("comments.thread_open")).toEqual([
       { subject: subjectOf(decision), expect_project_id: "p1" },
     ]);
-    // Owner 12-10 (C40): the owner's @name leads the saved note.
+    // (C40): the owner's @name leads the saved note.
     expect(wire("comments.entry_append")).toEqual([{ thread_id: "thread-1", kind: "note", body: "@triage Approved: SQLite. Go ahead." }]);
     expect(addressed()).toEqual([["triage"]]);
     expect(wire("comments.entry_admit")).toEqual([]);
@@ -145,19 +145,19 @@ describe("useDecisionNoteSender", () => {
     const recent = await openCommentThread(subjectOf(decision));
     await addCommentRecipient(recent.id, stored(WORKER));
     await closeCommentThread((await openCommentThread(subjectOf(decision))).id);
-    // bravo manages the project, so he owns the decision.
+    // reviewer manages the project, so he owns the decision.
     const host = delivery({ projectManagerLinkId: WORKER.linkId, ownerLinkId: WORKER.linkId });
     const view = await mounted({ decisionId: decision.id, decisionRef: decision.ref, projectId: "p1", delivery: host });
-    expect(view.result.current).toMatchObject({ recipientLabel: "bravo", note: null });
+    expect(view.result.current).toMatchObject({ recipientLabel: "bot", note: null });
     backend.state.calls.length = 0;
 
     expect(await send(view, "Changed to Postgres.")).toEqual({
-      ok: true, threadRef: recent.ref, sentTo: ["bravo"], notSent: [], unreachable: [],
+      ok: true, threadRef: recent.ref, sentTo: ["bot"], notSent: [], unreachable: [],
     });
     expect(wire("comments.thread_open")).toEqual([]);
-    expect(wire("comments.entry_append")).toEqual([{ thread_id: recent.id, kind: "note", body: "@bravo Changed to Postgres." }]);
-    expect(addressed()).toEqual([["bravo"]]);
-    expect(sentTo(host)).toEqual(["a_bravo"]);
+    expect(wire("comments.entry_append")).toEqual([{ thread_id: recent.id, kind: "note", body: "@bot Changed to Postgres." }]);
+    expect(addressed()).toEqual([["bot"]]);
+    expect(sentTo(host)).toEqual(["a_bot"]);
   });
 
   it("sends only to the owner when several are on the thread: nobody else is a default, no group send", async () => {
@@ -171,7 +171,7 @@ describe("useDecisionNoteSender", () => {
     backend.state.calls.length = 0;
     expect(await send(view, "Approved.")).toMatchObject({ ok: true, threadRef: thread.ref, sentTo: ["triage"] });
     expect(wire("comments.entry_append")).toEqual([{ thread_id: thread.id, kind: "note", body: "@triage Approved." }]);
-    // bravo's row (an earlier comment's recipient) is not a default.
+    // reviewer's row (an earlier comment's recipient) is not a default.
     expect(addressed()).toEqual([["triage"]]);
     expect(sentTo(host)).toEqual(["a_triage"]);
   });
@@ -262,24 +262,24 @@ describe("useDecisionNoteSender", () => {
   });
 });
 
-// T-981 (Owner 12-10): "check how many are mentioned, send them all in nexus". Who a note goes to
+// "check how many are mentioned, send them all in nexus". Who a note goes to
 // is resolved at Send from the delivery the host holds then; nothing pins it while typing.
 describe("useDecisionNoteSender: the owner plus each @mention, resolved at Send", () => {
   it("a Discuss note \"@worker please look\" goes to the owner and worker: one send each, owner first, with the note's envelope", async () => {
     const decision = seed();
     const host = delivery();
     const view = await mounted({ decisionId: decision.id, decisionRef: decision.ref, projectId: "p1", delivery: host });
-    expect(view.result.current.audience("@bravo please look")).toEqual({ labels: ["triage", "bravo"], unreachable: [] });
-    expect(await send(view, "@bravo please look")).toEqual({
-      ok: true, threadRef: "TH-1", sentTo: ["triage", "bravo"], notSent: [], unreachable: [],
+    expect(view.result.current.audience("@bot please look")).toEqual({ labels: ["triage", "bot"], unreachable: [] });
+    expect(await send(view, "@bot please look")).toEqual({
+      ok: true, threadRef: "TH-1", sentTo: ["triage", "bot"], notSent: [], unreachable: [],
     });
-    expect(wire("comments.entry_append")).toEqual([{ thread_id: "thread-1", kind: "note", body: "@triage @bravo please look" }]);
-    expect(addressed()).toEqual([["triage", "bravo"]]);
-    expect(sentTo(host)).toEqual(["a_triage", "a_bravo"]);
+    expect(wire("comments.entry_append")).toEqual([{ thread_id: "thread-1", kind: "note", body: "@triage @bot please look" }]);
+    expect(addressed()).toEqual([["triage", "bot"]]);
+    expect(sentTo(host)).toEqual(["a_triage", "a_bot"]);
     for (const [, message] of host.send.mock.calls as [CommentDeliveryTarget, { text: string }][]) {
       expect(JSON.parse(message.text)).toMatchObject({
         type: "message-thread",
-        payload: { id: `${decision.ref}/TH-1`, type: "decision", content: "@triage @bravo please look" },
+        payload: { id: `${decision.ref}/TH-1`, type: "decision", content: "@triage @bot please look" },
       });
     }
   });
@@ -288,10 +288,10 @@ describe("useDecisionNoteSender: the owner plus each @mention, resolved at Send"
     const decision = seed();
     const host = delivery();
     const view = await mounted({ decisionId: decision.id, decisionRef: decision.ref, projectId: "p1", delivery: host });
-    expect(await send(view, "Thanks @triage, and @bravo please look")).toMatchObject({ ok: true, sentTo: ["triage", "bravo"] });
+    expect(await send(view, "Thanks @triage, and @bot please look")).toMatchObject({ ok: true, sentTo: ["triage", "bot"] });
     // The typed owner mention stays where it was written: no second lead.
-    expect(wire("comments.entry_append")).toEqual([{ thread_id: "thread-1", kind: "note", body: "Thanks @triage, and @bravo please look" }]);
-    expect(sentTo(host)).toEqual(["a_triage", "a_bravo"]);
+    expect(wire("comments.entry_append")).toEqual([{ thread_id: "thread-1", kind: "note", body: "Thanks @triage, and @bot please look" }]);
+    expect(sentTo(host)).toEqual(["a_triage", "a_bot"]);
   });
 
   it("worker replaced by another live agent named worker between typing and Send: the current worker gets it, never the old one", async () => {
@@ -299,19 +299,19 @@ describe("useDecisionNoteSender: the owner plus each @mention, resolved at Send"
     const host = delivery();
     const props = { decisionId: decision.id, decisionRef: decision.ref, projectId: "p1", delivery: host };
     const view = await mounted(props);
-    // While typing, the preview names bravo (a_bravo).
-    expect(view.result.current.audience("@bravo please look").labels).toEqual(["triage", "bravo"]);
-    // Before Send, bravo is relinked to another agent with the same name.
+    // While typing, the preview names reviewer (a_reviewer).
+    expect(view.result.current.audience("@bot please look").labels).toEqual(["triage", "bot"]);
+    // Before Send, reviewer is relinked to another agent with the same name.
     const bot2: CommentDeliveryTarget = {
-      linkId: "link-b2", label: "bravo",
-      recipient: { ...WORKER.recipient, targetId: "a_bravo2" }, state: "online",
+      linkId: "link-b2", label: "bot",
+      recipient: { ...WORKER.recipient, targetId: "a_bot2" }, state: "online",
     };
     const now = delivery({ targets: [COORDINATOR, bot2] });
     view.rerender({ ...props, delivery: now });
-    expect(await send(view, "@bravo please look")).toEqual({
-      ok: true, threadRef: "TH-1", sentTo: ["triage", "bravo"], notSent: [], unreachable: [],
+    expect(await send(view, "@bot please look")).toEqual({
+      ok: true, threadRef: "TH-1", sentTo: ["triage", "bot"], notSent: [], unreachable: [],
     });
-    expect(sentTo(now)).toEqual(["a_triage", "a_bravo2"]);
+    expect(sentTo(now)).toEqual(["a_triage", "a_bot2"]);
     expect(host.send).not.toHaveBeenCalled();
   });
 
@@ -320,13 +320,13 @@ describe("useDecisionNoteSender: the owner plus each @mention, resolved at Send"
     const host = delivery();
     const props = { decisionId: decision.id, decisionRef: decision.ref, projectId: "p1", delivery: host };
     const view = await mounted(props);
-    expect(view.result.current.audience("@bravo please look").labels).toEqual(["triage", "bravo"]);
+    expect(view.result.current.audience("@bot please look").labels).toEqual(["triage", "bot"]);
     const now = delivery({ targets: [COORDINATOR] });
     view.rerender({ ...props, delivery: now });
-    expect(view.result.current.audience("@bravo please look")).toEqual({ labels: ["triage"], unreachable: ["bravo"] });
-    expect(await send(view, "@bravo please look")).toEqual({
+    expect(view.result.current.audience("@bot please look")).toEqual({ labels: ["triage"], unreachable: ["bot"] });
+    expect(await send(view, "@bot please look")).toEqual({
       ok: true, threadRef: "TH-1", sentTo: ["triage"], notSent: [],
-      unreachable: [{ label: "bravo", role: "mention", reason: "@bravo isn't a live agent." }],
+      unreachable: [{ label: "bot", role: "mention", reason: "@bot isn't a live agent." }],
     });
     expect(sentTo(now)).toEqual(["a_triage"]);
     expect(host.send).not.toHaveBeenCalled();
@@ -338,7 +338,7 @@ describe("useDecisionNoteSender: the owner plus each @mention, resolved at Send"
     const props = { decisionId: decision.id, decisionRef: decision.ref, projectId: "p1", delivery: host };
     const view = await mounted(props);
     expect(view.result.current.recipientLabel).toBe("triage");
-    // The owner's exact id (a_triage) is no longer a live agent; another live agent is named triage.
+    // The owner's exact id (a_manager) is no longer a live agent; another live agent is named manager.
     const namesake: CommentDeliveryTarget = {
       linkId: "link-t2", label: "triage",
       recipient: { ...COORDINATOR.recipient, targetId: "a_triage_other" }, state: "online",
@@ -346,14 +346,14 @@ describe("useDecisionNoteSender: the owner plus each @mention, resolved at Send"
     const now = delivery({ targets: [namesake, WORKER], projectManagerLinkId: null, ownerLinkId: null, ownerId: "a_triage" });
     view.rerender({ ...props, delivery: now });
     await waitFor(() => expect(view.result.current.recipientLabel).toBeNull());
-    const outcome = await send(view, "@bravo please look");
+    const outcome = await send(view, "@bot please look");
     expect(outcome).toEqual({
-      ok: true, threadRef: "TH-1", sentTo: ["bravo"], notSent: [],
+      ok: true, threadRef: "TH-1", sentTo: ["bot"], notSent: [],
       unreachable: [{ label: "Unknown agent", role: "owner", reason: "The owner Unknown agent isn't a live agent, so it was not sent to them." }],
     });
     // No owner lead for an owner that is not live, and the namesake is never sent to.
-    expect(wire("comments.entry_append")).toEqual([{ thread_id: "thread-1", kind: "note", body: "@bravo please look" }]);
-    expect(sentTo(now)).toEqual(["a_bravo"]);
+    expect(wire("comments.entry_append")).toEqual([{ thread_id: "thread-1", kind: "note", body: "@bot please look" }]);
+    expect(sentTo(now)).toEqual(["a_bot"]);
     expect(host.send).not.toHaveBeenCalled();
   });
 
@@ -361,20 +361,20 @@ describe("useDecisionNoteSender: the owner plus each @mention, resolved at Send"
     const decision = seed();
     const host = delivery();
     host.send.mockImplementation(async (target: CommentDeliveryTarget) =>
-      target.recipient.targetId === "a_bravo"
-        ? { status: "refused", reason: "bravo's session is closed" }
+      target.recipient.targetId === "a_bot"
+        ? { status: "refused", reason: "bot's session is closed" }
         : { status: "accepted", providerId: "lens.nexus", messageId: "m_1" });
     const view = await mounted({ decisionId: decision.id, decisionRef: decision.ref, projectId: "p1", delivery: host });
-    const outcome = await send(view, "@bravo please look");
+    const outcome = await send(view, "@bot please look");
     expect(outcome).toEqual({
       ok: true, threadRef: "TH-1", sentTo: ["triage"],
-      notSent: [{ label: "bravo", error: "bravo's session is closed" }], unreachable: [],
+      notSent: [{ label: "bot", error: "bot's session is closed" }], unreachable: [],
     });
     expect(view.result.current).not.toHaveProperty("retry");
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
-    expect(sentTo(host)).toEqual(["a_triage", "a_bravo"]);
+    expect(sentTo(host)).toEqual(["a_triage", "a_bot"]);
     expect(backend.comments.receipts.map(({ state }) => state).sort()).toEqual(["accepted_by_bus", "failed"]);
   });
 });

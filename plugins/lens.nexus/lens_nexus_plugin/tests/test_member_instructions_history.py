@@ -1,4 +1,4 @@
-"""T-1643 regression tests: versioned per-member extra instructions with author, time, and history."""
+"""regression tests: versioned per-member extra instructions with author, time, and history."""
 from __future__ import annotations
 
 import asyncio
@@ -50,27 +50,27 @@ def _run(coro: Any) -> Any:
 
 def test_member_instructions_versioning_author_time_history_clear_and_restore(tmp_path: Path) -> None:
     store = AgentConfigStore(_MemStorage())
-    scope = "project:proj-nexus/agent:a_vector"
+    scope = "project:proj-nexus/agent:a_auditor"
 
     # Initial read: no instructions, no meta, empty history
-    eff0 = store.resolve_effective_view(harness="claude", project="proj-nexus", agent_id="a_vector")
+    eff0 = store.resolve_effective_view(harness="claude", project="proj-nexus", agent_id="a_auditor")
     assert eff0["memberInstructions"] is None
     assert eff0["memberInstructionsMeta"] is None
     assert eff0["memberInstructionsHistory"] == []
 
-    # Save v1
+    # Save revision 1
     store.set_scope(
         scope,
         instructions="Always run offline cargo tests first.",
-        instructions_author="Owner",
+        instructions_author="Overseer",
         now=1_700_000_000.0,
     )
-    eff1 = store.resolve_effective_view(harness="claude", project="proj-nexus", agent_id="a_vector")
+    eff1 = store.resolve_effective_view(harness="claude", project="proj-nexus", agent_id="a_auditor")
     assert eff1["memberInstructions"] == "Always run offline cargo tests first."
     meta1 = eff1["memberInstructionsMeta"]
     assert meta1 is not None
     assert meta1["seq"] == 1
-    assert meta1["by"] == "Owner"
+    assert meta1["by"] == "Overseer"
     assert meta1["at"] == 1_700_000_000_000
     assert meta1["versionCount"] == 1
     assert meta1["versionId"].startswith("v1-")
@@ -81,14 +81,14 @@ def test_member_instructions_versioning_author_time_history_clear_and_restore(tm
     store.set_scope(
         scope,
         instructions="Always run offline cargo tests first.",
-        instructions_author="Owner",
+        instructions_author="Overseer",
         now=1_700_000_050.0,
     )
-    eff1b = store.resolve_effective_view(harness="claude", project="proj-nexus", agent_id="a_vector")
+    eff1b = store.resolve_effective_view(harness="claude", project="proj-nexus", agent_id="a_auditor")
     assert eff1b["memberInstructionsMeta"]["seq"] == 1
     assert len(eff1b["memberInstructionsHistory"]) == 1
 
-    # Save v2 with optimistic concurrency guard (expected_instructions_version)
+    # Save revision 2 with optimistic concurrency guard (expected_instructions_version)
     with pytest.raises(ValueError, match="changed since you opened them"):
         store.set_scope(
             scope,
@@ -100,27 +100,27 @@ def test_member_instructions_versioning_author_time_history_clear_and_restore(tm
     store.set_scope(
         scope,
         instructions="Always run offline cargo tests and tsc before review.",
-        instructions_author="Triage",
+        instructions_author="Coordinator",
         expected_instructions_version=meta1["versionId"],
         now=1_700_000_200.0,
     )
-    eff2 = store.resolve_effective_view(harness="claude", project="proj-nexus", agent_id="a_vector")
+    eff2 = store.resolve_effective_view(harness="claude", project="proj-nexus", agent_id="a_auditor")
     assert eff2["memberInstructionsMeta"]["seq"] == 2
-    assert eff2["memberInstructionsMeta"]["by"] == "Triage"
+    assert eff2["memberInstructionsMeta"]["by"] == "Coordinator"
     assert eff2["memberInstructionsMeta"]["at"] == 1_700_000_200_000
     assert eff2["memberInstructionsMeta"]["versionCount"] == 2
-    # Newest-first ordering (v2, then v1)
+    # Newest-first ordering (revision 2, then revision 1)
     assert [v["seq"] for v in eff2["memberInstructionsHistory"]] == [2, 1]
-    assert eff2["memberInstructionsHistory"][1]["by"] == "Owner"
+    assert eff2["memberInstructionsHistory"][1]["by"] == "Overseer"
 
-    # Clearing instructions records v3 (empty body) and sets hasMemberOverrides=False while keeping history!
+    # Clearing instructions records revision 3 (empty body) and sets hasMemberOverrides=False while keeping history!
     store.set_scope(
         scope,
         clear_instructions=True,
-        instructions_author="Owner",
+        instructions_author="Overseer",
         now=1_700_000_300.0,
     )
-    eff3 = store.resolve_effective_view(harness="claude", project="proj-nexus", agent_id="a_vector")
+    eff3 = store.resolve_effective_view(harness="claude", project="proj-nexus", agent_id="a_auditor")
     assert eff3["memberInstructions"] is None
     assert eff3["hasMemberOverrides"] is False
     assert eff3["provenance"]["instructions"]["hasMemberInstructions"] is False
@@ -128,22 +128,22 @@ def test_member_instructions_versioning_author_time_history_clear_and_restore(tm
     assert eff3["memberInstructionsMeta"]["size"] == 0
     assert [v["seq"] for v in eff3["memberInstructionsHistory"]] == [3, 2, 1]
 
-    # Restoring v1 body creates v4 cleanly
+    # Restoring revision 1 body creates revision 4 cleanly
     first_body = eff3["memberInstructionsHistory"][-1]["body"]
     store.set_scope(
         scope,
         instructions=first_body,
-        instructions_author="Owner",
+        instructions_author="Overseer",
         now=1_700_000_400.0,
     )
-    eff4 = store.resolve_effective_view(harness="claude", project="proj-nexus", agent_id="a_vector")
+    eff4 = store.resolve_effective_view(harness="claude", project="proj-nexus", agent_id="a_auditor")
     assert eff4["memberInstructions"] == first_body
     assert eff4["memberInstructionsMeta"]["seq"] == 4
     assert eff4["hasMemberOverrides"] is True
 
     # Reset wipes scope including history
     store.set_scope(scope, reset=True)
-    eff_reset = store.resolve_effective_view(harness="claude", project="proj-nexus", agent_id="a_vector")
+    eff_reset = store.resolve_effective_view(harness="claude", project="proj-nexus", agent_id="a_auditor")
     assert eff_reset["memberInstructions"] is None
     assert eff_reset["memberInstructionsMeta"] is None
     assert eff_reset["memberInstructionsHistory"] == []
@@ -153,7 +153,7 @@ def test_member_instructions_history_bounded_and_backend_rpc_roundtrip(tmp_path:
     host = _FakeHost(tmp_path / "plugin-data")
     backend = NexusBackend(host)
     monkeypatch.setattr(backend, "_standing_instructions_data_home", lambda: tmp_path / "lens-home")
-    scope = "project:proj-lens/agent:a_orbit"
+    scope = "project:proj-lens/agent:a_designer"
 
     for i in range(1, MAX_INSTRUCTIONS_HISTORY + 6):
         _run(
@@ -161,7 +161,7 @@ def test_member_instructions_history_bounded_and_backend_rpc_roundtrip(tmp_path:
                 NexusAgentConfigSetScopeArgs(
                     scope=scope,
                     instructions=f"Revision {i} guidance",
-                    instructionsAuthor="Owner",
+                    instructionsAuthor="Overseer",
                 ),
                 object(),
             )
@@ -169,7 +169,7 @@ def test_member_instructions_history_bounded_and_backend_rpc_roundtrip(tmp_path:
 
     read_res = _run(
         backend.agent_config_read(
-            NexusAgentConfigReadArgs(harness="claude", project="proj-lens", agentId="a_orbit"),
+            NexusAgentConfigReadArgs(harness="claude", project="proj-lens", agentId="a_designer"),
             object(),
         )
     )

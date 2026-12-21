@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-// T-1021: pressing Stop must preserve the order Owner typed messages in
+// pressing Stop must preserve the order Operator typed messages in
 // (an interrupted prompt must never jump below a newer prompt), and resending
-// an interrupted prompt (manually or via T-1275 auto-resend) must reuse/collapse
+// an interrupted prompt (manually or via auto-resend) must reuse/collapse
 // into the same row, never rendering a duplicate.
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -20,8 +20,8 @@ vi.mock("@/stores/ai/providers", () => ({
 
 const GW = "http://127.0.0.1:4100";
 const AGENT_IDS = {
-  agentId: "a_s_t1021_triage",
-  sessionId: "s_t1021_triage",
+  agentId: "a_s_planner",
+  sessionId: "s_planner",
 };
 const AUTHORITY = {
   ...AGENT_IDS,
@@ -33,12 +33,12 @@ const STATUS_CONNECTED = {
   writeAuthenticated: true,
   gatewayUrl: GW,
   recordingMode: "gateway" as const,
-  localOperatorName: "Owner",
+  localOperatorName: "Supervisor",
   localOperatorProject: "egregore",
-  sourceGeneration: "gen-t1021-order",
+  sourceGeneration: "gen-stop-order",
 };
 const AGENT_MEMBER = {
-  name: "triage",
+  name: "planner",
   ...AGENT_IDS,
   agent: "claude",
   role: "agent",
@@ -90,9 +90,9 @@ function savedHookEvent(
     text: `Saved evidence · ${document.kind}\n${JSON.stringify({ document })}`,
     evidence: {
       binding: { gateway: GW, ...AGENT_IDS },
-      recordingId: "rec-triage",
+      recordingId: "rec-planner",
       nativeVersion: {
-        fileIdentity: "root-triage",
+        fileIdentity: "root-planner",
         branchId: "main",
         revision,
       },
@@ -147,10 +147,10 @@ function makeUi(options: {
     if (verb === "dm_history") return { messages: [] };
     if (verb === "session_transcript") {
       return {
-        target: "triage",
+        target: "planner",
         sessionId: AGENT_IDS.sessionId,
         events: savedEvents,
-        head: { root_id: "root-triage", revision: 59500 },
+        head: { root_id: "root-planner", revision: 59500 },
         cursors: { before: null, after: null },
         has_before: false,
         has_after: false,
@@ -159,7 +159,7 @@ function makeUi(options: {
     }
     if (verb === "observe_tail") {
       return {
-        target: "triage",
+        target: "planner",
         sessionId: AGENT_IDS.sessionId,
         live: true,
         turnActive: false,
@@ -168,7 +168,7 @@ function makeUi(options: {
     }
     if (verb === "queue_snapshot") {
       return {
-        target: "triage",
+        target: "planner",
         sessionId: args?.sessionId ?? AGENT_IDS.sessionId,
         revision: 4,
         seq: 25520,
@@ -193,7 +193,7 @@ function makeUi(options: {
       const commandId = `cmd-accepted-${cmdSeq}`;
       const seq = 25600 + cmdSeq;
       if (options.emitAcceptedLiveRow && uiRef && clientMessageId) {
-        const lane = uiRef.sessionLaneKey("triage", AUTHORITY);
+        const lane = uiRef.sessionLaneKey("planner", AUTHORITY);
         queueMicrotask(() => {
           uiRef?.sessionStream.apply({
             session: lane,
@@ -274,14 +274,14 @@ function makeUi(options: {
   const ui = new NexusUi(ctx);
   uiRef = ui;
   instances.push(ui);
-  const lane = ui.sessionLaneKey("triage", AUTHORITY);
+  const lane = ui.sessionLaneKey("planner", AUTHORITY);
   return { ui, lane, sentPrompts };
 }
 
 describe("Stop order preservation and single-row Resend deduplication", () => {
   it("keeps an interrupted live message above a newer saved message even when live/saved timestamps do not separate them", () => {
-    const cidA = "lens:nexus:triage:t1021:msgA";
-    const cidB = "lens:nexus:triage:t1021:msgB";
+    const cidA = "lens:nexus:planner:stopped:msgA";
+    const cidB = "lens:nexus:planner:stopped:msgB";
     const { ui, lane } = makeUi({});
     ui.sessionStream.bindRuntimeSession(lane, AGENT_IDS.sessionId);
 
@@ -351,7 +351,7 @@ describe("Stop order preservation and single-row Resend deduplication", () => {
     });
 
     const userBodies = ui
-      .sessionConversationRows("triage", "Owner", AUTHORITY)
+      .sessionConversationRows("planner", "Supervisor", AUTHORITY)
       .filter((row) => row.mine && !row.tool && !row.channel && !row.evidence)
       .map((row) => row.body);
 
@@ -359,7 +359,7 @@ describe("Stop order preservation and single-row Resend deduplication", () => {
   });
 
   it("manual Resend collapses into the same row instead of rendering the resent message twice", async () => {
-    const cidA = "lens:nexus:triage:t1021:resend-once";
+    const cidA = "lens:nexus:planner:stopped:resend-once";
     const savedEvents = [
       savedHookEvent(
         59201,
@@ -379,7 +379,7 @@ describe("Stop order preservation and single-row Resend deduplication", () => {
     const Conversation = makeConversation(ui);
     render(
       <Conversation
-        params={{ mode: "session", target: "triage", ...AUTHORITY }}
+        params={{ mode: "session", target: "planner", ...AUTHORITY }}
         active
         close={() => {}}
         updateParams={() => {}}
@@ -403,14 +403,14 @@ describe("Stop order preservation and single-row Resend deduplication", () => {
     });
 
     const userRows = ui
-      .sessionConversationRows("triage", "Owner", AUTHORITY)
+      .sessionConversationRows("planner", "Supervisor", AUTHORITY)
       .filter((row) => row.mine && !row.tool && !row.channel && !row.evidence);
     expect(userRows.map((row) => row.body)).toEqual(["resend me once"]);
     expect(screen.getAllByText("resend me once")).toHaveLength(1);
   });
 
   it("keeps Resend available when the accepted replacement is also interrupted", async () => {
-    const cidA = "lens:nexus:triage:t1021:resend-once";
+    const cidA = "lens:nexus:planner:stopped:resend-once";
     const savedEvents = [
       savedHookEvent(
         59201,
@@ -430,7 +430,7 @@ describe("Stop order preservation and single-row Resend deduplication", () => {
     const Conversation = makeConversation(ui);
     render(
       <Conversation
-        params={{ mode: "session", target: "triage", ...AUTHORITY }}
+        params={{ mode: "session", target: "planner", ...AUTHORITY }}
         active
         close={() => {}}
         updateParams={() => {}}
@@ -468,7 +468,7 @@ describe("Stop order preservation and single-row Resend deduplication", () => {
     });
 
     const userRows = ui
-      .sessionConversationRows("triage", "Owner", AUTHORITY)
+      .sessionConversationRows("planner", "Supervisor", AUTHORITY)
       .filter((row) => row.mine && !row.tool && !row.channel && !row.evidence);
     expect(userRows.map((row) => row.body)).toEqual(["resend me once"]);
     expect(userRows[0]?.deliveryStatus).toBe("not_delivered");
@@ -476,7 +476,7 @@ describe("Stop order preservation and single-row Resend deduplication", () => {
   });
 
   it("auto-resend keeps one copy of the interrupted message in its original position before the new message", async () => {
-    const cidA = "lens:nexus:triage:t1021:auto-a";
+    const cidA = "lens:nexus:planner:stopped:auto-a";
     const savedEvents = [
       savedHookEvent(
         59301,
@@ -496,7 +496,7 @@ describe("Stop order preservation and single-row Resend deduplication", () => {
     const Conversation = makeConversation(ui);
     render(
       <Conversation
-        params={{ mode: "session", target: "triage", ...AUTHORITY }}
+        params={{ mode: "session", target: "planner", ...AUTHORITY }}
         active
         close={() => {}}
         updateParams={() => {}}
@@ -522,7 +522,7 @@ describe("Stop order preservation and single-row Resend deduplication", () => {
     });
 
     const userRows = ui
-      .sessionConversationRows("triage", "Owner", AUTHORITY)
+      .sessionConversationRows("planner", "Supervisor", AUTHORITY)
       .filter((row) => row.mine && !row.tool && !row.channel && !row.evidence);
     expect(userRows.map((row) => row.body)).toEqual(["first prompt", "second prompt"]);
     expect(screen.getAllByText("first prompt")).toHaveLength(1);
@@ -552,7 +552,7 @@ describe("Stop order preservation and single-row Resend deduplication", () => {
     });
 
     const userBodies = ui
-      .sessionConversationRows("triage", "Owner", AUTHORITY)
+      .sessionConversationRows("planner", "Supervisor", AUTHORITY)
       .filter((row) => row.mine && !row.tool && !row.channel && !row.evidence)
       .map((row) => row.body);
     expect(userBodies).toEqual(["ok", "ok"]);

@@ -35,7 +35,7 @@ const otherLoop: LoopRow = {
   name: "Lens branch check",
   kind: "reminder",
   command: "Check Lens branches",
-  target: "triage",
+  target: "coordinator",
   project: "lens",
   unit: "lens-nexus-loop-lens-branch-check.timer",
 };

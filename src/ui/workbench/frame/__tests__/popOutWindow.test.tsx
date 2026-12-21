@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-1806 (re-ported from T-910 story 4; Owner 2026-12-09: pop-outs are real OS windows).
+// (shared window handling;: pop-outs are real OS windows).
 // In the desktop app the frame's "Pop out" moves the tab to a new OS window; the tab menu
 // has a "Move to ... window" row per other open window. Where native windows are not
 // available (the browser build, the phone) the in-window float stays the fallback.
@@ -51,7 +51,7 @@ describe("Pop out opens an OS window", () => {
   it("Pop out moves the tab to a new OS window, never to an in-window float", async () => {
     const port = mountLayout();
     let id = "";
-    act(() => { id = port().openTab!({ kind: "chat", sessionId: "s-timber", title: "Timber", navProvenance: EXEMPT_PANE_TAB_OPEN }); });
+    act(() => { id = port().openTab!({ kind: "chat", sessionId: "s-tech", title: "Tech", navProvenance: EXEMPT_PANE_TAB_OPEN }); });
     const moveTabsToWindow = vi.fn(async () => ({ ok: true as const, windowId: POPOUT, surfaceIds: [id] }));
     vi.stubGlobal("lensElectron", { moveTabsToWindow });
     const popOut = actionsFor(port(), id).all.find((action) => action.id === "pop-out")!;
@@ -69,7 +69,7 @@ describe("Pop out opens an OS window", () => {
   it("without the desktop app (browser build) Pop out falls back to the in-window float", () => {
     const port = mountLayout();
     let id = "";
-    act(() => { id = port().openTab!({ kind: "chat", sessionId: "s-timber", title: "Timber", navProvenance: EXEMPT_PANE_TAB_OPEN }); });
+    act(() => { id = port().openTab!({ kind: "chat", sessionId: "s-tech", title: "Tech", navProvenance: EXEMPT_PANE_TAB_OPEN }); });
     const popOut = actionsFor(port(), id).all.find((action) => action.id === "pop-out")!;
     expect(popOut.enabled).toBe(true);
     act(() => popOut.run());
@@ -79,7 +79,7 @@ describe("Pop out opens an OS window", () => {
   it("on the phone layout the desktop app also keeps the in-window float", () => {
     const port = mountLayout();
     let id = "";
-    act(() => { id = port().openTab!({ kind: "chat", sessionId: "s-timber", title: "Timber", navProvenance: EXEMPT_PANE_TAB_OPEN }); });
+    act(() => { id = port().openTab!({ kind: "chat", sessionId: "s-tech", title: "Tech", navProvenance: EXEMPT_PANE_TAB_OPEN }); });
     const moveTabsToWindow = vi.fn();
     vi.stubGlobal("lensElectron", { moveTabsToWindow });
     document.documentElement.setAttribute("data-lens-phone", "");
@@ -96,7 +96,7 @@ describe("Pop out opens an OS window", () => {
   it("a surface with its own pop-out keeps it (the ticket's modal pop-up)", () => {
     const port = mountLayout();
     let id = "";
-    act(() => { id = port().openTab!({ kind: "chat", sessionId: "s-timber", title: "Timber", navProvenance: EXEMPT_PANE_TAB_OPEN }); });
+    act(() => { id = port().openTab!({ kind: "chat", sessionId: "s-tech", title: "Tech", navProvenance: EXEMPT_PANE_TAB_OPEN }); });
     const moveTabsToWindow = vi.fn();
     vi.stubGlobal("lensElectron", { moveTabsToWindow });
     const own = vi.fn();
@@ -110,17 +110,17 @@ describe("Pop out opens an OS window", () => {
   it("the tab menu lists Move to ... window for each other open window, and nothing when there is none", async () => {
     const port = mountLayout();
     let id = "";
-    act(() => { id = port().openTab!({ kind: "chat", sessionId: "s-timber", title: "Timber", navProvenance: EXEMPT_PANE_TAB_OPEN }); });
+    act(() => { id = port().openTab!({ kind: "chat", sessionId: "s-tech", title: "Tech", navProvenance: EXEMPT_PANE_TAB_OPEN }); });
     const moveTabsToWindow = vi.fn(async () => ({ ok: true as const, windowId: POPOUT, surfaceIds: [id] }));
     vi.stubGlobal("lensElectron", { moveTabsToWindow });
     expect(actionsFor(port(), id).menu.filter((action) => action.id === "move-to-window")).toEqual([]);
 
     setOsWindows([
       { windowId: "main", kind: "main", title: "Lens", surfaces: [] },
-      { windowId: POPOUT, kind: "popout", title: "Timber", surfaces: [] },
+      { windowId: POPOUT, kind: "popout", title: "Tech", surfaces: [] },
     ]);
     const rows = actionsFor(port(), id).menu.filter((action) => action.id === "move-to-window");
-    expect(rows.map((row) => row.label)).toEqual(["Move to Timber window"]);
+    expect(rows.map((row) => row.label)).toEqual(["Move to Tech window"]);
     expect(rows[0]!.key).toBe(`move-to-window:${POPOUT}`);
     await act(async () => {
       rows[0]!.run();
@@ -137,7 +137,7 @@ describe("Pop out opens an OS window", () => {
     vi.stubGlobal("lensElectron", { moveTabsToWindow: vi.fn() });
     setOsWindows([
       { windowId: "main", kind: "main", title: "Lens", surfaces: [] },
-      { windowId: POPOUT, kind: "popout", title: "Timber", surfaces: [] },
+      { windowId: POPOUT, kind: "popout", title: "Tech", surfaces: [] },
     ]);
     const lane = port().state.regions.main.activeSurfaceId!;
     const { all } = actionsFor(port(), lane);

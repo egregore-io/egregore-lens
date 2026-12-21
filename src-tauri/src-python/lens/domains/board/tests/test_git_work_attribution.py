@@ -1,4 +1,4 @@
-"""Comprehensive isolated tests for T-1443 automatic git work attribution, PACT reader, and 7-day backfill."""
+"""Comprehensive isolated tests for automatic git work attribution, PACT reader, and 7-day backfill."""
 from __future__ import annotations
 
 import asyncio
@@ -54,8 +54,8 @@ def _make_hook_trace(
     raw_input: Any = None,
     raw_output: Any = None,
     raw_content: Any = None,
-    agent_id: str = "a_s_kernel_001",
-    session_id: str = "s_kernel_001",
+    agent_id: str = "a_s_engineer_001",
+    session_id: str = "s_engineer_001",
     harness: str | None = "agy",
     model: str | None = "gemini-2.5-pro",
     ts_ms: int | None = None,
@@ -102,43 +102,43 @@ def _make_hook_trace(
 def test_parse_chained_git_commands_push_heredoc_and_worktree_remove() -> None:
     cmd = (
         "cd /work/repo && "
-        "git worktree add ../lens-t1443-kernel -b feat/t1443-auto-git-kernel main && "
-        "cd /work/lens-t1443-kernel && "
-        "GIT_AUTHOR_NAME=kernel git commit -m \"$(cat <<'EOF'\n"
+        "git worktree add ../lens-t41-engineer -b feat/t41-auto-git-engineer main && "
+        "cd /work/lens-t41-engineer && "
+        "GIT_AUTHOR_NAME=engineer git commit -m \"$(cat <<'EOF'\n"
         "feat(board): automatic git attribution\n\n"
         "Details here.\n"
         "EOF\n"
         ")\" && "
-        "git push -u origin feat/t1443-auto-git-kernel"
+        "git push -u origin feat/t41-auto-git-engineer"
     )
     stdout = (
-        "[feat/t1443-auto-git-kernel a1b2c3d4e] feat(board): automatic git attribution\n"
+        "[feat/t41-auto-git-engineer a1b2c3d4e] feat(board): automatic git attribution\n"
         " 3 files changed, 42 insertions(+)\n"
         "To github.com:example/repo.git\n"
-        "   1111111..a1b2c3d4e  feat/t1443-auto-git-kernel -> feat/t1443-auto-git-kernel\n"
+        "   1111111..a1b2c3d4e  feat/t41-auto-git-engineer -> feat/t41-auto-git-engineer\n"
     )
     parsed = attr.parse_git_commands(cmd, stdout=stdout, cwd="/work")
     assert [p["kind"] for p in parsed] == ["git.worktree", "git.commit", "git.push"]
-    assert parsed[0]["worktree"] == "/work/lens-t1443-kernel"
-    assert parsed[0]["branch"] == "feat/t1443-auto-git-kernel"
+    assert parsed[0]["worktree"] == "/work/lens-t41-engineer"
+    assert parsed[0]["branch"] == "feat/t41-auto-git-engineer"
     assert parsed[1]["commitSha"] == "a1b2c3d4e"
-    assert parsed[1]["branch"] == "feat/t1443-auto-git-kernel"
-    assert parsed[1]["worktree"] == "/work/lens-t1443-kernel"
+    assert parsed[1]["branch"] == "feat/t41-auto-git-engineer"
+    assert parsed[1]["worktree"] == "/work/lens-t41-engineer"
     assert parsed[2]["remote"] == "origin"
-    assert parsed[2]["branch"] == "feat/t1443-auto-git-kernel"
+    assert parsed[2]["branch"] == "feat/t41-auto-git-engineer"
     assert parsed[2]["commitSha"] == "a1b2c3d4e"
 
     # Dry-run push is ignored; git -C tracks effective cwd; worktree remove parses cleanly
     assert attr.parse_git_commands("git push --dry-run origin main") == []
-    rem = attr.parse_git_commands("git -C /work/repo worktree remove ../lens-t1443-kernel")
-    assert rem == [{"kind": "git.worktree_remove", "worktree": "/work/lens-t1443-kernel"}]
+    rem = attr.parse_git_commands("git -C /work/repo worktree remove ../lens-t41-engineer")
+    assert rem == [{"kind": "git.worktree_remove", "worktree": "/work/lens-t41-engineer"}]
 
 
 def test_provenance_worktree_remove_branch_continuity_and_auto_promotion(
     isolated_board_db: Path,
 ) -> None:
-    t1 = board_store.create_item(title="Auto git attribution", owner="a_s_kernel_001", actor="triage")
-    t2 = board_store.create_item(title="Unrelated follow-up", owner="a_s_kernel_001", actor="triage")
+    t1 = board_store.create_item(title="Auto git attribution", owner="a_s_engineer_001", actor="triager")
+    t2 = board_store.create_item(title="Unrelated follow-up", owner="a_s_engineer_001", actor="triager")
     num1 = t1["ref"].split("-")[1]
 
     # 1. Unattributed commit on a non-ticket branch while agent has NO active ticket
@@ -147,11 +147,11 @@ def test_provenance_worktree_remove_branch_continuity_and_auto_promotion(
             "idempotencyKey": "pact:rec1:c0",
             "timestampMs": 1_000_000,
             "source": "pact.recording",
-            "agentId": "a_s_kernel_001",
-            "agentName": "kernel",
+            "agentId": "a_s_engineer_001",
+            "agentName": "engineer",
             "harness": "agy",
             "model": "gemini-2.5-pro",
-            "sessionId": "s_kernel_001",
+            "sessionId": "s_engineer_001",
             "cwd": "/work/unprefixed-wt",
             "kind": "cmd.exec",
             "exitCode": 0,
@@ -166,7 +166,7 @@ def test_provenance_worktree_remove_branch_continuity_and_auto_promotion(
 
     # PM links that unattributed entry to t1 -> subsequent commits on wip-scratch follow via branch_continuity
     unattr_id = attr.list_unattributed(include_within_grace=True)[0]["id"]
-    resolved = attr.resolve_unattributed(entry_id=unattr_id, action="link", item_id=t1["id"], actor="triage")
+    resolved = attr.resolve_unattributed(entry_id=unattr_id, action="link", item_id=t1["id"], actor="triager")
     assert resolved["resolved"] is True
     # Also attach the branch link so continuity knows wip-scratch belongs to t1
     board_store.add_link(
@@ -175,21 +175,21 @@ def test_provenance_worktree_remove_branch_continuity_and_auto_promotion(
         to_type="branch",
         to_ref="wip-scratch",
         origin="manual",
-        actor="triage",
+        actor="triager",
     )
 
     # Start t2 for the same agent; a commit on wip-scratch STILL attributes to t1 via branch_continuity!
-    board_store.start_item(item_id=t2["id"], agent_id="a_s_kernel_001", actor="triage", actor_role="pm")
+    board_store.start_item(item_id=t2["id"], agent_id="a_s_engineer_001", actor="triager", actor_role="pm")
     cont_res = attr.ingest_event(
         {
             "idempotencyKey": "pact:rec1:c1",
             "timestampMs": 1_010_000,
             "source": "pact.recording",
-            "agentId": "a_s_kernel_001",
-            "agentName": "kernel",
+            "agentId": "a_s_engineer_001",
+            "agentName": "engineer",
             "harness": "claude",
             "model": "claude-sonnet-4-6",
-            "sessionId": "s_kernel_002",
+            "sessionId": "s_engineer_002",
             "kind": "cmd.exec",
             "exitCode": 0,
             "payload": {
@@ -203,11 +203,11 @@ def test_provenance_worktree_remove_branch_continuity_and_auto_promotion(
     assert cont_res["targets"][0]["itemId"] == t1["id"]
     t1_links = board_store.list_links(t1["id"])
     pin_link = next(l for l in t1_links if l["toType"] == "pin" and l["toRef"] == "2222222")
-    assert pin_link["metadata"]["agentId"] == "a_s_kernel_001"
-    assert pin_link["metadata"]["agentName"] == "kernel"
+    assert pin_link["metadata"]["agentId"] == "a_s_engineer_001"
+    assert pin_link["metadata"]["agentName"] == "engineer"
     assert pin_link["metadata"]["harness"] == "claude"
     assert pin_link["metadata"]["model"] == "claude-sonnet-4-6"
-    assert pin_link["metadata"]["sessionId"] == "s_kernel_002"
+    assert pin_link["metadata"]["sessionId"] == "s_engineer_002"
     push_link = next(l for l in t1_links if l["toType"] == "push" and l["toRef"] == "origin/wip-scratch")
     assert push_link["toVersion"] == "2222222"
 
@@ -216,15 +216,15 @@ def test_provenance_worktree_remove_branch_continuity_and_auto_promotion(
     assert any(ev.get("metadata", {}).get("harness") == "claude" for ev in act["events"])
 
     # Worktree add then worktree remove prunes only the worktree link (retains branch/pin/push)
-    wt_path = f"/work/lens-t{num1}-kernel"
-    br_name = f"feat/t{num1}-auto-git-kernel"
+    wt_path = f"/work/lens-t{num1}-engineer"
+    br_name = f"feat/t{num1}-auto-git-engineer"
     wt_add = attr.ingest_event(
         {
             "idempotencyKey": "pact:rec1:wt-add",
             "timestampMs": 1_020_000,
             "source": "pact.recording",
-            "agentId": "a_s_kernel_001",
-            "agentName": "kernel",
+            "agentId": "a_s_engineer_001",
+            "agentName": "engineer",
             "kind": "cmd.exec",
             "exitCode": 0,
             "payload": {"command": f"git worktree add {wt_path} -b {br_name} main"},
@@ -239,7 +239,7 @@ def test_provenance_worktree_remove_branch_continuity_and_auto_promotion(
             "idempotencyKey": "pact:rec1:wt-rem",
             "timestampMs": 1_030_000,
             "source": "pact.recording",
-            "agentId": "a_s_kernel_001",
+            "agentId": "a_s_engineer_001",
             "kind": "cmd.exec",
             "exitCode": 0,
             "payload": {"command": f"git worktree remove {wt_path}"},
@@ -256,9 +256,9 @@ def test_provenance_worktree_remove_branch_continuity_and_auto_promotion(
 def test_non_blocking_notice_and_simple_commit_reattribution(
     isolated_board_db: Path,
 ) -> None:
-    t_main = board_store.create_item(title="Main ticket", owner="kernel", actor="triage")
-    t_found = board_store.create_item(title="Related found bug", owner="kernel", actor="triage")
-    board_store.start_item(item_id=t_main["id"], agent_id="kernel", actor="triage", actor_role="pm")
+    t_main = board_store.create_item(title="Main ticket", owner="engineer", actor="triager")
+    t_found = board_store.create_item(title="Related found bug", owner="engineer", actor="triager")
+    board_store.start_item(item_id=t_main["id"], agent_id="engineer", actor="triager", actor_role="pm")
     num_main = t_main["ref"].split("-")[1]
 
     # 1. Non-conforming branch creation emits non-blocking R1 notice with suggested name + inbox entry
@@ -267,9 +267,9 @@ def test_non_blocking_notice_and_simple_commit_reattribution(
             "idempotencyKey": "pact:rec2:bad-br",
             "timestampMs": 2_000_000,
             "source": "pact.recording",
-            "agentId": "kernel",
-            "agentName": "kernel",
-            "sessionId": "s_kernel_r1",
+            "agentId": "engineer",
+            "agentName": "engineer",
+            "sessionId": "s_engineer_r1",
             "kind": "cmd.exec",
             "exitCode": 0,
             "payload": {"command": "git checkout -b quick-hotfix"},
@@ -278,27 +278,27 @@ def test_non_blocking_notice_and_simple_commit_reattribution(
     assert r_bad["attributed"] is True
     assert len(r_bad["reminders"]) == 1
     assert r_bad["reminders"][0]["trigger"] == "R1"
-    assert f"t{num_main}-quick-hotfix-kernel" in r_bad["reminders"][0]["suggested"]
+    assert f"t{num_main}-quick-hotfix-engineer" in r_bad["reminders"][0]["suggested"]
     from lens.domains.board import inbox as board_inbox
 
-    msgs = board_inbox.list_inbox("kernel", unread_only=True)
-    assert any(m["topic"] == "branch_naming" and f"t{num_main}-quick-hotfix-kernel" in m["body"] for m in msgs)
+    msgs = board_inbox.list_inbox("engineer", unread_only=True)
+    assert any(m["topic"] == "branch_naming" and f"t{num_main}-quick-hotfix-engineer" in m["body"] for m in msgs)
 
     # 2. Commit made inside t_main's worktree defaults to t_main, then is re-attributed to t_found
     commit_env = {
         "idempotencyKey": "pact:rec2:commit-related",
         "timestampMs": 2_010_000,
         "source": "pact.recording",
-        "agentId": "a_s_kernel_001",
-        "agentName": "kernel",
+        "agentId": "a_s_engineer_001",
+        "agentName": "engineer",
         "harness": "codex",
         "model": "o3",
-        "sessionId": "s_kernel_codex",
+        "sessionId": "s_engineer_codex",
         "kind": "cmd.exec",
         "exitCode": 0,
         "payload": {
             "command": "git commit -m 'fix: related edge case'",
-            "stdout": f"[feat/t{num_main}-main-kernel deadbeef9] fix: related edge case",
+            "stdout": f"[feat/t{num_main}-main-engineer deadbeef9] fix: related edge case",
         },
     }
     res_c = attr.ingest_event(commit_env)
@@ -331,8 +331,8 @@ def test_pact_incremental_reader_cursors_cpu_caps_and_backfill_7d(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    t1 = board_store.create_item(title="PACT live capture", owner="a_s_kernel_001", actor="triage")
-    t_old = board_store.create_item(title="Old historical ticket", owner="a_s_kernel_001", actor="triage")
+    t1 = board_store.create_item(title="PACT live capture", owner="a_s_engineer_001", actor="triager")
+    t_old = board_store.create_item(title="Old historical ticket", owner="a_s_engineer_001", actor="triager")
     num1 = t1["ref"].split("-")[1]
     num_old = t_old["ref"].split("-")[1]
 
@@ -350,8 +350,8 @@ def test_pact_incremental_reader_cursors_cpu_caps_and_backfill_7d(
             {
                 "version": 5,
                 "recording_id": "nexus_agent_recent",
-                "agent_id": "a_s_kernel_001",
-                "agent_name": "kernel",
+                "agent_id": "a_s_engineer_001",
+                "agent_name": "engineer",
                 "harness": "agy",
                 "model": "gemini-2.5-pro",
             }
@@ -365,7 +365,7 @@ def test_pact_incremental_reader_cursors_cpu_caps_and_backfill_7d(
     old_pact.write_bytes(b"PACT-OLD-V5")
     os.utime(old_pact, (twelve_days_ago_ms / 1000.0, twelve_days_ago_ms / 1000.0))
     (rec_old / "manifest.json").write_text(
-        json.dumps({"version": 5, "recording_id": "nexus_agent_old", "agent_id": "a_s_kernel_001"}),
+        json.dumps({"version": 5, "recording_id": "nexus_agent_old", "agent_id": "a_s_engineer_001"}),
         encoding="utf-8",
     )
 
@@ -381,7 +381,7 @@ def test_pact_incremental_reader_cursors_cpu_caps_and_backfill_7d(
             tool_id="call_wt",
             tool="run_command",
             status="in_progress",
-            raw_input={"CommandLine": f"git worktree add /wt/t{num1} -b feat/t{num1}-pact-kernel main"},
+            raw_input={"CommandLine": f"git worktree add /wt/t{num1} -b feat/t{num1}-pact-engineer main"},
             ts_ms=two_days_ago_ms,
         ),
         _make_hook_trace(
@@ -398,7 +398,7 @@ def test_pact_incremental_reader_cursors_cpu_caps_and_backfill_7d(
             tool="shell",
             status="completed",
             raw_input={"CommandLine": "git commit -m 'feat: pact reader' --token sk-secret123456789"},
-            raw_output={"exit_code": 0, "output": f"[feat/t{num1}-pact-kernel abcdef123] feat: pact reader"},
+            raw_output={"exit_code": 0, "output": f"[feat/t{num1}-pact-engineer abcdef123] feat: pact reader"},
             ts_ms=two_days_ago_ms + 1000,
         ),
         _make_hook_trace(
@@ -426,7 +426,7 @@ def test_pact_incremental_reader_cursors_cpu_caps_and_backfill_7d(
             tool_id="call_old",
             tool="Bash",
             status="completed",
-            raw_input={"command": f"git checkout -b fix/t{num_old}-old-kernel"},
+            raw_input={"command": f"git checkout -b fix/t{num_old}-old-engineer"},
             raw_output={"exit_code": 0, "output": ""},
             ts_ms=twelve_days_ago_ms,
         )
@@ -465,7 +465,7 @@ def test_pact_incremental_reader_cursors_cpu_caps_and_backfill_7d(
     assert attr.list_unattributed(include_within_grace=True) == []  # matched tickets only!
     t1_links = board_store.list_links(t1["id"])
     assert any(l["toType"] == "worktree" and l["toRef"] == f"/wt/t{num1}" for l in t1_links)
-    assert any(l["toType"] == "branch" and l["toRef"] == f"feat/t{num1}-pact-kernel" for l in t1_links)
+    assert any(l["toType"] == "branch" and l["toRef"] == f"feat/t{num1}-pact-engineer" for l in t1_links)
     assert any(l["toType"] == "pin" and l["toRef"] == "abcdef123" for l in t1_links)
     # Secret must NEVER leak anywhere in activity or links
     for ev in attr.list_activity(t1["id"])["events"]:
@@ -507,7 +507,7 @@ def test_pact_incremental_cross_chunk_pairing_and_envelope_cap_progress(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    t1 = board_store.create_item(title="Cross chunk pairing", owner="a_s_kernel_001", actor="triage")
+    t1 = board_store.create_item(title="Cross chunk pairing", owner="a_s_engineer_001", actor="triager")
     num1 = t1["ref"].split("-")[1]
     now_ms = int(time.time() * 1000)
 
@@ -517,7 +517,7 @@ def test_pact_incremental_cross_chunk_pairing_and_envelope_cap_progress(
     pact_file = rec / "pact" / "agent.pact"
     pact_file.write_bytes(b"PACT-CHUNK-V5")
     (rec / "manifest.json").write_text(
-        json.dumps({"version": 5, "recording_id": "nexus_agent_chunk", "agent_id": "a_s_kernel_001"}),
+        json.dumps({"version": 5, "recording_id": "nexus_agent_chunk", "agent_id": "a_s_engineer_001"}),
         encoding="utf-8",
     )
 
@@ -529,7 +529,7 @@ def test_pact_incremental_cross_chunk_pairing_and_envelope_cap_progress(
             tool_id="call_split",
             tool="shell",
             status="in_progress",
-            raw_input={"CommandLine": f"git checkout -b feat/t{num1}-chunk-kernel"},
+            raw_input={"CommandLine": f"git checkout -b feat/t{num1}-chunk-engineer"},
             ts_ms=now_ms - 5000,
         ),
         _make_hook_trace(
@@ -546,7 +546,7 @@ def test_pact_incremental_cross_chunk_pairing_and_envelope_cap_progress(
             tool="shell",
             status="completed",
             raw_input={"CommandLine": "git commit -m 'first'"},
-            raw_output={"exit_code": 0, "output": f"[feat/t{num1}-chunk-kernel 1111aaa] first"},
+            raw_output={"exit_code": 0, "output": f"[feat/t{num1}-chunk-engineer 1111aaa] first"},
             ts_ms=now_ms - 3000,
         ),
         _make_hook_trace(
@@ -555,7 +555,7 @@ def test_pact_incremental_cross_chunk_pairing_and_envelope_cap_progress(
             tool="shell",
             status="completed",
             raw_input={"CommandLine": "git commit -m 'second'"},
-            raw_output={"exit_code": 0, "output": f"[feat/t{num1}-chunk-kernel 2222bbb] second"},
+            raw_output={"exit_code": 0, "output": f"[feat/t{num1}-chunk-engineer 2222bbb] second"},
             ts_ms=now_ms - 2000,
         ),
     ]
@@ -568,7 +568,7 @@ def test_pact_incremental_cross_chunk_pairing_and_envelope_cap_progress(
     # Tick 2: reads trace 1 (completed) -> lookback pairs with trace 0's input!
     r2 = pgr.scan_pact_git_incremental(roots=[hooks_root], max_traces_per_file=1, now_ms=now_ms + 100)
     assert r2["attributed"] == 1
-    assert any(l["toType"] == "branch" and l["toRef"] == f"feat/t{num1}-chunk-kernel" for l in board_store.list_links(t1["id"]))
+    assert any(l["toType"] == "branch" and l["toRef"] == f"feat/t{num1}-chunk-engineer" for l in board_store.list_links(t1["id"]))
     # Tick 3: reads traces 2..3 with max_envelopes=1 -> ingests trace 2 and advances cursor past trace 2
     r3 = pgr.scan_pact_git_incremental(roots=[hooks_root], max_traces_per_file=10, max_envelopes=1, now_ms=now_ms + 200)
     assert r3["envelopesIngested"] == 1
@@ -588,7 +588,7 @@ def test_real_pactree_extension_writer_paging_chunked_and_empty_output_in_progre
     import hashlib
     from pactree import pactree_engine as pe
 
-    t1 = board_store.create_item(title="Real pactree E2E", owner="a_s_kernel_real", actor="triage")
+    t1 = board_store.create_item(title="Real pactree E2E", owner="a_s_engineer_real", actor="triager")
     num1 = t1["ref"].split("-")[1]
     now_ms = int(time.time() * 1000)
 
@@ -601,8 +601,8 @@ def test_real_pactree_extension_writer_paging_chunked_and_empty_output_in_progre
             {
                 "version": 5,
                 "recording_id": "nexus_agent_real_e2e",
-                "agent_id": "a_s_kernel_real",
-                "agent_name": "kernel",
+                "agent_id": "a_s_engineer_real",
+                "agent_name": "engineer",
                 "harness": "codex",
                 "model": "o3",
             }
@@ -611,7 +611,7 @@ def test_real_pactree_extension_writer_paging_chunked_and_empty_output_in_progre
     )
 
     pe.ContextTree().save_file(str(pact_path))
-    binding = {"agentId": "a_s_kernel_real", "sessionId": "s_real_e2e", "harness": "codex", "model": "o3"}
+    binding = {"agentId": "a_s_engineer_real", "sessionId": "s_real_e2e", "harness": "codex", "model": "o3"}
 
     # (a) Split in_progress WITH output="" (must NOT emit prematurely!) -> completed with commit SHA
     rec_in_progress_ok = {
@@ -630,7 +630,7 @@ def test_real_pactree_extension_writer_paging_chunked_and_empty_output_in_progre
                         "id": "call_split_ok",
                         "tool": "shell",
                         "status": "in_progress",
-                        "input": {"CommandLine": f"git checkout -b feat/t{num1}-real-e2e-kernel && git commit -m 'feat: real pact'"},
+                        "input": {"CommandLine": f"git checkout -b feat/t{num1}-real-e2e-engineer && git commit -m 'feat: real pact'"},
                         "output": "",
                         "timestampMs": now_ms - 6000,
                     },
@@ -655,7 +655,7 @@ def test_real_pactree_extension_writer_paging_chunked_and_empty_output_in_progre
                         "status": "completed",
                         "output": {
                             "exit_code": 0,
-                            "output": f"Switched to a new branch 'feat/t{num1}-real-e2e-kernel'\n[feat/t{num1}-real-e2e-kernel 7777abc12] feat: real pact",
+                            "output": f"Switched to a new branch 'feat/t{num1}-real-e2e-engineer'\n[feat/t{num1}-real-e2e-engineer 7777abc12] feat: real pact",
                         },
                         "timestampMs": now_ms - 5000,
                     },
@@ -681,7 +681,7 @@ def test_real_pactree_extension_writer_paging_chunked_and_empty_output_in_progre
                         "id": "call_split_fail",
                         "tool": "shell",
                         "status": "in_progress",
-                        "input": {"CommandLine": f"git checkout -b fix/t{num1}-should-not-link-kernel"},
+                        "input": {"CommandLine": f"git checkout -b fix/t{num1}-should-not-link-engineer"},
                         "output": "",
                         "timestampMs": now_ms - 4500,
                     },
@@ -729,12 +729,12 @@ def test_real_pactree_extension_writer_paging_chunked_and_empty_output_in_progre
                         + ("padding-line\n" * 40)
                         + "EOF\n)\" && git push origin feat/t"
                         + num1
-                        + "-real-e2e-kernel"
+                        + "-real-e2e-engineer"
                     ),
                 },
                 "output": (
-                    f"[feat/t{num1}-real-e2e-kernel 8888def34] feat: large chunked commit\n"
-                    f"   7777abc12..8888def34  feat/t{num1}-real-e2e-kernel -> feat/t{num1}-real-e2e-kernel\n"
+                    f"[feat/t{num1}-real-e2e-engineer 8888def34] feat: large chunked commit\n"
+                    f"   7777abc12..8888def34  feat/t{num1}-real-e2e-engineer -> feat/t{num1}-real-e2e-engineer\n"
                 ),
                 "timestampMs": now_ms - 3000,
             },
@@ -810,7 +810,7 @@ def test_real_pactree_extension_writer_paging_chunked_and_empty_output_in_progre
     assert p2["envelopesIngested"] == 1
     assert p2["attributed"] == 1
     links_after_p2 = board_store.list_links(t1["id"])
-    assert any(l["toType"] == "branch" and l["toRef"] == f"feat/t{num1}-real-e2e-kernel" for l in links_after_p2)
+    assert any(l["toType"] == "branch" and l["toRef"] == f"feat/t{num1}-real-e2e-engineer" for l in links_after_p2)
     assert any(l["toType"] == "pin" and l["toRef"] == "7777abc12" for l in links_after_p2)
 
     # Drain remaining pages (hook_03..hook_06) in batches of 2
@@ -825,7 +825,7 @@ def test_real_pactree_extension_writer_paging_chunked_and_empty_output_in_progre
     assert chunk_pin["metadata"]["harness"] == "codex"
     assert chunk_pin["metadata"]["model"] == "o3"
     assert any(
-        l["toType"] == "push" and l["toRef"] == f"origin/feat/t{num1}-real-e2e-kernel" and l["toVersion"] == "8888def34"
+        l["toType"] == "push" and l["toRef"] == f"origin/feat/t{num1}-real-e2e-engineer" and l["toVersion"] == "8888def34"
         for l in links_all
     )
 
@@ -854,7 +854,7 @@ def test_real_pactree_extension_writer_paging_chunked_and_empty_output_in_progre
                                 "tool": "shell",
                                 "status": "completed",
                                 "input": {"CommandLine": "git commit -m 'fix: follow-up'"},
-                                "output": {"exit_code": 0, "output": f"[feat/t{num1}-real-e2e-kernel 9999fed56] fix: follow-up"},
+                                "output": {"exit_code": 0, "output": f"[feat/t{num1}-real-e2e-engineer 9999fed56] fix: follow-up"},
                                 "timestampMs": now_ms + 1500,
                             },
                         },
@@ -884,7 +884,7 @@ def test_cli_parser_accepts_reattribute_and_backfill_git_work() -> None:
     from lens import cli
 
     p = cli.parser()
-    a1 = p.parse_args(["projects", "ticket", "reattribute", "deadbeef9", "T-1454", "--from", "T-1443", "--who", "kernel"])
+    a1 = p.parse_args(["projects", "ticket", "reattribute", "deadbeef9", "T-1454", "--from", "T-1443", "--who", "engineer"])
     assert a1.verb == "reattribute"
     assert a1.subject == "deadbeef9"
     assert a1.target == "T-1454"

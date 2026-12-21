@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-1758: banner silences are shared through the Nexus plugin backend, so a
+// banner silences are shared through the Nexus plugin backend, so a
 // silence set on one Lens client (desktop) applies on another (the phone).
 // Each client keeps its local copy as cache and fallback.
 import { act, cleanup, render, screen } from "@testing-library/react";

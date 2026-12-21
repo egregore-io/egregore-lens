@@ -199,14 +199,14 @@ describe("single source of truth for page title", () => {
 
 describe("concurrent edits flagged live without silent reset", () => {
   it("flags an external save while in Edit with no local edits yet, naming the author instead of silently remounting", async () => {
-    const legacyDlpmcg = makeDoc({ sha256: "a".repeat(64), updated_at: 1_000 });
-    const legacyPlaenm = makeDoc({
+    const firstRevision = makeDoc({ sha256: "a".repeat(64), updated_at: 1_000 });
+    const secondRevision = makeDoc({
       sha256: "b".repeat(64),
       updated_at: 2_000,
-      last_author: "rover",
-      content: legacyDlpmcg.content.replace("Initial body.", "Updated by rover."),
+      last_author: "scout",
+      content: firstRevision.content.replace("Initial body.", "Updated by scout."),
     });
-    readProjectDocMock.mockResolvedValueOnce(legacyDlpmcg).mockResolvedValueOnce(legacyPlaenm);
+    readProjectDocMock.mockResolvedValueOnce(firstRevision).mockResolvedValueOnce(secondRevision);
 
     render(
       <ProjectDocumentPane
@@ -221,7 +221,7 @@ describe("concurrent edits flagged live without silent reset", () => {
     expect(editor.value).toContain("Initial body.");
     expect(screen.getByText("No changes yet")).toBeTruthy();
 
-    // Another agent (rover) saves the page while Owner has it open in Edit.
+    // Another agent (reviewer) saves the page while Operator has it open in Edit.
     act(() => {
       window.dispatchEvent(
         new CustomEvent(LENS_PROJECTS_REFRESH_EVENT, {
@@ -231,14 +231,14 @@ describe("concurrent edits flagged live without silent reset", () => {
             slug: "delivery-design",
             sha256: "b".repeat(64),
             page_saved: true,
-            author: "rover",
+            author: "scout",
           },
         }),
       );
     });
 
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("rover");
+    expect(alert.textContent).toContain("scout");
     expect(alert.textContent).toContain("changed since you opened it");
     expect(screen.getByText("Newer version on disk")).toBeTruthy();
     // Editor must NOT silently swap or remount over what the user opened.
@@ -248,23 +248,23 @@ describe("concurrent edits flagged live without silent reset", () => {
   });
 
   it("keeps user draft intact when reviewer saves concurrently and lets user compare and replace cleanly", async () => {
-    const legacyDlpmcg = makeDoc({ sha256: "a".repeat(64), updated_at: 1_000 });
-    const legacyPlaenm = makeDoc({
+    const firstRevision = makeDoc({ sha256: "a".repeat(64), updated_at: 1_000 });
+    const secondRevision = makeDoc({
       sha256: "b".repeat(64),
       updated_at: 2_000,
-      last_author: "rover",
-      content: legacyDlpmcg.content.replace("Initial body.", "Rover edit."),
+      last_author: "scout",
+      content: firstRevision.content.replace("Initial body.", "Scout edit."),
     });
     const writer = vi.fn<ProjectPageWriter>(async (input) => ({
-      ...legacyPlaenm,
+      ...secondRevision,
       sha256: "c".repeat(64),
       content: input.content,
       body: input.content.replace(/^---[\s\S]*?---\n\n?/, ""),
     }));
     readProjectDocMock
-      .mockResolvedValueOnce(legacyDlpmcg)
-      .mockResolvedValueOnce(legacyPlaenm)
-      .mockResolvedValueOnce(legacyPlaenm);
+      .mockResolvedValueOnce(firstRevision)
+      .mockResolvedValueOnce(secondRevision)
+      .mockResolvedValueOnce(secondRevision);
 
     render(
       <ProjectDocumentPane
@@ -277,7 +277,7 @@ describe("concurrent edits flagged live without silent reset", () => {
     await screen.findByRole("heading", { level: 1, name: "Delivery confirmation design" });
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
     const editor = await screen.findByLabelText("Page source");
-    const myDraft = legacyDlpmcg.content.replace("Initial body.", "Owner draft.");
+    const myDraft = firstRevision.content.replace("Initial body.", "Host draft.");
     fireEvent.change(editor, { target: { value: myDraft } });
 
     act(() => {
@@ -289,18 +289,18 @@ describe("concurrent edits flagged live without silent reset", () => {
             slug: "delivery-design",
             sha256: "b".repeat(64),
             page_saved: true,
-            author: "rover",
+            author: "scout",
           },
         }),
       );
     });
 
-    expect((await screen.findByRole("alert")).textContent).toContain("rover");
+    expect((await screen.findByRole("alert")).textContent).toContain("scout");
     expect((screen.getByLabelText("Page source") as HTMLTextAreaElement).value).toBe(myDraft);
 
     fireEvent.click(screen.getByRole("button", { name: "Compare" }));
-    expect((await screen.findByRole("region", { name: "On disk" })).textContent).toContain("Rover edit.");
-    expect(screen.getByRole("region", { name: "Your draft" }).textContent).toContain("Owner draft.");
+    expect((await screen.findByRole("region", { name: "On disk" })).textContent).toContain("Scout edit.");
+    expect(screen.getByRole("region", { name: "Your draft" }).textContent).toContain("Host draft.");
 
     fireEvent.click(screen.getByRole("button", { name: "Replace saved page with my draft" }));
     await waitFor(() => expect(writer).toHaveBeenCalledTimes(1));
@@ -311,8 +311,8 @@ describe("concurrent edits flagged live without silent reset", () => {
   });
 
   it("ignores self-echo refresh events carrying the same sha256", async () => {
-    const legacyDlpmcg = makeDoc({ sha256: "a".repeat(64), updated_at: 1_000 });
-    readProjectDocMock.mockResolvedValueOnce(legacyDlpmcg);
+    const firstRevision = makeDoc({ sha256: "a".repeat(64), updated_at: 1_000 });
+    readProjectDocMock.mockResolvedValueOnce(firstRevision);
 
     render(
       <ProjectDocumentPane

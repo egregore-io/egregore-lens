@@ -36,7 +36,7 @@ import { useProjectOpenDecisions, type ProjectOpenDecisions } from "./useProject
 import { DecisionDiscussSlot, renderDecisionDiscuss, useDecisionCardSender } from "./DecisionDiscussSlot";
 import { useProjectWaitingRequests, type ProjectDetailWitness } from "./projectWaitingRequests";
 
-/** Bravo's honest-empty ruling: nothing can create a decision for the user yet. */
+/** Reviewer's honest-empty ruling: nothing can create a decision for the user yet. */
 const EMPTY_REASON = "Decisions can't arrive yet: import and agent requests aren't built.";
 
 /**

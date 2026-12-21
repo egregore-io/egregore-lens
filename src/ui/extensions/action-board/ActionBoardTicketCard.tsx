@@ -1,5 +1,5 @@
 // A project Kanban card uses the same parent link, tags and owner as its list row.
-import type { HTMLAttributes } from "react";
+import { memo, type HTMLAttributes } from "react";
 import { Ban } from "lucide-react";
 import { PRIORITY_LABEL, actionDisplayTitle, taskType, type ActionItem } from "./actionBoardModel";
 import { itemKind } from "./actionBoardColumns";
@@ -12,7 +12,7 @@ import { ActionItemCardBlockedMark } from "./ActionBoardBlockedMark";
 import { BoardMarks, BoardProgress } from "./BoardProgress";
 import { JiraChip } from "./jira/JiraChip";
 
-export function BoardTicketCard({
+export const BoardTicketCard = memo(function BoardTicketCard({
   item, library, parent, subtasks, signals, discussion, now, selected, dragProps, onOpen,
 }: {
   item: ActionItem;
@@ -48,7 +48,7 @@ export function BoardTicketCard({
         if ((event.target as Element).closest("button, a, input") || isRepeatTicketClick(event)) return;
         onOpen(item.id, ticketTargetOf(event), event.currentTarget);
       }}
-      // Click: the right rail; double-click: the dialog, returning to that rail tab (v27, C-118).
+      // Click: the right rail; double-click: the dialog, returning to that rail tab (C-118).
       onDoubleClick={(event) => {
         if ((event.target as Element).closest("button, a, input")) return;
         openTicketOnDoubleClick(item.id, onOpen, event.currentTarget);
@@ -100,4 +100,4 @@ export function BoardTicketCard({
       </div>
     </div>
   );
-}
+});

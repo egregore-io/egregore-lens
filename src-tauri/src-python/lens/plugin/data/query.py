@@ -68,7 +68,7 @@ def where_ext(
     in_: list[Any] | tuple[Any, ...] | None = None,
     prefix: str | None = None,
 ) -> ExtFilter:
-    """Ergonomic constructor matching the T-1133 plan's ``where_ext(plugin, path, eq=...)``."""
+    """Ergonomic constructor matching the plan's ``where_ext(plugin, path, eq=...)``."""
     supplied = [
         ("eq", eq),
         ("ne", ne),

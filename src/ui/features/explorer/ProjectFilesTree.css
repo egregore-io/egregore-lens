@@ -79,7 +79,7 @@
   font-size: var(--lens-text-xs);
 }
 
-/* T-1019 files-v5a: an open file carries a dot in the tree. */
+/* files-v5a: an open file carries a dot in the tree. */
 .editor-project-files-open-dot {
   flex: 0 0 auto;
   inline-size: 6px;

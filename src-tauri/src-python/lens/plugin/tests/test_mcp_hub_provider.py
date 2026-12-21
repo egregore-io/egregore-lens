@@ -435,7 +435,7 @@ async def test_execute_hub_invocation_real_action_board_and_security_controls(
     app_handle = FakeAppHandle()
     local_caller = _verified_caller(agent_id="a_nel_7", name="nel", project="default", origin="local")
 
-    # 1. T-781 R7 invariant: caller.project="default" MUST NOT put a ticket onto a "default" board.
+    # 1. invariant: caller.project="default" MUST NOT put a ticket onto a "default" board.
     missing_proj = await execute_hub_invocation(
         action_board_registry,
         provider_id="action_board",
@@ -447,7 +447,7 @@ async def test_execute_hub_invocation_real_action_board_and_security_controls(
     assert missing_proj["error"]["code"] == "invalid_arguments"
 
     # 2. Explicit Lens projectId creates ticket with verified calling-agent attribution + UI event + audit.
-    # T-1170 B3: the UI event is the board lane's board.changed (it replaced the agui notice).
+    # B3: the UI event is the board lane's board.changed (it replaced the agui notice).
     from lens.bus import default_bus
 
     bus = default_bus()
@@ -602,7 +602,7 @@ async def test_pull_provider_full_lifecycle_against_mock_hub(
                 "registrationId": reg_id_1,
                 "toolId": "create_item",
                 "arguments": {"projectId": "proj-hub", "title": "Pulled via MCP Hub"},
-                "caller": _verified_caller(agent_id="a_bravo", name="Bravo", project="default", origin="local"),
+                "caller": _verified_caller(agent_id="a_builder", name="Builder", project="default", origin="local"),
                 "timeoutMs": 15000,
             },
         )
@@ -611,8 +611,8 @@ async def test_pull_provider_full_lifecycle_against_mock_hub(
         assert create_res["registrationId"] == reg_id_1
         assert create_res["isError"] is False
         assert create_res["structuredContent"]["item"]["title"] == "Pulled via MCP Hub"
-        assert create_res["structuredContent"]["item"]["origin"] == {"type": "agent", "id": "a_bravo"}
-        assert create_res["structuredContent"]["createdByAgentName"] == "Bravo"
+        assert create_res["structuredContent"]["item"]["origin"] == {"type": "agent", "id": "a_builder"}
+        assert create_res["structuredContent"]["createdByAgentName"] == "Builder"
 
         # 404 on /invocations/:req/result (timed-out call on hub) MUST NOT drop registration.
         hub.expired_result_ids.add("req_expired_1")
@@ -1262,9 +1262,9 @@ async def test_electron_bridge_main_sigterm_unregisters_provider(
 
     main_task = asyncio.create_task(electron_bridge.main())
     try:
-        # T-885: the isolated LENS_DATA_HOME is an alternate data home, and LENS_MCP_HUB_STATE_DIR
+        # the isolated LENS_DATA_HOME is an alternate data home, and LENS_MCP_HUB_STATE_DIR
         # pairs it explicitly, so it publishes the suffixed id action_board_<tag>, never the bare
-        # desktop id (before T-885 an opted-in alternate home published bare action_board).
+        # desktop id (before an opted-in alternate home published bare action_board).
         pid = ""
         for _ in range(80):
             tag, _issue = provider_mod.read_mcp_hub_pairing()
@@ -1538,7 +1538,7 @@ async def test_shared_hub_publisher_lock_and_xdg_data_home_isolation(
 
     # Two distinct LENS_DATA_HOME + XDG_DATA_HOME roots inheriting the SAME non-default NEXUS_HOME
     # MUST contend on the exact same canonical Hub publisher lock.
-    # T-885: the default home (bare ids) keeps this legacy per-Hub lock; paired homes add per-id locks.
+    # the default home (bare ids) keeps this legacy per-Hub lock; paired homes add per-id locks.
     shared_nexus = tmp_path / "shared-nexus"
     other_nexus = tmp_path / "other-nexus"
     monkeypatch.setenv("NEXUS_HOME", str(shared_nexus))

@@ -137,7 +137,7 @@ export function buildEgregoreBriefContract({
   const currentCycle = numberFromMeta(meta, "current_cycle", "cycle");
   // Every hero field is REAL or ABSENT — never a plausible literal. The old
   // `?? "default"` / `?? "Lens"` / `?? "current"` fallbacks rendered fiction
-  // for fresh sessions (Owner caught it live).
+  // for fresh sessions (Operator caught it live).
   // Session meta records the provider as "<runtime>:<model>" (e.g.
   // "opencode-go:deepseek-v4-flash"); the model segment is the hero value and
   // the runtime prefix lands in the Details Profile card.
@@ -344,7 +344,7 @@ export function buildEgregoreBriefContract({
         state: running ? "running" : "idle",
         label: running ? "running" : "idle",
       },
-      // v23 A-163 / A-166 (One home per fact): current model and scope
+      // A-163 / A-166 (One home per fact): current model and scope
       // live in the composer, not duplicated in the Brief hero.
       provenance: {
         id: "egregore",

@@ -771,7 +771,7 @@ class ReplyIngress:
         return _refusal("invalid")
 
     async def _admit_cli_invoke(self, request: dict[str, Any]) -> dict[str, Any]:
-        """Fast stdlib Unix-socket CLI dispatch for allowlisted Lens commands (T-1692)."""
+        """Fast stdlib Unix-socket CLI dispatch for allowlisted Lens commands."""
         from pydantic import BaseModel
 
         from lens.runtime.command import dispatch, to_jsonable

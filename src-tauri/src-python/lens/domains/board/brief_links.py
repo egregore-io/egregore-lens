@@ -1,4 +1,4 @@
-"""T-1685: Zero-config ticket brief parser -> Design mock-ups and board links.
+"""Zero-config ticket brief parser -> Design mock-ups and board links.
 
 Parses ticket briefs/stories deterministically on save into typed ``board_links``:
 - Mock-up files (``.html``/``.htm`` under mock-up folders or folders with a
@@ -76,7 +76,7 @@ _SIBLING_HTML_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Bare .html/.htm filename before "in <mockup-dir>" (e.g. "design-run-v2.html in /abs/t1558-design-run-mockups")
+# Bare.html/.htm filename before "in <mockup-dir>" (e.g. "design-run-v2.html in /abs/design-run-mockups")
 _HTML_IN_DIR_RE = re.compile(
     r"(?<![A-Za-z0-9._/-])`?([A-Za-z0-9][A-Za-z0-9._-]*\.html?)`?"
     r"\s+(?:in|under|from)\s+`?(/?[A-Za-z0-9._~@+-]+(?:/[A-Za-z0-9._~@+-]+)*/?)`?",
@@ -174,7 +174,7 @@ def _has_traversal(path_str: str) -> bool:
 
 
 def _project_mockups_root(project_id: str | None) -> Path | None:
-    """T-1747: the ticket's project mock-ups folder (``<project home>/mockups``), when it exists."""
+    """the ticket's project mock-ups folder (``<project home>/mockups``), when it exists."""
     if not project_id or not str(project_id).strip():
         return None
     try:
@@ -187,7 +187,7 @@ def _project_mockups_root(project_id: str | None) -> Path | None:
 
 
 def _legacy_mockup_search_roots() -> tuple[Path, ...]:
-    """Read-only legacy roots (T-1747): old links keep resolving; nothing is moved or written."""
+    """Read-only legacy roots: old links keep resolving; nothing is moved or written."""
     home = Path.home()
     workspace = Path(
         os.environ.get("EGREGORE_WORKSPACE_ROOT", "").strip() or (home / "Projects" / "egregore-project")
@@ -531,7 +531,7 @@ def extract_brief_links(
     for m in _HTTP_URL_RE.finditer(scan_text):
         consumed_spans.append((m.start(), m.end()))
 
-    # 3. "<file>.html in <mockup-dir>" prose form (e.g. "design-run-v2.html in t1558-design-run-mockups")
+    # 3. "<file>.html in <mockup-dir>" prose form (e.g. "design-run-v2.html in the earlier design-design-run-mockups")
     for m in _HTML_IN_DIR_RE.finditer(scan_text):
         if _overlaps_any(m.start(), m.end(), consumed_spans):
             continue

@@ -211,7 +211,7 @@ def test_transcript_hydrates_only_the_bounded_window_and_closes_handle(
     # message_surface supplies complete subtrees. Never require a separate
     # component reader, which can trigger full replay on older index layouts.
     monkeypatch.setattr(_ReadHandle, "component", None)
-    _pact_file(tmp_path, "cody")
+    _pact_file(tmp_path, "cashier")
     engine = _Engine(
         {
             "session.pact": [
@@ -221,7 +221,7 @@ def test_transcript_hydrates_only_the_bounded_window_and_closes_handle(
         }
     )
 
-    result = session_transcript_page(engine, tmp_path, "cody", limit=2)
+    result = session_transcript_page(engine, tmp_path, "cashier", limit=2)
 
     assert [event["role"] for event in result["events"]] == ["agent", "tool"]
     assert result["events"][0]["text"] == "one"
@@ -235,7 +235,7 @@ def test_transcript_hydrates_only_the_bounded_window_and_closes_handle(
 
 
 def test_artifact_selection_reuses_one_snapshot_and_does_not_scan_messages(tmp_path: Path) -> None:
-    _pact_file(tmp_path, "cody")
+    _pact_file(tmp_path, "cashier")
     engine = _Engine(
         {
             "session.pact": [
@@ -245,7 +245,7 @@ def test_artifact_selection_reuses_one_snapshot_and_does_not_scan_messages(tmp_p
         }
     )
 
-    result = session_artifact_groups_paged(engine, tmp_path, "cody", limit=20)
+    result = session_artifact_groups_paged(engine, tmp_path, "cashier", limit=20)
 
     assert result["total"] == 2
     assert result["groups"][0]["artifacts"][0]["name"] == "two.ts"
@@ -261,7 +261,7 @@ def test_artifact_selection_reuses_one_snapshot_and_does_not_scan_messages(tmp_p
 
 
 def test_indexed_artifacts_skip_unrelated_payloads_and_failed_pairs(tmp_path: Path) -> None:
-    _pact_file(tmp_path, "cody")
+    _pact_file(tmp_path, "cashier")
     good = _artifact_turn("one", "same-id", "/work/needle.ts", 1000)
     failed = _artifact_turn("two", "same-id", "/work/failed.ts", 2000)
     # Distinct component identities but reused native tool ID: failure is scoped to its parent.
@@ -272,7 +272,7 @@ def test_indexed_artifacts_skip_unrelated_payloads_and_failed_pairs(tmp_path: Pa
         _text_turn("old", "unrelated", "huge historical prose", 1), good, failed,
         _text_turn("last", "latest", "no new artifact", 3000),
     ]})
-    result = session_artifact_groups_paged(engine, tmp_path, "cody", query="NEEDLE")
+    result = session_artifact_groups_paged(engine, tmp_path, "cashier", query="NEEDLE")
     assert result["total"] == 1
     assert result["groups"][0]["artifacts"] == []
     assert result["groups"][1]["artifacts"][0]["path"] == "/work/needle.ts"
@@ -283,43 +283,43 @@ def test_indexed_artifacts_skip_unrelated_payloads_and_failed_pairs(tmp_path: Pa
 
 
 def test_missing_indexed_api_fails_without_message_scan(tmp_path: Path, monkeypatch) -> None:
-    _pact_file(tmp_path, "cody")
+    _pact_file(tmp_path, "cashier")
     engine = _Engine({"session.pact": [_artifact_turn("one", "x", "/x", 1)]})
     monkeypatch.setattr(_ReadHandle, "search_selector_eligibility", None)
     with pytest.raises(RuntimeError, match="indexed.*search|search.*binding"):
-        session_artifact_groups_paged(engine, tmp_path, "cody")
+        session_artifact_groups_paged(engine, tmp_path, "cashier")
     assert not engine.handles[0].stream_calls
     assert engine.handles[0].closed
 
 
 @pytest.mark.parametrize("archived", [False, True])
 def test_indexed_artifact_field_budget_is_not_silent_truncation(tmp_path: Path, archived: bool) -> None:
-    _pact_file(tmp_path, "cody")
+    _pact_file(tmp_path, "cashier")
     turn = _artifact_turn("one", "large", "/work/large.ts", 1000)
     turn["children"][0]["parameters"]["new_string"] = "x" * (1024 * 1024)
     if archived:
-        _pact_file(tmp_path, "cody", "session.archive.pact")
+        _pact_file(tmp_path, "cashier", "session.archive.pact")
     engine = _Engine({"session.pact": [] if archived else [turn],
                       "session.archive.pact": [turn]})
     with pytest.raises(RuntimeError, match="field parameters exceeds its read budget"):
-        session_artifact_groups_paged(engine, tmp_path, "cody")
+        session_artifact_groups_paged(engine, tmp_path, "cashier")
     assert all(handle.closed for handle in engine.handles)
 
 
 def test_indexed_artifact_external_refs_do_not_load_large_parameters(tmp_path: Path) -> None:
-    _pact_file(tmp_path, "cody")
+    _pact_file(tmp_path, "cashier")
     turn = _artifact_turn("one", "large", "/work/wrong.ts", 1000)
     turn["children"][0]["parameters"]["new_string"] = "x" * (1024 * 1024)
     turn["children"][0]["external_refs"] = [{"path": "/work/right.ts", "role": "edited_file"}]
     engine = _Engine({"session.pact": [turn]})
-    result = session_artifact_groups_paged(engine, tmp_path, "cody")
+    result = session_artifact_groups_paged(engine, tmp_path, "cashier")
     assert result["groups"][0]["artifacts"][0]["path"] == "/work/right.ts"
     assert not any(field == "parameters" for _, field in engine.handles[0].field_calls)
 
 
 def test_indexed_archived_untagged_tools_and_limit_preserve_total(tmp_path: Path) -> None:
-    _pact_file(tmp_path, "cody")
-    _pact_file(tmp_path, "cody", "session.archive.pact")
+    _pact_file(tmp_path, "cashier")
+    _pact_file(tmp_path, "cashier", "session.archive.pact")
     old = _artifact_turn("old", "archived", "/work/old.ts", 1000)
     old["children"][0].pop("tags")
     untagged_current = _artifact_turn("skip", "not-tagged", "/work/skip.ts", 3000)
@@ -328,7 +328,7 @@ def test_indexed_archived_untagged_tools_and_limit_preserve_total(tmp_path: Path
         "session.pact": [_artifact_turn("new", "current", "/work/new.ts", 2000), untagged_current],
         "session.archive.pact": [old],
     })
-    result = session_artifact_groups_paged(engine, tmp_path, "cody", limit=1)
+    result = session_artifact_groups_paged(engine, tmp_path, "cashier", limit=1)
     assert result["total"] == 2
     assert result["groups"][0]["artifacts"] == []
     assert result["groups"][1]["artifacts"][0]["path"] == "/work/new.ts"
@@ -336,33 +336,33 @@ def test_indexed_archived_untagged_tools_and_limit_preserve_total(tmp_path: Path
 
 
 def test_unsupported_selector_is_not_reported_as_empty(tmp_path: Path, monkeypatch) -> None:
-    _pact_file(tmp_path, "cody")
+    _pact_file(tmp_path, "cashier")
     engine = _Engine({"session.pact": [_artifact_turn("one", "x", "/x", 1)]})
     monkeypatch.setattr(_ReadHandle, "search_selector_eligibility", lambda *args, **kwargs: {
         "execution_plan": "unsupported_for_snapshot", "eligible_ordinals": []
     })
     with pytest.raises(RuntimeError, match="unsupported for this snapshot"):
-        session_artifact_groups_paged(engine, tmp_path, "cody")
+        session_artifact_groups_paged(engine, tmp_path, "cashier")
     assert engine.handles[0].closed
 
 
 def test_message_stream_failure_closes_handle_and_fails_loud(
     tmp_path: Path,
 ) -> None:
-    _pact_file(tmp_path, "cody")
+    _pact_file(tmp_path, "cashier")
     engine = _Engine(
         {"session.pact": [_text_turn("one", "message-1", "one", 1_000)]}
     )
     engine.fail_stream = True
 
     with pytest.raises(RuntimeError, match="message stream failed"):
-        session_transcript_page(engine, tmp_path, "cody", limit=1)
+        session_transcript_page(engine, tmp_path, "cashier", limit=1)
 
     assert engine.handles[0].closed is True
 
 
 def test_active_placeholder_without_child_ids_is_ignored(tmp_path: Path) -> None:
-    _pact_file(tmp_path, "cody")
+    _pact_file(tmp_path, "cashier")
     engine = _Engine(
         {
             "session.pact": [
@@ -372,16 +372,16 @@ def test_active_placeholder_without_child_ids_is_ignored(tmp_path: Path) -> None
         }
     )
 
-    result = session_transcript_page(engine, tmp_path, "cody", limit=2)
+    result = session_transcript_page(engine, tmp_path, "cashier", limit=2)
 
     assert [event["text"] for event in result["events"]] == ["one"]
 
 
 def test_adapter_ignores_pactbin1_files(tmp_path: Path) -> None:
-    pact = _pact_file(tmp_path, "cody")
+    pact = _pact_file(tmp_path, "cashier")
     pact.write_bytes(b"PACTBIN1fixture")
 
-    result = session_transcript_page(_Engine({}), tmp_path, "cody")
+    result = session_transcript_page(_Engine({}), tmp_path, "cashier")
 
     assert result["source"] == "none"
     assert result["events"] == []
@@ -390,14 +390,14 @@ def test_adapter_ignores_pactbin1_files(tmp_path: Path) -> None:
 def test_adapter_does_not_promote_an_archived_pactbin2_without_a_current_file(
     tmp_path: Path,
 ) -> None:
-    current = _pact_file(tmp_path, "cody")
+    current = _pact_file(tmp_path, "cashier")
     current.write_bytes(b"PACTBIN1fixture")
-    _pact_file(tmp_path, "cody", "session.experimental-v01.pact")
+    _pact_file(tmp_path, "cashier", "session.experimental-v01.pact")
 
     result = session_transcript_page(
         _Engine({"session.experimental-v01.pact": [_text_turn("old", "m-old", "stale", 1)]}),
         tmp_path,
-        "cody",
+        "cashier",
     )
 
     assert result["source"] == "none"
@@ -405,14 +405,14 @@ def test_adapter_does_not_promote_an_archived_pactbin2_without_a_current_file(
 
 
 def test_artifacts_ignore_pactbin1_archives(tmp_path: Path) -> None:
-    _pact_file(tmp_path, "cody")
-    legacy = tmp_path / "cody" / "pact" / "session.pre-v0.1.pact"
+    _pact_file(tmp_path, "cashier")
+    legacy = tmp_path / "cashier" / "pact" / "session.pre-v0.1.pact"
     legacy.write_bytes(b"PACTBIN1fixture")
     engine = _Engine(
         {"session.pact": [_artifact_turn("one", "call-1", "/work/one.ts", 1_000)]}
     )
 
-    result = session_artifact_groups_paged(engine, tmp_path, "cody", limit=20)
+    result = session_artifact_groups_paged(engine, tmp_path, "cashier", limit=20)
 
     assert result["total"] == 1
     assert [handle.path.name for handle in engine.handles] == ["session.pact"]

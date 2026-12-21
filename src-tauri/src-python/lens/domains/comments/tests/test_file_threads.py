@@ -30,13 +30,13 @@ The first paragraph explains why we ship.
 
 | Step | Owner |
 | ---- | ----- |
-| Build | Alpha |
+| Build | Analyst |
 
 ```sh
 make release
 ```
 """
-TABLE = "| Step | Owner |\n| ---- | ----- |\n| Build | Alpha |"
+TABLE = "| Step | Owner |\n| ---- | ----- |\n| Build | Analyst |"
 PARAGRAPH = "The first paragraph explains why we ship."
 
 
@@ -360,7 +360,7 @@ Question: keep saving it in both, or only in the Gateway?
 
 
 def test_a_highlight_follows_its_words_when_its_section_is_edited_around_them(doc):
-    """Owner, 2026-11-25: a comment on selected words showed drifted after the
+    """: a comment on selected words showed drifted after the
     file was edited although its words were still there. Its quote finds
     them: placed on their line, not drifted, and no change linked."""
     write(doc, QUESTIONS_DOC, 6_000_000_000)
@@ -371,7 +371,7 @@ def test_a_highlight_follows_its_words_when_its_section_is_edited_around_them(do
     answered = QUESTIONS_DOC.replace(
         "Today a hook can add a note to a message after it arrives.\n",
         "Today a hook adds notes, and both stores keep them.\n",
-    ).replace("- b. Keep both.\n", "- b. Keep both.\n\n> **Owner (answer: a).** Only the Gateway.\n")
+    ).replace("- b. Keep both.\n", "- b. Keep both.\n\n> **Operator (answer: a).** Only the Gateway.\n")
     write(doc, answered, 7_000_000_000)
     assert observe(doc).change is not None
     placed = anchor_of(doc, words.id)
@@ -391,7 +391,7 @@ ROWS_DOC = """# Release plan
 
 | Step | Owner |
 | ---- | ----- |
-| Build the installer | Alpha Lovelace |
+| Build the installer | Analyst Lovelace |
 | Run the smoke tests | Grace Hopper |
 | Publish release notes | Linus Torvalds |
 """
@@ -491,7 +491,7 @@ def test_restoring_narrowed_quote_after_context_rewrite_keeps_span(doc):
     observe(doc)
     restored = anchor_of(doc, thread.id)
     assert (restored.start_line, restored.end_line, restored.state, restored.change_ref) == (2, 2, "placed", None)
-BUILD_ROW = "| Build the installer | Alpha Lovelace |"
+BUILD_ROW = "| Build the installer | Analyst Lovelace |"
 SMOKE_ROW = "| Run the smoke tests | Grace Hopper |"
 NOTES_ROW = "| Publish release notes | Linus Torvalds |"
 
@@ -536,13 +536,13 @@ def test_file_comment_envelope_names_the_file_lines_and_quote(doc, store):
 
     owner = project("Release")
     link_folder(owner.id, doc.parent.parent)
-    link(owner.id, "a_beacon")
+    link(owner.id, "a_auditor")
     thread = open_file_thread(file_subject(doc, 3, 3, PARAGRAPH, "paragraph", quote="why we ship"),
-                              [identity(owner.id, "a_beacon")])
+                              [identity(owner.id, "a_auditor")])
     entry = append(thread.id, "Is this still true?", kind="note")
     (recipient,) = thread_recipients(thread.id)
     result = run(comment_entry_address_impl(CommentEntryAddressArgs(
-        entry_id=entry.id, recipients=[{"recipient": recipient.recipient.model_dump(), "label": "beacon"}]),
+        entry_id=entry.id, recipients=[{"recipient": recipient.recipient.model_dump(), "label": "auditor"}]),
         _FakeHandle()))
     message = json.loads(result.recipients[0].message)
     assert message["type"] == "message-thread" and message["source"] == "file-reader"
@@ -582,16 +582,16 @@ def test_agent_reads_history_and_replies_on_a_file_comment(doc, store):
     assert line["payload"] == {
         "id": thread.ref, "type": "file", "seq": 0, "content": "Who owns Build now?", "at": f"{doc}:7-9",
     }
-    reply = cli(store["home"], "reply", thread.ref, "Alpha still does.", who="beacon")
+    reply = cli(store["home"], "reply", thread.ref, "Analyst still does.", who="auditor")
     assert reply.returncode == 0, reply.stderr
     assert reply.stdout.strip() == f"Replied on {thread.ref}."
     assert cli(store["home"], "history", "TH-99").returncode == 1
     from lens.domains.comments.tests.test_comment_threads import _close, _entries
 
     entries = _entries(thread.id).entries
-    assert [(e.kind, e.author.id, e.body) for e in entries][-1] == ("reply", "beacon", "Alpha still does.")
+    assert [(e.kind, e.author.id, e.body) for e in entries][-1] == ("reply", "auditor", "Analyst still does.")
     _close(thread.id)
-    closed = cli(store["home"], "reply", thread.ref, "Late.", who="beacon")
+    closed = cli(store["home"], "reply", thread.ref, "Late.", who="auditor")
     assert closed.returncode == 1 and "closed" in closed.stderr
 
 

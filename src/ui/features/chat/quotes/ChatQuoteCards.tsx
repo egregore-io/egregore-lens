@@ -157,7 +157,7 @@ export function ChatItemReplyTray({
   );
 }
 
-/** v23 A-097 / B-123: single compact "Replying to {author}: {first line}" chip above composer. */
+/** A-097 / B-123: single compact "Replying to {author}: {first line}" chip above composer. */
 export function ChatReplyChip({
   reply,
   onClear,
@@ -195,7 +195,7 @@ export function ChatReplyChip({
   );
 }
 
-/** v23 A-098 / A-099 / B-124: compact quoted header on a sent reply bubble; jumps & flashes original. */
+/** A-098 / A-099 / B-124: compact quoted header on a sent reply bubble; jumps & flashes original. */
 export function ChatMessageReplyHeader({
   reply,
 }: {

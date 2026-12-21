@@ -16,8 +16,8 @@ function pactEvidence(revision: number, ordinal: number, file = "pact_file_1"): 
     kind: "nexus.recording.evidence",
     binding: {
       gateway: "http://127.0.0.1:4100",
-      agentId: "a_triage",
-      sessionId: "s_triage",
+      agentId: "a_planner",
+      sessionId: "s_planner",
     },
     nativeVersion: {
       fileIdentity: file,
@@ -37,9 +37,9 @@ function makeRow(
   overrides: Partial<NexusConversationRow> & { key: string; body: string; when: number },
 ): NexusConversationRow {
   return {
-    author: "triage",
+    author: "planner",
     authorKind: "agent",
-    sessionId: "s_triage",
+    sessionId: "s_planner",
     mine: false,
     ...overrides,
   };
@@ -104,12 +104,12 @@ describe("unified delivery confirmation and PACT-first display ordering", () => 
       ]);
       outgoing.observe(stream);
       expect(stream.getSnapshot(lane).queueCommands.size).toBe(0);
-      const proxyRows = outgoing.project(lane, [], "Owner");
+      const proxyRows = outgoing.project(lane, [], "Supervisor");
       expect(proxyRows).toHaveLength(1);
       expect(proxyRows[0]?.outgoingStatus).toBe("sent");
       expect(proxyRows[0]?.outgoingTier).toBe("proxy");
 
-      // 2. No-proxy (direct, e.g. Timber's legacy Codex) path: confirmedBy = "transcript"
+      // 2. No-proxy (direct, e.g. Sender's legacy Codex) path: confirmedBy = "transcript"
       // retires the queued command immediately without waiting for proxy input_seen.
       const cidDirect = `cm_${harness}_direct`;
       clock += 100;
@@ -161,7 +161,7 @@ describe("unified delivery confirmation and PACT-first display ordering", () => 
       ]);
       outgoing.observe(stream);
       expect(stream.getSnapshot(lane).queueCommands.size).toBe(0);
-      const directRows = outgoing.project(lane, [], "Owner");
+      const directRows = outgoing.project(lane, [], "Supervisor");
       expect(directRows).toHaveLength(2);
       expect(directRows[1]?.outgoingStatus).toBe("sent");
       expect(directRows[1]?.outgoingTier).toBe("transcript");
@@ -172,7 +172,7 @@ describe("unified delivery confirmation and PACT-first display ordering", () => 
     const oldMic1 = makeRow({
       key: "m_mic_1",
       mine: true,
-      author: "Owner",
+      author: "Supervisor",
       authorKind: "human",
       body: "Is there a way to basically monitor my microphone?",
       when: 1000,
@@ -187,7 +187,7 @@ describe("unified delivery confirmation and PACT-first display ordering", () => 
     const oldMic2 = makeRow({
       key: "m_mic_2",
       mine: true,
-      author: "Owner",
+      author: "Supervisor",
       authorKind: "human",
       body: "It's coming from my microphone.",
       when: 3000,
@@ -223,12 +223,12 @@ describe("unified delivery confirmation and PACT-first display ordering", () => 
     const stream = new NexusSessionStreamStore();
     let clock = 1000;
     const outgoing = new SessionOutgoingRows({ now: () => clock });
-    const lane = "lane_triage";
+    const lane = "lane_planner";
 
     outgoing.begin(lane, {
       gateway: "http://127.0.0.1:4100",
-      agentId: "a_triage",
-      sessionId: "s_triage",
+      agentId: "a_planner",
+      sessionId: "s_planner",
       clientMessageId: "cm_mic_1",
       text: "Is there a way to basically monitor my microphone?",
       canonical: [],
@@ -261,7 +261,7 @@ describe("unified delivery confirmation and PACT-first display ordering", () => 
       makeRow({ key: "r_later_2", body: "Later reply 2", when: 4000, evidence: pactEvidence(3, 0) }),
     ];
 
-    const projected = outgoing.project(lane, canonical, "Owner");
+    const projected = outgoing.project(lane, canonical, "Supervisor");
     expect(projected.map((r) => r.body)).toEqual([
       "Earlier context",
       "Is there a way to basically monitor my microphone?",
@@ -275,12 +275,12 @@ describe("unified delivery confirmation and PACT-first display ordering", () => 
       key: "echo_mic_1",
       clientMessageId: "cm_mic_1",
       mine: true,
-      author: "Owner",
+      author: "Supervisor",
       authorKind: "human",
       body: "Is there a way to basically monitor my microphone?",
       when: 4500,
     });
-    const projectedWithEcho = outgoing.project(lane, [...canonical, misorderedEcho], "Owner");
+    const projectedWithEcho = outgoing.project(lane, [...canonical, misorderedEcho], "Supervisor");
     expect(projectedWithEcho.map((r) => r.body)).toEqual([
       "Earlier context",
       "Is there a way to basically monitor my microphone?",

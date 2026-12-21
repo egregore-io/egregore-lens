@@ -1086,7 +1086,7 @@ def test_semantic_fallback_lines_do_not_include_tagged_overlapping_lines(
 
 
 def test_stores_deterministically_close_every_sqlite_connection(monkeypatch, tmp_path: Path):
-    """T-610: LogIndexStore, SessionUiCache, SessionEventStore, and DisplayShapeStore
+    """LogIndexStore, SessionUiCache, SessionEventStore, and DisplayShapeStore
     must close every sqlite3.Connection on method exit without relying on GC."""
     from lens.stores.display_shape import DisplayShapeStore
     from lens.stores.event_store import SessionEventStore

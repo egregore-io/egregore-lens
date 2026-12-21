@@ -52,7 +52,7 @@ function setup(mode: string | null = "gateway", rejectPact = false) {
 
 it("mounts with no local PACT event capability and keeps live subscriptions", () => {
   const { ui, on } = setup("gateway", true);
-  // T-1170 B1: fleet arrives through ctx.lanes (the shim feeds the agents lane from "fleet").
+  // B1: fleet arrives through ctx.lanes (the shim feeds the agents lane from "fleet").
   expect(on.mock.calls.map(([stream]) => stream)).toEqual(["hook-requests", "session-stream", "fleet"]);
   ui.dispose();
 });
@@ -449,7 +449,7 @@ it("counts incoming live rows at the cap and retains live/open rows during older
 });
 
 it("does not acknowledge a live tail deferred at the cap when saved evidence conflicts; the retry installs it", async () => {
-  // Combined control from the T-953 source hold (Bravo, 54212441).
+  // Combined control from the source hold (Reviewer, 54212441).
   const { ui, invoke } = setup();
   await ui.store.refresh();
   const original = invoke.getMockImplementation()!;

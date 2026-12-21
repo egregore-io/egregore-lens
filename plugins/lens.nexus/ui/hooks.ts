@@ -38,7 +38,7 @@ export function useNexusFleetSnapshot(
 /**
  * Subscribe only to structural fleet changes (member additions/removals/renames/jobRole,
  * threads, Gateway status/offline/loading/errors/epochs). Volatile single-agent status
- * updates (presence, currentWork, subagents) do NOT trigger a re-render (T-1154/T-1159).
+ * updates (presence, currentWork, subagents) do NOT trigger a re-render.
  */
 export function useNexusFleetStructure(store: NexusStore): NexusSnapshot {
   return useNexusFleetSnapshot(store, true);
@@ -46,7 +46,7 @@ export function useNexusFleetStructure(store: NexusStore): NexusSnapshot {
 
 /**
  * Subscribe only to ONE agent's status/runtime changes (plus Gateway connection/authority
- * transitions). Status changes on any other agent do NOT re-render this consumer (T-1154/T-1159).
+ * transitions). Status changes on any other agent do NOT re-render this consumer.
  */
 export function useNexusAgentSnapshot(
   store: NexusStore,
@@ -125,7 +125,7 @@ function resolveAgentEntryFromSnapshot(
 /**
  * Read one live member row + its matching fleet runtime from `NexusStore`,
  * re-rendering ONLY when THAT member or its runtime (or Gateway authority)
- * changes (T-1154/T-1159).
+ * changes.
  */
 export function useNexusAgentEntry(
   store: NexusStore | null | undefined,
@@ -214,7 +214,7 @@ export function useNexusAgentEntry(
 
 /**
  * Read one live member row from `NexusStore`, re-rendering ONLY when THAT member
- * (or Gateway authority) changes (T-1154/T-1159).
+ * (or Gateway authority) changes.
  */
 export function useNexusMember(
   store: NexusStore,

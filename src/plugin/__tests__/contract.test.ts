@@ -5,7 +5,7 @@
  * errors (`@ts-expect-error`). Runtime asserts cover the frozen constants the
  * gate (P1-6) will validate against.
  *
- * Source: internal/design/plugin-contracts-v1.md §1/§2/§5.
+ * Source: the design notes §1/§2/§5.
  */
 import { describe, expect, expectTypeOf, it } from "vitest";
 import {
@@ -142,7 +142,7 @@ describe("PluginManifest — inexpressible violations are type errors", () => {
   });
 
   it("rejects an unknown capability string", () => {
-    // @ts-expect-error capabilities is a closed union — "nope" is not in v1
+    // @ts-expect-error capabilities is a closed union — "nope" is not in revision 1
     const bad: Capability = "nope";
     expect(bad as string).toBe("nope");
   });

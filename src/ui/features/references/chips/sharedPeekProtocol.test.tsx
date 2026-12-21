@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Shared Peek Protocol Host — 18-check acceptance suite (T-1739).
+// Shared Peek Protocol Host — 18-check acceptance suite.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -246,7 +246,7 @@ describe("Shared Peek Protocol Host (18 acceptance checks)", () => {
           {
             type: "fields",
             rows: [
-              { label: "Assignee", value: { kind: "person", target: { plugin: "lens.nexus", kind: "agent", id: "Timber" } } },
+              { label: "Assignee", value: { kind: "person", target: { plugin: "lens.nexus", kind: "agent", id: "Tech" } } },
               { label: "Priority", value: { kind: "priority", key: "high" } },
               { label: "Custom priority", value: { kind: "priority", key: "p0-unknown-label" } },
               { label: "Linked", value: { kind: "ref", target: { plugin: "lens.action-board", kind: "ticket", id: "T-1735" } } },
@@ -305,7 +305,7 @@ describe("Shared Peek Protocol Host (18 acceptance checks)", () => {
     expect(container.querySelector('[data-priority-neutral="true"]')?.textContent).toBe("p0-unknown-label");
     expect(container.querySelector('[data-peek-ref="lens.action-board:ticket:T-1735"]')).toBeTruthy();
     const avatarBefore = container.querySelector(".lens-identicon, svg")?.outerHTML;
-    expect(screen.getByText("Timber")).toBeTruthy();
+    expect(screen.getByText("Tech")).toBeTruthy();
 
     // Switch project theme dynamically: avatar stays identical (never replaced or recoloured)
     act(() => {
@@ -673,14 +673,14 @@ describe("Shared Peek Protocol Host (18 acceptance checks)", () => {
     fireEvent.keyDown(screen.getByRole("dialog", { name: "Doc preview" }), { key: "Escape" });
 
     // Check 09: Scoped draft keys isolate scopes and transparently read/migrate legacy key
-    const legacyKey = "agent:timber";
+    const legacyKey = "agent:tech";
     setAgentPeekDraft(legacyKey, "legacy reply");
     const scopeA = scopedPeekDraftKey(
-      { plugin: "lens.nexus", kind: "agent", id: "a_timber", nodeId: "node-1" },
+      { plugin: "lens.nexus", kind: "agent", id: "a_tech", nodeId: "node-1" },
       { gateway: "http://127.0.0.1:4100", projectId: "alpha" },
     );
     const scopeB = scopedPeekDraftKey(
-      { plugin: "lens.nexus", kind: "agent", id: "a_timber", nodeId: "node-2" },
+      { plugin: "lens.nexus", kind: "agent", id: "a_tech", nodeId: "node-2" },
       { gateway: "http://127.0.0.1:4100", projectId: "beta" },
     );
     expect(getAgentPeekDraft(scopeA, legacyKey)).toBe("legacy reply");

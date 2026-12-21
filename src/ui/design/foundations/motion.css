@@ -47,7 +47,7 @@
     animation-name: lens-view-enter-right;
   }
 
-  /* T-373: Surfaces (ViewTransition `fill`, mounted by SurfaceResolver) paint
+  /* Surfaces (ViewTransition `fill`, mounted by SurfaceResolver) paint
      at full opacity on frame 1 so switching tabs or opening a view feels
      instant instead of fading through 240ms of opacity: 0. Content blocks
      (non-fill modals/panels) keep their directional slide. Placed AFTER the

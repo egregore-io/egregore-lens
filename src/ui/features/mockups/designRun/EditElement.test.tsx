@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-1773: edit an element on the fly in the Mock-ups design (edit-element-v1, every open question at
+// edit an element on the fly in the Mock-ups design (edit-element design, every open question at
 // the mock-up's default). The live board stands in for the review host: it reports what the page's
 // engine would (an inspect report) and renders the phone's on-board bar it is given.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -23,7 +23,7 @@ vi.mock("../MockupReviewHost", async () => {
       React.useEffect(() => {
         report?.({
           versions: [], version: 1, openNotes: 0, notesOpen: false, editingText: false, canvasMode: "look", zoom: 1, fitZoom: true,
-          ownerLabel: "Maintainer", operatorName: "Operator", sendToOwner: host.sendToOwner as MockupHeaderState["sendToOwner"],
+          ownerLabel: "Orator", operatorName: "Director", sendToOwner: host.sendToOwner as MockupHeaderState["sendToOwner"],
           onVersionChange: () => undefined, onSelectLook: () => undefined, onSelectNote: () => undefined, onToggleEditText: () => undefined,
           onToggleNotes: () => undefined, onZoomOut: () => undefined, onZoomIn: () => undefined, onZoomReset: () => undefined, onZoomFit: () => undefined,
         } satisfies MockupHeaderState);
@@ -49,7 +49,7 @@ vi.mock("./boardPreviews", () => ({
 }));
 
 const root = "/work/t1754-integrations-mockups";
-const legacyPlaenm = `${root}/integrations-v2.html`;
+const secondRevision = `${root}/integrations-v2.html`;
 const page = (entry: string) => ["desktop", "phone"].map((viewport) => ({ screen: "page", state: "default", viewport, entry }));
 const baseRun: DesignRunManifest = {
   schema: "lens.design-run", version: 1, generation: 1, id: "folder-int", title: "t1754-integrations-mockups", ticket: null,
@@ -67,7 +67,7 @@ const withEdit: DesignRunManifest = {
   ...baseRun, generation: 2,
   revisions: [...baseRun.revisions, {
     id: "integrations-v2-edit-1", label: "A2e1", direction: "dir-integrations", title: "edit 1", parent: "integrations-v2",
-    files: { "integrations-v2-edit-1.html": "z" }, boards: page("integrations-v2-edit-1.html"), edit: { of: "integrations-v2", number: 1, changes: 2, by: "Operator" },
+    files: { "integrations-v2-edit-1.html": "z" }, boards: page("integrations-v2-edit-1.html"), edit: { of: "integrations-v2", number: 1, changes: 2, by: "Director" },
   }],
   order: [...baseRun.order, "integrations-v2-edit-1"],
 };
@@ -102,10 +102,10 @@ function fakeRuntime() {
     },
     comments: {
       append, closeThread: close, reopenThread: vi.fn(),
-      review: { open: vi.fn(async (path: string) => path === legacyPlaenm ? {
+      review: { open: vi.fn(async (path: string) => path === secondRevision ? {
         path, versions: [{ number: 1 }], suggestions: [], marks: [{
           number: 2, thread: { id: "t2", state: "open" }, version: 1, page: 1, rect: [0.6, 0.5, 0.2, 0.04], sent: true, quote: "Sync now Configure",
-          key: "element:2.5.0.2", entries: [{ author: { type: "user", id: "user", label: "Operator" }, body: "Sync now and Configure are too close together." }],
+          key: "element:2.5.0.2", entries: [{ author: { type: "user", id: "user", label: "Director" }, body: "Sync now and Configure are too close together." }],
         }],
       } : { path, versions: [{ number: 1 }], suggestions: [], marks: [] }) },
     },
@@ -149,7 +149,7 @@ const startEdit = async () => {
 
 beforeEach(() => {
   live.props = null;
-  host.sendToOwner = vi.fn(async () => "Maintainer");
+  host.sendToOwner = vi.fn(async () => "Orator");
 });
 afterEach(() => {
   cleanup();
@@ -244,20 +244,20 @@ describe("Edit an element", () => {
     });
     await waitFor(() => expect(writes).toHaveLength(2));
     expect(writes.map((w) => w.copyPath)).toEqual([`${root}/integrations-v2-edit-1.html`, `${root}/integrations-v2-edit-1.html.edits.json`]);
-    expect(writes.every((w) => w.sourcePath === legacyPlaenm && w.copyPath !== legacyPlaenm)).toBe(true);
+    expect(writes.every((w) => w.sourcePath === secondRevision && w.copyPath !== secondRevision)).toBe(true);
     expect(JSON.parse(writes[1]!.text).operations[0]).toMatchObject({ kind: "style", selector: sync.parent, before: { gap: "8px" }, after: { gap: "12px" }, note: { number: 2 } });
     expect(onRunRefresh).toHaveBeenCalled();
     await screen.findByText("Saved as integrations-v2-edit-1.html");
-    // The run reads the folder again: the new file is "edit 1" under v2, and the board switches to it.
+    // The run reads the folder again: the new file is "edit 1" under revision 2, and the board switches to it.
     setRun(withEdit);
     const row = await screen.findByRole("button", { name: /edit 1/ });
     expect(row.textContent).toContain("e1");
-    expect(row.textContent).toContain("2 changes · Operator");
+    expect(row.textContent).toContain("2 changes · Director");
     expect(row.textContent).toContain("New");
     await waitFor(() => expect(onSelectionChange).toHaveBeenLastCalledWith(expect.objectContaining({ revision: "integrations-v2-edit-1" })));
     // Send: one message to the owner, then the note is marked answered.
     fireEvent.click(document.querySelector<HTMLElement>('[data-act="send-edits"]')!);
-    const send = screen.getByRole("dialog", { name: "Send to @Maintainer" });
+    const send = screen.getByRole("dialog", { name: "Send to @Orator" });
     expect(within(send).getByText(/change the space between them|Space between 8 → 12 px/i)).toBeTruthy();
     fireEvent.change(within(send).getByRole("textbox", { name: "Add a line" }), { target: { value: "Keep the gap on the phone layout too." } });
     await act(async () => {
@@ -268,16 +268,16 @@ describe("Edit an element", () => {
     const [text, key] = sent.mock.calls[0]!;
     expect(key).toMatch(/^lens-mockup-edit:integrations-v2-edit-1\.html:[a-z0-9]+$/);
     expect(key.length).toBeLessThanOrEqual(128);
-    expect(text).toContain(`Reviewed file, unchanged: ${legacyPlaenm}`);
+    expect(text).toContain(`Reviewed file, unchanged: ${secondRevision}`);
     expect(text).toContain(`Edited copy: ${root}/integrations-v2-edit-1.html`);
     expect(text).toContain(`Change set: ${root}/integrations-v2-edit-1.html.edits.json`);
     expect(text).toContain(`1. Sync now and Configure: change the space between them from 8 to 12 px. This answers note #2`);
     expect(text).toContain(`   ${sync.parent} · key element:2.5.0.2`);
     expect(text).toContain("Made in the desktop view (1360 px).");
-    expect(text).toContain('Operator adds: "Keep the gap on the phone layout too."');
+    expect(text).toContain('Director adds: "Keep the gap on the phone layout too."');
     await waitFor(() => expect(append).toHaveBeenCalledWith("t2", expect.objectContaining({ body: "Answered by integrations-v2-edit-1.html (edit 1)." })));
     expect(close).toHaveBeenCalledWith("t2");
-    expect((await screen.findAllByText("Sent to @Maintainer")).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText("Sent to @Orator")).length).toBeGreaterThan(0);
   });
 
   it("unsaved changes survive the pane closing as a draft, with a badge to come back to them", async () => {

@@ -19,7 +19,7 @@ type LibraryProps = {
   inspect(id: string): void;
 };
 
-/** v5 Project job library: one project's jobs under the All jobs | project tabs. */
+/** Project job library: one project's jobs under the All jobs | project tabs. */
 export function ProjectJobLibrary({ projectName, jobs, targetLabels, tabs, create, inspect, busy, toggle }: LibraryProps) {
   const scope = useThemeScopeProps();
   const deco = scope["data-pc-design"] === "deco" && (scope["data-pc-layout"] ?? "comfortable") === "comfortable";

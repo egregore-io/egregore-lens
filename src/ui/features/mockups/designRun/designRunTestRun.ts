@@ -1,4 +1,4 @@
-// T-1561 test helper: the V2 sample run shape (A1 B1 C1 C2 C3), trimmed to three screens.
+// test helper: the sample run shape (A1 B1 C1 C2 C3), trimmed to three screens.
 import type { DesignRunManifest } from "./designRunModel";
 
 const boards = (screens: [string, string][]) =>
@@ -39,7 +39,7 @@ export const sampleRun: DesignRunManifest = {
 };
 
 
-// T-1743 test helper: what the backend derives from a plain folder (lens/domains/design_runs/folder.py)
+// test helper: what the backend derives from a plain folder (lens/domains/design_runs/folder.py)
 // holding peek-v1.html, peek-v2.html and peek-v2-edit-1.html. Each board is the folder's own file.
 const page = (entry: string) =>
   ["desktop", "phone"].map((viewport) => ({ screen: "page", state: "default", viewport, entry }));

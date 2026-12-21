@@ -141,7 +141,7 @@ const plugin: LensPlugin = {
     activeUi?.dispose();
     const ui = new NexusUi(ctx);
     activeUi = ui;
-    // T-1758: banner silences are shared through this backend (all devices).
+    // banner silences are shared through this backend (all devices).
     disconnectBannerSilence?.();
     disconnectBannerSilence = connectBannerSilenceBackend(ctx.backend);
     unregisterCommentVoice?.();
@@ -155,10 +155,10 @@ const plugin: LensPlugin = {
         </span>
       );
     });
-    // The Control Center's Roles tab acts on agents through this seat (T-646).
+    // The Control Center's Roles tab acts on agents through this seat.
     unregisterRoleDriver?.();
     unregisterRoleDriver = registerRoleAgentDriver(createNexusRoleDriver(ui));
-    // T-1806 (T-910 story 4): a Nexus chat tab moving to another OS window takes its draft.
+    // (story 4): a Nexus chat tab moving to another OS window takes its draft.
     unregisterDraftCarrier?.();
     unregisterDraftCarrier = registerNexusDraftCarrier(ui);
     unregisterQueueTextCarrier?.();
@@ -307,11 +307,11 @@ const plugin: LensPlugin = {
       // Claim ONLY when a nexus conversation actually owns the main region.
       // `activeLane()` remembers the last lane ever opened, and claiming off
       // that stale value hijacked egregore sessions' ⓘ into the agent brief
-      // (Owner, 2026-07-05). The kernel stamps the active main contribution
+      //. The kernel stamps the active main contribution
       // id on the gesture; anything else is not ours.
       // The lane is the main pane's own (the gesture names it), never the
       // global activeLane(): a side or floating chat can be the active one
-      // while the header belongs to main (Bravo, 2026-12-02).
+      // while the header belongs to main.
       const lane = mainInspectLane(inspectGestureDetail(event));
       if (!lane) return;
       if (lane.mode === "thread") {
@@ -322,7 +322,7 @@ const plugin: LensPlugin = {
         return;
       }
       event.preventDefault();
-      // ⓘ = the session brief (Owner 2026-07-05): a dedicated inspector
+      // ⓘ = the session brief: a dedicated inspector
       // surface in the right rail, not a view of the side chat.
       ui.openAgentBrief(
         lane.target,

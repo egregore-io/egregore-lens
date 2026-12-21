@@ -1,4 +1,4 @@
-"""The transient per-store queue (T-1170 plan §6, §8).
+"""The transient per-store queue (plan §6, §8).
 
 Tables live in the SAME SQLite file as the data the events describe, so the data
 write, the lane sequence bump and the queue insert commit in one transaction.
@@ -178,7 +178,7 @@ class Store:
         self._conn = self._open_conn()
         ensure_schema(self._conn)
         # Separate connection for maintenance/queue pruning so batched deletes
-        # never share transaction state with live publish() writes (T-1519).
+        # never share transaction state with live publish writes.
         self._maint_conn = self._open_conn()
         self._maint_lock = threading.Lock()
 
@@ -323,7 +323,7 @@ class Store:
         use_maint: bool = False,
     ) -> int:
         """Delete delivered queue rows in bounded chunks so maintenance never
-        holds the SQLite write lock across large bursts (T-1519)."""
+        holds the SQLite write lock across large bursts."""
         limit = max(1, int(batch_size))
         total = 0
         if use_maint:

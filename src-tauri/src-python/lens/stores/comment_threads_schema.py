@@ -5,13 +5,13 @@ their explicit recipients, the frozen per-comment recipient snapshot, receipts,
 admissions, reply capabilities and the store identity. They live in the same
 SQLite file as ``projects`` and ``action_items`` (one transaction can span
 them), but they are not a cache projection: never drop, rebuild, reset or move
-them. The single ratified exception is the C39 v1 -> v2 reconstruction in
-``lens.stores.comment_threads_v2_migration``.
+them. The single ratified exception is the C39 revision 1 -> revision 2 reconstruction in
+``lens.stores.comment_threads_migration``.
 
 Opening the store recognises the comment schema from ONE read snapshot,
-releases it, and only for an absent or exact-v1 store takes ``BEGIN
+releases it, and only for an absent or exact-revision 1 store takes ``BEGIN
 IMMEDIATE``, recognises again and re-dispatches under the writer lock. A
-concurrent winner's v2 is success. A partial or unknown schema is refused
+concurrent winner's revision 2 is success. A partial or unknown schema is refused
 with no writes: only the comments feature becomes unavailable for that exact
 store (selective degradation, ``lens.domains.comments.availability``), and
 only after a confirmed rollback. I/O errors, corruption and rollback failures
@@ -28,8 +28,8 @@ import lens.stores.comment_threads_migration as migration
 from lens.stores.additive_schema import apply_missing_in_transaction
 from lens.stores.ref_counters import REF_COUNTERS_STEP
 
-#: The live v2 DDL a fresh store is built from (frozen in the migration module).
-_COMMENT_THREAD_OBJECTS: tuple[tuple[str, str, str], ...] = (REF_COUNTERS_STEP, *migration.V2_OBJECTS)
+#: The live revision 2 DDL a fresh store is built from (frozen in the migration module).
+_COMMENT_THREAD_OBJECTS: tuple[tuple[str, str, str], ...] = (REF_COUNTERS_STEP, *migration.CURRENT_OBJECTS)
 
 
 class CommentStoreSchemaRefused(RuntimeError):
@@ -121,7 +121,7 @@ def ensure_comment_threads_schema(conn: Any) -> None:
             if created.state != "v2":
                 raise migration.VerificationFailure("a fresh store is not exact v2: " + created.reason)
         elif locked.state == "v1":
-            migration.migrate_v1_to_v2(conn)
+            migration.migrate_legacy_comment_threads(conn)
         else:
             raise migration.Refusal(locked.reason)
         conn.commit()

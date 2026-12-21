@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // (A .ts file: the style gate's class ratchet would read the CSS text below as classes.)
-// The project toolbar's quick pills sit in ONE row (v27 screen=board), never
+// The project toolbar's quick pills sit in ONE row (screen=board), never
 // a column. Live defect (1280 wide, Glass): the pill group is a `.lens-abl`
 // inline-size container, which has no intrinsic width inside the toolbar's
 // flex row, so its pills stacked one per line. jsdom has no layout, so this
@@ -68,7 +68,7 @@ describe("the project toolbar's quick pills", () => {
     ]) expect(declarations(selector)).toContain("flex-wrap: nowrap");
   });
 
-  // Bravo's hold (4e81f359): the list shows its one-menu Filter only under the
+  // Reviewer's hold (4e81f359): the list shows its one-menu Filter only under the
   // `abl` container query, which the toolbar turns off; folded pills live in
   // that menu, so the toolbar must show Filter itself. Checked in Chromium on
   // the real stylesheets: display none at 4e81f359, block now at 1280/960/420.
@@ -93,7 +93,7 @@ describe("the project toolbar's quick pills", () => {
     const narrow = css.match(/@container abpt \(max-width: (\d+)px\) \{([\s\S]*?)\n {2}\}/);
     expect(narrow, "a narrow-toolbar rule").toBeTruthy();
     expect(narrow![2]).toMatch(/\.lens-board-search-wrap \{[^}]*flex: 0 0 32px/);
-    // Open only while focused (data-open), never because a query is left in it (Bravo's R2 hold).
+    // Open only while focused (data-open), never because a query is left in it (Reviewer's R2 hold).
     expect(narrow![2]).toMatch(/\.lens-board-search-wrap\[data-open\] \.lens-board-search-input \{[^}]*position: absolute[^}]*cursor: text/);
     expect(narrow![2]).not.toMatch(/placeholder-shown\)\)/);
     expect(narrow![2]).not.toMatch(/:focus-within|:has\(/);

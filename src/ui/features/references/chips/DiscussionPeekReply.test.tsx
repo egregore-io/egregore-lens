@@ -22,7 +22,7 @@ vi.mock("@/ui/design/utils/phonePeek", async original => ({
 
 const discussion = Object.freeze({
   ownerKind: "task", ownerId: "task-7", ownerRef: "T-7", ownerTitle: "Ship report", projectId: "project",
-  threadId: "thread-42", threadRef: "TH-42", threadTitle: "Review the report", assigneeId: "agent-nimbus", decisionAsker: null,
+  threadId: "thread-42", threadRef: "TH-42", threadTitle: "Review the report", assigneeId: "agent-navigator", decisionAsker: null,
 }) as never;
 
 const append = vi.fn();
@@ -40,10 +40,10 @@ function twoAuthors() {
   const now = Date.now();
   return [
     { id: "entry-3", ref: "TH-42#3", number: 3, thread_id: "thread-42", kind: "reply", body: "Should the totals include late orders?",
-      source: "relay", relay: { provider_id: "nexus", message_id: "m-3" }, author: { type: "agent", id: "agent-nimbus", label: "Nimbus" },
+      source: "relay", relay: { provider_id: "nexus", message_id: "m-3" }, author: { type: "agent", id: "agent-navigator", label: "Navigator" },
       created_at: now - 8 * 60_000 },
     { id: "entry-5", ref: "TH-42#5", number: 5, thread_id: "thread-42", kind: "note", body: "Yes, mark them as late.",
-      source: "local_user", author: { type: "user", label: "Owner" }, created_at: now - 4 * 60_000 },
+      source: "local_user", author: { type: "user", label: "Host" }, created_at: now - 4 * 60_000 },
   ];
 }
 
@@ -86,7 +86,7 @@ describe("replying from a discussion reference's peek", () => {
     await waitFor(() => expect(field.value).toBe(""));
     expect(screen.queryByRole("alert")).toBeNull();
     // Delivery is resolved for the thread's own ticket owner, as every comment surface does.
-    expect(delivery).toHaveBeenCalledWith({ projectId: "project", assigneeId: "agent-nimbus" });
+    expect(delivery).toHaveBeenCalledWith({ projectId: "project", assigneeId: "agent-navigator" });
   });
 
   it("keeps the draft and shows the error when posting fails", async () => {
@@ -171,7 +171,7 @@ describe("the discussion peek's header and latest comments", () => {
     const { container } = renderPeek();
     const list = await screen.findByRole("list", { name: "Latest comments" });
     const rows = within(list).getAllByRole("listitem");
-    expect(rows.map(row => row.querySelector("b")?.textContent)).toEqual(["Nimbus", "Owner"]);
+    expect(rows.map(row => row.querySelector("b")?.textContent)).toEqual(["Navigator", "Host"]);
     expect(rows.map(row => row.querySelector("p")?.textContent)).toEqual(["Should the totals include late orders?", "Yes, mark them as late."]);
     expect(rows[0].querySelector(".lens-comments-avatar")?.getAttribute("data-avatar")).toBe("identicon");
     expect(rows[1].querySelector(".lens-comments-avatar")?.getAttribute("data-avatar")).toBe("user");

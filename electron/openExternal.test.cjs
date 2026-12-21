@@ -58,9 +58,9 @@ test("openExternalWebUrl logs and rethrows real shell.openExternal errors", asyn
 
 test("openExternalPath opens local files via shell.openPath across Linux, macOS, and Windows and logs success", async () => {
   const sampleFor = {
-    linux: { input: "/tmp/2026-12-06-bravo-night.md", expected: "/tmp/2026-12-06-bravo-night.md" },
-    darwin: { input: "/tmp/2026-12-06-bravo-night.md", expected: "/tmp/2026-12-06-bravo-night.md" },
-    win32: { input: "C:\\Users\\operator\\2026-12-06-bravo-night.md", expected: "C:\\Users\\operator\\2026-12-06-bravo-night.md" },
+    linux: { input: "/tmp/2026-12-06-bot-night.md", expected: "/tmp/2026-12-06-bot-night.md" },
+    darwin: { input: "/tmp/2026-12-06-bot-night.md", expected: "/tmp/2026-12-06-bot-night.md" },
+    win32: { input: "C:\\Users\\operator\\2026-12-06-bot-night.md", expected: "C:\\Users\\operator\\2026-12-06-bot-night.md" },
   };
   for (const platform of ["linux", "darwin", "win32"]) {
     const opened = [];
@@ -107,19 +107,19 @@ test("openExternalPath resolves symlink/.. against the filesystem for raw, file:
   const spacedFileUrl = `file://${repoDir}/link/../my%20report.md`;
   const tildePath = "~/link/../report.md";
 
-  const r1 = await openExternalPath(rawPath, shell, { platform: "linux", log });
-  const r2 = await openExternalPath(fileUrl, shell, { platform: "linux", log });
-  const r3 = await openExternalPath(spacedFileUrl, shell, { platform: "linux", log });
-  const r4 = await openExternalPath(tildePath, shell, {
+  const firstResult = await openExternalPath(rawPath, shell, { platform: "linux", log });
+  const secondResult = await openExternalPath(fileUrl, shell, { platform: "linux", log });
+  const thirdResult = await openExternalPath(spacedFileUrl, shell, { platform: "linux", log });
+  const fourthResult = await openExternalPath(tildePath, shell, {
     platform: "linux",
     homedir: () => repoDir,
     log,
   });
 
-  assert.equal(r1.path, intended);
-  assert.equal(r2.path, intended);
-  assert.equal(r3.path, intendedSpaced);
-  assert.equal(r4.path, intended);
+  assert.equal(firstResult.path, intended);
+  assert.equal(secondResult.path, intended);
+  assert.equal(thirdResult.path, intendedSpaced);
+  assert.equal(fourthResult.path, intended);
   assert.deepEqual(opened, [intended, intended, intendedSpaced, intended]);
   assert.ok(!opened.includes(decoy), "decoy file must never be opened");
 });

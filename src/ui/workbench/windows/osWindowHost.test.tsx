@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-1806 (re-ported from T-910 story 4): what each OS window runs. It takes the tabs Lens main delivers and
+// (shared window handling): what each OS window runs. It takes the tabs Lens main delivers and
 // acknowledges them; focuses a tab another window asked for; a pop-out returns every tab
 // to the main window when closed, and closes itself once it holds nothing.
 import { act, cleanup, render, screen, fireEvent } from "@testing-library/react";
@@ -20,7 +20,7 @@ import { buildEscapeCoordinator } from "@/ui/workbench/overlays/escapeCoordinato
 import { adoptTab, createIdFactory, createPopoutLayout } from "@/ui/workbench/protocol";
 
 const POPOUT = "popout-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
-const architect: SurfaceOpenInput = { kind: "chat", sessionId: "s-timber", title: "Timber", navProvenance: EXEMPT_PANE_TAB_OPEN };
+const architect: SurfaceOpenInput = { kind: "chat", sessionId: "s-tech", title: "Tech", navProvenance: EXEMPT_PANE_TAB_OPEN };
 
 type Api = Record<string, ReturnType<typeof vi.fn>>;
 
@@ -76,13 +76,13 @@ describe("an OS window's part in the window model", () => {
   it("a new pop-out takes the tabs waiting for it, acknowledges them, and does not close while it waits", async () => {
     const delivery: LensWindowDelivery = {
       requestId: "tabs-1",
-      tabs: [{ surfaceId: "surface-timber", input: { ...architect, surfaceId: "surface-timber" }, state: {} }],
+      tabs: [{ surfaceId: "surface-tech", input: { ...architect, surfaceId: "surface-tech" }, state: {} }],
     };
     const { api } = electronStub({ deliveries: [delivery], awaitingTabs: true });
     const port = mountWindow(POPOUT);
     await flush();
-    expect(windowTabIds(port().state)).toEqual(["surface-timber"]);
-    expect(api.ackWindowInbox).toHaveBeenCalledWith({ requestId: "tabs-1", ok: true, surfaceIds: ["surface-timber"] });
+    expect(windowTabIds(port().state)).toEqual(["surface-tech"]);
+    expect(api.ackWindowInbox).toHaveBeenCalledWith({ requestId: "tabs-1", ok: true, surfaceIds: ["surface-tech"] });
     expect(api.closeWindowSelf).not.toHaveBeenCalled();
   });
 
@@ -108,7 +108,7 @@ describe("an OS window's part in the window model", () => {
   it("closing a pop-out moves every tab, with its state, back to the main window", async () => {
     const delivery: LensWindowDelivery = {
       requestId: "tabs-1",
-      tabs: [{ surfaceId: "surface-timber", input: { ...architect, surfaceId: "surface-timber" }, state: {} }],
+      tabs: [{ surfaceId: "surface-tech", input: { ...architect, surfaceId: "surface-tech" }, state: {} }],
     };
     const { api, handlers } = electronStub({ deliveries: [delivery], awaitingTabs: true });
     mountWindow(POPOUT);
@@ -123,35 +123,35 @@ describe("an OS window's part in the window model", () => {
     }])[0];
     expect(payload.target).toEqual({ kind: "window", windowId: "main" });
     expect(payload.closeSource).toBe(true);
-    expect(payload.tabs.map((tab) => tab.surfaceId)).toEqual(["surface-timber"]);
+    expect(payload.tabs.map((tab) => tab.surfaceId)).toEqual(["surface-tech"]);
   });
 
   it("another window's open focuses the tab here", async () => {
     const delivery: LensWindowDelivery = {
       requestId: "tabs-1",
       tabs: [
-        { surfaceId: "surface-timber", input: { ...architect, surfaceId: "surface-timber" }, state: {} },
-        { surfaceId: "surface-bravo", input: { ...architect, sessionId: "s-bravo", title: "Bravo", surfaceId: "surface-bravo" }, state: {} },
+        { surfaceId: "surface-tech", input: { ...architect, surfaceId: "surface-tech" }, state: {} },
+        { surfaceId: "surface-bot", input: { ...architect, sessionId: "s-bot", title: "Bot", surfaceId: "surface-bot" }, state: {} },
       ],
     };
     const { handlers } = electronStub({ deliveries: [delivery], awaitingTabs: true });
     const port = mountWindow(POPOUT);
     await flush();
-    expect(port().state.activeSurfaceId).toBe("surface-bravo");
-    act(() => handlers.focus?.({ surfaceId: "surface-timber" }));
-    expect(port().state.activeSurfaceId).toBe("surface-timber");
+    expect(port().state.activeSurfaceId).toBe("surface-bot");
+    act(() => handlers.focus?.({ surfaceId: "surface-tech" }));
+    expect(port().state.activeSurfaceId).toBe("surface-tech");
   });
 
   it("a chat pop-out draws its own slim rail: this window's tabs and a Main window row; it takes no drops", async () => {
     const delivery: LensWindowDelivery = {
       requestId: "tabs-1",
-      tabs: [{ surfaceId: "surface-timber", input: { ...architect, surfaceId: "surface-timber" }, state: {} }],
+      tabs: [{ surfaceId: "surface-tech", input: { ...architect, surfaceId: "surface-tech" }, state: {} }],
     };
     const { api } = electronStub({ deliveries: [delivery], awaitingTabs: true });
     mountWindow(POPOUT, true);
     await flush();
     const rail = screen.getByRole("navigation", { name: "This window" });
-    expect(rail.querySelector('[data-window-rail-tab="surface-timber"]')?.textContent).toContain("Timber");
+    expect(rail.querySelector('[data-window-rail-tab="surface-tech"]')?.textContent).toContain("Tech");
     fireEvent.click(rail.querySelector("[data-window-rail-main]")!);
     expect(api.focusWindow).toHaveBeenCalledWith("main");
     const dragOver = new Event("dragover", { bubbles: true, cancelable: true }) as Event & { dataTransfer: unknown };
@@ -176,7 +176,7 @@ describe("an OS window's part in the window model", () => {
   it("Esc in a pop-out (nothing else taking it) closes the window the way its × and the OS close do", async () => {
     const delivery: LensWindowDelivery = {
       requestId: "tabs-1",
-      tabs: [{ surfaceId: "surface-timber", input: { ...architect, surfaceId: "surface-timber" }, state: {} }],
+      tabs: [{ surfaceId: "surface-tech", input: { ...architect, surfaceId: "surface-tech" }, state: {} }],
     };
     const { api } = electronStub({ deliveries: [delivery], awaitingTabs: true });
     api.windowCommand = vi.fn(async () => undefined);
@@ -207,7 +207,7 @@ describe("an OS window's part in the window model", () => {
 
   it("a restored pop-out whose storage lost its layout takes the copy Lens main mirrored (pattern)", async () => {
     const ids = createIdFactory();
-    const saved = adoptTab(createPopoutLayout(ids), { ...architect, surfaceId: "surface-timber" }, ids, { replaceFiller: true }).state;
+    const saved = adoptTab(createPopoutLayout(ids), { ...architect, surfaceId: "surface-tech" }, ids, { replaceFiller: true }).state;
     const { api } = electronStub({ deliveries: [] });
     api.takeWindowInbox = vi.fn(async () => ({ windowId: POPOUT, deliveries: [], savedLayout: serializeLayout(saved) }));
     // Storage refuses every read and write.
@@ -216,7 +216,7 @@ describe("an OS window's part in the window model", () => {
     try {
       const port = mountWindow(POPOUT);
       await flush();
-      expect(windowTabIds(port().state)).toEqual(["surface-timber"]);
+      expect(windowTabIds(port().state)).toEqual(["surface-tech"]);
       expect(api.closeWindowSelf).not.toHaveBeenCalled();
     } finally {
       vi.restoreAllMocks();
@@ -226,7 +226,7 @@ describe("an OS window's part in the window model", () => {
   it("a pop-out mirrors its layout to Lens main as it saves; the main window does not", async () => {
     const delivery: LensWindowDelivery = {
       requestId: "tabs-1",
-      tabs: [{ surfaceId: "surface-timber", input: { ...architect, surfaceId: "surface-timber" }, state: {} }],
+      tabs: [{ surfaceId: "surface-tech", input: { ...architect, surfaceId: "surface-tech" }, state: {} }],
     };
     const { api } = electronStub({ deliveries: [delivery], awaitingTabs: true });
     api.saveWindowLayout = vi.fn(async () => true);
@@ -235,22 +235,22 @@ describe("an OS window's part in the window model", () => {
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 400)); });
     expect(api.saveWindowLayout).toHaveBeenCalled();
     const last = api.saveWindowLayout.mock.calls.at(-1)![0] as string;
-    expect(last).toContain("surface-timber");
+    expect(last).toContain("surface-tech");
   });
 
   it("a pop-out emptied by moving its last tab away closes itself and leaves no saved keys behind", async () => {
     const delivery: LensWindowDelivery = {
       requestId: "tabs-1",
-      tabs: [{ surfaceId: "surface-timber", input: { ...architect, surfaceId: "surface-timber" }, state: {} }],
+      tabs: [{ surfaceId: "surface-tech", input: { ...architect, surfaceId: "surface-tech" }, state: {} }],
     };
     const { api } = electronStub({ deliveries: [delivery], awaitingTabs: true });
-    api.moveTabsToWindow = vi.fn(async () => ({ ok: true, windowId: "main", surfaceIds: ["surface-timber"] }));
+    api.moveTabsToWindow = vi.fn(async () => ({ ok: true, windowId: "main", surfaceIds: ["surface-tech"] }));
     const port = mountWindow(POPOUT);
     await flush();
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 400)); });
     expect(Object.keys(window.localStorage).some((key) => key.includes(POPOUT))).toBe(true);
     const { moveTabToWindow } = await import("./tabTransfer");
-    await act(async () => { await moveTabToWindow(port(), "surface-timber", "main"); });
+    await act(async () => { await moveTabToWindow(port(), "surface-tech", "main"); });
     await flush();
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 400)); });
     expect(api.closeWindowSelf).toHaveBeenCalledTimes(1);

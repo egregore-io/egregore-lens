@@ -128,7 +128,7 @@
   flex: 0 0 auto;
 }
 
-/* v23 B-114 / A-002: centered chat tools ([ >_ | inbox ]) live in the middle
+/* B-114 / A-002: centered chat tools ([ >_ | inbox ]) live in the middle
    of a 3-zone header so left identity and right controls never collide. */
 .lens-surface-frame-zone-left {
   display: flex;
@@ -216,7 +216,7 @@
   min-width: 4px;
 }
 
-/* An item: muted, always shown (Owner 2026-11-25: "always shown, muted"). */
+/* An item: muted, always shown ("always shown, muted"). */
 .lens-surface-frame-item {
   display: inline-flex;
   flex: none;
@@ -358,7 +358,7 @@
   color: var(--color-foreground, var(--lens-text-primary));
 }
 
-/* v23 corner capsule (register A-005 to A-007, B-072, B-073). At rest the
+/* corner capsule (register A-005 to A-007, B-072, B-073). At rest the
    pane's window controls are folded into three faint dots at the top-right
    corner; hovering THAT corner (not the rest of the header), keyboard focus
    inside it, or its open menu grows the dots into the capsule with a soft
@@ -450,7 +450,7 @@
 .lens-surface-frame-general:hover > :nth-child(5) { transition-delay: 200ms; }
 
 /* A pop-out's capsule is marked on itself, not through the row, so the
-   centre zone's wrapper cannot hide its × (T-1799). On a phone it stays at
+   centre zone's wrapper cannot hide its ×. On a phone it stays at
    the end of the scrolling row and its controls are 44 px targets. */
 html[data-lens-phone] .lens-surface-frame-row[data-general-visible="true"] {
   height: auto;
@@ -614,7 +614,7 @@ html[data-lens-phone] .lens-surface-frame-general[data-always-visible="true"] .l
   overflow: auto;
 }
 
-/* v23 rail pair: the companion's Swap and ×, always shown, quiet until hovered. */
+/* rail pair: the companion's Swap and ×, always shown, quiet until hovered. */
 .lens-surface-frame-companion {
   display: inline-flex;
   align-items: center;

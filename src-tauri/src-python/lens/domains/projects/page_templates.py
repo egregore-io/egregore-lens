@@ -1,4 +1,4 @@
-"""Nerve Center sections, page templates and page creation (iteration 6, T-808).
+"""Nerve Center sections, page templates and page creation (iteration 6).
 
 - **Sections** (C-038): ``<home>/sections.json``, per project, seeded with the
   seven Nerve Center sections. A section names the folder its
@@ -99,7 +99,7 @@ _PLACEHOLDER_RE = re.compile(r"\{\{([a-z][a-z0-9_]{0,31})\}\}")
 _RESERVED_FIELDS = frozenset({"title", "date", "range"})
 _SECTION_KINDS = frozenset(_PROJECT_DOC_INDEX_KINDS)
 
-# id -> (label, description, icon); the text v27's Create dialog shows.
+# id -> (label, description, icon); the text 's Create dialog shows.
 BUILT_IN_TEMPLATES: dict[str, tuple[str, str, str]] = {
     "brief": ("Brief", "Where something stands, and what you need to do", "bookOpen"),
     "report": ("Report", "Technical findings in inverted-pyramid order", "activity"),

@@ -25,7 +25,7 @@ describe("LogsDockSurface Nexus structured filters", () => {
           event: "recording.child.exit",
           trace_id: "tr_click_42",
           outcome: "fail",
-          agent_id: "vector",
+          agent_id: "verifier",
         },
       ],
       truncated: false,
@@ -49,7 +49,7 @@ describe("LogsDockSurface Nexus structured filters", () => {
           sources: ["nexus"],
           levels: ["ERROR", "INFO"],
           components: ["gateway", "daemon"],
-          agents: ["vector", "triage"],
+          agents: ["verifier", "triage"],
           events: ["recording.child.exit", "daemon.boot.ready"],
           outcomes: ["fail", "ok"],
         }),
@@ -72,7 +72,7 @@ describe("LogsDockSurface Nexus structured filters", () => {
     const agentInput = await screen.findByLabelText("Agent filter");
     const eventInput = screen.getByLabelText("Event filter");
     const outcomeSelect = screen.getByLabelText("Outcome filter");
-    fireEvent.change(agentInput, { target: { value: "vector" } });
+    fireEvent.change(agentInput, { target: { value: "verifier" } });
     fireEvent.change(eventInput, { target: { value: "recording.*" } });
     fireEvent.change(outcomeSelect, { target: { value: "fail" } });
     fireEvent.click(screen.getByRole("button", { name: "Apply" }));
@@ -82,7 +82,7 @@ describe("LogsDockSurface Nexus structured filters", () => {
       expect(lastCall?.source).toBe("nexus");
       expect(lastCall?.scope).toBe("all");
       expect(lastCall?.filters).toEqual({
-        agents: ["vector"],
+        agents: ["verifier"],
         events: ["recording.*"],
         outcomes: ["fail"],
       });

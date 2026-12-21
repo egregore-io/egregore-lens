@@ -1,4 +1,4 @@
-// Test-only helpers for the review surfaces' simple send (T-981, Owner 12-10). Imported by tests.
+// Test-only helpers for the review surfaces' simple send. Imported by tests.
 import { vi } from "vitest";
 import type {
   CommentDelivery,

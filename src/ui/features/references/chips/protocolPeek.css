@@ -1,6 +1,6 @@
-/* Shared Peek Protocol Host styles (T-1739).
+/* Shared Peek Protocol Host styles.
  * Uses registered Lens design tokens only; scoped inside .lens-proto-peek-shell
- * so plugin themes inherit via T-1740 ThemeScope / ProjectThemeScope without global CSS. */
+ * so plugin themes inherit via ThemeScope / ProjectThemeScope without global CSS. */
 @layer lens-features {
   .lens-proto-peek-shell {
     color: var(--lens-text-primary);

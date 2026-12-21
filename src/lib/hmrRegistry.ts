@@ -1,7 +1,7 @@
 /**
  * Vite HMR re-runs registration side effects (plugin activation, manifest setup) while
  * singleton registries survive the module swap — so a duplicate-id guard that hard-throws
- * kills the re-activating plugin until a manual reload (bit lens.nexus 2026-07-10: "Chat
+ * kills the re-activating plugin until a manual reload (bit lens.nexus "Chat
  * pane binding resolver is already registered" took down every nexus surface after a dev
  * edit). Under HMR the correct semantic is REPLACE, loudly.
  *

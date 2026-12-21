@@ -52,7 +52,7 @@ desktop window affordances.
 
 Windows, rails, surfaces, and extension contributions compose through explicit
 contracts (`src/ui/workbench/contracts`, defined by the
-[Window Composition Contracts plan](../internal/plans/lens-window-composition-contracts/00-index.md)).
+Window Composition Contracts plan).
 The split is deliberate: the tiling layer in `protocol/tiling.ts` owns
 *structure* (tile trees, region modes, focus, floating refs), while the
 contract layer decides what a mounted thing may know, control, and associate

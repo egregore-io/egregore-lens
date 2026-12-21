@@ -1,7 +1,7 @@
 import { chromium } from "playwright";
 const browser = await chromium.connectOverCDP("http://127.0.0.1:9225");
 const page = browser.contexts()[0].pages()[0];
-// open harbor session lane
+// open editor session lane
 await page.locator('.nx-agent-card-row:has-text("hugo")').first().click({ timeout: 8000 });
 await page.waitForTimeout(1500);
 const input = page.locator("textarea.lens-composer-input").first();

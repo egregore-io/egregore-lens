@@ -1,4 +1,4 @@
-// Chromium geometry check for the comment composer's leading owner chip (T-981 r3, real-app
+// Chromium geometry check for the comment composer's leading owner chip (real-app
 // bug A): typing in a field whose owner chip leads must keep the field's first-line indent
 // stable and equal to the chip's own width (plus its gap), never growing with each input,
 // and the chip must sit at the start of the first line, not over the typed text. The real

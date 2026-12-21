@@ -1,5 +1,5 @@
-// T-1750: the phone agent switcher. Opened from the phone chat header; one tap
-// moves this chat to another agent. T-1817: one order for the whole list, the
+// the phone agent switcher. Opened from the phone chat header; one tap
+// moves this chat to another agent. one order for the whole list, the
 // most recently talked-to agent first by the Gateway's DM times (so desktop
 // chats count), then agents never talked to A–Z; Recent is its first five and
 // All agents continues it. Service and system identities are left out.
@@ -216,7 +216,7 @@ export function switcherRowLine(member: NexusMember, waiting: number, offline: b
   if (offline) return "Offline";
   if (isUnreachablePresence(member.presence)) return "Unreachable";
   const activity = resolveAgentActivity({ member });
-  // T-198: an agent waiting for sign-in is not offline.
+  // an agent waiting for sign-in is not offline.
   if (isSignInRequiredPresence(member.presence)) return SIGN_IN_REQUIRED_LABEL;
   if (activity.inactiveVeto) return "Offline";
   const work = member.currentWork?.trim();

@@ -266,7 +266,7 @@ export function throughLabel(policy: RemoteAccessPolicy | null | undefined): {
   };
 }
 
-/** The Access pages the Devices view can show (v5 rows 82–86, 91–95, 97). */
+/** The Access pages the Devices view can show (rows 82–86, 91–95, 97). */
 export type DevicesPage =
   | { kind: "devices" }
   | { kind: "reach" }
@@ -1721,7 +1721,7 @@ function routeSummary({
   };
 }
 
-/** v5 device page: what it can do (staged), device information, remove. */
+/** device page: what it can do (staged), device information, remove. */
 function DeviceDetail({
   device,
   machineName,
@@ -1845,7 +1845,7 @@ function DeviceDetail({
   );
 }
 
-/** v5 owner identity: the owner's passkeys, each removable after a confirm. */
+/** owner identity: the owner's passkeys, each removable after a confirm. */
 function OwnerIdentityPanel({
   ownerName,
   machineName,
@@ -1993,7 +1993,7 @@ function OwnerIdentityPanel({
   );
 }
 
-/** v5 Reach panel: remote access on/off and the route, applied together. */
+/** Reach panel: remote access on/off and the route, applied together. */
 function ReachForm({
   machineName,
   policy,

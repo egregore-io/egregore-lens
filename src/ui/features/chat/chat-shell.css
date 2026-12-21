@@ -562,7 +562,7 @@
   left: 0;
   right: var(--lens-scrollbar-gutter, 0px);
   /* Above the top-occlusion fade (z-index 10), which would otherwise dim panel chrome such as the
-     compacting strip (T-470). */
+     compacting strip. */
   z-index: 11;
   background: var(--lens-bg-primary);
 }
@@ -572,5 +572,113 @@
   .lens-chat-shell-status-bar,
   .lens-chat-shell-status-dock {
     display: none;
+  }
+}
+
+/* -----------------------------------------------------------------------
+   Uncached / evicted chat transcript skeleton (Obsidian Void tokens).
+   Mirrors .lens-copilot__messages + .lens-copilot__column + real turn
+   heights/widths so swapping to settled rows produces zero layout shift.
+   ----------------------------------------------------------------------- */
+.lens-chat-skeleton-shell {
+  position: relative;
+  z-index: 2;
+  pointer-events: none;
+  user-select: none;
+}
+
+.lens-chat-skeleton-scroller {
+  overflow: hidden;
+  padding-block-start: calc(24px + var(--lens-copilot-top-occlusion, 0px));
+  padding-inline: 24px;
+  padding-block-end: calc(24px + var(--lens-copilot-bottom-occlusion, 0px));
+}
+
+.lens-chat-skeleton-column {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: 0;
+}
+
+.lens-chat-skeleton-turn-user {
+  display: flex;
+  justify-content: flex-end;
+  padding-block: var(--lens-space-1);
+}
+
+.lens-chat-skeleton-bubble {
+  display: flex;
+  align-items: center;
+  min-inline-size: 7.5rem;
+  max-inline-size: min(85%, 42rem);
+  min-block-size: 2.375rem;
+  border-radius: var(--lens-radius-xl);
+  border: 1px solid var(--lens-border-subtle);
+  background: var(--lens-bg-hover);
+  padding: var(--lens-space-2) var(--lens-space-4);
+}
+
+.lens-chat-skeleton-turn-assistant {
+  display: flex;
+  flex-direction: column;
+  gap: 0.625rem;
+  padding-block: var(--lens-space-1);
+}
+
+.lens-chat-skeleton-bar {
+  position: relative;
+  display: block;
+  overflow: hidden;
+  block-size: 0.8125rem;
+  border-radius: var(--lens-radius-sm);
+  background: var(--lens-surface-raised);
+}
+
+.lens-chat-skeleton-bar--bubble {
+  inline-size: 100%;
+  background: color-mix(in srgb, var(--lens-surface-muted) 80%, transparent);
+}
+
+.lens-chat-skeleton-bar::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--lens-text-primary) 5%, transparent) 50%,
+    transparent 100%
+  );
+  animation: lens-chat-skeleton-shimmer 1.6s var(--lens-easing-standard, ease-in-out) infinite;
+}
+
+@keyframes lens-chat-skeleton-shimmer {
+  to {
+    transform: translateX(100%);
+  }
+}
+
+.lens-chat-skeleton-shell[data-exiting="true"] {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  animation: lens-transcript-skeleton-exit 150ms cubic-bezier(0.2, 0, 0, 1) both;
+}
+
+@keyframes lens-transcript-skeleton-exit {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lens-chat-skeleton-bar::after,
+  .lens-chat-skeleton-shell[data-exiting="true"] {
+    animation: none;
   }
 }

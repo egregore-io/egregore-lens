@@ -1,11 +1,12 @@
 import type { MouseEvent } from "react";
 import { ExternalLink } from "lucide-react";
 import { useLensRuntimeOptional } from "@/runtime";
+import { openLinkFromPhone } from "@/lib/phoneLinks";
 import type { JiraTicketSync } from "./jiraTicketSync";
 import "./jira.css";
 
 /**
- * T-1733: a ticket's Jira issue key as a chip that opens the issue in the
+ * a ticket's Jira issue key as a chip that opens the issue in the
  * system browser (the same opener Lens uses for external web links).
  *
  * - synced: key + external-link glyph
@@ -36,6 +37,7 @@ export function JiraChip({ sync, compact = false }: { sync: JiraTicketSync | nul
   function open(event: MouseEvent) {
     event.preventDefault();
     event.stopPropagation();
+    if (openLinkFromPhone(null, link.url)) return;
     const opener = runtime?.workspace?.openDefaultApplication
       ? runtime.workspace.openDefaultApplication(link.url)
       : window.lensElectron?.openExternal?.(link.url);

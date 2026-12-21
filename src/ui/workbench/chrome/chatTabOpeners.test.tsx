@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-910 story 1: FloatingChatWindow is gone from the shell. A Fleet chat
+// story 1: FloatingChatWindow is gone from the shell. A Fleet chat
 // request (and the last-chat corner) opens the chat through navigation, as a
 // tab in the work area; an open chat is focused there instead (navigation's
 // one-instance rule).
@@ -41,13 +41,13 @@ describe("chat tab openers (no floating chat window)", () => {
       target: { mode: "session", gatewayUrl: "ws://gw", agentId: "a", sessionId: "s" },
     };
     result.current.openSurfaceChatTab({
-      title: "Timber",
+      title: "Tech",
       surface: {
         id: "surface-1",
         kind: "extension",
         extensionId: "lens.nexus",
         extensionSurfaceId: "nexus-conversation",
-        params: { mode: "session", target: "timber", nested: { no: 1 } },
+        params: { mode: "session", target: "tech", nested: { no: 1 } },
         chatBinding,
       },
     } as never);
@@ -55,8 +55,8 @@ describe("chat tab openers (no floating chat window)", () => {
       kind: "extension-surface",
       extensionId: "lens.nexus",
       extensionSurfaceId: "nexus-conversation",
-      params: { mode: "session", target: "timber" },
-      title: "Timber",
+      params: { mode: "session", target: "tech" },
+      title: "Tech",
       chatBinding,
     });
   });

@@ -1,10 +1,10 @@
-// Page drafts and their save fences (iteration 6, Bravo's hold 3 finding 2).
+// Page drafts and their save fences (iteration 6, Reviewer's hold 3 finding 2).
 import { describe, expect, it } from "vitest";
 import { createPageDraftStore, pageDraftKey, pageEditRevision } from "./pageDrafts";
 import type { ProjectDoc } from "@/ui/extensions/host";
 
-const KEY = pageDraftKey("project-1", "/home/owner/project/.internal/docs/page.md");
-const BASE = { path: "/home/owner/project/.internal/docs/page.md", content: "base" } as ProjectDoc;
+const KEY = pageDraftKey("project-1", "/home/operator/project/.internal/docs/page.md");
+const BASE = { path: "/home/operator/project/.internal/docs/page.md", content: "base" } as ProjectDoc;
 
 describe("page save fences", () => {
   it("one send at a time per page; only the send that took the fence releases it", () => {

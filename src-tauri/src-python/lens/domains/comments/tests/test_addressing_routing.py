@@ -1,4 +1,4 @@
-"""T-1073 (absorbs T-1055) backend tests, simplified by T-981 (Owner 12-10):
+"""Comment addressing and routing tests:
 - projects.relink_project_runtime_link heals runtime links, file owners, and open thread recipients in place
 - comments.entry_address sends a comment to the agents the renderer resolved at Send, linked or direct
   (projectless tasks included), and file_thread_reply accepts the enveloped reply of an agent whose
@@ -45,9 +45,9 @@ def _seed_project_and_task(
                     project_id=project_id,
                     kind="nexus-agent",
                     source="http://127.0.0.1:4100",
-                    target_id="a_nimbus_old",
+                    target_id="a_inspector_old",
                     role="core-builder",
-                    metadata={"label": "nimbus"},
+                    metadata={"label": "inspector"},
                 ),
                 handle,
             )
@@ -169,14 +169,14 @@ def test_relink_project_runtime_link_heals_link_file_owner_and_open_thread(store
         project_id=project_id,
         kind="nexus-agent",
         source="http://127.0.0.1:4100",
-        target_id="a_nimbus_old",
+        target_id="a_inspector_old",
     )
     file_path = str(store["home"] / "prior-art.md")
     run(
         comment_file_owner_set_impl(
             CommentFileOwnerSetArgs(
                 path=file_path,
-                owner=CommentFileOwner(kind="agent", id="nimbus", label="nimbus", recipient=old_recipient),
+                owner=CommentFileOwner(kind="agent", id="inspector", label="inspector", recipient=old_recipient),
             ),
             handle,
         )
@@ -199,8 +199,8 @@ def test_relink_project_runtime_link_heals_link_file_owner_and_open_thread(store
             RelinkProjectRuntimeLinkArgs(
                 project_id=project_id,
                 link_id=link_id,
-                expected_target_id="a_nimbus_old",
-                new_target_id="a_nimbus_new",
+                expected_target_id="a_inspector_old",
+                new_target_id="a_inspector_new",
             ),
             handle,
         )
@@ -208,21 +208,21 @@ def test_relink_project_runtime_link_heals_link_file_owner_and_open_thread(store
     assert result.updated is True
     assert result.link is not None
     assert result.link.id == link_id
-    assert result.link.target_id == "a_nimbus_new"
+    assert result.link.target_id == "a_inspector_new"
 
     detail = run(get_project_impl(GetProjectArgs(project_id=project_id), handle))
     assert detail.runtime_links[0].id == link_id
-    assert detail.runtime_links[0].target_id == "a_nimbus_new"
+    assert detail.runtime_links[0].target_id == "a_inspector_new"
 
     owner_after = run(comment_file_owner_get_impl(CommentFileOwnerGetArgs(path=file_path), handle))
     assert owner_after.owner is not None
     assert owner_after.owner.recipient is not None
-    assert owner_after.owner.recipient.target_id == "a_nimbus_new"
+    assert owner_after.owner.recipient.target_id == "a_inspector_new"
 
     recipients_after = run(
         comment_recipients_list_impl(CommentRecipientsListArgs(thread_id=thread.id), handle)
     )
-    assert [r.recipient.target_id for r in recipients_after.recipients] == ["a_nimbus_new"]
+    assert [r.recipient.target_id for r in recipients_after.recipients] == ["a_inspector_new"]
 
 
 def test_a_failed_send_stays_unsent_and_a_later_send_reuses_its_row_keeping_every_receipt(
@@ -232,12 +232,12 @@ def test_a_failed_send_stays_unsent_and_a_later_send_reuses_its_row_keeping_ever
     project_id, task_id, _ = _seed_project_and_task(store)
     thread = _task_thread(task_id)
     entry = _note(thread.id, "please look")
-    primary_agent = (_linked(project_id, "a_nimbus_old"), "nimbus", "a_nimbus_old")
+    primary_agent = (_linked(project_id, "a_inspector_old"), "inspector", "a_inspector_old")
     first = _send(entry.id, primary_agent).recipients[0]
     _receipt(first.snapshot_id, "failed", detail="Nexus is not connected")
     again = _send(entry.id, primary_agent).recipients[0]
     assert again.snapshot_id == first.snapshot_id and again.delivery_state == "failed"
-    _receipt(again.snapshot_id, "accepted_by_bus", "m_nimbus_ok")
+    _receipt(again.snapshot_id, "accepted_by_bus", "m_inspector_ok")
     assert _receipt_states(store["db"], first.snapshot_id) == ["failed", "accepted_by_bus"]
     assert _entries(thread.id)[0].recipients[0].delivery.state == "accepted_by_bus"
 
@@ -250,11 +250,11 @@ def test_direct_recipients_on_a_projectless_task_are_sent_to_and_their_reply_fil
     _, task_id, _ = _seed_project_and_task(store, with_project=False)
     thread = _task_thread(task_id)
     assert thread.project_id is None
-    entry = _note(thread.id, "@triage why does this need me?")
-    lead_agent = (_direct("a_triage_live"), "triage", "a_triage_live")
+    entry = _note(thread.id, "@triager why does this need me?")
+    lead_agent = (_direct("a_triager_live"), "triager", "a_triager_live")
     sent = _send(entry.id, lead_agent)
     assert len(sent.recipients) == 1
-    assert sent.recipients[0].label == "triage"
+    assert sent.recipients[0].label == "triager"
     assert sent.recipients[0].recipient.kind == "direct-agent:lens.nexus"
 
     # A second Send of the same comment reuses the agent's row (no replay, no refusal).
@@ -263,9 +263,9 @@ def test_direct_recipients_on_a_projectless_task_are_sent_to_and_their_reply_fil
 
     discussion = f"{thread.subject_ref}/{thread.ref}"
     reply_body = encode_message(discussion, "task", 1, "Needs your sign-off on scope")
-    assert _reply("a_triage_live", reply_body, "m_reply_early") is False, "not accepted yet"
+    assert _reply("a_triager_live", reply_body, "m_reply_early") is False, "not accepted yet"
     _receipt(sent.recipients[0].snapshot_id, "accepted_by_bus", "m_direct_ok")
-    assert _reply("a_triage_live", reply_body, "m_reply_1") is True
+    assert _reply("a_triager_live", reply_body, "m_reply_1") is True
     entries = _entries(thread.id)
     assert len(entries) == 2
     assert entries[-1].body == "Needs your sign-off on scope"
@@ -274,7 +274,7 @@ def test_direct_recipients_on_a_projectless_task_are_sent_to_and_their_reply_fil
 def test_first_mention_on_later_comment_carries_reply_command_then_stays_short(
     store: dict[str, Any],  # noqa: F811
 ) -> None:
-    """T-979: when an agent is first mentioned on comment #2 (seq=1), its delivery
+    """when an agent is first mentioned on comment #2 (seq=1), its delivery
     carries the thread's reply + history commands; already-notified recipients and
     subsequent comments to that agent stay short (omit reply).
     """
@@ -283,13 +283,13 @@ def test_first_mention_on_later_comment_carries_reply_command_then_stays_short(
 
     project_id, task_id, _ = _seed_project_and_task(store)
     run(add_project_runtime_link_impl(AddProjectRuntimeLinkArgs(
-        project_id=project_id, kind="nexus-agent", source=GATEWAY, target_id="a_bravo", metadata={"label": "Bravo"},
+        project_id=project_id, kind="nexus-agent", source=GATEWAY, target_id="a_builder", metadata={"label": "Builder"},
     ), _FakeHandle()))
     thread = _task_thread(task_id)
-    primary_agent = (_linked(project_id, "a_nimbus_old"), "nimbus", None)
-    secondary_agent = (_linked(project_id, "a_bravo"), "Bravo", None)
+    primary_agent = (_linked(project_id, "a_inspector_old"), "inspector", None)
+    secondary_agent = (_linked(project_id, "a_builder"), "Builder", None)
 
-    # Comment #1 (seq=0) goes to nimbus only -> carries reply + history.
+    # Comment #1 (seq=0) goes to peer only -> carries reply + history.
     e1 = _note(thread.id, "Initial note")
     adm1 = _send(e1.id, primary_agent)
     p1_primary = json.loads(adm1.recipients[0].message)["payload"]
@@ -298,22 +298,22 @@ def test_first_mention_on_later_comment_carries_reply_command_then_stays_short(
     assert "history" in p1_primary
     _receipt(adm1.recipients[0].snapshot_id, "accepted_by_bus", "m_1")
 
-    # Comment #2 (seq=1) mentions Bravo for the first time alongside nimbus.
-    e2 = _note(thread.id, "Looping in @Bravo")
+    # Comment #2 (seq=1) mentions Reviewer for the first time alongside peer.
+    e2 = _note(thread.id, "Looping in @Builder")
     adm2 = _send(e2.id, primary_agent, secondary_agent)
     by_label = {r.label: json.loads(r.message)["payload"] for r in adm2.recipients}
-    # Nimbus already received comment #1 -> short envelope (no reply command).
-    assert by_label["nimbus"]["seq"] == 1
-    assert "reply" not in by_label["nimbus"]
-    assert "history" in by_label["nimbus"]
-    # Bravo is first mentioned on comment #2 -> receives reply + history + id.
-    assert by_label["Bravo"]["seq"] == 1
-    assert "reply" in by_label["Bravo"] and f"reply {thread.subject_ref}/{thread.ref}" in by_label["Bravo"]["reply"]
-    assert "history" in by_label["Bravo"]
+    # Peer already received comment #1 -> short envelope (no reply command).
+    assert by_label["inspector"]["seq"] == 1
+    assert "reply" not in by_label["inspector"]
+    assert "history" in by_label["inspector"]
+    # Reviewer is first mentioned on comment #2 -> receives reply + history + id.
+    assert by_label["Builder"]["seq"] == 1
+    assert "reply" in by_label["Builder"] and f"reply {thread.subject_ref}/{thread.ref}" in by_label["Builder"]["reply"]
+    assert "history" in by_label["Builder"]
 
-    # Record accepted receipt for Bravo on comment #2; comment #3 to Bravo stays short.
-    secondary_snap = next(r for r in adm2.recipients if r.label == "Bravo")
-    _receipt(secondary_snap.snapshot_id, "accepted_by_bus", "m_2_bravo")
+    # Record accepted receipt for Reviewer on comment #2; comment #3 to Reviewer stays short.
+    secondary_snap = next(r for r in adm2.recipients if r.label == "Builder")
+    _receipt(secondary_snap.snapshot_id, "accepted_by_bus", "m_2_builder")
     e3 = _note(thread.id, "Follow-up")
     p3_secondary = json.loads(_send(e3.id, secondary_agent).recipients[0].message)["payload"]
     assert p3_secondary["seq"] == 2
@@ -328,15 +328,15 @@ def test_a_second_send_to_a_different_set_after_an_accepted_send_keeps_the_accep
     never be lost; a later Send of the same comment simply adds the new agents' rows."""
     project_id, task_id, _ = _seed_project_and_task(store)
     thread = _task_thread(task_id)
-    entry = _note(thread.id, "@nimbus @bravo")
-    primary_agent = (_linked(project_id, "a_nimbus_old"), "nimbus", None)
+    entry = _note(thread.id, "@inspector @builder")
+    primary_agent = (_linked(project_id, "a_inspector_old"), "inspector", None)
     first = _send(entry.id, primary_agent).recipients[0]
-    _receipt(first.snapshot_id, "accepted_by_bus", "m_nimbus")
-    second = _send(entry.id, (_direct("a_bravo"), "bravo", "a_bravo"))
-    assert [r.label for r in second.recipients] == ["bravo"]
+    _receipt(first.snapshot_id, "accepted_by_bus", "m_inspector")
+    second = _send(entry.id, (_direct("a_builder"), "builder", "a_builder"))
+    assert [r.label for r in second.recipients] == ["builder"]
     rows = _entries(thread.id)[0].recipients
     assert [(r.label, r.delivery.state if r.delivery else None) for r in rows] == [
-        ("nimbus", "accepted_by_bus"), ("bravo", None)]
+        ("inspector", "accepted_by_bus"), ("builder", None)]
 
 
 def test_a_standalone_file_comment_goes_to_the_owner_resolved_at_send_and_the_stored_owner_is_untouched(
@@ -358,18 +358,18 @@ def test_a_standalone_file_comment_goes_to_the_owner_resolved_at_send_and_the_st
     handle = _FakeHandle()
     doc = store["tmp"] / "owner.md"
     doc.write_text("Hello\n")
-    primary_old = CommentFileOwnerEndpoint(provider_id="lens.nexus", gateway_url=GATEWAY, agent_id="a_nimbus_old")
+    primary_old = CommentFileOwnerEndpoint(provider_id="lens.nexus", gateway_url=GATEWAY, agent_id="a_inspector_old")
     run(comment_file_owner_set_impl(CommentFileOwnerSetArgs(path=str(doc), owner=CommentFileOwner(
-        kind="agent", id="nimbus", label="nimbus", direct=primary_old)), handle))
+        kind="agent", id="inspector", label="inspector", direct=primary_old)), handle))
     thread = run(comment_thread_open_impl(
         CommentThreadOpenArgs(subject=file_subject(doc, 1, 1, "Hello", "paragraph")), handle))
-    entry = _note(thread.id, "for nimbus")
+    entry = _note(thread.id, "for inspector")
 
-    # nimbus relaunched as a_nimbus_new; the renderer resolves the live identity at Send.
-    sent = _send(entry.id, (_direct("a_nimbus_new"), "nimbus", "a_nimbus_new")).recipients[0]
+    # peer relaunched as a_peer_new; the renderer resolves the live identity at Send.
+    sent = _send(entry.id, (_direct("a_inspector_new"), "inspector", "a_inspector_new")).recipients[0]
     assert (sent.recipient.project_id, sent.recipient.kind) == ("", "direct-agent:lens.nexus")
     payload = json.loads(sent.message)["payload"]
-    assert (payload["id"], payload["type"], payload["content"]) == (thread.ref, "file", "for nimbus")
+    assert (payload["id"], payload["type"], payload["content"]) == (thread.ref, "file", "for inspector")
     stored = run(comment_file_owner_get_impl(CommentFileOwnerGetArgs(path=str(doc)), handle))
     assert stored.owner is not None and stored.owner.direct == primary_old, "stored owner untouched"
 
@@ -379,34 +379,34 @@ def test_a_standalone_file_comment_goes_to_the_owner_resolved_at_send_and_the_st
     reply = json.dumps({"type": "message-thread", "source": "file-reader",
                         "payload": {"id": thread.ref, "type": "file", "content": "Hi back"}})
     assert run(file_thread_reply(provider_id="lens.nexus", integration_id="nexus", kind="nexus-agent",
-                                 source=GATEWAY, sender_id="a_nimbus_new", message_id="r1", body=reply,
+                                 source=GATEWAY, sender_id="a_inspector_new", message_id="r1", body=reply,
                                  app_handle=handle)) is True
     assert run(file_thread_reply(provider_id="lens.nexus", integration_id="nexus", kind="nexus-agent",
-                                 source=GATEWAY, sender_id="a_nimbus_old", message_id="r2", body=reply,
+                                 source=GATEWAY, sender_id="a_inspector_old", message_id="r2", body=reply,
                                  app_handle=handle)) is False, "the old identity was never sent this comment"
 
 
 def test_a_send_to_a_replacement_agent_adds_its_row_and_keeps_every_other_row(
     store: dict[str, Any],  # noqa: F811
 ) -> None:
-    """Replaces the L4/L5 single-recipient retarget: the person sends again (bravo is now
+    """Replaces the L4/L5 single-recipient retarget: the person sends again (reviewer is now
     someone else live); other agents' rows, receipts and replies are untouched."""
     project_id, task_id, _ = _seed_project_and_task(store)
     thread = _task_thread(task_id)
-    entry = _note(thread.id, "@nimbus @bravo")
-    primary_agent = (_linked(project_id, "a_nimbus_old"), "nimbus", None)
-    first = _send(entry.id, primary_agent, (_direct("a_bravo_old"), "bravo", "a_bravo_old"))
+    entry = _note(thread.id, "@inspector @builder")
+    primary_agent = (_linked(project_id, "a_inspector_old"), "inspector", None)
+    first = _send(entry.id, primary_agent, (_direct("a_builder_old"), "builder", "a_builder_old"))
     neon_row, bob_old_row = first.recipients
-    _receipt(nimbus_row.snapshot_id, "accepted_by_bus", "m_nimbus")
+    _receipt(neon_row.snapshot_id, "accepted_by_bus", "m_inspector")
     _receipt(bob_old_row.snapshot_id, "failed", detail="agent offline")
 
-    second = _send(entry.id, primary_agent, (_direct("a_bravo_new"), "bravo", "a_bravo_new"))
+    second = _send(entry.id, primary_agent, (_direct("a_builder_new"), "builder", "a_builder_new"))
     assert second.recipients[0].snapshot_id == neon_row.snapshot_id
     assert second.recipients[1].snapshot_id not in (neon_row.snapshot_id, bob_old_row.snapshot_id)
     rows = {r.recipient.target_id: r for r in _entries(thread.id)[0].recipients}
-    assert set(rows) == {"a_nimbus_old", json.dumps(["a_bravo_old", None]), json.dumps(["a_bravo_new", None])}
-    assert rows["a_nimbus_old"].delivery.state == "accepted_by_bus"
-    assert rows[json.dumps(["a_bravo_old", None])].delivery.state == "failed"
+    assert set(rows) == {"a_inspector_old", json.dumps(["a_builder_old", None]), json.dumps(["a_builder_new", None])}
+    assert rows["a_inspector_old"].delivery.state == "accepted_by_bus"
+    assert rows[json.dumps(["a_builder_old", None])].delivery.state == "failed"
 
 
 def test_each_send_builds_its_envelope_from_the_accepted_history_at_send(
@@ -415,7 +415,7 @@ def test_each_send_builds_its_envelope_from_the_accepted_history_at_send(
     """Replaces the L6 frozen envelope bytes: no envelope is stored; each Send computes it."""
     project_id, task_id, _ = _seed_project_and_task(store)
     thread = _task_thread(task_id)
-    primary_agent = (_linked(project_id, "a_nimbus_old"), "nimbus", None)
+    primary_agent = (_linked(project_id, "a_inspector_old"), "inspector", None)
     e1 = _note(thread.id, "one")
     first = _send(e1.id, primary_agent).recipients[0]
     e2 = _note(thread.id, "two")
@@ -439,7 +439,7 @@ def test_a_legacy_row_without_a_saved_envelope_is_sent_with_a_fresh_one(
     e2 = _note(thread.id, "second")
     with sqlite3.connect(store["db"]) as conn:
         for row_id, ident, agent in (
-            ("legacy-linked", ("nexus-agent", "a_nimbus_old", project_id), None),
+            ("legacy-linked", ("nexus-agent", "a_inspector_old", project_id), None),
             ("legacy-direct", ("direct-agent:lens.nexus", json.dumps(["a_dora", None]), ""), "a_dora"),
         ):
             kind, target, pid = ident
@@ -450,7 +450,7 @@ def test_a_legacy_row_without_a_saved_envelope_is_sent_with_a_fresh_one(
                 (row_id, e2.id, pid, kind, GATEWAY, target, agent, row_id),
             )
         conn.commit()
-    sent = _send(e2.id, (_linked(project_id, "a_nimbus_old"), "nimbus", None), (_direct("a_dora"), "dora", "a_dora"))
+    sent = _send(e2.id, (_linked(project_id, "a_inspector_old"), "inspector", None), (_direct("a_dora"), "dora", "a_dora"))
     assert [r.snapshot_id for r in sent.recipients] == ["legacy-linked", "legacy-direct"]
     for row in sent.recipients:
         payload = json.loads(row.message)["payload"]
@@ -476,7 +476,7 @@ def test_a_linked_file_comment_names_its_current_location_at_each_send(
     folder.mkdir()
     run(link_project_folder_impl(LinkProjectFolderArgs(project_id=project_id, path=str(folder)), handle))
     file_path = folder / "notes.md"
-    target_block = "| Step | Owner |\n| ---- | ----- |\n| Build | Alpha |"
+    target_block = "| Step | Owner |\n| ---- | ----- |\n| Build | Analyst |"
     original_doc = f"# Plan\n\nIntro paragraph.\n\n{target_block}\n\nOutro line.\n"
     file_path.write_text(original_doc, encoding="utf-8")
     os.utime(file_path, ns=(1_000_000_000, 1_000_000_000))
@@ -485,7 +485,7 @@ def test_a_linked_file_comment_names_its_current_location_at_each_send(
     thread = run(comment_thread_open_impl(CommentThreadOpenArgs(subject=subject), handle))
     assert thread.project_id == project_id
     entry = _note(thread.id, "File note #1")
-    primary_agent = (_linked(project_id, "a_nimbus_old"), "nimbus", None)
+    primary_agent = (_linked(project_id, "a_inspector_old"), "inspector", None)
     first = _send(entry.id, primary_agent).recipients[0]
     assert json.loads(first.message)["payload"]["at"] == f"{file_path}:5-7"
     _receipt(first.snapshot_id, "unknown", detail="lost ack")
@@ -521,14 +521,14 @@ def test_l7_relink_updates_designated_project_manager_and_refuses_stale_revision
                 project_id=project_id,
                 kind="nexus-agent",
                 source="http://127.0.0.1:4100",
-                target_id="a_bravo_old",
+                target_id="a_builder_old",
                 role="peer",
-                metadata={"label": "Bravo"},
+                metadata={"label": "Builder"},
             ),
             handle,
         )
     )
-    secondary_link_id = next(link.id for link in secondary_detail.runtime_links if link.target_id == "a_bravo_old")
+    secondary_link_id = next(link.id for link in secondary_detail.runtime_links if link.target_id == "a_builder_old")
     pm_before = run(project_manager_get_impl(ProjectManagerGetArgs(project_id=project_id), handle))
     set_res = run(
         project_manager_set_impl(
@@ -543,7 +543,7 @@ def test_l7_relink_updates_designated_project_manager_and_refuses_stale_revision
                     link_row_id=neon_link_id,
                     kind="nexus-agent",
                     source="http://127.0.0.1:4100",
-                    target_id="a_nimbus_old",
+                    target_id="a_inspector_old",
                     evidence=ProjectManagerEvidence(
                         observed_at=1_700_000_000_000,
                         source="http://127.0.0.1:4100",
@@ -562,8 +562,8 @@ def test_l7_relink_updates_designated_project_manager_and_refuses_stale_revision
             RelinkProjectRuntimeLinkArgs(
                 project_id=project_id,
                 link_id=neon_link_id,
-                expected_target_id="a_nimbus_old",
-                new_target_id="a_nimbus_new",
+                expected_target_id="a_inspector_old",
+                new_target_id="a_inspector_new",
                 expected_manager_revision=pm_rev - 1,
             ),
             handle,
@@ -577,8 +577,8 @@ def test_l7_relink_updates_designated_project_manager_and_refuses_stale_revision
             RelinkProjectRuntimeLinkArgs(
                 project_id=project_id,
                 link_id=neon_link_id,
-                expected_target_id="a_nimbus_old",
-                new_target_id="a_nimbus_new",
+                expected_target_id="a_inspector_old",
+                new_target_id="a_inspector_new",
                 expected_manager_revision=pm_rev,
             ),
             handle,
@@ -589,17 +589,17 @@ def test_l7_relink_updates_designated_project_manager_and_refuses_stale_revision
     assert pm_after.status == "set"
     assert pm_after.link is not None
     assert pm_after.link.link_row_id == neon_link_id
-    assert pm_after.link.target_id == "a_nimbus_new"
+    assert pm_after.link.target_id == "a_inspector_new"
     assert pm_after.revision == pm_rev + 1
 
-    # Relinking a non-manager link (Bravo) never overwrites or promotes over the designated manager.
+    # Relinking a non-manager link (Reviewer) never overwrites or promotes over the designated manager.
     secondary_relinked = run(
         relink_project_runtime_link_impl(
             RelinkProjectRuntimeLinkArgs(
                 project_id=project_id,
                 link_id=secondary_link_id,
-                expected_target_id="a_bravo_old",
-                new_target_id="a_bravo_new",
+                expected_target_id="a_builder_old",
+                new_target_id="a_builder_new",
             ),
             handle,
         )
@@ -609,5 +609,5 @@ def test_l7_relink_updates_designated_project_manager_and_refuses_stale_revision
     assert pm_final.status == "set"
     assert pm_final.link is not None
     assert pm_final.link.link_row_id == neon_link_id
-    assert pm_final.link.target_id == "a_nimbus_new"
+    assert pm_final.link.target_id == "a_inspector_new"
     assert pm_final.revision == pm_rev + 1

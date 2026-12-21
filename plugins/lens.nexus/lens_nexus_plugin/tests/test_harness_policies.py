@@ -1,4 +1,4 @@
-"""Per-harness policy submodules (Owner 2026-07-11): codex's terminal is a
+"""Per-harness policy submodules: codex's terminal is a
 Lens-hosted `nexus attach`; every other harness rides the daemon pty."""
 
 from lens_nexus_plugin import harnesses
@@ -18,9 +18,9 @@ def test_other_harnesses_use_the_daemon_pty_lane():
 
 def test_hosted_cli_env_drops_agent_identity(monkeypatch):
     """`nexus attach` is operator/self-gated: an inherited agent key makes
-    the CLI auth as that agent and get refused (bit us live 2026-07-10)."""
+    the CLI auth as that agent and get refused (bit us live)."""
     monkeypatch.setenv("NEXUS_CLIENT_KEY", "nexus_ck_x")
-    monkeypatch.setenv("NEXUS_NAME", "remy")
+    monkeypatch.setenv("NEXUS_NAME", "requester")
     monkeypatch.setenv("NEXUS_AGENT", "claude")
     monkeypatch.setenv("NEXUS_PROJECT", "default")
     monkeypatch.setenv("NEXUS_HOME", "/home/x/.nexus")

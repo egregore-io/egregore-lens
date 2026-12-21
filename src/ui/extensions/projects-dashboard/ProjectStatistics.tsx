@@ -86,7 +86,7 @@ function StatisticsPeriod({ projectId, name, onBack, days, timezone, select, own
             projectId={projectId} period={days} timezone={timezone} />
         </>}
       {/* Work reads Nexus analytics, not the Board snapshot: it stays mounted while the snapshot loads
-          or refreshes, so a ticket link's focus is kept (T-1776). */}
+          or refreshes, so a ticket link's focus is kept. */}
       <div className="statistics-grid statistics-work">
         <ProjectWorkUsage projectId={projectId} days={days} timezone={timezone} />
       </div>

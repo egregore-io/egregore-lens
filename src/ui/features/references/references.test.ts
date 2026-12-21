@@ -17,10 +17,10 @@ const texts = (text: string, limit?: number) => scanReferences(text, limit).map(
 describe("references", () => {
   it("recognises a ticket or an absolute file path as a whole token", () => {
     expect(referenceFor("T-24")).toEqual({ kind: "ticket", text: "T-24", value: "T-24", alias: "T-24" });
-    expect(referenceFor("/home/owner/Projects/lens/src/app.ts:12")).toEqual({
-      kind: "path", text: "/home/owner/Projects/lens/src/app.ts:12", value: "/home/owner/Projects/lens/src/app.ts", path: "/home/owner/Projects/lens/src/app.ts", line: 12,
+    expect(referenceFor("/home/operator/Projects/lens/src/app.ts:12")).toEqual({
+      kind: "path", text: "/home/operator/Projects/lens/src/app.ts:12", value: "/home/operator/Projects/lens/src/app.ts", path: "/home/operator/Projects/lens/src/app.ts", line: 12,
     });
-    // A decision (`D-2`) is its own kind since Owner's 2026-11-25 story.
+    // A decision (`D-2`) is its own kind since Operator's story.
     expect(referenceFor("D-2")).toEqual({ kind: "decision", text: "D-2", value: "D-2", alias: "D-2" });
     for (const other of ["T-0", "TR-3", "TH-0", "D-0", "t-24", "src/app.ts", "/api/v1/users", "/home/a b.md", "T-24x"]) {
       expect(referenceFor(other)).toBeNull();
@@ -29,7 +29,7 @@ describe("references", () => {
 
   it("finds tickets in prose, not in other kinds, word parts, URLs, paths, addresses or file names", () => {
     expect(texts("See T-24, (T-7) and T-11. Blocked by T-12: waiting.")).toEqual(["T-24", "T-7", "T-11", "T-12"]);
-    expect(texts("TR-5 TH-06 AT-T-8 T-9a https://example.org/issues/T-23 example.test/T-1 /home/owner/T-2/x.md ops@T-3.example T-4.md")).toEqual([]);
+    expect(texts("TR-5 TH-06 AT-T-8 T-9a https://example.org/issues/T-23 example.test/T-1 /home/operator/T-2/x.md ops@T-3.example T-4.md")).toEqual([]);
     expect(scanReferences("TR-5 D-7 xD-8 D-9.md").map((span) => span.ref.kind)).toEqual(["decision"]);
   });
 
@@ -50,7 +50,7 @@ describe("references", () => {
     for (const value of [
       "T-0/TH-1", "T-2/TH-00", "T-2/TH-", "TH-012", "TH-12345678901234567",
       "D-12345678901234567/TH-4", "T-2/TH-3#1", "TH-3#1", "TH-4-old", "T-2/TH-4suffix",
-      "https://host/T-2/TH-4", "relative/T-2/TH-4", "/home/owner/T-2/TH-4",
+      "https://host/T-2/TH-4", "relative/T-2/TH-4", "/home/operator/T-2/TH-4",
       "T-2/TH-4.md", "T-2/TH-4/more", "ops@TH-4.example", "badT-2/TH-4", "file.TH-4",
     ]) {
       expect(scanReferences(value), value).toEqual([]);
@@ -133,7 +133,7 @@ describe("references", () => {
 
   it("reads a rendered link back as its reference", () => {
     expect(referenceFromHref("#lens-ref:ticket:T-24")).toEqual({ kind: "ticket", text: "T-24", value: "T-24", alias: "T-24" });
-    expect(referenceFromHref("/home/owner/x/plan.md")?.kind).toBe("path");
+    expect(referenceFromHref("/home/operator/x/plan.md")?.kind).toBe("path");
     expect(referenceFromHref("https://example.com")).toBeNull();
     expect(referenceFromHref(undefined)).toBeNull();
   });

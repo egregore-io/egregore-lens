@@ -51,7 +51,7 @@ function isLiveOwnerCandidate(target: CommentDeliveryTarget): boolean {
 
 /**
  * Where a subject's comments can be sent: its project's linked agents and their
- * provider's send. `null` outside a runtime. The owner (Owner 12-10: every comment goes to
+ * provider's send. `null` outside a runtime. The owner (every comment goes to
  * the owner plus whom it @mentions) is a task's assignee, matched by exact target id
  * first or else a unique live agent name (ambiguous or unknown names never match).
  * Decisions use their recorded asking agent. Only legacy subjects without an owner
@@ -125,7 +125,7 @@ export function useProjectCommentDelivery({
   }, [runtime, staleRelinks, epoch]);
 
   // Live connected-Gateway roster targets (for unlinked recipients, @mentions,
-  // and projectless tasks, T-1073 / T-1055 / T-1536). Uses each provider's full
+  // and projectless tasks). Uses each provider's full
   // roster seat (agents + humans) when exposed, else falls back to `fileOwners`.
   const rosterSourceOf = (provider: Provider) =>
     provider.integration.commentDelivery?.roster ?? provider.integration.commentDelivery?.fileOwners;

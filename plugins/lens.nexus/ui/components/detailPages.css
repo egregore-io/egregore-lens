@@ -1,4 +1,4 @@
-/* v5 detail pages: forms, agent brief card, memory, restart review.
+/* detail pages: forms, agent brief card, memory, restart review.
    Lens tokens only; the darker panel comes from .nx-home. */
 
 /* Forms inside panels */
@@ -349,7 +349,7 @@
   }
 }
 
-/* Memory in use today (T-1526): the Settings headline chart. */
+/* Memory in use today: the Settings headline chart. */
 .nx-mem-chart .nx-mem-bars {
   height: 5rem;
   gap: 2px;

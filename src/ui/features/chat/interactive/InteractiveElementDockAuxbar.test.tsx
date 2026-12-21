@@ -199,7 +199,7 @@ describe("InteractiveElementDock embedded inside AuxiliaryChatBar", () => {
 
   it("keeps pager buttons mounted and retains keyboard focus when paging across multiple pinned interactive elements", () => {
     const ask1 = makeAskElement("ask_0123456789aa", "triage");
-    const ask2 = makeAskElement("ask_0123456789bb", "falcon");
+    const ask2 = makeAskElement("ask_0123456789bb", "fixer");
     const contract = createChatPlaneContract().buildConversation({
       identity: {
         chatId: "chat:triage",
@@ -238,7 +238,7 @@ describe("InteractiveElementDock embedded inside AuxiliaryChatBar", () => {
     fireEvent.click(nextBtn);
 
     expect(within(dockRegion).getByText("2 of 2")).toBeTruthy();
-    expect(within(dockRegion).getByText("4 questions from falcon")).toBeTruthy();
+    expect(within(dockRegion).getByText("4 questions from fixer")).toBeTruthy();
     // Same button DOM node stayed mounted and retained keyboard focus!
     expect(nextBtn.isConnected).toBe(true);
     expect(prevBtn.isConnected).toBe(true);

@@ -60,13 +60,13 @@ describe("buildThreadBriefContract", () => {
     const contract = buildThreadBriefContract({
       thread: {
         name: "egregore-nexus",
-        members: ["harbor", "bianca"],
+        members: ["integrator", "attendant"],
         lastAt: Date.now() - 40_000,
       },
       members: [
         {
           agentId: "a1",
-          name: "harbor",
+          name: "integrator",
           sessionId: "s1",
           agent: "claude",
           role: "lead",
@@ -76,7 +76,7 @@ describe("buildThreadBriefContract", () => {
       ],
       history: [
         {
-          from: "harbor",
+          from: "integrator",
           when: Date.now() - 40_000,
           summary: "gate re-run green",
           body: "gate re-run green on wt-p17",
@@ -88,8 +88,8 @@ describe("buildThreadBriefContract", () => {
 
     expect(contract.hero.name).toBe("#egregore-nexus");
     expect(contract.context.kind).toBe("traffic");
-    expect(contract.members?.rows[0]?.name).toBe("harbor");
-    expect(contract.drilldown.latest[0]?.name).toBe("harbor");
+    expect(contract.members?.rows[0]?.name).toBe("integrator");
+    expect(contract.drilldown.latest[0]?.name).toBe("integrator");
   });
 
   it("derives traffic bars and count from real history timestamps only", () => {
@@ -115,11 +115,11 @@ describe("buildThreadBriefContract", () => {
   it("routes member Brief clicks to the agent brief", () => {
     const openAgentBrief = vi.fn();
     const contract = buildThreadBriefContract({
-      thread: { name: "t", members: ["harbor"], lastAt: null },
+      thread: { name: "t", members: ["integrator"], lastAt: null },
       members: [
         {
           agentId: "a1",
-          name: "harbor",
+          name: "integrator",
           sessionId: "s1",
           agent: "claude",
           role: null,
@@ -132,16 +132,16 @@ describe("buildThreadBriefContract", () => {
       openAgentBrief,
     });
     contract.members?.rows[0]?.openBrief?.();
-    expect(openAgentBrief).toHaveBeenCalledWith("harbor");
+    expect(openAgentBrief).toHaveBeenCalledWith("integrator");
   });
 
   it("projects busy members as running instead of offline", () => {
     const contract = buildThreadBriefContract({
-      thread: { name: "t", members: ["harbor"], lastAt: null },
+      thread: { name: "t", members: ["integrator"], lastAt: null },
       members: [
         {
           agentId: "a1",
-          name: "harbor",
+          name: "integrator",
           sessionId: "s1",
           agent: "claude",
           role: null,
@@ -162,31 +162,31 @@ describe("buildThreadBriefContract", () => {
       thread: { name: "t", members: [], lastAt: null },
       members: [],
       history: [
-        { from: "harbor", when: 5, summary: "gate green", body: "all clear" },
-        { from: "indigo", when: 4, summary: null, body: "binding contract" },
+        { from: "integrator", when: 5, summary: "gate green", body: "all clear" },
+        { from: "watcher", when: 4, summary: null, body: "binding contract" },
       ],
       openThread: vi.fn(),
       openAgentBrief: vi.fn(),
     });
-    const byAuthor = await contract.drilldown.search("harbor");
-    expect(byAuthor.map((a) => a.name)).toEqual(["harbor"]);
+    const byAuthor = await contract.drilldown.search("integrator");
+    expect(byAuthor.map((a) => a.name)).toEqual(["integrator"]);
     const byBody = await contract.drilldown.search("binding");
-    expect(byBody.map((a) => a.name)).toEqual(["indigo"]);
+    expect(byBody.map((a) => a.name)).toEqual(["watcher"]);
     expect(await contract.drilldown.search("   ")).toEqual([]);
   });
 
   it("orders chronological (oldest-first) Gateway history newest-first for Latest, latestAt, and Earlier", () => {
     const base = Date.now() - 600_000;
     const chronological = [
-      { messageId: "m1", from: "owner", when: base + 1_000, summary: "onboarding", body: "welcome" },
-      { messageId: "m2", from: "ray", when: base + 2_000, summary: "second", body: "second body" },
-      { messageId: "m3", from: "triage", when: base + 3_000, summary: "third", body: "third body" },
-      { messageId: "m4", from: "bravo", when: base + 4_000, summary: "fourth", body: "fourth body" },
-      { messageId: "m5", from: "prism", when: base + 5_000, summary: "fifth", body: "fifth body" },
-      { messageId: "m6", from: "vector", when: base + 6_000, summary: "newest post", body: "newest body" },
+      { messageId: "m1", from: "supervisor", when: base + 1_000, summary: "onboarding", body: "welcome" },
+      { messageId: "m2", from: "linker", when: base + 2_000, summary: "second", body: "second body" },
+      { messageId: "m3", from: "planner", when: base + 3_000, summary: "third", body: "third body" },
+      { messageId: "m4", from: "checker", when: base + 4_000, summary: "fourth", body: "fourth body" },
+      { messageId: "m5", from: "auditor", when: base + 5_000, summary: "fifth", body: "fifth body" },
+      { messageId: "m6", from: "prober", when: base + 6_000, summary: "newest post", body: "newest body" },
     ];
     const contract = buildThreadBriefContract({
-      thread: { name: "nexus-team", members: ["owner", "vector"], lastAt: base + 6_000 },
+      thread: { name: "nexus-team", members: ["supervisor", "prober"], lastAt: base + 6_000 },
       members: [],
       history: chronological,
       openThread: vi.fn(),
@@ -195,14 +195,14 @@ describe("buildThreadBriefContract", () => {
 
     expect(contract.drilldown.latestAt).toBe(base + 6_000);
     expect(contract.drilldown.latest.map((post) => post.name)).toEqual([
-      "vector",
-      "prism",
-      "bravo",
-      "triage",
+      "prober",
+      "auditor",
+      "checker",
+      "planner",
     ]);
     expect(contract.drilldown.history.initial[0]?.artifacts.map((post) => post.name)).toEqual([
-      "ray",
-      "owner",
+      "linker",
+      "supervisor",
     ]);
   });
 
@@ -210,13 +210,13 @@ describe("buildThreadBriefContract", () => {
     const now = Date.now();
     const fullWindow = Array.from({ length: 200 }, (_, index) => ({
       messageId: `m${index}`,
-      from: "triage",
+      from: "planner",
       when: now - (200 - index) * 1_000,
       summary: null,
       body: `msg ${index}`,
     }));
     const contract = buildThreadBriefContract({
-      thread: { name: "Nexus", members: ["triage"], lastAt: now },
+      thread: { name: "Nexus", members: ["planner"], lastAt: now },
       members: [],
       history: fullWindow,
       openThread: vi.fn(),
@@ -244,14 +244,14 @@ describe("ThreadBrief component", () => {
   });
   const rowA = {
     messageId: "m1",
-    from: "alice",
+    from: "approver",
     when: Date.now(),
     summary: "private alpha row",
     body: "private",
   };
   const rowB = {
     messageId: "m2",
-    from: "bravo",
+    from: "checker",
     when: Date.now() + 1_000,
     summary: "fresh beta row",
     body: "beta body",
@@ -359,7 +359,7 @@ describe("ThreadBrief component", () => {
   it("refreshes the same channel on conversationRevisions and preserves labeled last-known data on transient refresh failure", async () => {
     const rowA2 = {
       messageId: "m3",
-      from: "carol",
+      from: "collaborator",
       when: Date.now() + 2_000,
       summary: "live revision post",
       body: "new post",
@@ -420,7 +420,7 @@ describe("ThreadBrief component", () => {
           configured: true,
           connected: true,
           gatewayUrl: "https://a",
-          localOperatorName: "Operator",
+          localOperatorName: "Human Supervisor",
           writeAuthenticated: true,
         },
       }),
@@ -436,7 +436,7 @@ describe("ThreadBrief component", () => {
         configured: true,
         connected: false,
         gatewayUrl: "https://a",
-        localOperatorName: "Operator",
+        localOperatorName: "Human Supervisor",
         writeAuthenticated: true,
       },
     });
@@ -467,30 +467,30 @@ describe("ThreadBrief component", () => {
   it("renders newest posts with enabled View buttons, shows every channel member with neutral unreported presence, fetches 200 posts, and avoids fake hero labels", async () => {
     const now = Date.now();
     const chronological = [
-      { messageId: "m1", from: "Operator", when: now - 60_000, summary: "oldest onboarding post", body: "welcome" },
-      { messageId: "m2", from: "triage", when: now - 50_000, summary: "post two", body: "body two" },
-      { messageId: "m3", from: "bravo", when: now - 40_000, summary: "post three", body: "body three" },
-      { messageId: "m4", from: "prism", when: now - 30_000, summary: "post four", body: "body four" },
-      { messageId: "m5", from: "vector", when: now - 10_000, summary: "brand new update", body: "body five" },
+      { messageId: "m1", from: "Human Supervisor", when: now - 60_000, summary: "oldest onboarding post", body: "welcome" },
+      { messageId: "m2", from: "planner", when: now - 50_000, summary: "post two", body: "body two" },
+      { messageId: "m3", from: "checker", when: now - 40_000, summary: "post three", body: "body three" },
+      { messageId: "m4", from: "auditor", when: now - 30_000, summary: "post four", body: "body four" },
+      { messageId: "m5", from: "prober", when: now - 10_000, summary: "brand new update", body: "body five" },
     ];
     const snapshot: NexusSnapshot = {
       status: {
         configured: true,
         connected: true,
-        localOperatorName: "Operator",
+        localOperatorName: "Human Supervisor",
       },
       threads: [
         {
           name: "nexus-team",
-          members: ["Operator", "triage", "ray"],
+          members: ["Human Supervisor", "planner", "linker"],
           lastAt: now - 10_000,
         },
       ],
       members: [
         {
-          agentId: "a_triage",
-          name: "triage",
-          sessionId: "s_triage",
+          agentId: "a_planner",
+          name: "planner",
+          sessionId: "s_planner",
           agent: "claude",
           role: "pm",
           presence: "online",
@@ -530,36 +530,36 @@ describe("ThreadBrief component", () => {
     fireEvent.click(viewButtons[0]!);
     expect(openConversation).toHaveBeenCalledWith("thread", "nexus-team");
 
-    // Members tab shows all 3 channel members, with neutral unreported presence for non-roster names (Operator and ray).
+    // Members tab shows all 3 channel members, with neutral unreported presence for non-roster names (Human Supervisor and linker).
     const membersTab = screen.getByRole("tab", { name: /Members\s*3/ });
     fireEvent.click(membersTab);
-    expect(screen.getByText("Operator")).toBeTruthy();
+    expect(screen.getByText("Human Supervisor")).toBeTruthy();
     expect(screen.getByText("human")).toBeTruthy();
-    expect(screen.getByText("triage")).toBeTruthy();
-    expect(screen.getByText("ray")).toBeTruthy();
+    expect(screen.getByText("planner")).toBeTruthy();
+    expect(screen.getByText("linker")).toBeTruthy();
 
-    const operatorRow = screen.getByText("Operator").closest(".lens-brief-member");
-    const agentRow = screen.getByText("triage").closest(".lens-brief-member");
-    const rayRow = screen.getByText("ray").closest(".lens-brief-member");
+    const operatorRow = screen.getByText("Human Supervisor").closest(".lens-brief-member");
+    const agentRow = screen.getByText("planner").closest(".lens-brief-member");
+    const relayerRow = screen.getByText("linker").closest(".lens-brief-member");
     expect(operatorRow?.getAttribute("data-presence")).toBe("unknown");
-    expect(rayRow?.getAttribute("data-presence")).toBe("unknown");
+    expect(relayerRow?.getAttribute("data-presence")).toBe("unknown");
     expect(agentRow?.getAttribute("data-presence")).toBe("online");
 
-    // Only the live agent has an agent Brief action; clicking it routes to triage.
+    // Only the live agent has an agent Brief action; clicking it routes to planner.
     const briefButtons = screen.getAllByRole("button", { name: "Brief" });
     expect(briefButtons).toHaveLength(1);
     fireEvent.click(briefButtons[0]!);
-    expect(openAgentBrief).toHaveBeenCalledWith("triage");
+    expect(openAgentBrief).toHaveBeenCalledWith("planner");
   });
 
   it("refuses a recreated channel with the same name when captured threadId differs", () => {
     const history = vi.fn(async () => [
-      { messageId: "m_new", from: "triage", when: 1_700_000_000, summary: null, body: "recreated channel secret" },
+      { messageId: "m_new", from: "planner", when: 1_700_000_000, summary: null, body: "recreated channel secret" },
     ]);
     const { ui } = makeUi({
       snapshot: {
         status: { configured: true, connected: true, gatewayUrl: "https://a", writeAuthenticated: true },
-        threads: [{ name: "ops", threadId: "th_recreated", members: ["triage"], lastAt: 1_700_000_000 }],
+        threads: [{ name: "ops", threadId: "th_recreated", members: ["planner"], lastAt: 1_700_000_000 }],
         members: [],
         conversationRevisions: {},
         dmThreads: [],
@@ -583,7 +583,7 @@ describe("ThreadBrief component", () => {
     const { ui } = makeUi({
       snapshot: {
         status: { connected: true, configured: true, gatewayUrl: "http://127.0.0.1:4100", writeAuthenticated: true },
-        threads: [{ name: "egregore-nexus", members: ["triage"], lastAt: 2_000 }],
+        threads: [{ name: "egregore-nexus", members: ["planner"], lastAt: 2_000 }],
         members: [],
         runtimes: [],
         avatars: {},
@@ -596,7 +596,7 @@ describe("ThreadBrief component", () => {
       threadHistory,
     });
     (ui as unknown as { peekChannelEntries: (name: string, gw: string) => unknown[] }).peekChannelEntries = () => [
-      { messageId: "m_1", from: "triage", when: 1_000, summary: null, body: "Cached hello" },
+      { messageId: "m_1", from: "planner", when: 1_000, summary: null, body: "Cached hello" },
     ];
 
     render(<ThreadBrief ui={ui} name="egregore-nexus" gatewayUrl="http://127.0.0.1:4100" />);
@@ -605,7 +605,7 @@ describe("ThreadBrief component", () => {
 
     await act(async () => {
       resolveSync([
-        { messageId: "m_1", from: "triage", when: 1_000, summary: null, body: "Cached hello" },
+        { messageId: "m_1", from: "planner", when: 1_000, summary: null, body: "Cached hello" },
         { messageId: "m_2", from: "runner", when: 2_000, summary: null, body: "Fresh update" },
       ]);
     });

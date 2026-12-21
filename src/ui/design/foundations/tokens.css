@@ -36,7 +36,7 @@
     --lens-accent: #2563eb;
     --lens-accent-hover: #3b82f6;
     --lens-accent-faint: rgba(37, 99, 235, 0.13);
-    /* Semantic component-look variables (Owner, theme-unification P2): the
+    /* Semantic component-look variables (Operator, theme-unification P2): the
        looks that historically drifted off the ladder get their OWN names
        instead of squatting ladder tokens. Defaults ride the palette vars,
        so modes and themes flow through; a theme can also target each look
@@ -45,7 +45,7 @@
     --lens-control-hover: var(--lens-bg-hover);
     --lens-panel-quiet: var(--lens-surface-panel-alt);
     /* Glass surfaces (rail running card et al) split two channels:
-       - glass-tint: the wash/border/glow. Void = BLACK (Owner: the card is
+       - glass-tint: the wash/border/glow. Void = BLACK (Operator: the card is
          just black glass; no whitening, no glow).
        - glass-ink: label/count/bars chrome. Void = muted monochrome.
        The bundled Prism/Nocturne themes override both with their lane
@@ -53,15 +53,15 @@
     --lens-glass-tint: #000000;
     --lens-glass-ink: var(--lens-text-muted);
     /* Rail primary action (New chat): monochrome always; Void = black
-       slab, the colorful bundled themes flip it to a white slab (Owner). */
+       slab, the colorful bundled themes flip it to a white slab (Operator). */
     --lens-rail-primary-bg: var(--lens-bg-primary);
     --lens-rail-primary-ink: var(--lens-text-primary);
-    /* Idle session-dot ring on the rail — theme-owned (Owner: per theme the
+    /* Idle session-dot ring on the rail — theme-owned (Operator: per theme the
        inactive dots recolor; running dots keep the --lens-good glow). Void
        stays the quiet border ring; bundled themes tint it with their lane
        color. */
     --lens-rail-dot: var(--lens-border-strong);
-    /* Identity header. The SIGIL stays Owner's mark in MONOCHROME BY MODE —
+    /* Identity header. The SIGIL stays Operator's mark in MONOCHROME BY MODE —
        white on dark, black on light — bundled themes must NOT recolor it.
        The tokens exist so USERS can swap in their own logo (mask url) or
        wordmark ink, not to tint ours. */
@@ -70,15 +70,54 @@
     --lens-rail-wordmark-ink: var(--lens-text-primary);
     /* Rail edge divider (the "rail handle") — the WHOLE background is the
        token, so a theme can paint a flat hairline or any gradient. Default
-       is NONE (Owner: no visible handle; the rail and main backgrounds meet
+       is NONE (Operator: no visible handle; the rail and main backgrounds meet
        directly). Dracula opts back into a hairline. */
     --lens-rail-handle: none;
     /* Idle fill of the tile split-handle (the draggable 1px divider between
-       regions). Default INVISIBLE (Owner: no handle lines) — the ±4px hit
+       regions). Default INVISIBLE (Operator: no handle lines) — the ±4px hit
        target, resize cursor, and hover glow keep the drag affordance;
        themes may paint a hairline back in. */
     --lens-split-handle: transparent;
-    /* Hover glow OFF by default too (Owner): no paint on the divider at all —
+    /* Workspace rail (Tide): the mock's values, named. */
+    --lens-ws-ink: #f4f3ef;
+    --lens-ws-sub: #a5aaaf;
+    --lens-ws-heading: #e9e9e7;
+    --lens-ws-entry: #e2e3e4;
+    --lens-ws-entry-icon: #b3b7bc;
+    --lens-ws-glyph: #959b9f;
+    --lens-ws-settings-ink: #dedfe1;
+    --lens-ws-line: #ffffff19;
+    --lens-ws-rule-start: #ffffff30;
+    --lens-ws-rule-end: #ffffff0e;
+    --lens-ws-hover: #ffffff0c;
+    --lens-ws-selected-from: #33373a;
+    --lens-ws-selected-to: #1b1d20;
+    --lens-ws-selected-ring: #ffffff24;
+    --lens-ws-tile-from: #222427d9;
+    --lens-ws-tile-to: #101113ad;
+    --lens-ws-tile-ring: #ffffff17;
+    --lens-ws-tile-active: #303437;
+    --lens-ws-field-bg: #090a0c8c;
+    --lens-ws-field-border: #ffffff1c;
+    --lens-ws-field-focus: #8e969c;
+    --lens-ws-field-ink: #999fa5;
+    --lens-ws-dock-bg: #181a1ced;
+    --lens-ws-dock-border: #ffffff1f;
+    --lens-ws-dock-on-rim: #ffffff12;
+    --lens-ws-footer-fade: #0d0e10d6;
+    --lens-ws-band-from: #191a1d;
+    --lens-ws-band-rule: #ffffff1e;
+    --lens-ws-band-hairline: #ffffff08;
+    --lens-ws-dot-active: #91bea8;
+    --lens-ws-dot-review: #d2b588;
+    --lens-ws-dot-idle: #888e96;
+    --lens-ws-dot-ring: #ffffff20;
+    --lens-ws-dot-gap: #0c0d0e;
+    --lens-ws-pressed: #c2d4d1;
+    --lens-ws-pressed-bg: #ffffff10;
+    --lens-ws-unread-bg: #beddd623;
+    --lens-ws-badge-bg: #101113;
+    /* Hover glow OFF by default too (Operator): no paint on the divider at all —
        the col/row-resize cursor is the drag affordance. Themes may glow. */
     --lens-split-handle-hover: transparent;
     /* Side (right) panel slot backdrop — defaults to chrome. */
@@ -94,10 +133,10 @@
       color-mix(in srgb, var(--lens-text-primary) 14%, transparent) 88%,
       transparent
     );
-    /* Active-tile focus ring (tiling frames). Default OFF (Owner: its 1px
+    /* Active-tile focus ring (tiling frames). Default OFF (Operator: its 1px
        ring reads as a rail/divider line); themes may re-enable. */
     --lens-tile-active-border: transparent;
-    /* Tool-chip kind lanes — fully themeable (Owner); defaults are the
+    /* Tool-chip kind lanes — fully themeable (Operator); defaults are the
        shipped hues. */
     --lens-tool-shell: oklch(76.5% 0.177 163.223);
     --lens-tool-edit: oklch(79.5% 0.184 86.047);
@@ -109,7 +148,7 @@
     --lens-tool-nexus: #7c6df2;
     --lens-good: #23c483;
     --lens-danger: #ff5c66;
-    /* Status alias (T-1717): error text and borders read the palette danger,
+    /* Status alias: error text and borders read the palette danger,
        so light and dark follow --lens-danger instead of inheriting body ink. */
     --lens-status-danger: var(--lens-danger);
     --lens-warning: #f59e0b;
@@ -125,7 +164,7 @@
     --lens-project-indigo: #6366f1;
     --lens-project-purple: #a855f7;
     --lens-project-pink: #ec4899;
-    /* Chart series (T-1632 analytics): fixed order, never cycled. Built from
+    /* Chart series (analytics): fixed order, never cycled. Built from
        existing colours so every theme carries them; in Obsidian Prism they
        land on the kit lanes (accent, doc, tool, screenshot, skill). */
     --lens-chart-1: var(--lens-accent);
@@ -197,7 +236,7 @@
     --lens-z-modal: 190;
     --lens-z-popover: 200;
 
-    /* v23 plates (redesign Iteration 1). The workbench is a lit STAGE with
+    /* plates (redesign Iteration 1). The workbench is a lit STAGE with
        three separate PLATES on it (left rail, centre, right rail), 6px apart,
        told apart by tone and a top rim light instead of hairlines. Glass
        (default) = translucent plates over a soft bloom; Matte (below) = the
@@ -215,7 +254,7 @@
        under them. --lens-stage-base captures the root background once. */
     --lens-stage-base: var(--lens-bg-primary);
     /* Glass: plates clearly lifted off the darker lit stage (gate 1 fix 4,
-       matched to v27: stage ~5/255, plates ~14/255). */
+       matched to stage ~5/255, plates ~14/255). */
     --lens-plate-rail: color-mix(in srgb, var(--lens-stage-base) 94.5%, var(--lens-text-primary));
     --lens-plate-center: color-mix(in srgb, var(--lens-stage-base) 94.5%, var(--lens-text-primary));
     --lens-plate-side: color-mix(in srgb, var(--lens-stage-base) 94.5%, var(--lens-text-primary));
@@ -225,7 +264,7 @@
     /* "Where you are" accent: the only places the accent appears are the
        active row bar, the focus ring, unread, drafts and resize handles. */
     --lens-accent-wash: color-mix(in srgb, var(--lens-accent) 10%, transparent);
-    /* Focus ring colour (T-1717): the accent ring's colour as its own token,
+    /* Focus ring colour: the accent ring's colour as its own token,
        for outlines and custom ring widths. --lens-accent-ring draws it. */
     --lens-focus-ring: color-mix(in srgb, var(--lens-accent) 55%, transparent);
     --lens-accent-ring: 0 0 0 2px var(--lens-focus-ring);
@@ -233,7 +272,7 @@
 
   /* Matte finish: same plate geometry, flat solid fills, no bloom or lift. */
   :root[data-surface="matte"] {
-    /* Matte: flat, solid, near-black (v27: stage ~2/255, plates 5-7/255). */
+    /* Matte: flat, solid, near-black (stage ~2/255, plates 5-7/255). */
     --lens-stage-bg: color-mix(in srgb, var(--lens-stage-base) 99.2%, var(--lens-text-primary));
     --lens-plate-rail: color-mix(in srgb, var(--lens-stage-base) 97.2%, var(--lens-text-primary));
     --lens-plate-center: color-mix(in srgb, var(--lens-stage-base) 98%, var(--lens-text-primary));
@@ -251,6 +290,45 @@
      mode existed ONLY as JS-written inline styles; themes could never see
      or override it. */
   :root[data-theme="light"] {
+    /* Workspace rail on the light palette. */
+    --lens-ws-ink: var(--lens-text-primary);
+    --lens-ws-sub: var(--lens-text-muted);
+    --lens-ws-heading: var(--lens-text-primary);
+    --lens-ws-entry: var(--lens-text-secondary);
+    --lens-ws-entry-icon: var(--lens-text-muted);
+    --lens-ws-glyph: var(--lens-text-muted);
+    --lens-ws-settings-ink: var(--lens-text-secondary);
+    --lens-ws-line: color-mix(in srgb, #1a1916 10%, transparent);
+    --lens-ws-rule-start: color-mix(in srgb, #1a1916 19%, transparent);
+    --lens-ws-rule-end: color-mix(in srgb, #1a1916 5%, transparent);
+    --lens-ws-hover: color-mix(in srgb, #1a1916 5%, transparent);
+    --lens-ws-selected-from: color-mix(in srgb, #f6f3ec 82%, #1a1916);
+    --lens-ws-selected-to: color-mix(in srgb, #f6f3ec 90%, #1a1916);
+    --lens-ws-selected-ring: color-mix(in srgb, #1a1916 14%, transparent);
+    --lens-ws-tile-from: color-mix(in srgb, #1a1916 7%, transparent);
+    --lens-ws-tile-to: color-mix(in srgb, #1a1916 2%, transparent);
+    --lens-ws-tile-ring: color-mix(in srgb, #1a1916 9%, transparent);
+    --lens-ws-tile-active: color-mix(in srgb, #f6f3ec 84%, #1a1916);
+    --lens-ws-field-bg: color-mix(in srgb, #ffffff 55%, transparent);
+    --lens-ws-field-border: color-mix(in srgb, #1a1916 11%, transparent);
+    --lens-ws-field-focus: color-mix(in srgb, #1a1916 45%, transparent);
+    --lens-ws-field-ink: var(--lens-text-muted);
+    --lens-ws-dock-bg: color-mix(in srgb, #f6f3ec 93%, #1a1916);
+    --lens-ws-dock-border: color-mix(in srgb, #1a1916 12%, transparent);
+    --lens-ws-dock-on-rim: color-mix(in srgb, #ffffff 60%, transparent);
+    --lens-ws-footer-fade: color-mix(in srgb, #f6f3ec 84%, transparent);
+    --lens-ws-band-from: color-mix(in srgb, #f6f3ec 92%, #1a1916);
+    --lens-ws-band-rule: color-mix(in srgb, #1a1916 12%, transparent);
+    --lens-ws-band-hairline: color-mix(in srgb, #1a1916 3%, transparent);
+    --lens-ws-dot-active: #4f8f72;
+    --lens-ws-dot-review: #a8823f;
+    --lens-ws-dot-idle: #8b8f95;
+    --lens-ws-dot-ring: color-mix(in srgb, #1a1916 13%, transparent);
+    --lens-ws-dot-gap: #f6f3ec;
+    --lens-ws-pressed: #2f5f58;
+    --lens-ws-pressed-bg: color-mix(in srgb, #1a1916 7%, transparent);
+    --lens-ws-unread-bg: color-mix(in srgb, #2f5f58 16%, transparent);
+    --lens-ws-badge-bg: #f6f3ec;
     --lens-bg-primary: #f6f3ec;
     --lens-bg-secondary: color-mix(in srgb, #f6f3ec 97%, #1a1916);
     --lens-bg-tertiary: color-mix(in srgb, #f6f3ec 94%, #1a1916);

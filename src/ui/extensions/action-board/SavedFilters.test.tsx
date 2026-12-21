@@ -30,22 +30,22 @@ it("discards malformed persisted filters", () => {
   expect(listFilterActive(restoreFilters({tags:3,summary:"unknown",priorities:[null,"maybe"]}))).toBe(false);
 });
 it("resolves owner and reviewer ids across loaded projects and humanizes priority, type, and UI part chips", () => {
-  publishTicketOwnerNames("proj-alpha", [{ id: "a_vector", label: "Vector" }, { id: "a_runner", label: "Runner" }]);
+  publishTicketOwnerNames("proj-alpha", [{ id: "a_verifier", label: "Verifier" }, { id: "a_tester", label: "Tester" }]);
   render(
     <FilterChips
       filter={{
         ...EMPTY_LIST_FILTER,
         priorities: new Set(["urgent"]),
         types: new Set(["bug"]),
-        assignees: new Set(["a_vector"]),
-        facets: { Reviewer: new Set(["a_runner"]), "UI part": new Set(["ui"]) },
+        assignees: new Set(["a_verifier"]),
+        facets: { Reviewer: new Set(["a_tester"]), "UI part": new Set(["ui"]) },
       }}
       change={() => {}}
     />,
   );
   expect(screen.getByRole("button", { name: "Remove Priority: Urgent" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Remove Type: Bug" })).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Remove Owner: Vector" })).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Remove Reviewer: Runner" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Remove Owner: Verifier" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Remove Reviewer: Tester" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Remove UI part: UI" })).toBeTruthy();
 });

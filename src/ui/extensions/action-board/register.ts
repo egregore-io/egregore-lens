@@ -5,7 +5,7 @@ import { getOverlay, registerOverlay } from "@/ui/workbench/overlays/overlayRegi
 import {
   ACTION_BOARD_SETTINGS_PAGE, BOARD_ROWS, BOARD_SECTIONS, JIRA_ROUTING_PAGE, ROUTING_ROWS, ROUTING_SECTION,
 } from "./settings/actionBoardSettingsConstants";
-// T-1824 / T-1875: Keep visible rail/list CSS eager at boot so the Action Board
+// Keep visible rail/list CSS eager at boot so the Action Board
 // rail never flashes unstyled while its JS chunk finishes loading.
 import "./action-board-rail.css";
 import "./action-board-list.css";
@@ -168,6 +168,7 @@ function createLazyActionBoardProjectIntegration(): ProjectIntegrationContributi
       refresh: () => loadActionBoardStore().then((mod) => mod.refreshActionBoardItems()),
       readStatus: () =>
         loadedActionBoardStore ? loadedActionBoardStore.readActionBoardReadStatus() : undefined,
+      pushedNeedsBadge: true,
     },
     ticketReview: {
       Description: TaskDescription,
@@ -343,7 +344,7 @@ export function registerActionBoardExtension(host: ExtensionHost): void {
 }
 
 /**
- * T-1768 (v9): Settings > Action Board (Ticket views, Jira connections, Board
+ * Settings > Action Board (Ticket views, Jira connections, Board
  * sync) and each project's "Jira routing", a project-scoped page kept out of
  * the rail: Used by, search, deep links and the project's own settings open it.
  */

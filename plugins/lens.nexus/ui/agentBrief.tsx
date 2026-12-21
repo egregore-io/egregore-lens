@@ -1,5 +1,5 @@
 // Nexus agent-lane filler for the shared session brief renderer.
-// HONEST DATA ONLY (Owner 2026-07-05): every value here comes from the gateway
+// HONEST DATA ONLY: every value here comes from the gateway
 // (roster members, /api/v1/runtimes rows, thread membership) or a real verb
 // (compact). Sections the gateway cannot answer yet — context usage,
 // artifacts, subagents/background tasks, skills — render their empty /
@@ -139,7 +139,7 @@ export function agentModel(
 /** The gateway marks the authoritative row with active===true; stale
  * sibling rows can carry live presence with wrong model/cwd/transport/
  * timestamps. When no row is explicitly active, prefer live/non-stopped rows
- * and newest ACP rows over dead legacy runtimes (T-1659). */
+ * and newest ACP rows over dead legacy runtimes. */
 export function selectRuntime(
   runtimes: readonly NexusRuntime[] | null | undefined,
 ): NexusRuntime | null {
@@ -239,7 +239,7 @@ export function AgentBrief({
     snapshot.sourceEpoch,
     briefViewerKey,
   );
-  // T-1159: On open, reload, or reconnect (while runtime watch is awaitingSnapshot or
+  // On open, reload, or reconnect (while runtime watch is awaitingSnapshot or
   // disconnected), paint immediately from the in-memory cached runtime snapshot for
   // this exact (gatewayUrl, viewerKey, agentId, runtimeId) and update in place when
   // fresh data arrives. Ready frames (including authoritative absence `[]`) and
@@ -667,7 +667,7 @@ export function openAgentTerminal(ui: NexusUi, name: string, authority?: ExactAg
   ui.ctx.terminal?.open(
     // The same endpoint the lane's Chat | Terminal flip shows in place.
     { endpoint: { ...agentTerminalEndpoint(name, authority) } },
-    // SHARED TERMINAL (Owner 2026-07-11): the name carries the contract —
+    // SHARED TERMINAL: the name carries the contract —
     // commands typed here explicitly run in the agent's context (claude:
     // `! <command>` executes in the agent's session/cwd and lands in its
     // context). Lens-owned; opens SPLIT so the session stays visible beside it.
@@ -987,7 +987,7 @@ function buildAgentBriefContract({
         node: <Identicon name={avatar.seed} />,
       },
       status: agentBriefHeroStatus(presence, unavailable, effectiveMember, lastSeen, heroActivity),
-      // v23 A-163 / A-166 (One home per fact): current model/effort and
+      // A-163 / A-166 (One home per fact): current model/effort and
       // project/folder live in the composer, not duplicated in the Brief hero.
       provenance: {
         id: harness,

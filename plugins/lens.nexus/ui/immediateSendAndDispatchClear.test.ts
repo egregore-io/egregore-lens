@@ -4,7 +4,7 @@ import type { PluginContext } from "./plugin-api";
 import { NexusUi } from "./runtime";
 
 const GATEWAY = "http://127.0.0.1:4100";
-const LANE = { agentId: "a_triage", sessionId: "s_triage" };
+const LANE = { agentId: "a_coordinator", sessionId: "s_coordinator" };
 const instances: NexusUi[] = [];
 
 afterEach(() => {
@@ -32,7 +32,7 @@ function setup(options?: {
     }
     if (verb === "members") {
       return {
-        members: [{ name: "triage", ...LANE, agent: "claude", presence: "working" }],
+        members: [{ name: "coordinator", ...LANE, agent: "claude", presence: "working" }],
       };
     }
     if (verb === "threads") return { threads: [] };
@@ -96,7 +96,7 @@ function setup(options?: {
 
   const emit = (payload: Record<string, unknown>) => {
     listeners.get("session-stream")?.({
-      session: "triage",
+      session: "coordinator",
       gateway: GATEWAY,
       agentId: LANE.agentId,
       runtimeSessionId: LANE.sessionId,
@@ -112,8 +112,8 @@ function setup(options?: {
 
   const openSession = async () => {
     await ui.store.refresh();
-    const unobserve = ui.retainSessionObserver("triage", LANE.sessionId, LANE);
-    await ui.bootstrapSession("triage", LANE.sessionId, true, LANE);
+    const unobserve = ui.retainSessionObserver("coordinator", LANE.sessionId, LANE);
+    await ui.bootstrapSession("coordinator", LANE.sessionId, true, LANE);
     await flush();
     return unobserve;
   };
@@ -137,10 +137,10 @@ describe("Immediate send and clear-on-accept/deliver (no stuck Dispatching)", ()
     const { ui, emit, flush, openSession } = setup();
     const unobserve = await openSession();
 
-    // Agent is mid-turn; Owner sends from Lens, then Nexus marks the command completed with nativeQueued: true
+    // Agent is mid-turn; Operator sends from Lens, then Nexus marks the command completed with nativeQueued: true
     // because the headed harness (e.g. Claude) queued it inside its own TUI input queue.
     emit({ op: "turn_active", turnActive: true });
-    ui.markQueueSaving("triage", "first message while working", "cm-1", LANE);
+    ui.markQueueSaving("coordinator", "first message while working", "cm-1", LANE);
     emit({
       op: "queue_transition",
       queueSequence: 5,
@@ -159,9 +159,9 @@ describe("Immediate send and clear-on-accept/deliver (no stuck Dispatching)", ()
     });
     await flush();
 
-    // T-1458: must remain mirrored in queueProjection as native_queued (and NOT injected as Sent in transcript)
+    // must remain mirrored in queueProjection as native_queued (and NOT injected as Sent in transcript)
     // until the agent's TUI actually submits it.
-    const proj = ui.queueProjection("triage", LANE);
+    const proj = ui.queueProjection("coordinator", LANE);
     expect(proj.messages).toHaveLength(1);
     expect(proj.messages[0]).toMatchObject({
       commandId: "cmd-1",
@@ -191,7 +191,7 @@ describe("Immediate send and clear-on-accept/deliver (no stuck Dispatching)", ()
         sendNowAvailable: false,
       },
     });
-    ui.markQueueSaving("triage", "second message", "cm-2", LANE);
+    ui.markQueueSaving("coordinator", "second message", "cm-2", LANE);
     emit({
       op: "queue_transition",
       queueSequence: 6,
@@ -210,7 +210,7 @@ describe("Immediate send and clear-on-accept/deliver (no stuck Dispatching)", ()
     });
     await flush();
 
-    const proj = ui.queueProjection("triage", LANE);
+    const proj = ui.queueProjection("coordinator", LANE);
     expect(proj.messages).toHaveLength(1);
     expect(proj.messages[0]).toMatchObject({
       commandId: "cmd-2",
@@ -228,7 +228,7 @@ describe("Immediate send and clear-on-accept/deliver (no stuck Dispatching)", ()
     emit({ op: "turn_active", turnActive: true });
     await flush();
 
-    await ui.send("session", "triage", "urgent note during tool run", {
+    await ui.send("session", "coordinator", "urgent note during tool run", {
       clientMessageId: "cm-urgent-1",
       sessionAuthority: LANE,
     });
@@ -239,7 +239,7 @@ describe("Immediate send and clear-on-accept/deliver (no stuck Dispatching)", ()
     expect(promptsSent[0]!.message).toBe("urgent note during tool run");
 
     // Cleared immediately on Nexus acknowledgement — not stuck on Dispatching / Unconfirmed.
-    const proj = ui.queueProjection("triage", LANE);
+    const proj = ui.queueProjection("coordinator", LANE);
     expect(proj.messages).toHaveLength(0);
 
     unobserve();
@@ -249,13 +249,13 @@ describe("Immediate send and clear-on-accept/deliver (no stuck Dispatching)", ()
     const { ui, emit, flush, openSession } = setup();
     const unobserve = await openSession();
 
-    // Two messages enter Dispatching (started) while triage is working.
+    // Two messages enter Dispatching (started) while manager is working.
     emit({ op: "turn_active", turnActive: true });
-    ui.markQueueSaving("triage", "hello one", "cm-disp-1", LANE);
-    ui.markQueueSaving("triage", "hello two", "cm-disp-2", LANE);
+    ui.markQueueSaving("coordinator", "hello one", "cm-disp-1", LANE);
+    ui.markQueueSaving("coordinator", "hello two", "cm-disp-2", LANE);
     await flush();
 
-    // Both messages arrive in triage's transcript (UserPromptSubmit fired) and triage goes idle,
+    // Both messages arrive in manager's transcript (UserPromptSubmit fired) and manager goes idle,
     // and Nexus reports an empty queue snapshot (no pending obligations left).
     const deliveredAt = Date.now();
     emit({
@@ -288,7 +288,7 @@ describe("Immediate send and clear-on-accept/deliver (no stuck Dispatching)", ()
     await flush();
 
     // Neither message may remain stuck in 'Dispatching'.
-    const proj = ui.queueProjection("triage", LANE);
+    const proj = ui.queueProjection("coordinator", LANE);
     expect(proj.messages).toHaveLength(0);
 
     unobserve();
@@ -306,7 +306,7 @@ describe("Immediate send and clear-on-accept/deliver (no stuck Dispatching)", ()
     const unobserve = await openSession();
 
     await expect(
-      ui.send("session", "triage", "will reject", {
+      ui.send("session", "coordinator", "will reject", {
         clientMessageId: "cm-rej-1",
         sessionAuthority: LANE,
       }),
@@ -333,10 +333,10 @@ describe("Immediate send and clear-on-accept/deliver (no stuck Dispatching)", ()
     await flush();
 
     // New send of the same short text while still in-flight (not yet acknowledged).
-    ui.markQueueSaving("triage", "ok", "cm-new-ok", LANE);
+    ui.markQueueSaving("coordinator", "ok", "cm-new-ok", LANE);
     await flush();
 
-    const proj = ui.queueProjection("triage", LANE);
+    const proj = ui.queueProjection("coordinator", LANE);
     expect(proj.messages).toHaveLength(1);
     expect(proj.messages[0]!.clientMessageId).toBe("cm-new-ok");
 
@@ -370,12 +370,12 @@ describe("Immediate send and clear-on-accept/deliver (no stuck Dispatching)", ()
     emit({ op: "turn_active", turnActive: true });
     await flush();
 
-    // Owner sends twice back-to-back while triage is working.
-    await ui.send("session", "triage", "first mid-turn send", {
+    // Operator sends twice back-to-back while manager is working.
+    await ui.send("session", "coordinator", "first mid-turn send", {
       clientMessageId: "cm-mid-1",
       sessionAuthority: LANE,
     });
-    await ui.send("session", "triage", "second mid-turn send", {
+    await ui.send("session", "coordinator", "second mid-turn send", {
       clientMessageId: "cm-mid-2",
       sessionAuthority: LANE,
     });
@@ -388,16 +388,16 @@ describe("Immediate send and clear-on-accept/deliver (no stuck Dispatching)", ()
     ]);
 
     // Dispatching ends immediately once Nexus completes terminal delivery.
-    expect(ui.queueProjection("triage", LANE).messages).toHaveLength(0);
+    expect(ui.queueProjection("coordinator", LANE).messages).toHaveLength(0);
 
-    // Both appear immediately as Owner's sent messages in the conversation.
-    const sentRows = ui.sessionConversationRows("triage", "Owner", LANE);
+    // Both appear immediately as Operator's sent messages in the conversation.
+    const sentRows = ui.sessionConversationRows("coordinator", "Principal", LANE);
     expect(sentRows.map((r) => r.body)).toEqual([
       "first mid-turn send",
       "second mid-turn send",
     ]);
 
-    // When triage's hooks fire and the transcript echoes both, they dedupe cleanly (no duplicates).
+    // When manager's hooks fire and the transcript echoes both, they dedupe cleanly (no duplicates).
     const now = Date.now();
     emit({
       op: "upsert",
@@ -411,12 +411,12 @@ describe("Immediate send and clear-on-accept/deliver (no stuck Dispatching)", ()
     });
     await flush();
 
-    const afterEcho = ui.sessionConversationRows("triage", "Owner", LANE);
+    const afterEcho = ui.sessionConversationRows("coordinator", "Principal", LANE);
     expect(afterEcho.map((r) => r.body)).toEqual([
       "first mid-turn send",
       "second mid-turn send",
     ]);
-    expect(ui.queueProjection("triage", LANE).messages).toHaveLength(0);
+    expect(ui.queueProjection("coordinator", LANE).messages).toHaveLength(0);
 
     unobserve();
   });
@@ -442,7 +442,7 @@ describe("Immediate send and clear-on-accept/deliver (no stuck Dispatching)", ()
     });
     await flush();
 
-    const proj = ui.queueProjection("triage", LANE);
+    const proj = ui.queueProjection("coordinator", LANE);
     expect(proj.messages).toHaveLength(1);
     expect(proj.messages[0]!.state).toBe("queued");
     expect(proj.messages[0]!.content).toBe("queued for headless agent");
@@ -501,7 +501,7 @@ describe("Immediate send and clear-on-accept/deliver (no stuck Dispatching)", ()
     });
     await flush();
 
-    const rows = ui.sessionConversationRows("triage", "Owner", LANE);
+    const rows = ui.sessionConversationRows("coordinator", "Principal", LANE);
     expect(rows.map((r) => r.body)).toEqual(["today prompt", "today reply"]);
 
     unobserve();
@@ -524,10 +524,10 @@ describe("Immediate send and clear-on-accept/deliver (no stuck Dispatching)", ()
     });
     await flush();
 
-    ui.markQueueSaving("triage", "ok", "cm-new-ok", LANE);
+    ui.markQueueSaving("coordinator", "ok", "cm-new-ok", LANE);
     await flush();
 
-    const proj = ui.queueProjection("triage", LANE);
+    const proj = ui.queueProjection("coordinator", LANE);
     expect(proj.messages).toHaveLength(1);
     expect(proj.messages[0]!.clientMessageId).toBe("cm-new-ok");
 

@@ -66,7 +66,7 @@ it.each([
   ["chord", "Escape"],
 ])("moves actual focus through %s Pop out and %s return without touching the sibling", async (entry, close) => {
   const panes = mountPanes();
-  // v23: the lone rail pane's controls are seated in the tab strip.
+  // the lone rail pane's controls are seated in the tab strip.
   const row = document.querySelector<HTMLElement>('[data-seat="rail-strip"]')!;
   if (entry === "row") {
     const button = within(row).getByRole("button", { name: "Pop out" });

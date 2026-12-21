@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-// T-910 story 3: a terminal is a tab (main-v4). Each chat session has its own Shell tab
-// ("Timber · Shell") and the window has one Main shell; they sit in the work area's bottom
+// story 3: a terminal is a tab (main design). Each chat session has its own Shell tab
+// ("Sender · Shell") and the window has one Main shell; they sit in the work area's bottom
 // split with the Browser, through the ordinary tab open (one instance per thing: the
 // terminal endpoint). This replaces the bottom Shell drawer, which showed one Shell at a
 // time and swapped it to follow the selected chat.
@@ -33,8 +33,8 @@ import {
 } from "./shellTabs";
 
 const key = (id: string) => encodeURIComponent(JSON.stringify(["native", id]));
-const architect = key("timber");
-const worker = key("bravo");
+const architect = key("tech");
+const worker = key("bot");
 
 function mountLayout() {
   installLensRuntime(createTestRuntime());
@@ -70,7 +70,7 @@ afterEach(() => {
 
 describe("story 3: Shell tabs", () => {
   it("names a session's Shell after its chat", () => {
-    expect(sessionShellTitle("Timber")).toBe("Timber · Shell");
+    expect(sessionShellTitle("Tech")).toBe("Tech · Shell");
     expect(sessionShellTitle("  ")).toBe("Shell");
     expect(sessionShellTitle(undefined)).toBe("Shell");
   });
@@ -79,22 +79,22 @@ describe("story 3: Shell tabs", () => {
     const port = mountLayout();
     const chat = port().state.regions.main.activeSurfaceId!;
     let first!: ReturnType<typeof openSessionShellTab>;
-    act(() => { first = started(port(), architect, "Timber · Shell"); });
+    act(() => { first = started(port(), architect, "Tech · Shell"); });
     expect(first).toEqual({ surfaceId: expect.any(String), endpointId: `local-session-shell:${architect}` });
     const tree = port().state.regions.main.tree;
     expect(leafHoldingSurface(tree, first!.surfaceId)?.id).toBe(bottomPaneLeaf(tree)?.id);
     expect(mainPaneLeaf(port().state)?.surfaceId).toBe(chat);
-    expect(port().state.surfaces[first!.surfaceId]?.title).toBe("Timber · Shell");
+    expect(port().state.surfaces[first!.surfaceId]?.title).toBe("Tech · Shell");
     // The retired drawer is not used.
     expect(port().state.regions.bottom.mode).not.toBe("open");
     expect(surfaceIdsInTree(port().state.regions.bottom.tree)).toEqual([]);
 
     act(() => port().focusSurface(chat));
     let again!: ReturnType<typeof openSessionShellTab>;
-    act(() => { again = openSessionShellTab(port(), { sessionKey: architect, title: "Timber · Shell" }); });
+    act(() => { again = openSessionShellTab(port(), { sessionKey: architect, title: "Tech · Shell" }); });
     expect(again).toEqual(first);
     expect(port().state.activeSurfaceId).toBe(first!.surfaceId);
-    expect(bottomTabs(port())).toEqual(["Timber · Shell"]);
+    expect(bottomTabs(port())).toEqual(["Tech · Shell"]);
     expect(isShellTabOpen(port(), { sessionKey: architect })).toBe(true);
   });
 
@@ -103,13 +103,13 @@ describe("story 3: Shell tabs", () => {
     const chat = port().state.regions.main.activeSurfaceId!;
     let a!: ReturnType<typeof openSessionShellTab>, b!: ReturnType<typeof openSessionShellTab>;
     act(() => {
-      a = started(port(), architect, "Timber · Shell");
-      b = started(port(), worker, "Bravo · Shell");
+      a = started(port(), architect, "Tech · Shell");
+      b = started(port(), worker, "Bot · Shell");
     });
     expect(a!.surfaceId).not.toBe(b!.surfaceId);
-    expect(bottomTabs(port())).toEqual(["Timber · Shell", "Bravo · Shell"]);
+    expect(bottomTabs(port())).toEqual(["Tech · Shell", "Bot · Shell"]);
     act(() => port().focusSurface(chat));
-    expect(bottomTabs(port())).toEqual(["Timber · Shell", "Bravo · Shell"]);
+    expect(bottomTabs(port())).toEqual(["Tech · Shell", "Bot · Shell"]);
     expect(port().state.surfaces[a!.surfaceId]?.terminalBinding?.endpoint.endpointId).toBe(`local-session-shell:${architect}`);
     expect(port().state.surfaces[b!.surfaceId]?.terminalBinding?.endpoint.endpointId).toBe(`local-session-shell:${worker}`);
   });
@@ -127,16 +127,16 @@ describe("story 3: Shell tabs", () => {
     expect(isShellTabOpen(port())).toBe(true);
   });
 
-  // T-910 railfix (Owner, 2026-12-10): the Browser now defaults to the right rail, so it
+  // railfix: the Browser now defaults to the right rail, so it
   // joins the Shells' bottom strip only when named there (was: its default open).
   it("puts the session Shell, the Main shell and a Browser named to the bottom in one bottom strip (main-v4)", () => {
     const port = mountLayout();
     act(() => {
-      started(port(), architect, "Timber · Shell");
+      started(port(), architect, "Tech · Shell");
       openMainShellTab(port(), { cwd: "/repo" });
       port().openTab!({ kind: "browser", title: "Browser" }, { target: "bottom" });
     });
-    expect(bottomTabs(port())).toEqual(["Timber · Shell", MAIN_SHELL_TITLE, "Browser"]);
+    expect(bottomTabs(port())).toEqual(["Tech · Shell", MAIN_SHELL_TITLE, "Browser"]);
   });
 
   // r2/r2.1/r2.2: main shows its one thing; a plain open there replaces it or joins as a
@@ -145,14 +145,14 @@ describe("story 3: Shell tabs", () => {
     const port = mountLayout();
     const chat = port().state.regions.main.activeSurfaceId!;
     act(() => {
-      started(port(), architect, "Timber · Shell");
+      started(port(), architect, "Tech · Shell");
       openMainShellTab(port(), { cwd: "/repo" });
-      started(port(), worker, "Bravo · Shell");
+      started(port(), worker, "Bot · Shell");
     });
     const main = mainPaneLeaf(port().state)!;
     expect(leafTabIds(main)).toEqual([chat]);
     expect(port().state.surfaces[chat]?.tabbedIn).not.toBe(true);
-    expect(bottomTabs(port())).toEqual(["Timber · Shell", MAIN_SHELL_TITLE, "Bravo · Shell"]);
+    expect(bottomTabs(port())).toEqual(["Tech · Shell", MAIN_SHELL_TITLE, "Bot · Shell"]);
   });
 
   it("never opens an unstarted session's Shell, and an existing projection is not proof it started", () => {
@@ -168,7 +168,7 @@ describe("story 3: Shell tabs", () => {
   it("does not borrow a session started in another layout owner (window)", () => {
     const first = mountLayout();
     const second = mountLayout();
-    act(() => { started(first(), architect, "Timber · Shell"); });
+    act(() => { started(first(), architect, "Tech · Shell"); });
     act(() => { expect(openSessionShellTab(second(), { sessionKey: architect })).toBeNull(); });
     expect(hasStartedOperatorShell(second(), architect)).toBe(false);
     expect(bottomTabs(second())).toEqual([]);
@@ -177,12 +177,12 @@ describe("story 3: Shell tabs", () => {
   it("closing the tab leaves the Shell started; reopening reattaches the same endpoint without a cwd", () => {
     const port = mountLayout();
     let tab!: ReturnType<typeof openSessionShellTab>;
-    act(() => { tab = started(port(), architect, "Timber · Shell"); });
+    act(() => { tab = started(port(), architect, "Tech · Shell"); });
     act(() => port().closeSurface(tab!.surfaceId));
     expect(port().state.surfaces[tab!.surfaceId]).toBeUndefined();
     expect(hasStartedOperatorShell(port(), architect)).toBe(true);
     let reopened!: ReturnType<typeof openSessionShellTab>;
-    act(() => { reopened = openSessionShellTab(port(), { sessionKey: architect, title: "Timber · Shell" }); });
+    act(() => { reopened = openSessionShellTab(port(), { sessionKey: architect, title: "Tech · Shell" }); });
     expect(reopened?.endpointId).toBe(tab!.endpointId);
     expect(port().state.surfaces[reopened!.surfaceId]?.terminalBinding?.endpoint.metadata).toEqual({ operatorDrawer: true });
   });
@@ -190,7 +190,7 @@ describe("story 3: Shell tabs", () => {
   it("moving the Shell tab to another pane keeps its surface and endpoint (so its PTY attachment)", () => {
     const port = mountLayout();
     let tab!: ReturnType<typeof openSessionShellTab>;
-    act(() => { tab = started(port(), architect, "Timber · Shell"); });
+    act(() => { tab = started(port(), architect, "Tech · Shell"); });
     const top = mainPaneLeaf(port().state)!;
     act(() => port().moveTab!(tab!.surfaceId, { kind: "tab", leafId: top.id }));
     const moved = port().state.surfaces[tab!.surfaceId];
@@ -216,7 +216,7 @@ describe("story 3: Shell tabs", () => {
     expect(port().state).toBe(before);
   });
 
-  // Carried from the retired drawer test (operatorShellDrawer.t975): Coding Mode's own
+  // Carried from the retired drawer test (operatorShellDrawer.): Coding Mode's own
   // exclusive bottom Shell is never taken over or replaced.
   it("leaves Coding Mode's exclusive bottom Shell alone", () => {
     const port = mountLayout();
@@ -228,7 +228,7 @@ describe("story 3: Shell tabs", () => {
       });
     });
     let tab!: ReturnType<typeof openSessionShellTab>;
-    act(() => { tab = started(port(), architect, "Timber · Shell"); });
+    act(() => { tab = started(port(), architect, "Tech · Shell"); });
     expect(tab).not.toBeNull();
     expect(port().state.surfaces[coding]?.kind).toBe("shell");
     expect(surfaceIdsInTree(port().state.regions.bottom.tree ?? port().state.regions.bottom.previousTree ?? null))
@@ -239,7 +239,7 @@ describe("story 3: Shell tabs", () => {
     const port = mountLayout();
     const chat = port().state.regions.main.activeSurfaceId!;
     let tab!: ReturnType<typeof openSessionShellTab>;
-    act(() => { tab = started(port(), architect, "Timber · Shell"); });
+    act(() => { tab = started(port(), architect, "Tech · Shell"); });
     expect(isShellTabShowing(port().state, tab!.surfaceId)).toBe(true);
     act(() => port().focusSurface(chat));
     expect(isShellTabShowing(port().state, tab!.surfaceId)).toBe(false);
@@ -252,7 +252,7 @@ describe("story 3: Shell tabs", () => {
     const terminalClose = vi.fn(async () => undefined);
     vi.stubGlobal("lensElectron", { terminalClose });
     let tab!: ReturnType<typeof openSessionShellTab>;
-    act(() => { tab = started(port(), architect, "Timber · Shell"); });
+    act(() => { tab = started(port(), architect, "Tech · Shell"); });
     await act(async () => { await endShellTab(port(), tab!.surfaceId); });
     expect(terminalClose).toHaveBeenCalledExactlyOnceWith(`local-session-shell:${architect}`);
     expect(port().state.surfaces[tab!.surfaceId]).toBeUndefined();

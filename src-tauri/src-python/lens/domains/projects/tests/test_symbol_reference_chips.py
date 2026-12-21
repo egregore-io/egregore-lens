@@ -1,4 +1,4 @@
-"""T-1480 regression tests: symbol URI validation, multi-language symbol resolution, and page-save checks."""
+"""regression tests: symbol URI validation, multi-language symbol resolution, and page-save checks."""
 from __future__ import annotations
 
 from pathlib import Path

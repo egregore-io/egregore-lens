@@ -409,13 +409,13 @@ provider: the host passes a `CommentDelivery`
   recipient (the exact runtime-link identity), state}`; `state` (online,
   offline, unavailable, unresolved) is shown, never a reason to send or not.
 - `ownerLinkId`: the subject's OWNER while it is a current target (exact
-  target id; names never match), else `null` (Owner 2026-12-10). A task's
+  target id; names never match), else `null` (Operator 2026-12-10). A task's
   owner is its assignee (the ticket's "Owner"); a decision's is its asking
   agent by exact project target ID (T-1428). Only a decision without asking
   metadata defaults to the project manager. Explicit non-agent, unavailable and
   ambiguous requesters do not redirect to the manager. For files, use the assigned file owner (Files threads, Files HTML and
   PDF review, Mockups). It replaces `askerLinkId` and `assigneeLinkId`
-  (retired 2026-12-10, Owner's routing rule). The Action Board's Owner picker
+  (retired 2026-12-10, Operator's routing rule). The Action Board's Owner picker
   (task detail and new task) stores a linked agent by its exact target id
   (`linkedTicketOwners`; an id that is not exactly one target's is not
   offered) and shows it by name, so a task given to an agent there has that
@@ -441,7 +441,7 @@ provider: the host passes a `CommentDelivery`
 
 Behaviour (`CommentThreads`, `useCommentThreads`, the one send path
 `src/ui/features/comments/sendComment.ts`; each line tested). **Simplified per
-Owner 2026-12-10 (T-981):** "this is just supposed to be a parser: check how
+Operator 2026-12-10 (T-981):** "this is just supposed to be a parser: check how
 many are mentioned, send them all in nexus." Lens parses, records and hands
 over; delivery, queueing and retry are Nexus's.
 
@@ -458,14 +458,14 @@ over; delivery, queueing and retry are Nexus's.
      assignee, a decision's asking agent, a file's assigned file owner)
      and each agent @mentioned in THAT comment. Nobody else is a default.
      With no owner and no mention, the comment is saved only (Save only as an
-     explicit choice is undecided by Owner and not specified here).
+     explicit choice is undecided by Operator and not specified here).
    - **Resolved at Send, from live data.** When Send is pressed, the host's
      CURRENT delivery (its live roster and links, read through a getter or
      ref, never a copy captured while typing) resolves every name
-     (`resolveCommentRecipients`). "@bravo" goes to whichever agent is bravo in
+     (`resolveCommentRecipients`). "@reviewer" goes to whichever agent is reviewer in
      live data at that moment (a live agent: state `online` or `offline`). A
      name that is not exactly one live agent is not sent and the comment says
-     "@bravo isn't a live agent." (or that it matches more than one). The owner
+     "@reviewer isn't a live agent." (or that it matches more than one). The owner
      is checked by its exact id: an id that is not a live agent now gets
      nothing and the comment says the owner isn't reachable. Names never
      stand in for the owner. Nothing pins an @name to an id before Send: the
@@ -479,7 +479,7 @@ over; delivery, queueing and retry are Nexus's.
      to them. Type @ to send it to someone else as well."), and the field's
      first line is indented by the chip's width so the mirror stays aligned
      with the text; the mentions follow as in-field chips. Once saved or
-     sent, the owner's `@name` leads the saved text ("@triage I need this to
+     sent, the owner's `@name` leads the saved text ("@manager I need this to
      change") through the shared `withOwnerLead`; text that already mentions
      the owner keeps it where it was written. The typed text (before the
      lead) is what is parsed, so the owner is reached by id only.
@@ -488,14 +488,14 @@ over; delivery, queueing and retry are Nexus's.
      `MENTION_END`) decides the chips and the parse alike: an "@" at the
      start, after whitespace or after an opening bracket or quote (so "(@ray)"
      counts), matched case-insensitively ("@RAY"), and not followed by more
-     name characters (an email, or a dotted name like @bravo.ops@agent-box, is
+     name characters (an email, or a dotted name like @reviewer.ops@agent-box, is
      not a mention). `mentionedNames` adds bare @names no agent has by the
      same rules, so an unknown name is reported rather than dropped.
    - **No sticky thread membership.** Mentioning someone never adds them for
      later comments, and no thread row decides who a comment goes to. There
      is no recipient picker, no Remove or Leave control and no "Add & send".
-   - **A reply is routed by itself.** A reply that mentions @nimbus goes to
-     nimbus plus the owner; the thread's earlier mentions do not route later
+   - **A reply is routed by itself.** A reply that mentions @peer goes to
+     peer plus the owner; the thread's earlier mentions do not route later
      comments.
    - The Send button names this comment's recipients as the live data reads
      them while typing (a preview only; the send resolves again at Send);
@@ -680,8 +680,8 @@ expansion and scrolling the last table column into view inside the comment.
   send through the link's own provider with the host-stamped provider id;
   a gone or changed link refused; a provider throw contained; a failing
   project read contained).
-- `src/ui/features/comments/mentionRoutingEnforcement.test.tsx`: Owner's routing rule
-  (2026-12-10) and Timber's HOLD H1-H3: a comment goes to its own mentions
+- `src/ui/features/comments/mentionRoutingEnforcement.test.tsx`: Operator's routing rule
+  (2026-12-10) and Sender's HOLD H1-H3: a comment goes to its own mentions
   plus the owner, other defaults only if mentioned; one tokenizer (a chip
   shown means a route, "(@ray)" and "@RAY" count, an email or dotted name
   shows no chip and routes nobody); no sticky membership after a remove
@@ -785,7 +785,7 @@ expansion and scrolling the last table column into view inside the comment.
   disclosures. A local reply says “Reply” and a routed reply names the
   recipients. The composer sends through
   `useProjectCommentDelivery({projectId: the task's project, assigneeId})`
-  with the same routing rule, the assignee as owner (Owner 2026-11-25: reply
+  with the same routing rule, the assignee as owner (Operator 2026-11-25: reply
   without leaving the tab). The task reference on the row stays a separate link that opens the
   task in the project's Action Board tab at that thread. The project's
   decisions that have threads are rows of the same kind (`D-<n>`, question,
@@ -828,7 +828,7 @@ expansion and scrolling the last table column into view inside the comment.
   exists." and turns read-only; either way nothing is written, admitted or
   sent and the draft stays. Sending: the host passes
   `useProjectCommentDelivery({projectId, decisionAsker})` as `delivery` (core comments
-  cannot build one), so who it goes to follows Owner's routing rule above,
+  cannot build one), so who it goes to follows Operator's routing rule above,
   as for a task: the decision's owner is its requesting agent
   (`ownerLinkId`), plus the agents each comment mentions. Without
   `delivery`, comments are saved only.
@@ -842,14 +842,14 @@ expansion and scrolling the last table column into view inside the comment.
   recipientLabel, recipientKey, note, send(text, expected?)}` for
   a host with its own note box. A note goes to the decision's owner (its
   requesting agent) plus the agents the note itself @mentions, the owner
-  first, under Owner's routing rule (T-981 r2: the decision card's Discuss
+  first, under Operator's routing rule (T-981 r2: the decision card's Discuss
   note included); nobody else is a default. Mentions are read as the panel
   reads them (`mentionTargetsOf` and `mentionedTargetsIn` in
   `recipientDecision.ts`, on the shared tokenizer) from the delivery shown at
   the call, and the saved text leads with the owner's `@name`
   (`withOwnerLead`). `recipientLabel` names the owner; a sent note's result
   carries `sentTo` (every recipient by name, owner first), which the decision
-  card's status shows as avatar chips ("Sent to @triage @bravo", T-981 r2.1). `recipientKey` is opaque, bound as the
+  card's status shows as avatar chips ("Sent to @manager @reviewer", T-981 r2.1). `recipientKey` is opaque, bound as the
   panel binds a recipient (link, identity, row): the recipient's link
   id, its exact identity (project, kind, source, target id), the thread it
   goes to (empty for a new one) and its admission row on that thread (empty
@@ -1053,12 +1053,12 @@ expansion and scrolling the last table column into view inside the comment.
   permits the fallback to the window's active project (the projects rail's
   `activeProjectIdForRail`: the main surface's project, or its chat
   session's), and a new thread's subject then names that project
-  (`projectId`); its manager is no default (Owner's routing rule). A failed observation, an answer that
+  (`projectId`); its manager is no default (Operator's routing rule). A failed observation, an answer that
   does not say (`projectId` undefined) or a port that cannot observe is not
   "no project": the reader keeps the last answer for the file, and before
   any answer it offers no agent. With neither project and no file owner,
   comments are saved here only unless they mention an agent. Who a file
-  comment goes to is Owner's routing rule: the file's assigned owner
+  comment goes to is Operator's routing rule: the file's assigned owner
   (`ownerLinkId`) plus the agents it mentions, the owner's chip first. The
   projectless file comment thread uses the same composer (mention list,
   in-field chips, owner chip first); the panel's "Draft · goes to @owner ▾"
@@ -1122,7 +1122,7 @@ peeks. It resolves the exact task or decision subject, reads the count without
 opening a thread, and creates a first thread only when the person posts.
 Needs you ticket, install and discussion rows host the Ticket Rail's
 `CommentThreads` (`presentation="card"`) with `useProjectCommentDelivery`,
-giving Owner's routing rule (the owner plus each comment's mentions; the
+giving Operator's routing rule (the owner plus each comment's mentions; the
 asking agent only if mentioned), C40 delivery and receipts in place while
 keeping no-project tickets with no owner and no mention save-only
 (`NO_PROJECT_REASON`). `SubjectDiscussionProvider`
@@ -1146,7 +1146,7 @@ sending; accepted-by-bus receipts never imply the recipient read the message.
 Failed/unknown receipts retain the frozen message for a retry. Identity ids
 are canonical ids (for Nexus, the runtime link's agent target id), never names.
 
-### Ticket references inside chat (T-454, Owner 2026-11-27)
+### Ticket references inside chat (T-454, Operator 2026-11-27)
 
 The shared ChatPanel selects right-rail activation for ordinary ticket-chip
 clicks in all chat adapters, independent of the active project or a mounted
@@ -1191,13 +1191,13 @@ replacing live state, refuse when unsaved local edits exist, and preserve
 disk-baseline signature and encryption protections. Legacy overlay versions
 (`edits.length > 0`) cannot be restored as raw PDF bytes.
 
-**Save, then Send** (T-1035 slices 1–2; routing per Owner's rule of
+**Save, then Send** (T-1035 slices 1–2; routing per the rule of
 2026-12-10). On PDF and HTML review, saving a note or reply only stores it; it
 never sends or captures, even when it names an agent. The saved text leads with
 the file owner's `@name` (`withOwnerLead`), and mentions are read by the shared
 tokenizer (`mentionSpans`). One **Send island** (`ReviewSendIsland`, the same
 one Mock-ups use, C47 N2) sends every waiting note. Since T-981's
-simplification (Owner 2026-12-10) each note is sent on its own through the one
+simplification (Operator 2026-12-10) each note is sent on its own through the one
 send path (`sendComment`, "Sending to an agent"): at Send, from live data, to
 the file's assigned owner (exact id, if live) plus the agents THAT note's text
 @mentions, one ordinary Nexus send each, the text only, with Nexus's result
@@ -1245,12 +1245,12 @@ backed by `CommentsPort.getFileOwner` / `setFileOwner` / `listFileUnsent`:
   unique match within the active project's linked targets.
 - **Individual compose vs Batch Send:** when ownership has settled to a live
   linked agent owner, `useFileOwnership` sets `ownerLinkId` to that owner, so
-  every individual comment goes to it plus the agents it mentions (Owner's
-  routing rule); when settled as human (`Owner`), unassigned, or
+  every individual comment goes to it plus the agents it mentions (Operator's
+  routing rule); when settled as human (`Operator`), unassigned, or
   owner-not-found, `ownerLinkId` is `null` and a comment goes only to the
   agents it mentions (none: saved only), never to a project manager or
   assignee by default.
-- **Send of saved drafts (T-981 simplified, Owner 2026-12-10):** the bar's
+- **Send of saved drafts (T-981 simplified, Operator 2026-12-10):** the bar's
   Send sends EACH waiting draft through the one send path (`sendComment`):
   that draft's owner (the file owner, by exact id, if live at Send) plus the
   agents its own text @mentions, one ordinary Nexus send each, the text only,

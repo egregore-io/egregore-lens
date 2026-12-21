@@ -74,7 +74,7 @@ beforeAll(() => {
 afterEach(() => cleanup());
 
 describe("comments on selected text in a Markdown file's source view", () => {
-  // Owner, 2026-11-25: selecting text and commenting on exactly that selection works in the source view too.
+  //: selecting text and commenting on exactly that selection works in the source view too.
   it("selected text offers a comment on its own lines with the text as its words, one line or several", async () => {
     const PATH = "/repo/docs/design.md";
     const SAVED = ["## 10. Questions", "", "**Q1. After-receipt notes.**", "Question: keep both, or only the Gateway?", "- a. Only the Gateway."].join("\n");

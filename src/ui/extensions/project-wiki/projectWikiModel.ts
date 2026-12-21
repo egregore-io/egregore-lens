@@ -200,8 +200,8 @@ export function nerveSectionOfDoc(doc: ProjectDocSummary): string {
 
 /**
  * Who a row names: the page's file owner, else its `author:` header shown the
- * same way (Plank, design answer 2). The backend resolves it (`page_owner`),
- * so an owner Owner cleared names nobody. Without that answer: the header's
+ * same way (Visitor, design answer 2). The backend resolves it (`page_owner`),
+ * so an owner Operator cleared names nobody. Without that answer: the header's
  * `owner:`, else `author:`. Null when nobody is named.
  */
 export function nerveDocOwner(doc: ProjectDocSummary): string | null {
@@ -277,7 +277,7 @@ export function nerveContributors(docs: readonly ProjectDocSummary[]): string[] 
   return [...people.values()];
 }
 
-/** "triage writes here", "triage and Plank write here", "triage, Plank and 3 others write here". */
+/** "manager writes here", "manager and Visitor write here", "manager, Visitor and 3 others write here". */
 export function nerveContributorsLine(names: readonly string[]): string {
   if (!names.length) return "";
   if (names.length === 1) return `${names[0]} writes here`;

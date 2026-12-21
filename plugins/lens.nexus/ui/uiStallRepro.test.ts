@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-1082 failing repros on Lens main (f6db13a3f, including Vector's V7 9de8a2752):
+// failing repros on Lens main (f6db13a3f, including Worker's 9de8a2752):
 // Proves concrete mechanisms where Lens rail and/or chat stop updating completely
 // until a Ctrl+R reload.
 import { fleetLanesFrom } from "./nexusLanes.testShim";
@@ -8,7 +8,7 @@ import type { PluginContext } from "./plugin-api";
 import { NexusUi } from "./runtime";
 
 const gateway = "http://127.0.0.1:4100";
-const localAgent = { agentId: "a_s_triage", sessionId: "s_triage" };
+const localAgent = { agentId: "a_s_planner", sessionId: "s_planner" };
 const instances: NexusUi[] = [];
 
 afterEach(() => {
@@ -124,7 +124,7 @@ describe("Lens main UI stall-until-reload reproductions", () => {
       }
       if (verb === "members") {
         return {
-          members: [{ name: "triage", ...localAgent, agent: "claude", presence: "online" }],
+          members: [{ name: "planner", ...localAgent, agent: "claude", presence: "online" }],
         };
       }
       if (verb === "threads") return { threads: [] };
@@ -157,14 +157,14 @@ describe("Lens main UI stall-until-reload reproductions", () => {
     instances.push(ui);
 
     await ui.store.refresh();
-    const release = ui.retainSessionObserver("triage", localAgent.sessionId, localAgent);
-    await ui.bootstrapSession("triage", localAgent.sessionId, true, localAgent);
+    const release = ui.retainSessionObserver("planner", localAgent.sessionId, localAgent);
+    await ui.bootstrapSession("planner", localAgent.sessionId, true, localAgent);
     await vi.advanceTimersByTimeAsync(0);
     try {
       // Push-driven read #2 hits the token-rotation stale-scope error; the bounded
       // quiet retry runs read #3 automatically and paints rev=2 without polling.
       listeners.get("session-stream")?.({
-        session: "triage",
+        session: "planner",
         gateway,
         agentId: localAgent.agentId,
         runtimeSessionId: localAgent.sessionId,
@@ -173,7 +173,7 @@ describe("Lens main UI stall-until-reload reproductions", () => {
       });
       await advance(2_000);
       const bodies = ui
-        .sessionConversationRows("triage", "Owner", localAgent)
+        .sessionConversationRows("planner", "Supervisor", localAgent)
         .map((row) => row.body);
       expect(transcriptReads).toBeGreaterThanOrEqual(3);
       expect(bodies).toContain("reply after rotation");
@@ -207,7 +207,7 @@ describe("Lens main UI stall-until-reload reproductions", () => {
       }
       if (verb === "members") {
         return {
-          members: [{ name: "triage", ...localAgent, agent: "claude", presence: "online" }],
+          members: [{ name: "planner", ...localAgent, agent: "claude", presence: "online" }],
         };
       }
       if (verb === "threads") return { threads: [] };
@@ -239,8 +239,8 @@ describe("Lens main UI stall-until-reload reproductions", () => {
 
     await ui.store.refresh();
     expect(ui.store.getSnapshot().status?.connected).toBe(true);
-    const release = ui.retainSessionObserver("triage", localAgent.sessionId, localAgent);
-    await ui.bootstrapSession("triage", localAgent.sessionId, true, localAgent);
+    const release = ui.retainSessionObserver("planner", localAgent.sessionId, localAgent);
+    await ui.bootstrapSession("planner", localAgent.sessionId, true, localAgent);
     await vi.advanceTimersByTimeAsync(0);
     try {
       // One transient non-transport status() failure (e.g. 30s bridge timeout).

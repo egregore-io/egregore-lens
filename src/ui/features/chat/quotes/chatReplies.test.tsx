@@ -95,8 +95,8 @@ const ROWS: ChatStreamRow[] = [
     content: "The stall is a queue deadlock on same-second sends",
     timestamp: AT,
     metadata: {
-      author: { id: "s_falcon", name: "falcon", kind: "agent" },
-      nexus: { mode: "session", target: "falcon", messageId: "m_4079e6ae" },
+      author: { id: "s_fixer", name: "fixer", kind: "agent" },
+      nexus: { mode: "session", target: "fixer", messageId: "m_4079e6ae" },
     },
   },
   {
@@ -106,8 +106,8 @@ const ROWS: ChatStreamRow[] = [
     content: "Can you prove it?",
     timestamp: AT + 60_000,
     metadata: {
-      author: { id: "owner", name: "owner", kind: "human" },
-      nexus: { mode: "session", target: "falcon", messageId: "m_2" },
+      author: { id: "host", name: "host", kind: "human" },
+      nexus: { mode: "session", target: "fixer", messageId: "m_2" },
     },
   },
 ];
@@ -118,7 +118,7 @@ describe("chatReplies wire format (v23 A-095..A-100)", () => {
       {
         rowId: "r1",
         messageId: "m_4079e6ae",
-        author: "falcon",
+        author: "fixer",
         authorKind: "agent",
         excerpt: "The stall is a queue deadlock on same-second sends",
         timestamp: AT,
@@ -127,7 +127,7 @@ describe("chatReplies wire format (v23 A-095..A-100)", () => {
     );
     const parsedReply = parseReplyMessage(composed);
     expect(parsedReply.reply).toEqual({
-      author: "falcon",
+      author: "fixer",
       messageId: "m_4079e6ae",
       excerpt: "The stall is a queue deadlock on same-second sends",
     });
@@ -137,12 +137,12 @@ describe("chatReplies wire format (v23 A-095..A-100)", () => {
   });
 
   it("coexists cleanly when a message carries both a Reply header and a Quote block", () => {
-    const withQuote = `> Quoting falcon, message m_4079e6ae:\n> queue deadlock\n\nFix merged`;
+    const withQuote = `> Quoting fixer, message m_4079e6ae:\n> queue deadlock\n\nFix merged`;
     const composed = composeReplyMessage(
       {
         rowId: "r2",
         messageId: "m_2",
-        author: "owner",
+        author: "host",
         authorKind: "human",
         excerpt: "Can you prove it?",
         timestamp: AT + 60_000,
@@ -151,7 +151,7 @@ describe("chatReplies wire format (v23 A-095..A-100)", () => {
     );
     const { reply, body: afterReply } = parseReplyMessage(composed);
     const { quotes, body } = parseQuotedMessage(afterReply);
-    expect(reply?.author).toBe("owner");
+    expect(reply?.author).toBe("host");
     expect(reply?.messageId).toBe("m_2");
     expect(quotes).toHaveLength(1);
     expect(quotes[0]?.text).toBe("queue deadlock");
@@ -190,13 +190,13 @@ describe("mounted ChatPanel whole-message Reply flow (v23 A-095..A-100, Ruling 5
     fireEvent.click(screen.getByRole("button", { name: "Reply to r1" }));
     const chip = screen.getByTestId("chat-reply-chip");
     expect(chip.textContent).toContain("Replying to");
-    expect(chip.textContent).toContain("falcon");
+    expect(chip.textContent).toContain("fixer");
     expect(chip.textContent).toContain("The stall is a queue deadlock");
 
     expect(screen.queryByRole("button", { name: "Quote r2" })).toBeNull();
 
     // × clears just the Reply target.
-    fireEvent.click(screen.getByRole("button", { name: "Cancel reply to falcon" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel reply to fixer" }));
     expect(screen.queryByTestId("chat-reply-chip")).toBeNull();
 
     // Esc in the composer clears an active Reply chip.
@@ -220,7 +220,7 @@ describe("mounted ChatPanel whole-message Reply flow (v23 A-095..A-100, Ruling 5
     const sent = (submit.mock.calls[0]![0] as { text: string }).text;
     const parsed = parseReplyMessage(sent);
     expect(parsed.reply).toEqual({
-      author: "falcon",
+      author: "fixer",
       messageId: "m_4079e6ae",
       excerpt: "The stall is a queue deadlock on same-second sends",
     });
@@ -314,7 +314,7 @@ describe("mounted ChatPanel whole-message Reply flow (v23 A-095..A-100, Ruling 5
       {
         rowId: "r1",
         messageId: "m_4079e6ae",
-        author: "falcon",
+        author: "fixer",
         authorKind: "agent",
         excerpt: "The stall is a queue deadlock on same-second sends",
         timestamp: AT,
@@ -334,7 +334,7 @@ describe("mounted ChatPanel whole-message Reply flow (v23 A-095..A-100, Ruling 5
     const { unmount } = mountPanel({ rows: rowsWithReply });
 
     const header = screen.getByTestId("chat-message-reply-header");
-    expect(header.textContent).toContain("falcon");
+    expect(header.textContent).toContain("fixer");
     expect(header.getAttribute("data-jumpable")).toBe("true");
     fireEvent.click(header);
     expect(screen.getByTestId("transcript").getAttribute("data-revealed-row")).toBe("r1");

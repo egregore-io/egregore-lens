@@ -14,6 +14,7 @@ from .models import Status
 from .resources import (
     AgentsResource,
     DevicesResource,
+    DlqResource,
     EventsResource,
     IdentityResource,
     LinksResource,
@@ -57,6 +58,7 @@ class Nexus:
         self._http: HttpTransport | None = http_transport
         self.identity = IdentityResource(self)
         self.devices = DevicesResource(self)
+        self.dlq = DlqResource(self)
         self.links = LinksResource(self)
         self.members = MembersResource(self)
         self.agents = AgentsResource(self)

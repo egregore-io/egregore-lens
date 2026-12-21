@@ -1,10 +1,10 @@
-// Send bar for a file's waiting comments (T-660, matching file-ownership-v1.html;
-// simplified T-981, Owner 12-10).
+// Send bar for a file's waiting comments (matching file-ownership-v1.html;
+// simplified).
 //
 // Shows when a file has waiting (saved, never sent) comments or just sent some:
 // - Agent owner: "Send N comments to @owner": each comment goes, on its own, to the owner
 //   plus whom it @mentions (one Nexus send per recipient); per comment, Nexus's answer.
-// - Human owner (Owner): "Save N notes for Owner" (local only, zero agent ping)
+// - Human owner (Operator): "Save N notes for Operator" (local only, zero agent ping)
 // - Unassigned: no-owner guard with optional "Assign PM @pm" + "Pick owner"
 import "./file-ownership.css";
 import { useState } from "react";
@@ -181,7 +181,7 @@ export function FileOwnershipBar({
     );
   }
 
-  // Human owner (Owner): local save only, never pings an agent
+  // Human owner (Operator): local save only, never pings an agent
   if (owner.kind === "human") {
     return (
       <div className="lens-file-batch-bar" data-state="draft">
@@ -190,7 +190,7 @@ export function FileOwnershipBar({
             {unsentCount} {draftWord}
           </span>
           <span className="lens-file-batch-provenance">
-            Owner is <strong>{owner.label || "Earl"}</strong> (human) — saves locally, no agent ping
+            Owner is <strong>{display}</strong> (human) — saves locally, no agent ping
           </span>
         </div>
         <div className="lens-file-batch-actions">
@@ -200,7 +200,7 @@ export function FileOwnershipBar({
             data-variant="good"
             onClick={onSaveLocalForHuman}
           >
-            Save {unsentCount} {noteWord} for {owner.label || "Earl"}
+            Save {unsentCount} {noteWord} for {display}
           </button>
         </div>
         {ownerError ? (

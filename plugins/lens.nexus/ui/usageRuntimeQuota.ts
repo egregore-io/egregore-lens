@@ -1,8 +1,8 @@
 /**
  * Strict immutable `account_ref`-keyed merge of live local runtime
- * `modelReport.telemetry.quota` observations into Gateway `AccountView[]` (T-1512).
+ * `modelReport.telemetry.quota` observations into Gateway `AccountView[]`.
  *
- * Invariants (Owner / T-1507 / T-1511):
+ * Invariants (Operator):
  * - Readings, resets, and stale states are keyed strictly by immutable `account_ref` (`acc_<ulid>`).
  * - Proxy / runtime bindings must be resolved to `accountRef` at observation time.
  * - Never guess or fall back from provider/harness, label, or current agent alone.

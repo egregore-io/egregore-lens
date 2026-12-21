@@ -1,4 +1,4 @@
-// Memory in use and restart history (T-1526) from GET /api/v1/admin/memory,
+// Memory in use and restart history from GET /api/v1/admin/memory,
 // through the plugin command admin_memory_usage. The route needs admin, so a
 // paired device, an older Gateway or an offline one reads as null and the
 // pages keep their "not available yet" state. Readings are never invented.
@@ -84,7 +84,7 @@ export function readingFor(memory: AdminMemory | null, agentId: string | null | 
   return agentId ? (memory?.agents.find((a) => a.agentId === agentId) ?? null) : null;
 }
 
-/** "Started by Owner", "Restarted after update", "Restarted at its memory limit". */
+/** "Started by Operator", "Restarted after update", "Restarted at its memory limit". */
 export function restartText(r: RestartRecord): string {
   if (r.reason === "user") return r.actor ? `Restarted by ${r.actor}` : "Restarted by hand";
   if (r.reason === "update") return "Restarted after update";

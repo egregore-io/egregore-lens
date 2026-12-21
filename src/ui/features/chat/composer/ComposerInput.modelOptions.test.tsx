@@ -94,7 +94,7 @@ describe("composer model options column", () => {
     const sheet = document.createElement("div");
     document.body.append(sheet);
     try {
-      const select = vi.fn(), onOpen = vi.fn();
+      const select = vi.fn().mockRejectedValueOnce({ selectionFailure: "refused" }), onOpen = vi.fn();
       const agent = { open: vi.fn(), close: vi.fn(), target: null as HTMLElement | null };
       const contract = buildContract({ modelOptions: levels(select) });
       contract.core.composer.terminalDoor = { label: "Open triage's terminal", onOpen };
@@ -104,7 +104,7 @@ describe("composer model options column", () => {
       </SurfaceFrameContext.Provider>);
       expect(header.container.textContent).toBe("triage · GPT-5.5");
       expect(header.container.querySelectorAll("button")).toHaveLength(1);
-      fireEvent.click(screen.getByRole("button", { name: /trisha/ }));
+      fireEvent.click(screen.getByRole("button", { name: /triage/ }));
       expect(agent.open).toHaveBeenCalledOnce();
       expect(screen.queryByRole("menu")).toBeNull();
       header.rerender(<PhoneTitleSlot surfaceId="chat" title="triage" agent={{ ...agent, target: sheet }} />);
@@ -112,6 +112,10 @@ describe("composer model options column", () => {
       expect(sheet.contains(slider)).toBe(true);
       fireEvent.change(slider, { target: { value: "2" } });
       await waitFor(() => expect(select).toHaveBeenCalledExactlyOnceWith("high"));
+      const refusal = await screen.findByRole("alert");
+      expect(sheet.contains(refusal)).toBe(true);
+      expect(refusal.textContent).toMatch(/effort change refused/i);
+      expect(slider.getAttribute("aria-valuetext")).toBe("Medium");
       const picker = screen.getByRole("button", { name: /Model.*GPT/ });
       expect(sheet.contains(picker)).toBe(true);
       fireEvent.pointerDown(picker, { button: 0, ctrlKey: false });
@@ -188,6 +192,30 @@ describe("composer model options column", () => {
     }
   });
 
+  it("shows a failed effort pick beside the slider and keeps the confirmed effort", async () => {
+    const select = vi.fn().mockRejectedValueOnce(new Error("opaque backend detail"));
+    composer({ modelOptions: levels(select) });
+    openMenu();
+    const slider = await screen.findByRole("slider", { name: "Effort" });
+    fireEvent.change(slider, { target: { value: "2" } });
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toMatch(/effort/i);
+    expect(alert.textContent).not.toContain("opaque backend detail");
+    expect(slider.getAttribute("aria-valuetext")).toBe("Medium");
+    fireEvent.change(slider, { target: { value: "2" } });
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  });
+
+  it("keeps a stale effort refusal in its own session", async () => {
+    const select = vi.fn().mockRejectedValueOnce({ selectionFailure: "catalog_changed" });
+    const view = composer({ modelOptions: levels(select) }, { sessionId: "first" });
+    openMenu();
+    fireEvent.change(await screen.findByRole("slider", { name: "Effort" }), { target: { value: "2" } });
+    expect((await screen.findByRole("alert")).textContent).toMatch(/catalog changed/i);
+    view.rerenderProfile({ modelOptions: levels() }, { sessionId: "second" });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("names the current effort on the chip", () => {
     composer({ modelOptions: levels() });
     expect(screen.getByTestId("composer-chip-effort").textContent).toBe("Medium");
@@ -198,7 +226,7 @@ describe("composer model options column", () => {
     composer({ modelOptions: levels(select) });
     openMenu();
     const panel = await screen.findByTestId("composer-model-options");
-    // "Reasoning" reads as Effort; the mode reads as Permissions (T-525).
+    // "Reasoning" reads as Effort; the mode reads as Permissions.
     expect(panel.textContent).toContain("Effort");
     const slider = screen.getByRole("slider", { name: "Effort" }) as HTMLInputElement;
     expect(slider.value).toBe("1");
@@ -901,7 +929,7 @@ describe("composer model options column", () => {
   });
 
   it.each(["applied-at-idle", "legacy-not-sent"] as const)(
-    "a busy switch is queued silently and applied at idle, or rolls back silently on an older daemon (%s)",
+    "a busy switch is queued silently and applied at idle, or explains the rollback on an older daemon (%s)",
     async (outcome) => {
       vi.mocked(logInteraction).mockClear();
       vi.mocked(toast).mockClear();
@@ -978,6 +1006,7 @@ describe("composer model options column", () => {
         expect(readSnapshot().nativeSwitch?.status).toBe("not-sent");
         expect(project().activeModel?.provider).toBe("sonnet");
         expectQuietChip("Sonnet");
+        expect(screen.getByRole("alert").textContent).toMatch(/not sent/i);
       }
       expect(configureNative).toHaveBeenCalledTimes(1);
     },

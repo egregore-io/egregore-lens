@@ -17,7 +17,7 @@ Rules:
 - Recipients are an explicit selection stored on the thread (a caller may
   copy a default in at open; never a live alias). Removal is a tombstone.
 - A Send records one row per recipient the comment went to (``comments.entry_address``,
-  T-981: the owner and the @mentioned agents, resolved by the renderer at Send; nothing is
+  the owner and the @mentioned agents, resolved by the renderer at Send; nothing is
   admitted or frozen). Each row has its own append-only receipts (``not_sent``,
   ``accepted_by_bus``, ``failed``, ``unknown``): Nexus's answer, kept as data.
 - Storing or listing a thread never reads a file, sends a message or edits
@@ -26,7 +26,7 @@ Rules:
 
 Writes announce ``{threadId, subjectKind, subjectKey, change, entryId?,
 recipientId?}``. A ticket or decision discussion's change is queued as
-``thread.changed`` on the board lane inside the write transaction (T-1170
+``thread.changed`` on the board lane inside the write transaction (
 B3, ``board_lane.stage_thread``); any other subject's is emitted as
 ``comment_threads_changed`` after commit.
 """
@@ -60,7 +60,7 @@ from lens.domains.projects.action_board_rules import (
 from lens.domains.comments.availability import require_available
 from lens.domains.comments.file_threads import insert_anchor, project_for_path, with_file_anchors
 from lens.domains.comments.metadata import canonical_json, parse_stored as parse_stored_metadata
-from lens.domains.comments.metadata import validate_v1 as validate_metadata
+from lens.domains.comments.metadata import validate_metadata_payload as validate_metadata
 from lens.domains.projects import board_lane
 from lens.domains.projects.action_items import _read_connection, _write_transaction
 from lens.schemas import (
@@ -133,7 +133,7 @@ _ENTRY_COLUMNS = (
     "id, thread_id, number, kind, author_type, author_id, author_label, source, "
     "relay_provider_id, relay_message_id, body, created_at"
 )
-#: Read shape of a comment: the v1 columns plus the v2 metadata and reply fields.
+#: Read shape of a comment: the revision 1 columns plus the revision 2 metadata and reply fields.
 _ENTRY_READ_COLUMNS = _ENTRY_COLUMNS + ", metadata_json, reply_to_entry_id, reply_capability_id"
 _RECIPIENT_COLUMNS = "id, thread_id, project_id, kind, source, target_id, added_at, removed_at"
 _SNAPSHOT_COLUMNS = (
@@ -155,7 +155,7 @@ def capabilities() -> Any:
 
 class CommentMembershipChanged(RuntimeError):
     """Who a thread goes to changed since the caller read it (explicit-choice
-    successor 3, Bravo 2026-11-24). Raised inside the write transaction, before
+    successor 3). Raised inside the write transaction, before
     any mutation or event: nothing is added or admitted."""
 
     code = "comment_membership_changed"
@@ -188,7 +188,7 @@ def require_membership(conn: Any, thread_id: str, expected: Any) -> None:
 class CommentLinkChanged(RuntimeError):
     """A link the person chose is no longer the project's current link for
     its identity, or a written row has no chosen link (explicit-choice
-    successor 4, Bravo 2026-11-24). Raised inside the write transaction, before
+    successor 4). Raised inside the write transaction, before
     any mutation or event: nothing is added or admitted, and no other link
     is frozen in its place."""
 
@@ -1064,7 +1064,7 @@ _REPLIER_ROWS_MAX = 500
 def _repliers(conn: Any, thread_id: str) -> list[CommentReplier]:
     """Who replied on the thread, one per way of arriving and stored author id,
     with the newest time and label of its own replies; newest first. A
-    SUGGESTION source only (Bravo 2026-11-24): nothing here binds an identity,
+    SUGGESTION source only: nothing here binds an identity,
     and no reply makes its author a recipient. A script row is a relay row
     under the script's provider whose message id is its own entry id."""
     rows = conn.execute(

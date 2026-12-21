@@ -1,4 +1,4 @@
-"""T-795 exact-target operator agent lifecycle (Restart, Stop, Resume) tests."""
+"""exact-target operator agent lifecycle (Restart, Stop, Resume) tests."""
 from __future__ import annotations
 
 import asyncio
@@ -23,9 +23,9 @@ from lens_nexus_plugin.bridge_models import (
 GATEWAY = "http://localhost:19999"
 REAL_CLIENT = httpx.AsyncClient
 CONTROL_SCOPES = list(local_operator_auth.CONTROL_SCOPES)
-LOGIN = {"name": "Owner", "project": "egregore", "mode": "local-operator"}
+LOGIN = {"name": "Overseer", "project": "egregore", "mode": "local-operator"}
 WHOAMI_HUMAN_ADMIN = {
-    "name": "Owner",
+    "name": "Overseer",
     "project": "egregore",
     "sessionId": "local-operator",
     "kind": "human",
@@ -81,9 +81,9 @@ def test_portable_submit_and_status_exact_wire_contract():
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append(request)
-        if request.method == "POST" and request.url.path == "/api/v1/agents/a_rover/lifecycle":
+        if request.method == "POST" and request.url.path == "/api/v1/agents/a_examiner/lifecycle":
             assert json.loads(request.content) == {
-                "sessionId": "s_rover",
+                "sessionId": "s_examiner",
                 "action": "restart",
             }
             assert request.headers.get("Idempotency-Key") == "lens-lc-restart-key1"
@@ -98,14 +98,14 @@ def test_portable_submit_and_status_exact_wire_contract():
                     "sessionId": None,
                 },
             )
-        if request.method == "GET" and request.url.path == "/api/v1/agents/a_rover/lifecycle/cmd_1":
-            assert list(request.url.params.multi_items()) == [("sessionId", "s_rover")]
+        if request.method == "GET" and request.url.path == "/api/v1/agents/a_examiner/lifecycle/cmd_1":
+            assert list(request.url.params.multi_items()) == [("sessionId", "s_examiner")]
             return httpx.Response(
                 200,
                 json={
                     "commandId": "cmd_1",
-                    "agentId": "a_rover",
-                    "sessionId": "s_rover",
+                    "agentId": "a_examiner",
+                    "sessionId": "s_examiner",
                     "action": "restart",
                     "phase": "waiting_for_idle",
                     "reason": "busy",
@@ -122,14 +122,14 @@ def test_portable_submit_and_status_exact_wire_contract():
 
     async def exercise():
         receipt = await client.agents.submit_lifecycle(
-            "a_rover", "s_rover", "restart", idempotency_key="lens-lc-restart-key1"
+            "a_examiner", "s_examiner", "restart", idempotency_key="lens-lc-restart-key1"
         )
         assert receipt.command_id == "cmd_1"
         assert receipt.status == "pending"
         assert receipt.session_id is None
 
         status = await client.agents.lifecycle_status(
-            "a_rover", "cmd_1", "s_rover", expected_action="restart"
+            "a_examiner", "cmd_1", "s_examiner", expected_action="restart"
         )
         assert status.phase == "waiting_for_idle"
         assert status.reason == "busy"
@@ -160,7 +160,7 @@ def test_portable_rejects_non_202_extra_result_fields_and_target_mismatches():
         client_transport=httpx.MockTransport(bad_status_handler),
     )
     with pytest.raises(NexusError):
-        asyncio.run(client_200.agents.submit_lifecycle("a_rover", "s_rover", "restart"))
+        asyncio.run(client_200.agents.submit_lifecycle("a_examiner", "s_examiner", "restart"))
 
     # Rejects fabricated nested result / memoryFreed field on GET status.
     def extra_field_handler(_request: httpx.Request) -> httpx.Response:
@@ -168,8 +168,8 @@ def test_portable_rejects_non_202_extra_result_fields_and_target_mismatches():
             200,
             json={
                 "commandId": "cmd_1",
-                "agentId": "a_rover",
-                "sessionId": "s_rover",
+                "agentId": "a_examiner",
+                "sessionId": "s_examiner",
                 "action": "restart",
                 "phase": "resumed",
                 "revision": 3,
@@ -185,7 +185,7 @@ def test_portable_rejects_non_202_extra_result_fields_and_target_mismatches():
     with pytest.raises(NexusProtocolError):
         asyncio.run(
             client_extra.agents.lifecycle_status(
-                "a_rover", "cmd_1", "s_rover", expected_action="restart"
+                "a_examiner", "cmd_1", "s_examiner", expected_action="restart"
             )
         )
 
@@ -195,7 +195,7 @@ def test_portable_rejects_non_202_extra_result_fields_and_target_mismatches():
             200,
             json={
                 "commandId": "cmd_1",
-                "agentId": "a_rover",
+                "agentId": "a_examiner",
                 "sessionId": "s_OTHER",
                 "action": "restart",
                 "phase": "resumed",
@@ -211,7 +211,7 @@ def test_portable_rejects_non_202_extra_result_fields_and_target_mismatches():
     with pytest.raises(NexusProtocolError):
         asyncio.run(
             client_mismatch.agents.lifecycle_status(
-                "a_rover", "cmd_1", "s_rover", expected_action="restart"
+                "a_examiner", "cmd_1", "s_examiner", expected_action="restart"
             )
         )
 
@@ -219,13 +219,13 @@ def test_portable_rejects_non_202_extra_result_fields_and_target_mismatches():
     with pytest.raises(NexusError):
         asyncio.run(
             client_extra.agents.submit_lifecycle(
-                "a_rover", "s_rover", "stop", idempotency_key=" leading"
+                "a_examiner", "s_examiner", "stop", idempotency_key=" leading"
             )
         )
     with pytest.raises(NexusError):
         asyncio.run(
             client_extra.agents.submit_lifecycle(
-                "a_rover", "s_rover", "stop", idempotency_key="bad\nkey"
+                "a_examiner", "s_examiner", "stop", idempotency_key="bad\nkey"
             )
         )
 
@@ -260,7 +260,7 @@ def test_restored_human_cookie_can_reprove_lifecycle_authority(monkeypatch, tmp_
         # Exact canonical Gateway d0f0e67c projection, not a legacy partial fixture.
         pytest.param(
             {
-                "name": "Owner", "kind": "human", "locality": "local",
+                "name": "Overseer", "kind": "human", "locality": "local",
                 "entityKind": "local.human", "tier": "admin",
                 "sessionId": "", "presence": "online", "project": "default",
                 "scopes": ["agent:read", "agent:lifecycle"],
@@ -270,7 +270,7 @@ def test_restored_human_cookie_can_reprove_lifecycle_authority(monkeypatch, tmp_
         ),
         pytest.param(
             {
-                "name": "Owner", "kind": "human", "locality": "trusted",
+                "name": "Overseer", "kind": "human", "locality": "trusted",
                 "entityKind": "trusted.human", "tier": "admin",
                 "scopes": ["admin:*"],
             },
@@ -279,7 +279,7 @@ def test_restored_human_cookie_can_reprove_lifecycle_authority(monkeypatch, tmp_
         ),
         pytest.param(
             {
-                "name": "Owner", "kind": "human", "locality": "local",
+                "name": "Overseer", "kind": "human", "locality": "local",
                 "entityKind": "external.human", "tier": "admin",
                 "scopes": ["agent:lifecycle"],
             },
@@ -288,7 +288,7 @@ def test_restored_human_cookie_can_reprove_lifecycle_authority(monkeypatch, tmp_
         ),
         pytest.param(
             {
-                "name": "Owner", "kind": "human", "locality": "local",
+                "name": "Overseer", "kind": "human", "locality": "local",
                 "entityKind": "local.agent", "tier": "admin",
                 "scopes": ["agent:lifecycle"],
             },
@@ -298,7 +298,7 @@ def test_restored_human_cookie_can_reprove_lifecycle_authority(monkeypatch, tmp_
         # Human admin with explicit agent:lifecycle scope -> allowed.
         (
             {
-                "name": "Owner",
+                "name": "Overseer",
                 "kind": "human",
                 "tier": "admin",
                 "scopes": ["agent:read", "agent:lifecycle"],
@@ -308,7 +308,7 @@ def test_restored_human_cookie_can_reprove_lifecycle_authority(monkeypatch, tmp_
         # Human admin with covering admin:* scope -> allowed.
         (
             {
-                "name": "Owner",
+                "name": "Overseer",
                 "kind": "human",
                 "tier": "admin",
                 "scopes": ["admin:*"],
@@ -338,7 +338,7 @@ def test_restored_human_cookie_can_reprove_lifecycle_authority(monkeypatch, tmp_
         # Human admin without agent:lifecycle or admin:* scope -> rejected.
         (
             {
-                "name": "Owner",
+                "name": "Overseer",
                 "kind": "human",
                 "tier": "admin",
                 "scopes": ["message:read", "agent:read"],
@@ -348,7 +348,7 @@ def test_restored_human_cookie_can_reprove_lifecycle_authority(monkeypatch, tmp_
         # Human admin with omitted scopes on explicit bearer -> fail closed.
         (
             {
-                "name": "Owner",
+                "name": "Overseer",
                 "kind": "human",
                 "tier": "admin",
             },
@@ -369,7 +369,7 @@ def test_operator_lifecycle_authority_requires_human_admin_and_scope(
             return httpx.Response(200, json={"version": 1})
         if request.url.path == "/api/v1/whoami":
             return httpx.Response(200, json=whoami)
-        if request.method == "POST" and request.url.path == "/api/v1/agents/a_rover/lifecycle":
+        if request.method == "POST" and request.url.path == "/api/v1/agents/a_examiner/lifecycle":
             lifecycle_posts.append(request)
             return httpx.Response(
                 202,
@@ -396,8 +396,8 @@ def test_operator_lifecycle_authority_requires_human_admin_and_scope(
         if expected_authorized:
             receipt = await backend.agent_lifecycle_submit(
                 NexusAgentLifecycleSubmitArgs(
-                    agentId="a_rover",
-                    sessionId="s_rover",
+                    agentId="a_examiner",
+                    sessionId="s_examiner",
                     action="stop",
                     idempotencyKey="key-stop-1",
                     expectedGatewayUrl=GATEWAY,
@@ -409,8 +409,8 @@ def test_operator_lifecycle_authority_requires_human_admin_and_scope(
             with pytest.raises(PluginCommandError, match="Operator lifecycle authority required"):
                 await backend.agent_lifecycle_submit(
                     NexusAgentLifecycleSubmitArgs(
-                        agentId="a_rover",
-                        sessionId="s_rover",
+                        agentId="a_examiner",
+                        sessionId="s_examiner",
                         action="stop",
                         idempotencyKey="key-stop-1",
                         expectedGatewayUrl=GATEWAY,
@@ -430,7 +430,7 @@ def test_local_operator_control_credential_authorizes_lifecycle_and_fences_gener
     monkeypatch.setattr(backend_module, "_legacy_config_path", lambda: tmp_path / "absent.json")
     async def _fake_ipc(**_kwargs):
         return daemon_ipc.DaemonOperatorToken(
-            token="nx_op_test", daemon_boot_id="boot-test", name="Owner", project="egregore"
+            token="nx_op_test", daemon_boot_id="boot-test", name="Overseer", project="egregore"
         )
     monkeypatch.setattr(daemon_ipc, "fetch_operator_token", _fake_ipc)
     seen: list[httpx.Request] = []
@@ -451,8 +451,8 @@ def test_local_operator_control_credential_authorizes_lifecycle_and_fences_gener
                 json={
                     "runtimes": [
                         {
-                            "agentId": "a_rover",
-                            "runtimeId": "s_rover",
+                            "agentId": "a_examiner",
+                            "runtimeId": "s_examiner",
                             "active": False,
                             "presence": "offline",
                             "harness": "claude",
@@ -465,9 +465,9 @@ def test_local_operator_control_credential_authorizes_lifecycle_and_fences_gener
                     ]
                 },
             )
-        if request.method == "POST" and path == "/api/v1/agents/a_rover/lifecycle":
+        if request.method == "POST" and path == "/api/v1/agents/a_examiner/lifecycle":
             assert json.loads(request.content) == {
-                "sessionId": "s_rover",
+                "sessionId": "s_examiner",
                 "action": "resume",
             }
             assert request.headers["authorization"] == "Bearer ctrl-access"
@@ -481,13 +481,13 @@ def test_local_operator_control_credential_authorizes_lifecycle_and_fences_gener
                     "seq": 7,
                 },
             )
-        if request.method == "GET" and path == "/api/v1/agents/a_rover/lifecycle/cmd_resume_1":
+        if request.method == "GET" and path == "/api/v1/agents/a_examiner/lifecycle/cmd_resume_1":
             return httpx.Response(
                 200,
                 json={
                     "commandId": "cmd_resume_1",
-                    "agentId": "a_rover",
-                    "sessionId": "s_rover",
+                    "agentId": "a_examiner",
+                    "sessionId": "s_examiner",
                     "action": "resume",
                     "phase": "resumed",
                     "revision": 4,
@@ -517,8 +517,8 @@ def test_local_operator_control_credential_authorizes_lifecycle_and_fences_gener
         with pytest.raises(PluginCommandError, match="Gateway session scope changed"):
             await backend.agent_lifecycle_submit(
                 NexusAgentLifecycleSubmitArgs(
-                    agentId="a_rover",
-                    sessionId="s_rover",
+                    agentId="a_examiner",
+                    sessionId="s_examiner",
                     action="resume",
                     expectedGatewayUrl=GATEWAY,
                     expectedSourceGeneration="stale-gen",
@@ -528,14 +528,14 @@ def test_local_operator_control_credential_authorizes_lifecycle_and_fences_gener
 
         receipt = await backend.agent_lifecycle_submit(
             NexusAgentLifecycleSubmitArgs(
-                agentId="a_rover",
-                sessionId="s_rover",
+                agentId="a_examiner",
+                sessionId="s_examiner",
                 action="resume",
                 idempotencyKey="lens-lc-resume-1",
                 expectedGatewayUrl=GATEWAY,
                 expectedSourceGeneration=gen,
                 expectedOperator={
-                    "localOperatorName": "Owner",
+                    "localOperatorName": "Overseer",
                     "localOperatorProject": "egregore",
                 },
             ),
@@ -545,14 +545,14 @@ def test_local_operator_control_credential_authorizes_lifecycle_and_fences_gener
 
         op_status = await backend.agent_lifecycle_status(
             NexusAgentLifecycleStatusArgs(
-                agentId="a_rover",
+                agentId="a_examiner",
                 commandId="cmd_resume_1",
-                sessionId="s_rover",
+                sessionId="s_examiner",
                 action="resume",
                 expectedGatewayUrl=GATEWAY,
                 expectedSourceGeneration=gen,
                 expectedOperator={
-                    "localOperatorName": "Owner",
+                    "localOperatorName": "Overseer",
                     "localOperatorProject": "egregore",
                 },
             ),
@@ -599,8 +599,8 @@ def test_incarnation_memory_and_whoami_witness():
                 json={
                     "runtimes": [
                         {
-                            "runtimeId": "s_rover",
-                            "agentId": "a_rover",
+                            "runtimeId": "s_examiner",
+                            "agentId": "a_examiner",
                             "active": False,
                             "presence": "offline",
                             "harness": "claude",
@@ -613,13 +613,13 @@ def test_incarnation_memory_and_whoami_witness():
                     ]
                 },
             )
-        if request.method == "GET" and request.url.path == "/api/v1/agents/a_rover/lifecycle/cmd_mem":
+        if request.method == "GET" and request.url.path == "/api/v1/agents/a_examiner/lifecycle/cmd_mem":
             return httpx.Response(
                 200,
                 json={
                     "commandId": "cmd_mem",
-                    "agentId": "a_rover",
-                    "sessionId": "s_rover",
+                    "agentId": "a_examiner",
+                    "sessionId": "s_examiner",
                     "action": "restart",
                     "phase": "resumed",
                     "reboundIncarnation": {"id": inc_new, "startedAt": 1700000005000},
@@ -633,13 +633,13 @@ def test_incarnation_memory_and_whoami_witness():
                     "revision": 5,
                 },
             )
-        if request.method == "GET" and request.url.path == "/api/v1/agents/a_rover/lifecycle/cmd_stop_bad":
+        if request.method == "GET" and request.url.path == "/api/v1/agents/a_examiner/lifecycle/cmd_stop_bad":
             return httpx.Response(
                 200,
                 json={
                     "commandId": "cmd_stop_bad",
-                    "agentId": "a_rover",
-                    "sessionId": "s_rover",
+                    "agentId": "a_examiner",
+                    "sessionId": "s_examiner",
                     "action": "stop",
                     "phase": "stopped",
                     "reboundIncarnation": {"id": inc_new, "startedAt": 1700000005000},
@@ -662,13 +662,13 @@ def test_incarnation_memory_and_whoami_witness():
         assert row.incarnation_revision == 3
         assert row.supervision_report is not None and row.supervision_report.reason == "operator_stop"
 
-        st = await client.agents.lifecycle_status("a_rover", "cmd_mem", "s_rover", expected_action="restart")
+        st = await client.agents.lifecycle_status("a_examiner", "cmd_mem", "s_examiner", expected_action="restart")
         assert st.rebound_incarnation is not None and st.rebound_incarnation.id == inc_new
         assert st.memory is not None and st.memory.state == "available"
         assert st.memory.memory_freed_bytes == 150_000_000
 
         with pytest.raises(NexusProtocolError):
-            await client.agents.lifecycle_status("a_rover", "cmd_stop_bad", "s_rover", expected_action="stop")
+            await client.agents.lifecycle_status("a_examiner", "cmd_stop_bad", "s_examiner", expected_action="stop")
 
     asyncio.run(exercise())
 
@@ -683,7 +683,7 @@ def test_lifecycle_request_body_matches_strict_gateway_schema():
     seen: list[dict] = []
 
     def strict_gateway_handler(request: httpx.Request) -> httpx.Response:
-        if request.method == "POST" and request.url.path == "/api/v1/agents/a_triage/lifecycle":
+        if request.method == "POST" and request.url.path == "/api/v1/agents/a_coordinator/lifecycle":
             body = json.loads(request.content)
             extra = set(body.keys()) - {"sessionId", "action"}
             if extra:
@@ -718,8 +718,8 @@ def test_lifecycle_request_body_matches_strict_gateway_schema():
     async def exercise():
         for action in ("resume", "restart", "stop"):
             receipt = await client.agents.submit_lifecycle(
-                "a_triage",
-                "s_triage",
+                "a_coordinator",
+                "s_coordinator",
                 action,
                 launch_config={"version": 1, "settings": {"promptSuggestionEnabled": False}},
             )
@@ -727,7 +727,7 @@ def test_lifecycle_request_body_matches_strict_gateway_schema():
 
     asyncio.run(exercise())
     assert seen == [
-        {"sessionId": "s_triage", "action": "resume"},
-        {"sessionId": "s_triage", "action": "restart"},
-        {"sessionId": "s_triage", "action": "stop"},
+        {"sessionId": "s_coordinator", "action": "resume"},
+        {"sessionId": "s_coordinator", "action": "restart"},
+        {"sessionId": "s_coordinator", "action": "stop"},
     ]

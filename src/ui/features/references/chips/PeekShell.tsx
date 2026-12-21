@@ -1,4 +1,4 @@
-// The one shape every peek card shares (T-842): a header that stays at the
+// The one shape every peek card shares: a header that stays at the
 // top (kind mark, id, title line, close), a middle that scrolls, and a foot
 // that stays at the bottom (the reply composer above the foot's actions).
 // The peek frame caps the card at one maximum height; short content keeps

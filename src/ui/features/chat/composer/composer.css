@@ -1,6 +1,6 @@
 /* Composer feature shard — semantic styles for src/ui/features/chat/composer/.
    Translated 1:1 from the former Tailwind utilities per
-   internal/plans/css-migration-briefing.md. Imported once from Composer.tsx. */
+   the design notes. Imported once from Composer.tsx. */
 
 @layer lens-features {
   /* ── Composer.tsx ──────────────────────────────────────────────────── */
@@ -100,7 +100,7 @@
     border-color: transparent;
   }
 
-  /* Disabled must still READ as the white action (Owner) — a whole-button
+  /* Disabled must still READ as the white action (Operator) — a whole-button
      fade turned it grey on black. Keep the fill solid; dim only the
      arrow as the cue. */
   .lens-composer-send:disabled {
@@ -282,7 +282,7 @@
     min-width: 220px;
   }
 
-  /* T-969 / T-910 story 2 (narrow-v4): a narrow chat host folds the project
+  /* story 2 (narrow design): a narrow chat host folds the project
      (level 1) and the terminal door and Commands (level 2) into More, which
      reads "More" with the count of folded controls. The Brief, the ring and
      Send never fold. */
@@ -368,7 +368,7 @@
     visibility: hidden;
   }
 
-  /* Drawn on document.body (T-522): the composer frame clips its overflow.
+  /* Drawn on document.body: the composer frame clips its overflow.
      ComposerInput places it (commandMenuPlacement.ts): inside the window,
      above the input or flipped below, width and height capped to the room. */
   .lens-composer-command-menu {
@@ -470,7 +470,7 @@
     white-space: nowrap;
   }
 
-  /* ---- Model picker (T-525, mock-up v2): one narrow panel. Search, one
+  /* ---- Model picker (mock-up revision 2): one narrow panel. Search, one
      line per model, then the model's options as slim controls. ---- */
   .lens-composer-model-menu {
     display: flex;
@@ -970,6 +970,33 @@
     cursor: default;
   }
 
+  /* Sends queued while the phone reconnects, oldest first, each cancellable. */
+  .lens-composer-queued {
+    display: flex;
+    flex-direction: column;
+    gap: 0.125rem;
+    margin: 0 0 var(--lens-space-1);
+    padding: 0;
+    list-style: none;
+  }
+
+  .lens-composer-queued-item {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    min-width: 0;
+    font-size: var(--lens-text-micro);
+    color: var(--lens-text-secondary);
+  }
+
+  .lens-composer-queued-text {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .lens-composer-model-id,
     .lens-composer-model-switch,
@@ -1421,6 +1448,18 @@
     color: var(--lens-danger);
   }
 
+  /* A failed Retry/Discard explains itself in one truncated line (full text
+     in the title) so the message and its actions keep their room. */
+  .lens-composer-queue-action-error {
+    display: inline-block;
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 40%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .lens-composer-queue-row {
       transition: none;
@@ -1521,7 +1560,7 @@
     color: color-mix(in srgb, var(--lens-danger) 65%, var(--lens-text-muted));
   }
 
-  /* ── Permission request bar (mock-up v2) ───────────────────────────── */
+  /* ── Permission request bar (mock-up revision 2) ───────────────────────────── */
 
   .lens-composer-auxbar-perm {
     min-width: 0;
@@ -2245,7 +2284,7 @@
     background: transparent;
   }
 
-  /* T-648: Drop expensive GPU backdrop-filter blurs while panels or floating
+  /* Drop expensive GPU backdrop-filter blurs while panels or floating
      surfaces move so 180 Hz drags stay compositor-only. Placed at the end of
      @layer lens-features so it wins over @layer base/components/feature blurs. */
   html[data-lens-panel-drag-active="true"] .lens-composer-auxbar,

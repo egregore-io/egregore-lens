@@ -32,7 +32,7 @@ export type LensChannel =
 
 /** Listen for one kind of change. Changes arrive on bus lanes (or the agui
  * bridge for sessions and projects) and become window events; this listens to
- * the window event for `channel` (T-1170 audit D4). Nothing emits these names
+ * the window event for `channel` (audit D4). Nothing emits these names
  * as raw native channels any more. */
 export async function subscribe<T = unknown>(
   channel: LensChannel,
@@ -577,7 +577,7 @@ export interface ActionColumnUpdateInput {
   counts_in_metrics?: boolean;
 }
 
-/** Epic, story and ticket are one record with a kind (ruling 2, 2026-12-02). */
+/** Epic, story and ticket are one record with a kind (ruling 2). */
 export type ActionItemKind = "epic" | "story" | "ticket";
 
 export interface ActionItemsGroupIntoStoryInput {
@@ -742,7 +742,7 @@ export interface PersistedActionItem {
   blocked?: boolean;
   /** Output only: count of unfinished `blocked_by` tickets. */
   blockedByCount?: number;
-  /** Output only: refs of unfinished `blocked_by` tickets (e.g. `["T-156"]`). */
+  /** Output only: refs of unfinished `blocked_by` tickets (e.g. `[""]`). */
   blockedByRefs?: string[];
   /** Output only: number of documents linked to this ticket. */
   documentCount?: number;
@@ -752,7 +752,7 @@ export interface PersistedActionItem {
   latestUpdate?: ActionItemLatestUpdate | null;
   /** Output only: total update count projected in batch from action_item_updates. */
   updateCount?: number;
-  /** T-1335 (D-112a): first-class non-destructive archive metadata. */
+  /** (D-112a): first-class non-destructive archive metadata. */
   archivedAt?: number | null;
   archivedBy?: string;
   archiveReason?: string;
@@ -1376,14 +1376,14 @@ export interface CommentReceipt {
   recorded_at: number;
 }
 
-/** A mention in comment metadata v1. The label is display-only, never identity. */
+/** A mention in comment metadata revision 1. The label is display-only, never identity. */
 export interface CommentMention {
   recipient: CommentRecipientIdentity;
   label: string;
 }
 
 /**
- * Closed, versioned comment metadata (v1), immutable with its comment. At most
+ * Closed, versioned comment metadata (revision 1), immutable with its comment. At most
  * 32 mentions; legacy comments read as `{ v: 1, mentions: [] }`.
  */
 export interface CommentMetadata {
@@ -1405,7 +1405,7 @@ export type CommentSnapshotOrigin = "thread" | "mention";
 /** A recipient frozen into one comment's delivery snapshot. */
 export interface CommentEntryRecipient {
   id: string;
-  /** Schema v2; rows admitted before v2 read as `thread`. */
+  /** Schema revision 2; rows admitted before revision 2 read as `thread`. */
   origin?: CommentSnapshotOrigin;
   /** Set for `origin: "thread"`, null for a mention. */
   thread_recipient_id: string | null;
@@ -1413,7 +1413,7 @@ export interface CommentEntryRecipient {
   mention_ordinal?: number | null;
   /** The project runtime link a mention matched at admission (membership only). */
   link_id?: string | null;
-  /** Frozen display label; null on rows admitted before v2. */
+  /** Frozen display label; null on rows admitted before revision 2. */
   label?: string | null;
   recipient: CommentRecipientIdentity;
   agent_id: string | null;
@@ -1445,7 +1445,7 @@ export interface CommentEntry {
   relay: { provider_id: string; message_id: string } | null;
   body: string;
   created_at: number;
-  /** Immutable metadata v1; schema v2 always sends it. */
+  /** Immutable metadata revision 1; schema revision 2 always sends it. */
   metadata?: CommentMetadata;
   /** For a `local_reply_door` reply: the comment it answers. */
   reply_to_entry_id?: string | null;
@@ -1879,7 +1879,7 @@ export async function openProjectWorkspaceFolder(
   });
 }
 
-/** T-1747: a project's own mock-ups folder (`<project home>/mockups`). Read-only; creates nothing. */
+/** a project's own mock-ups folder (`<project home>/mockups`). Read-only; creates nothing. */
 export interface ProjectMockupsPathResult {
   project_id: string;
   path: string;
@@ -2075,7 +2075,10 @@ export function createBoardItemWithLinks(
   }));
   return invokeBackend<PersistedActionItem>("board.item_create", {
     projection: "lens",
-    item: parents.length ? { ...item, parent_id: parents[0].toRef } : item,
+    item: {
+      ...item,
+      ...(parents.length ? { parent_id: parents[0].toRef } : {}),
+    },
     ...(manual.length && { links: manual }),
     ...(dedupeResolution ? { dedupeResolution } : {}),
   });
@@ -2182,7 +2185,7 @@ export async function listActionItemAssociations(
   });
 }
 
-/** Board v2 links, review rounds and event facts. Its timestamps are epoch
+/** Board revision 2 links, review rounds and event facts. Its timestamps are epoch
  * seconds, unlike the legacy projects.action_item_updates_list projection. */
 export interface BoardLink {
   id: string;
@@ -2247,9 +2250,9 @@ export interface ProjectSyncConfig {
   replicaStatus: string | null;
 }
 export interface ProjectClosePolicy {
-  earlOnlyKinds: string[];
+  oversightOnlyKinds: string[];
   pmAllowedKinds: string[];
-  earlCanCloseAnything: boolean;
+  operatorCanCloseAnything: boolean;
 }
 
 export function getSyncConfig(pluginId: string) {
@@ -2258,15 +2261,22 @@ export function getSyncConfig(pluginId: string) {
 export function setSyncConfig(pluginId: string, mode: ProjectSyncConfig["mode"]) {
   return invokeBackend<BoardResult<ProjectSyncConfig>>("board.sync_config_set", { pluginId, mode });
 }
+async function closePolicyRequest(projectId: string, policy?: ProjectClosePolicy) {
+  return invokeBackend<BoardResult<{ projectId: string; policy: ProjectClosePolicy }>>(
+    policy ? "board.close_policy_set" : "board.close_policy_get",
+    policy ? { projectId, policy } : { projectId },
+  );
+}
+
 export function getClosePolicy(projectId: string) {
-  return invokeBackend<BoardResult<{ projectId: string; policy: ProjectClosePolicy }>>("board.close_policy_get", { projectId });
+  return closePolicyRequest(projectId);
 }
 export function setClosePolicy(projectId: string, policy: ProjectClosePolicy) {
-  return invokeBackend<BoardResult<{ projectId: string; policy: ProjectClosePolicy }>>("board.close_policy_set", { projectId, policy });
+  return closePolicyRequest(projectId, policy);
 }
 
 /**
- * T-1733: Action Board <-> Jira, one connection per Lens project
+ * Action Board <-> Jira, one connection per Lens project
  * (`projectId` = egregoreProjectId; "" = the default board). Times are epoch
  * ms. The status read NEVER carries the API token; only `jira_connect` sends
  * one, and nothing here logs or keeps it.
@@ -2429,6 +2439,7 @@ export interface JiraSyncNowInput {
   projectId?: string;
   itemId?: string;
   includeDone?: boolean;
+  pullOnly?: boolean;
 }
 export interface JiraSyncNowResult {
   ok: boolean;
@@ -2522,12 +2533,13 @@ export function disconnectJira(input: JiraDisconnectInput) {
   });
 }
 export function syncJiraNow(input: JiraSyncNowInput = {}) {
-  const { connectionId, projectId, itemId, includeDone } = input;
+  const { connectionId, projectId, itemId, includeDone, pullOnly } = input;
   return invokeBackend<JiraSyncNowResult>("board.jira_sync_now", {
     ...(connectionId !== undefined ? { connectionId } : {}),
     ...(projectId !== undefined ? { projectId } : {}),
     ...(itemId !== undefined ? { itemId } : {}),
     ...(includeDone !== undefined ? { includeDone } : {}),
+    ...(pullOnly !== undefined ? { pullOnly } : {}),
   });
 }
 
@@ -3160,7 +3172,7 @@ export async function listActionDecisionEvents(
 }
 
 // ---------------------------------------------------------------------------
-// Needs-you cross-project attention queue (T-1638)
+// Needs-you cross-project attention queue
 // ---------------------------------------------------------------------------
 
 export type NeedsYouItemType = "decision" | "conversation" | "action";
@@ -3369,6 +3381,19 @@ export interface NeedsYouPushUnsubscribeResult {
   subscription_count: number;
 }
 
+/** Single pushed cross-project Projects badge count. */
+export interface ProjectsNeedsBadgeCountResult {
+  count: number;
+  decisions: number;
+  tickets: number;
+  revision: number;
+}
+
+/** One lightweight cross-project badge count read for mount and reconnect gap resync. */
+export async function getProjectsNeedsBadgeCount(): Promise<ProjectsNeedsBadgeCountResult> {
+  return invokeBackend<ProjectsNeedsBadgeCountResult>("projects.needs_badge_count", {});
+}
+
 /** One oldest-first cross-project Needs-you list (decisions, conversations, actions). */
 export async function listNeedsYou(
   input: NeedsYouListInput = {},
@@ -3451,7 +3476,7 @@ export async function clearNeedsYouForReply(
   );
 }
 
-/** Return the desktop's VAPID public key for phone Web Push registration (T-1252). */
+/** Return the desktop's VAPID public key for phone Web Push registration. */
 export async function getNeedsYouPushVapidKey(): Promise<NeedsYouPushVapidKeyResult> {
   return invokeBackend<NeedsYouPushVapidKeyResult>(
     "projects.needs_you_push_vapid_key",
@@ -3459,7 +3484,7 @@ export async function getNeedsYouPushVapidKey(): Promise<NeedsYouPushVapidKeyRes
   );
 }
 
-/** Save or refresh the phone PWA's Web Push subscription on the desktop host (T-1252). */
+/** Save or refresh the phone PWA's Web Push subscription on the desktop host. */
 export async function subscribeNeedsYouPush(
   input: NeedsYouPushSubscribeInput,
 ): Promise<NeedsYouPushSubscribeResult> {
@@ -3474,7 +3499,7 @@ export async function subscribeNeedsYouPush(
   );
 }
 
-/** Remove a phone PWA's Web Push subscription from the desktop host (T-1252). */
+/** Remove a phone PWA's Web Push subscription from the desktop host. */
 export async function unsubscribeNeedsYouPush(
   input: NeedsYouPushUnsubscribeInput,
 ): Promise<NeedsYouPushUnsubscribeResult> {
@@ -3692,7 +3717,7 @@ export interface CommentAddressRecipient {
 
 /**
  * Record who a saved local comment is sent to and get each one's message
- * (`comments.entry_address`, the user's Send; T-981, Owner 12-10). It sends,
+ * (`comments.entry_address`, the user's Send). It sends,
  * freezes and refuses nothing: the renderer hands each message to Nexus.
  */
 export async function addressComment(

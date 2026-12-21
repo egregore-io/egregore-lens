@@ -1,4 +1,4 @@
-"""T-1252 Phone Web Push tests: VAPID storage, RFC 8291 aes128gcm encryption,
+"""Phone Web Push tests: VAPID storage, RFC 8291 aes128gcm encryption,
 RFC 8292 VAPID ES256 signing, SSRF validation, dedupe, stale pruning, and
 Needs-you end-to-end delivery."""
 from __future__ import annotations
@@ -289,8 +289,8 @@ def test_rfc8291_encryption_and_rfc8292_vapid_round_trip(push_env: Path) -> None
             "reason": "Approve   deploy\nwith   newlines",
             "detail": "SECRET_TOKEN=sk-live-12345",
             "command": "rm -rf /secret/path",
-            "cwd": "/home/owner/private",
-            "agentId": "vector",
+            "cwd": "/home/operator/private",
+            "agentId": "validator",
         }
     )
     parsed_plain = json.loads(plaintext.decode("utf-8"))
@@ -319,7 +319,7 @@ def test_end_to_end_delivery_dedupe_and_410_pruning(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     ua_priv, pub_b64, auth_bytes, auth_b64 = _make_client_keys()
-    endpoint = "https://fcm.googleapis.com/fcm/send/owner-pixel-9-secret-token"
+    endpoint = "https://fcm.googleapis.com/fcm/send/operator-pixel-9-secret-token"
     needs_you_push_subscribe_sync(
         NeedsYouPushSubscribeArgs(
             endpoint=endpoint,
@@ -347,10 +347,10 @@ def test_end_to_end_delivery_dedupe_and_410_pruning(
             type="conversation",
             reason="Need your call on launch timing",
             detail="Internal long transcript body that must NEVER leave desktop",
-            agent_id="triage",
-            agent_name="triage",
+            agent_id="triager",
+            agent_name="triager",
             dedupe_key="conv:launch-timing",
-            link="nexus://dm/triage",
+            link="nexus://dm/triager",
         )
     )
     flush_phone_push_queue_for_tests()
@@ -372,10 +372,10 @@ def test_end_to_end_delivery_dedupe_and_410_pruning(
         NeedsYouRequestArgs(
             type="conversation",
             reason="Need your call on launch timing",
-            agent_id="triage",
-            agent_name="triage",
+            agent_id="triager",
+            agent_name="triager",
             dedupe_key="conv:launch-timing",
-            link="nexus://dm/triage",
+            link="nexus://dm/triager",
         )
     )
     flush_phone_push_queue_for_tests()
@@ -452,7 +452,7 @@ def test_end_to_end_delivery_dedupe_and_410_pruning(
 
     log_text = caplog.text
     assert endpoint not in log_text
-    assert "owner-pixel-9-secret-token" not in log_text
+    assert "operator-pixel-9-secret-token" not in log_text
     key_raw = json.loads((push_env / "cache" / VAPID_KEY_FILENAME).read_text(encoding="utf-8"))
     assert key_raw["privateKey"] not in log_text
 

@@ -136,7 +136,7 @@ describe("Projects Center cards", () => {
   // Gate 2 fix 8: only counters above zero, each named on hover; one "–" for none.
   it("separates ticket progress, review, Ready and open decisions from agent activity", () => {
     render(<CardCounts working={1} needs={0} blocked={0} review={2} progress={3} ready={4} decisions={5} />);
-    for (const label of ["1 agent working", "2 in review", "3 in progress", "4 ready for Owner", "5 open decisions"])
+    for (const label of ["1 agent working", "2 in review", "3 in progress", "4 need oversight", "5 open decisions"])
       expect(screen.getByTitle(label)).toBeTruthy();
   });
 

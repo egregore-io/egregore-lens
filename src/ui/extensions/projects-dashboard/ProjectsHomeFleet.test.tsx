@@ -7,9 +7,9 @@ import type { ProjectFleetLinkMember } from "./projectFleet";
 const readManager = vi.hoisted(() => vi.fn());
 const runtime = { projects: { getManager: readManager } };
 const open = vi.hoisted(() => vi.fn());
-const row: ProjectRuntimeLink = { role: "related", created_at: 0, updated_at: 0, provider_id: null, integration_id: null, id: "row", project_id: "p1", kind: "agent-link", source: "gateway", target_id: "agent", metadata: { label: "Alpha" } };
+const row: ProjectRuntimeLink = { role: "related", created_at: 0, updated_at: 0, provider_id: null, integration_id: null, id: "row", project_id: "p1", kind: "agent-link", source: "gateway", target_id: "agent", metadata: { label: "Ace" } };
 const designation = { project_id: "p1", status: "set", link: { link_row_id: "row", kind: row.kind, source: row.source, target_id: row.target_id } } as ProjectManagerState;
-const specialist = { id: "member", linkId: "row", kind: "link", label: "Alpha", state: "online", live: true, openable: true, activity: "working" } as ProjectFleetLinkMember;
+const specialist = { id: "member", linkId: "row", kind: "link", label: "Ace", state: "online", live: true, openable: true, activity: "working" } as ProjectFleetLinkMember;
 let links: readonly ProjectRuntimeLink[] = [];
 let members: ProjectFleetLinkMember[] = [];
 let loaded = true;
@@ -36,7 +36,7 @@ it("opens the exact designated Fleet member in its provider chat without expandi
     return <div onClick={expand}><ProjectsHomeManagerAvatar projectName="Lens" fleet={fleet} /></div>;
   }
   render(<Card />);
-  fireEvent.click(await screen.findByRole("button", { name: "Chat with Alpha, project manager of Lens" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Chat with Ace, project manager of Lens" }));
   expect(open).toHaveBeenCalledWith(specialist);
   expect(expand).not.toHaveBeenCalled();
 });

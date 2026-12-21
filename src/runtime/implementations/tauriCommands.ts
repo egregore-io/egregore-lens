@@ -815,7 +815,7 @@ export const EDIT_BASELINE_INCOMPLETE =
  * `path` is the path the user selected in Files, not the resolved preview.
  * The baseline becomes the editor's buffer and, saved, the whole file: it is
  * accepted only when its bytes match the size and SHA-256 the door measured,
- * so a transport-shortened text can never be edited and saved (T-517). A
+ * so a transport-shortened text can never be edited and saved. A
  * digest that cannot be computed refuses Edit too.
  */
 export async function beginWorkspaceFileEdit(
@@ -1478,7 +1478,7 @@ export async function recordLayoutMeasurements(
   });
 }
 
-// A display-shape revision was written (lens.core/sessions, T-1170 audit D4).
+// A display-shape revision was written (lens.core/sessions, audit D4).
 export async function onDisplayShapeUpdated(
   handler: (payload: DisplayShapeUpdatedNotice) => void,
 ): Promise<UnlistenFn> {

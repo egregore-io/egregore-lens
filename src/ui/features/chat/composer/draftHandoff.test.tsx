@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 //
-// T-969: a main-chat draft and the session its first send mints are ONE
+// a main-chat draft and the session its first send mints are ONE
 // conversation. Mounted: the real docked Composer on a contract whose submit
 // is the production first-send path (useSessionTurnActions.send →
 // sessions.create → "lens:new-chat-created" → setSessionId → initAgent →
@@ -763,7 +763,7 @@ describe("every outcome of a first send settles to its own attempt, never into t
   });
 });
 
-// Story 2 P2 follow-ups (nel, review of 11c9f7532), T-910 story 3.
+// Story 2 P2 follow-ups (nel, review of 11c9f7532), story 3.
 describe("the draft registry after a host retargets or unmounts mid-send", () => {
   const sessionKey = (id: string) => `main\u0000\u0000session:${id}`;
 

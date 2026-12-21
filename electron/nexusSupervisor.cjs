@@ -227,7 +227,7 @@ function probeDaemonIpcEndpoint(nexusHome, timeoutMs = DEFAULT_HEALTH_TIMEOUT_MS
   if (!info || typeof info !== "object") {
     return Promise.resolve({ ok: false, reason: "endpoint_missing" });
   }
-  // Real Nexus `daemon-ipc-endpoint.json` (v1) uses `path`; accept legacy
+  // Real Nexus `daemon-ipc-endpoint.json` (revision 1) uses `path`; accept legacy
   // `socketPath` / `socket_path` only as fallbacks.
   const rawPath =
     typeof info.path === "string" && info.path.trim()

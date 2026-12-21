@@ -1,6 +1,6 @@
 """C45 second implementation pin: set_up_new and enroll (docs/contracts/nerve-center.md, section 4).
 
-Bravo passed the inventory pin at 07df00f9 and set this gate for set-up and
+Reviewer passed the inventory pin at 07df00f9 and set this gate for set-up and
 enrollment together, domain only:
 
 1. Independent git reads compare the published tree and the stage-0 index
@@ -136,7 +136,7 @@ def test_fixture_independent_reads_see_tree_index_and_modes(home: Path) -> None:
     commit = fx.commit_executable_page(home, "plans/a.md")
     tree = fx.tree_entries(home, commit)
     assert tree["plans/a.md"][0] == "100755" and tree["docs/b.md"][0] == "100644"
-    assert fx.stage0_index(home) == {path: (mode, oid) for path, (mode, _kind, oid) in tree.items()}
+    assert fx.base_stage_index(home) == {path: (mode, oid) for path, (mode, _kind, oid) in tree.items()}
     assert fx.blob_bytes(home, tree["docs/b.md"][2]) == (home / "docs" / "b.md").read_bytes()
     assert fx.approved_pages(home, ["plans/a.md"])["plans/a.md"][0] == "100755"
 
@@ -184,7 +184,7 @@ def test_enrollment_publishes_exactly_the_approved_pages_at_once(tmp_path: Path)
     assert {path: fx.blob_bytes(home, oid) for path, (_m, _k, oid) in tree.items()} == {
         path: data for path, (_mode, data) in approved.items()
     }, "exactly the approved bytes"
-    assert fx.stage0_index(home) == {path: (mode, oid) for path, (mode, _kind, oid) in tree.items()}, "index = tree"
+    assert fx.base_stage_index(home) == {path: (mode, oid) for path, (mode, _kind, oid) in tree.items()}, "index = tree"
     assert (home / fx.GIT_DIR / "info" / "exclude").read_text(encoding="utf-8") == fx.EXPECTED_EXCLUDE_BLOCK
     raw = fx.commit_object(home, commit)
     assert "\nauthor Unknown writer <unknown@lens.invalid> " in raw and "\ncommitter Lens <lens@lens.invalid> " in raw
@@ -209,7 +209,7 @@ def test_setup_publishes_an_unborn_main_with_no_index_and_no_commit(home: Path) 
     assert (result.status, result.reason) == ("set_up", None)
     git = home / fx.GIT_DIR
     assert fx.head_ref(home) == fx.BRANCH_REF and fx.branch_tip(home) is None
-    assert not (git / "index").exists() and fx.stage0_index(home) == {}
+    assert not (git / "index").exists() and fx.base_stage_index(home) == {}
     assert fx.git_bytes(home, "rev-list", "--all") == b"" and b"count: 0\n" in fx.git_bytes(home, "count-objects", "-v")
     assert (git / "info" / "exclude").read_text(encoding="utf-8") == fx.EXPECTED_EXCLUDE_BLOCK
     fmt = (git / "lens" / "format").read_text(encoding="utf-8")
@@ -736,7 +736,7 @@ def test_a_process_killed_right_after_publication_leaves_the_whole_repository(tm
         assert fx.commit_count(home) == 1
         tree = fx.tree_entries(home, tip)
         assert {p: (m, fx.blob_bytes(home, o)) for p, (m, _k, o) in tree.items()} == approved
-        assert fx.stage0_index(home) == {p: (m, o) for p, (m, _k, o) in tree.items()}
+        assert fx.base_stage_index(home) == {p: (m, o) for p, (m, _k, o) in tree.items()}
         assert fx.git_bytes(home, "diff-files", "--name-only") == b""
         fx.home_git(home, "fsck", "--strict", "--no-dangling", "--no-progress")
     else:
@@ -923,7 +923,7 @@ def test_the_two_doors_have_the_contract_signatures() -> None:
     assert (nh.EXCLUDE_BEGIN, nh.EXCLUDE_END) == (fx.EXCLUDE_BEGIN, fx.EXCLUDE_END)
 
 
-# --- Bravo's hold at aa05b964 ------------------------------------------------------------------------
+# --- Reviewer's hold at aa05b964 ------------------------------------------------------------------------
 
 
 def _ledger(home: Path) -> list[dict[str, Any]]:
@@ -1171,13 +1171,13 @@ def test_the_largest_accepted_enrollment_publishes_with_a_bounded_message(tmp_pa
     result = nh.enroll(home, digest=review.digest, confirmed=True, runner=runner)
     assert result.status == "enrolled", result.reason
     assert len(fx.tree_entries(home, result.baseline_commit)) == nh.MAX_INVENTORY_ENTRIES
-    assert len(fx.stage0_index(home)) == nh.MAX_INVENTORY_ENTRIES
+    assert len(fx.base_stage_index(home)) == nh.MAX_INVENTORY_ENTRIES
     message = fx.message_of(home, result.baseline_commit)
     assert len(message.encode()) < 1024 and "Lens-Source: baseline" in message, "bounded; page details in the receipt"
     assert len([line for line in _ledger(home) if line.get("kind") == "baseline_page"]) == nh.MAX_INVENTORY_ENTRIES
 
 
-# --- Bravo's hold at 9c95b30e: the last check reads the data, not the names --------------------------
+# --- Reviewer's hold at 9c95b30e: the last check reads the data, not the names --------------------------
 
 
 def _object_path(home: Path, stage: str, oid: str) -> Path:

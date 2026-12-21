@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import threading
 import time
 from collections import deque
 from dataclasses import dataclass
@@ -19,7 +20,15 @@ from ..config import NexusAuth, normalize_gateway_url
 from ..errors import NexusProtocolError
 from ..send_timing import SendTiming, current_send
 from ..models.hook_requests import HOOK_FRAMES
-from ..models.sessions import FrozenSessionModelSelection, PromptOutcome, QueueCommand, QueueReceipt, QueueSnapshot, TerminalCommandReceipt
+from ..models.sessions import (
+    DeliveryConfirmation,
+    FrozenSessionModelSelection,
+    PromptOutcome,
+    QueueCommand,
+    QueueReceipt,
+    QueueSnapshot,
+    TerminalCommandReceipt,
+)
 from .observability import emit_transport_event, inject_transport_trace_header
 
 logger = logging.getLogger(__name__)
@@ -94,6 +103,98 @@ def _non_negative_wire_int(value: Any) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         return 0
     return value
+
+
+def _delivery_status_client_ids(record: dict[str, Any]) -> tuple[str, ...]:
+    out: list[str] = []
+    raw_list = record.get("clientMessageIds")
+    if isinstance(raw_list, list):
+        for item in raw_list:
+            if isinstance(item, str):
+                trimmed = item.strip()
+                if trimmed and trimmed not in out:
+                    out.append(trimmed)
+    single = record.get("clientMessageId")
+    if isinstance(single, str):
+        trimmed = single.strip()
+        if trimmed and trimmed not in out:
+            out.append(trimmed)
+    return tuple(out)
+
+
+def _positive_delivery_confirmation(
+    record: dict[str, Any],
+    *,
+    session_id: str,
+    client_message_id: str,
+) -> dict[str, Any] | None:
+    """Validate a positive delivery_status record for one exact session/client ID.
+
+    Mirrors Lens's canonical delivery confirmation contract:
+    never settles on failed, deferred, queued_in_tui, runtime_restarted, or
+    unconfirmed error/diagnostic records.
+    """
+    kind = record.get("kind") if isinstance(record.get("kind"), str) else ""
+    raw_stage = record.get("stage").strip() if isinstance(record.get("stage"), str) else ""
+    raw_state = record.get("state").strip() if isinstance(record.get("state"), str) else ""
+    if (
+        raw_stage in {"failed", "deferred", "queued_in_tui"}
+        or raw_state in {"failed", "error", "cancelled", "rejected"}
+        or kind in {"proxy_error", "turn_error", "runtime_restarted"}
+    ):
+        return None
+    confirmed_by_raw = record.get("confirmedBy")
+    confirmed_by = (
+        confirmed_by_raw.strip()
+        if isinstance(confirmed_by_raw, str) and confirmed_by_raw.strip()
+        else None
+    )
+    tier_raw = record.get("tier")
+    tier = tier_raw.strip() if isinstance(tier_raw, str) and tier_raw.strip() else None
+    is_confirmed = (
+        raw_stage in {"in_context", "accepted", "accepted_by_harness"}
+        or raw_state == "in_context"
+        or record.get("confirmed") is True
+        or confirmed_by in {"proxy", "transcript", "acp"}
+        or kind in {"input_seen", "transcript_seen", "pact_recorded"}
+        or (kind == "hook_seen" and record.get("confirmed") is not False)
+    )
+    if not is_confirmed:
+        return None
+    if raw_stage == "in_context" or raw_state == "in_context" or kind == "pact_recorded":
+        normalized_state = "in_context"
+    elif raw_stage in {"accepted", "accepted_by_harness"}:
+        normalized_state = "accepted"
+    elif raw_state in {"delivered", "completed"}:
+        normalized_state = raw_state
+    else:
+        normalized_state = "sent"
+    if not confirmed_by:
+        if kind == "transcript_seen" or tier == "transcript":
+            confirmed_by = "transcript"
+        elif kind == "input_seen" or tier == "proxy":
+            confirmed_by = "proxy"
+        elif kind == "pact_recorded" or tier == "pact":
+            confirmed_by = "pact"
+        elif kind == "hook_seen" or tier == "hook":
+            confirmed_by = "hook"
+        elif tier:
+            confirmed_by = tier
+        elif isinstance(record.get("reason"), str) and record["reason"].strip():
+            confirmed_by = record["reason"].strip()
+        else:
+            confirmed_by = "delivery_status"
+    try:
+        model = DeliveryConfirmation(
+            sessionId=session_id,
+            clientMessageId=client_message_id,
+            confirmedBy=confirmed_by,
+            tier=tier,
+            state=normalized_state,
+        )
+    except ValidationError:
+        return None
+    return model.model_dump(by_alias=True)
 
 
 def _merge_native_queue(
@@ -197,6 +298,7 @@ class SessionStream:
         self._queued_ids: set[str] = set()
         self._attempted_inputs: set[str] = set()
         self._input_results: dict[str, dict[str, Any]] = {}
+        self._delivered_inputs: dict[str, dict[str, Any]] = {}
         self._steer_results: dict[str, dict[str, Any]] = {}
         self._interrupt_results: dict[str, dict[str, Any]] = {}
         self._command_receipts: dict[str, dict[str, Any]] = {}
@@ -210,11 +312,23 @@ class SessionStream:
         self._terminal_snapshot_sequence = 0
         self._events: deque[dict[str, Any]] = deque(maxlen=500)
         self._closed = False
+        self._retire_when_settled = False
+        self._pending_auth_refresh_bearer: str | None = None
+        self._waiters_lock = threading.Lock()
+        self._waiters: list[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = []
         self._runner: asyncio.Task[None] | None = None
 
     @property
     def ws_url(self) -> str:
         return self.target.ws_url
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
+    @property
+    def has_pending(self) -> bool:
+        return bool(self._pending or self._pending_command_ids)
 
     @property
     def outbound_size(self) -> int:
@@ -223,6 +337,35 @@ class SessionStream:
     @property
     def pending_ids(self) -> tuple[str, ...]:
         return tuple(self._pending)
+
+    def register_waiter(
+        self, loop: asyncio.AbstractEventLoop, event: asyncio.Event
+    ) -> None:
+        with self._waiters_lock:
+            self._waiters.append((loop, event))
+            closed = self._closed
+        if closed:
+            try:
+                loop.call_soon_threadsafe(event.set)
+            except RuntimeError:
+                pass
+
+    def unregister_waiter(
+        self, loop: asyncio.AbstractEventLoop, event: asyncio.Event
+    ) -> None:
+        with self._waiters_lock:
+            self._waiters = [
+                entry for entry in self._waiters if entry != (loop, event)
+            ]
+
+    def _notify_waiters(self) -> None:
+        with self._waiters_lock:
+            waiters = tuple(self._waiters)
+        for loop, event in waiters:
+            try:
+                loop.call_soon_threadsafe(event.set)
+            except RuntimeError:
+                pass
 
     def start(self) -> None:
         if not self._connect or self._closed:
@@ -242,6 +385,87 @@ class SessionStream:
         self._outbound_event.set()
         if self._runner is not None:
             self._runner.cancel()
+        self._notify_waiters()
+
+    def retire_when_settled(self, *, new_bearer: str | None = None) -> None:
+        """Retire on same-authority bearer rotation without dropping in-flight ops.
+
+        Idle streams close immediately; streams with in-flight prompts/commands
+        receive an in-band `auth.refresh` (when a fresh bearer is supplied) and
+        invalidate automatically as soon as their pending operations settle.
+        """
+        self._retire_when_settled = True
+        if not self.has_pending:
+            self.invalidate()
+            return
+        if isinstance(new_bearer, str) and new_bearer.strip():
+            token = new_bearer.strip()
+            if token != self.auth.bearer:
+                self.auth = NexusAuth(
+                    bearer=token,
+                    gateway=self.target.gateway,
+                ).bound_to(self.target.gateway)
+                headers = self.auth.headers_for(self.target.gateway)
+                headers.pop("x-nexus-csrf", None)
+                self.headers = headers
+                self.protocols = ()
+                self._pending_auth_refresh_bearer = token
+                self._outbound_event.set()
+
+    def observe_delivery_status(
+        self,
+        record: dict[str, Any],
+        *,
+        session_id: str | None = None,
+    ) -> bool:
+        """Settle matching in-flight prompt(s) immediately from a positive delivery event."""
+        if self._closed or not isinstance(record, dict):
+            return False
+        observed_session_raw = record.get("sessionId")
+        observed_session = (
+            observed_session_raw.strip()
+            if isinstance(observed_session_raw, str) and observed_session_raw.strip()
+            else (
+                session_id.strip()
+                if isinstance(session_id, str) and session_id.strip()
+                else None
+            )
+        )
+        if observed_session != self.target.session_id:
+            return False
+        observed_agent_raw = record.get("agentId")
+        if (
+            isinstance(observed_agent_raw, str)
+            and observed_agent_raw.strip()
+            and observed_agent_raw.strip() != self.target.agent_id
+        ):
+            return False
+        settled_any = False
+        for cid in _delivery_status_client_ids(record):
+            pending = self._pending.get(cid)
+            is_tracked_input = (
+                (pending is not None and pending.get("t") == "input")
+                or cid in self._attempted_inputs
+                or cid in self._input_results
+            )
+            if not is_tracked_input:
+                continue
+            confirmation = _positive_delivery_confirmation(
+                record,
+                session_id=self.target.session_id,
+                client_message_id=cid,
+            )
+            if confirmation is None:
+                continue
+            if cid not in self._delivered_inputs:
+                if len(self._delivered_inputs) >= 128:
+                    self._delivered_inputs.pop(next(iter(self._delivered_inputs)))
+                self._delivered_inputs[cid] = confirmation
+            self._settle(cid)
+            settled_any = True
+        if settled_any:
+            self._notify_waiters()
+        return settled_any
 
     def enqueue_input(
         self,
@@ -250,7 +474,31 @@ class SessionStream:
         client_message_id: str,
         model_selection: FrozenSessionModelSelection | None = None,
         metadata: dict[str, Any] | None = None,
+        retry: bool = False,
     ) -> dict[str, Any]:
+        if retry:
+            if client_message_id in self._delivered_inputs:
+                raise NexusProtocolError(
+                    "only a confirmed non-uncertain failed prompt may be retried"
+                )
+            prior_receipt = self._command_receipts.get(client_message_id)
+            if prior_receipt is not None:
+                prior_state = prior_receipt.get("state")
+                prior_err_code = (prior_receipt.get("error") or {}).get("code")
+                if prior_state != "failed" or prior_err_code == -32011:
+                    raise NexusProtocolError(
+                        "only a confirmed non-uncertain failed prompt may be retried"
+                    )
+                self._command_receipts.pop(client_message_id, None)
+            prior_result = self._input_results.get(client_message_id)
+            if prior_result is not None:
+                qt = prior_result.get("queueTerminal")
+                if isinstance(qt, dict):
+                    if qt.get("state") != "failed" or qt.get("errorCode") == -32011:
+                        raise NexusProtocolError(
+                            "only a confirmed non-uncertain failed prompt may be retried"
+                        )
+                self._input_results.pop(client_message_id, None)
         frame: dict[str, Any] = {
             "t": "input",
             "text": text,
@@ -258,6 +506,8 @@ class SessionStream:
             "agentId": self.target.agent_id,
             "expectedSessionId": self.target.session_id,
         }
+        if retry:
+            frame["retry"] = True
         if metadata is not None:
             frame["metadata"] = metadata
         if model_selection is not None:
@@ -381,7 +631,7 @@ class SessionStream:
     def _enqueue_pending(
         self, frame: dict[str, Any], correlation_id: str
     ) -> dict[str, Any]:
-        if self._closed:
+        if self._closed or self._retire_when_settled:
             raise NexusProtocolError("session stream is closed")
         if correlation_id in self._pending:
             raise RuntimeError(
@@ -400,9 +650,17 @@ class SessionStream:
         self._outbound_event.set()
 
     async def next_outbound(self) -> dict[str, Any]:
-        while not self._outbound:
+        while not self._outbound and not self._pending_auth_refresh_bearer:
+            if self._closed:
+                raise asyncio.CancelledError
             self._outbound_event.clear()
             await self._outbound_event.wait()
+        if self._pending_auth_refresh_bearer:
+            token = self._pending_auth_refresh_bearer
+            self._pending_auth_refresh_bearer = None
+            if not self._outbound:
+                self._outbound_event.clear()
+            return {"t": "auth.refresh", "bearer": token}
         frame = self._outbound.popleft()
         if not self._outbound:
             self._outbound_event.clear()
@@ -587,6 +845,7 @@ class SessionStream:
                     self._command_receipts.pop(next(iter(self._command_receipts)))
                 self._command_receipts[client_id] = frame
                 self._settle(client_id)
+                self._notify_waiters()
             return
         if frame_type == "command.transition":
             self._require_target_session(frame, required=True)
@@ -612,6 +871,7 @@ class SessionStream:
             return
         if frame_type == "commands.catalog":
             self._catalog = frame
+            self._notify_waiters()
             return
         if frame_type in ("command.done", "command.err", "commands.err"):
             self._require_target_session(frame, required=False)
@@ -619,7 +879,16 @@ class SessionStream:
             if isinstance(correlation, str) and correlation in self._pending_command_ids:
                 self._pending_command_ids.remove(correlation)
                 self._command_results[correlation] = frame
+                self._notify_waiters()
+                if self._retire_when_settled and not self.has_pending:
+                    self.invalidate()
             return
+        if (
+            frame.get("type") == "CUSTOM"
+            and frame.get("name") == "nexus.delivery_status"
+            and isinstance(frame.get("value"), dict)
+        ):
+            self.observe_delivery_status(frame["value"])
         if isinstance(frame, dict):
             self._events.append(frame)
 
@@ -675,6 +944,7 @@ class SessionStream:
         destination[correlation] = frame
         if settle:
             self._settle(correlation)
+        self._notify_waiters()
 
     def _associate_command(self, client_id: str, command_id: Any, *, owned: bool) -> bool:
         if not isinstance(command_id, str) or not command_id.strip():
@@ -750,6 +1020,14 @@ class SessionStream:
                 disposition="acknowledged", sessionId=self.target.session_id,
                 clientMessageId=client_id, receipt=result.get("queueReceipt", result),
             )
+        delivery = self._delivered_inputs.get(client_id)
+        if delivery is not None:
+            return PromptOutcome(
+                disposition="acknowledged",
+                sessionId=self.target.session_id,
+                clientMessageId=client_id,
+                delivery=delivery,
+            )
         if result:
             return PromptOutcome(
                 disposition="ack_pending_uncertain", sessionId=self.target.session_id,
@@ -810,6 +1088,7 @@ class SessionStream:
         ):
             return
         self._terminal_snapshot_sequence = snapshot.seq
+        settled_any = False
         for command in snapshot.commands:
             cid = command.client_message_id
             pending = self._pending.get(cid) if cid else None
@@ -845,6 +1124,9 @@ class SessionStream:
                 )
                 destination[cid] = {"queueReceipt": receipt.model_dump(by_alias=True)}
             self._settle(cid)
+            settled_any = True
+        if settled_any:
+            self._notify_waiters()
 
     def _receipt_operation(self, receipt: dict[str, Any] | None) -> str | None:
         if (
@@ -874,6 +1156,8 @@ class SessionStream:
             if frame.get("clientMessageId") != correlation_id
             and frame.get("clientMutationId") != correlation_id
         )
+        if self._retire_when_settled and not self.has_pending:
+            self.invalidate()
 
     @staticmethod
     def _is_acceptance_timeout(frame: dict[str, Any]) -> bool:
@@ -963,6 +1247,9 @@ class SessionStream:
         while not self._closed:
             await self._binding_ready.wait()
             frame = await self.next_outbound()
+            if frame.get("t") == "auth.refresh":
+                await websocket.send_json(frame)
+                continue
             correlation = frame.get("clientMessageId") or frame.get("clientMutationId")
             if isinstance(correlation, str) and correlation not in self._pending:
                 continue

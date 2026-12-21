@@ -83,7 +83,7 @@ function UpdateEntryRow({
   const age = formatRelativeTime(entry.createdAt);
   const exact = formatExactTimestamp(entry.createdAt);
   const findingCount = entry.findings.length;
-  // T-981 r3 (real-app D): an owner change names the owner, never the stored id.
+  // (real-app D): an owner change names the owner, never the stored id.
   const ownerDisplay = useTicketOwnerDisplay();
   const line = formatUpdateSummary(
     entry.kind,
@@ -438,7 +438,7 @@ function reviewNote(review: RecordedReview | null | undefined) {
 }
 
 /**
- * The ticket's Discussion (v27, A-135 and A-136): a comment thread with its
+ * The ticket's Discussion (A-135 and A-136): a comment thread with its
  * composer always in view. With no comment yet, a one-line head says so
  * ("Discussion 0 · No comments yet") above the composer; nothing has to be
  * opened before writing.

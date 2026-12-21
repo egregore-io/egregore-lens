@@ -81,7 +81,7 @@ it("preserves the native row, scoped runtime reply and removal on resolution", a
 });
 
 it("does not approve a replacement request when mouse or Space is held across terminal settlement", () => {
-  const r1: ControlRequestContract = {
+  const originalMouseRequest: ControlRequestContract = {
     ...request("plugin"),
     id: "r1",
     key: "lane:r1",
@@ -94,7 +94,7 @@ it("does not approve a replacement request when mouse or Space is held across te
     },
     allowedActions: ["once"],
   };
-  const r2: ControlRequestContract = {
+  const replacementMouseRequest: ControlRequestContract = {
     ...request("plugin"),
     id: "r2",
     key: "lane:r2",
@@ -109,12 +109,12 @@ it("does not approve a replacement request when mouse or Space is held across te
   };
 
   // Mouse press-and-hold race: press r1, r1 settles in terminal, r2 swaps in, mouse releases.
-  const mouseView = render(chat([r1, r2]));
+  const mouseView = render(chat([originalMouseRequest, replacementMouseRequest]));
   const mouseBtn1 = screen.getByRole("button", { name: "Allow once" });
   mouseBtn1.focus();
   fireEvent.pointerDown(mouseBtn1);
   fireEvent.mouseDown(mouseBtn1);
-  mouseView.rerender(chat([r2]));
+  mouseView.rerender(chat([replacementMouseRequest]));
   const mouseBtn2 = screen.getByRole("button", { name: "Allow once" });
   expect(mouseBtn1.isConnected).toBe(false);
   expect(mouseBtn2).not.toBe(mouseBtn1);
@@ -122,40 +122,40 @@ it("does not approve a replacement request when mouse or Space is held across te
   fireEvent.pointerUp(mouseBtn2);
   fireEvent.mouseUp(mouseBtn2);
   fireEvent.click(mouseBtn2);
-  expect(r1.respond).not.toHaveBeenCalled();
-  expect(r2.respond).not.toHaveBeenCalled();
+  expect(originalMouseRequest.respond).not.toHaveBeenCalled();
+  expect(replacementMouseRequest.respond).not.toHaveBeenCalled();
   // Fresh activation on r2 must still succeed.
   fireEvent.pointerDown(mouseBtn2);
   fireEvent.mouseDown(mouseBtn2);
   fireEvent.pointerUp(mouseBtn2);
   fireEvent.mouseUp(mouseBtn2);
   fireEvent.click(mouseBtn2);
-  expect(r2.respond).toHaveBeenCalledTimes(1);
-  expect(r2.respond).toHaveBeenCalledWith("once");
+  expect(replacementMouseRequest.respond).toHaveBeenCalledTimes(1);
+  expect(replacementMouseRequest.respond).toHaveBeenCalledWith("once");
   mouseView.unmount();
 
   // Keyboard Space press-and-hold race: hold Space on focused r1, r1 settles, r2 swaps in, Space releases.
-  const r3: ControlRequestContract = { ...r1, id: "r3", key: "lane:r3", respond: vi.fn(async () => {}) };
-  const r4: ControlRequestContract = { ...r2, id: "r4", key: "lane:r4", respond: vi.fn(async () => {}) };
-  const keyView = render(chat([r3, r4]));
+  const originalKeyboardRequest: ControlRequestContract = { ...originalMouseRequest, id: "r3", key: "lane:r3", respond: vi.fn(async () => {}) };
+  const replacementKeyboardRequest: ControlRequestContract = { ...replacementMouseRequest, id: "r4", key: "lane:r4", respond: vi.fn(async () => {}) };
+  const keyView = render(chat([originalKeyboardRequest, replacementKeyboardRequest]));
   const keyBtn1 = screen.getByRole("button", { name: "Allow once" });
   keyBtn1.focus();
   fireEvent.keyDown(keyBtn1, { key: " " });
-  keyView.rerender(chat([r4]));
+  keyView.rerender(chat([replacementKeyboardRequest]));
   const keyBtn2 = screen.getByRole("button", { name: "Allow once" });
   expect(keyBtn1.isConnected).toBe(false);
   expect(keyBtn2).not.toBe(keyBtn1);
   expect(document.activeElement).not.toBe(keyBtn2);
   fireEvent.keyUp(keyBtn2, { key: " " });
   fireEvent.click(keyBtn2);
-  expect(r3.respond).not.toHaveBeenCalled();
-  expect(r4.respond).not.toHaveBeenCalled();
+  expect(originalKeyboardRequest.respond).not.toHaveBeenCalled();
+  expect(replacementKeyboardRequest.respond).not.toHaveBeenCalled();
   // Fresh activation on r4 must still succeed.
   fireEvent.keyDown(keyBtn2, { key: " " });
   fireEvent.keyUp(keyBtn2, { key: " " });
   fireEvent.click(keyBtn2);
-  expect(r4.respond).toHaveBeenCalledTimes(1);
-  expect(r4.respond).toHaveBeenCalledWith("once");
+  expect(replacementKeyboardRequest.respond).toHaveBeenCalledTimes(1);
+  expect(replacementKeyboardRequest.respond).toHaveBeenCalledWith("once");
 });
 
 it("renders mock-up v2 permission bar: countdown, pager, expandable details, and unfocused 1-4 shortcuts", () => {
@@ -163,7 +163,7 @@ it("renders mock-up v2 permission bar: countdown, pager, expandable details, and
   try {
     vi.setSystemTime(new Date("2026-11-26T12:00:00Z"));
     const now = Date.now();
-    const r1: ControlRequestContract = {
+    const bashPermissionRequest: ControlRequestContract = {
       ...request("plugin"),
       id: "r1",
       key: "lane:r1",
@@ -183,7 +183,7 @@ it("renders mock-up v2 permission bar: countdown, pager, expandable details, and
         },
       },
     };
-    const r2: ControlRequestContract = {
+    const editPermissionRequest: ControlRequestContract = {
       ...request("plugin"),
       id: "r2",
       key: "lane:r2",
@@ -205,7 +205,7 @@ it("renders mock-up v2 permission bar: countdown, pager, expandable details, and
       },
     };
 
-    render(chat([r1, r2], false, null, <textarea aria-label="Message Von" />));
+    render(chat([bashPermissionRequest, editPermissionRequest], false, null, <textarea aria-label="Message Von" />));
     expect(screen.getByText("Von · agy")).toBeTruthy();
     expect(screen.getByText("Bash: Run release checks")).toBeTruthy();
     expect(screen.getByText("1/2")).toBeTruthy();
@@ -231,7 +231,7 @@ it("renders mock-up v2 permission bar: countdown, pager, expandable details, and
     const textarea = screen.getByRole("textbox", { name: "Message Von" });
     textarea.focus();
     fireEvent.keyDown(textarea, { key: "1" });
-    expect(r1.respond).not.toHaveBeenCalled();
+    expect(bashPermissionRequest.respond).not.toHaveBeenCalled();
 
     // Queue pager inspects second request (with diff lines), then shortcut "2" answers when focus stays in this bar's scope.
     fireEvent.click(screen.getByRole("button", { name: "Next request" }));
@@ -242,8 +242,8 @@ it("renders mock-up v2 permission bar: countdown, pager, expandable details, and
     const permRow = r2Title.closest(".lens-composer-auxbar-perm") as HTMLElement;
     permRow.focus();
     fireEvent.keyDown(permRow, { key: "2" });
-    expect(r2.respond).toHaveBeenCalledWith("deny");
-    expect(r1.respond).not.toHaveBeenCalled();
+    expect(editPermissionRequest.respond).toHaveBeenCalledWith("deny");
+    expect(bashPermissionRequest.respond).not.toHaveBeenCalled();
   } finally {
     vi.useRealTimers();
   }
@@ -819,7 +819,7 @@ it("renders form question cards with single/multi/_other, bool/text/number, requ
     allowedActions: ["accept", "decline"],
     presentation: {
       kind: "form",
-      kicker: "Nimbus · claude",
+      kicker: "Navigator · claude",
       title: "Configure service",
       actionLabels: { accept: "Accept", decline: "Decline" },
       actionTones: { accept: "primary", decline: "danger" },
@@ -865,7 +865,7 @@ it("renders form question cards with single/multi/_other, bool/text/number, requ
   };
 
   const view = render(chat([formReq]));
-  expect(screen.getByText("Nimbus · claude")).toBeTruthy();
+  expect(screen.getByText("Navigator · claude")).toBeTruthy();
   expect(screen.getByText("Configure service")).toBeTruthy();
   expect(screen.getByText("Which database should store state?")).toBeTruthy();
   expect(screen.getByText("ACID relational store")).toBeTruthy();
@@ -953,7 +953,7 @@ it("isolates form drafts, guards held presses across q1 -> q2 replacement, and b
     allowedActions: ["accept", "decline"],
     presentation: {
       kind: "form",
-      kicker: "Nimbus · claude",
+      kicker: "Navigator · claude",
       title,
       actionLabels: { accept: "Accept", decline: "Decline" },
       actionTones: { accept: "primary", decline: "danger" },
@@ -1060,7 +1060,7 @@ it("pages multi-question cards in chat with keyboard-safe focus, exact requestId
     allowedActions: ["accept", "decline"],
     presentation: {
       kind: "form",
-      kicker: "Nimbus · claude",
+      kicker: "Navigator · claude",
       title: "Architecture questions",
       actionLabels: { accept: "Send", decline: "Decline" },
       actionTones: { accept: "primary", decline: "danger" },
@@ -1078,7 +1078,7 @@ it("pages multi-question cards in chat with keyboard-safe focus, exact requestId
       allowedActions: ["accept", "decline"],
       presentation: {
         kind: "form",
-        kicker: "Nimbus · mcp",
+        kicker: "Navigator · mcp",
         title: "Server settings",
         actionLabels: { accept: "Accept", decline: "Decline" },
         actionTones: { accept: "primary", decline: "danger" },
@@ -1241,14 +1241,14 @@ it("pages multi-question cards in chat with keyboard-safe focus, exact requestId
 
   const sendBtn = screen.getByRole("button", { name: "Send" }) as HTMLButtonElement;
   expect(sendBtn.disabled).toBe(true);
-  fireEvent.change(screen.getByLabelText("Owner"), { target: { value: "Owner" } });
+  fireEvent.change(screen.getByLabelText("Owner"), { target: { value: "Host" } });
   expect(sendBtn.disabled).toBe(false);
   fireEvent.click(sendBtn);
   expect(respond4).toHaveBeenCalledWith("accept", {
     question_0: "SQLite",
     question_1_other: "In-memory",
     question_2: ["Traces"],
-    question_3: "Owner",
+    question_3: "Host",
   });
 
   // Shrinking fields on the same requestIdentity clamps cleanly from 4/4 to 2/2 and keeps focus inside the card.

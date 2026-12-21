@@ -82,7 +82,7 @@ function membersItem(thread: NexusThread, openDialog: (dialog: MemberDialog) => 
       </DropdownMenu>
     </div>
   );
-  // v23 B-130 / A-170: keep channel header quiet at rest (#channel only);
+  // B-130 / A-170: keep channel header quiet at rest (#channel only);
   // full member list and add/remove controls stay one step away in ⋯ and Brief.
   return { id: "members", label: "Members", fold: "always", content, menuContent };
 }
@@ -90,7 +90,7 @@ function membersItem(thread: NexusThread, openDialog: (dialog: MemberDialog) => 
 /** The channel owns its membership dialog across row/menu transitions. */
 type HeaderProps = Pick<SurfaceRenderProps, "params" | "chatBinding"> & {
   ui: NexusUi; target: string; framed: boolean;
-  /** T-1758: an item the enclosing frame adds (the silenced-banner dot). */
+  /** an item the enclosing frame adds (the silenced-banner dot). */
   extraItem?: SurfaceHeaderItem | null;
 };
 

@@ -143,7 +143,7 @@ export function parseRequestedSchema(schema: Record<string, unknown> | undefined
     const label = trimmedString(rawProp.title) ?? id;
     const description = trimmedString(rawProp.description);
     const otherField = pairedOtherByBase.get(id);
-    // T-479: an Other box starts empty. A provider default there would be posted as if the
+    // an Other box starts empty. A provider default there would be posted as if the
     // operator had typed it, overriding the base question's own default.
 
     const singleOptions = readSchemaOptions(rawProp);

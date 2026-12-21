@@ -97,13 +97,13 @@ describe("NexusUi bounded warm cache (5-chat LRU, ~100-row trim, instant switch)
           writeAuthenticated: true,
           gatewayUrl: "http://127.0.0.1:4100",
           recordingMode: "gateway",
-          localOperatorName: "owner",
+          localOperatorName: "supervisor",
           localOperatorProject: "egregore",
         };
       }
       if (verb === "members") {
         return {
-          members: [{ name: "bravo", kind: "agent", agentId: "a_1", sessionId: "s_1", presence: "idle" }],
+          members: [{ name: "checker", kind: "agent", agentId: "a_1", sessionId: "s_1", presence: "idle" }],
         };
       }
       if (verb === "threads") return { threads: [] };
@@ -116,8 +116,8 @@ describe("NexusUi bounded warm cache (5-chat LRU, ~100-row trim, instant switch)
     try {
       await ui.store.refresh();
       const auth = lane(1);
-      const laneKey = ui.sessionLaneKey("bravo", auth);
-      const release = ui.retainSessionObserver("bravo", auth.sessionId, auth);
+      const laneKey = ui.sessionLaneKey("checker", auth);
+      const release = ui.retainSessionObserver("checker", auth.sessionId, auth);
 
       // Load 3 contiguous Gateway pages: newest page (161..240), plus 2 older prepended pages (81..160, 1..80).
       const page3 = Array.from({ length: 80 }, (_, i) => savedRow(1, 161 + i));
@@ -175,7 +175,7 @@ describe("NexusUi bounded warm cache (5-chat LRU, ~100-row trim, instant switch)
 
       // Warm switch back reads the 80 rows synchronously in < 300ms (instant).
       const t0 = performance.now();
-      const rel2 = ui.retainSessionObserver("bravo", auth.sessionId, auth);
+      const rel2 = ui.retainSessionObserver("checker", auth.sessionId, auth);
       const warmRows = ui.sessionStream.getSnapshot(laneKey).rows;
       const elapsedMs = performance.now() - t0;
       expect(warmRows.size).toBe(80);
@@ -203,7 +203,7 @@ describe("NexusUi bounded warm cache (5-chat LRU, ~100-row trim, instant switch)
           writeAuthenticated: true,
           gatewayUrl: "http://127.0.0.1:4100",
           recordingMode: "gateway",
-          localOperatorName: "owner",
+          localOperatorName: "supervisor",
           localOperatorProject: "egregore",
         };
       }
@@ -222,7 +222,7 @@ describe("NexusUi bounded warm cache (5-chat LRU, ~100-row trim, instant switch)
           tailRevision: "rev-1",
           viewer: {
             gatewayUrl: "http://127.0.0.1:4100",
-            localOperatorName: "owner",
+            localOperatorName: "supervisor",
             localOperatorProject: "egregore",
           },
         };
@@ -290,13 +290,13 @@ describe("NexusUi bounded warm cache (5-chat LRU, ~100-row trim, instant switch)
           writeAuthenticated: true,
           gatewayUrl: "http://127.0.0.1:4100",
           recordingMode: "gateway",
-          localOperatorName: "owner",
+          localOperatorName: "supervisor",
           localOperatorProject: "egregore",
         };
       }
       if (verb === "members") {
         return {
-          members: [{ name: "bravo", kind: "agent", agentId: "a_1", sessionId: "s_1", presence: "idle" }],
+          members: [{ name: "checker", kind: "agent", agentId: "a_1", sessionId: "s_1", presence: "idle" }],
         };
       }
       if (verb === "threads") return { threads: [] };
@@ -345,13 +345,13 @@ describe("NexusUi bounded warm cache (5-chat LRU, ~100-row trim, instant switch)
     try {
       await ui.store.refresh();
       const auth = lane(1);
-      const laneKey = ui.sessionLaneKey("bravo", auth);
+      const laneKey = ui.sessionLaneKey("checker", auth);
 
-      const rel = ui.retainSessionObserver("bravo", auth.sessionId, auth);
-      await ui.refreshSessionDelta("bravo", auth);
+      const rel = ui.retainSessionObserver("checker", auth.sessionId, auth);
+      await ui.refreshSessionDelta("checker", auth);
       expect(ui.sessionStream.getSnapshot(laneKey).rows.size).toBe(80);
 
-      await ui.refreshSessionDelta("bravo", auth);
+      await ui.refreshSessionDelta("checker", auth);
       expect(ui.sessionStream.getSnapshot(laneKey).rows.size).toBe(160);
 
       // Closing must NOT trim to 81..160 with hasBefore=false (hiding 1..80).
@@ -361,8 +361,8 @@ describe("NexusUi bounded warm cache (5-chat LRU, ~100-row trim, instant switch)
       expect(ui.sessionStream.getSnapshot(laneKey).rows.size).toBe(0);
 
       // Reopen fetches fresh newest page with authentic hasBefore=true & beforeCursor.
-      const rel2 = ui.retainSessionObserver("bravo", auth.sessionId, auth);
-      await ui.refreshSessionDelta("bravo", auth);
+      const rel2 = ui.retainSessionObserver("checker", auth.sessionId, auth);
+      await ui.refreshSessionDelta("checker", auth);
       const reopened = ui.sessionStream.getSnapshot(laneKey);
       expect(reopened.rows.size).toBe(80);
       expect(reopened.hasBefore).toBe(true);
@@ -388,13 +388,13 @@ describe("NexusUi bounded warm cache (5-chat LRU, ~100-row trim, instant switch)
           writeAuthenticated: true,
           gatewayUrl: "http://127.0.0.1:4100",
           recordingMode: "gateway",
-          localOperatorName: "owner",
+          localOperatorName: "supervisor",
           localOperatorProject: "egregore",
         };
       }
       if (verb === "members") {
         return {
-          members: [{ name: "bravo", kind: "agent", agentId: "a_1", sessionId: "s_1", presence: "idle" }],
+          members: [{ name: "checker", kind: "agent", agentId: "a_1", sessionId: "s_1", presence: "idle" }],
         };
       }
       if (verb === "threads") return { threads: [] };
@@ -441,11 +441,11 @@ describe("NexusUi bounded warm cache (5-chat LRU, ~100-row trim, instant switch)
     try {
       await ui.store.refresh();
       const auth = lane(1);
-      const laneKey = ui.sessionLaneKey("bravo", auth);
+      const laneKey = ui.sessionLaneKey("checker", auth);
 
-      const rel = ui.retainSessionObserver("bravo", auth.sessionId, auth);
-      await ui.refreshSessionDelta("bravo", auth);
-      await ui.refreshSessionDelta("bravo", auth);
+      const rel = ui.retainSessionObserver("checker", auth.sessionId, auth);
+      await ui.refreshSessionDelta("checker", auth);
+      await ui.refreshSessionDelta("checker", auth);
       expect(ui.sessionStream.getSnapshot(laneKey).rows.size).toBe(140);
       // While mounted, viewport edge is the whole loaded range (1..140, hasBefore=false).
       expect(ui.sessionStream.getSnapshot(laneKey).hasBefore).toBe(false);
@@ -459,8 +459,8 @@ describe("NexusUi bounded warm cache (5-chat LRU, ~100-row trim, instant switch)
       expect(trimmed.beforeCursor).toEqual({ rowId: "opaque-before-61", seq: null });
 
       // Reopen + Load Earlier actually queries Gateway at opaque-before-61 and restores 1..60.
-      const rel2 = ui.retainSessionObserver("bravo", auth.sessionId, auth);
-      await ui.loadEarlierSessionPage("bravo", auth);
+      const rel2 = ui.retainSessionObserver("checker", auth.sessionId, auth);
+      await ui.loadEarlierSessionPage("checker", auth);
       expect(loadEarlierCalls).toHaveLength(1);
       expect(loadEarlierCalls[0]?.anchorRowId).toBe("opaque-before-61");
       const restored = ui.sessionStream.getSnapshot(laneKey);
@@ -489,7 +489,7 @@ describe("NexusUi bounded warm cache (5-chat LRU, ~100-row trim, instant switch)
           writeAuthenticated: true,
           gatewayUrl: "http://127.0.0.1:4100",
           recordingMode: "gateway",
-          localOperatorName: "owner",
+          localOperatorName: "supervisor",
           localOperatorProject: "egregore",
         };
       }
@@ -594,7 +594,7 @@ describe("NexusUi bounded warm cache (5-chat LRU, ~100-row trim, instant switch)
           writeAuthenticated: true,
           gatewayUrl: "http://127.0.0.1:4100",
           recordingMode: "gateway",
-          localOperatorName: "owner",
+          localOperatorName: "supervisor",
           localOperatorProject: "egregore",
         };
       }
@@ -783,7 +783,7 @@ describe("NexusUi bounded warm cache (5-chat LRU, ~100-row trim, instant switch)
           writeAuthenticated: true,
           gatewayUrl: "http://127.0.0.1:4100",
           recordingMode: "gateway",
-          localOperatorName: "owner",
+          localOperatorName: "supervisor",
           localOperatorProject: "egregore",
         };
       }
@@ -821,7 +821,7 @@ describe("NexusUi bounded warm cache (5-chat LRU, ~100-row trim, instant switch)
         head: { root_id: "file-1", revision: 140 },
         viewer: {
           gatewayUrl: "http://127.0.0.1:4100",
-          localOperatorName: "owner",
+          localOperatorName: "supervisor",
           localOperatorProject: "egregore",
         },
       });
@@ -851,7 +851,7 @@ describe("NexusUi bounded warm cache (5-chat LRU, ~100-row trim, instant switch)
         head: { root_id: "file-2", revision: 40 },
         viewer: {
           gatewayUrl: "http://127.0.0.1:4100",
-          localOperatorName: "owner",
+          localOperatorName: "supervisor",
           localOperatorProject: "egregore",
         },
       });

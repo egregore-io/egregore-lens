@@ -1,4 +1,4 @@
-// T-1806 (re-ported from T-910 story 4): each OS window has its own layout (the same model as main: panes are
+// (shared window handling): each OS window has its own layout (the same model as main: panes are
 // TileLeafs, their tabs tabSurfaceIds). A tab leaving for another window leaves this one
 // entirely; a tab arriving keeps its surface id and lands like any open.
 import { describe, expect, it } from "vitest";
@@ -37,8 +37,8 @@ describe("tabs leave and arrive between OS windows", () => {
 
   it("releasing a tab removes it, its record and any kept tree; a closed rail does not keep it to restore", () => {
     const ids = createIdFactory();
-    let state = openTab(createDefaultLayout(ids), chat("s-timber", "Timber"), ids).state;
-    const architect = Object.values(state.surfaces).find((s) => s.sessionId === "s-timber")!;
+    let state = openTab(createDefaultLayout(ids), chat("s-tech", "Tech"), ids).state;
+    const architect = Object.values(state.surfaces).find((s) => s.sessionId === "s-tech")!;
     state = openTab(state, localShellOpenInput({ cwd: "/repo", title: "Shell /repo" }), ids).state;
     const shell = Object.values(state.surfaces).find((s) => s.kind === "terminal")!;
     expect(canTabLeaveWindow(state, architect.id)).toBe(true);
@@ -67,8 +67,8 @@ describe("tabs leave and arrive between OS windows", () => {
 
   it("an arriving tab keeps its surface id and lands in its kind's default pane", () => {
     const ids = createIdFactory();
-    const source = openTab(createDefaultLayout(ids), chat("s-timber", "Timber"), ids).state;
-    const architect = Object.values(source.surfaces).find((s) => s.sessionId === "s-timber")!;
+    const source = openTab(createDefaultLayout(ids), chat("s-tech", "Tech"), ids).state;
+    const architect = Object.values(source.surfaces).find((s) => s.sessionId === "s-tech")!;
     const sourceShell = openTab(source, localShellOpenInput({ cwd: "/repo", title: "Shell /repo" }), ids).state;
     const shell = Object.values(sourceShell.surfaces).find((s) => s.kind === "terminal")!;
 
@@ -94,24 +94,24 @@ describe("tabs leave and arrive between OS windows", () => {
     const ids = createIdFactory();
     const main = createDefaultLayout(ids);
     const blank = main.regions.main.activeSurfaceId!;
-    const back = adoptTab(main, { ...chat("s-timber", "Timber"), surfaceId: "surface-timber" }, ids);
+    const back = adoptTab(main, { ...chat("s-tech", "Tech"), surfaceId: "surface-tech" }, ids);
     expect(back.state.surfaces[blank]).toBeDefined();
-    expect(back.surfaceId).toBe("surface-timber");
+    expect(back.surfaceId).toBe("surface-tech");
   });
 
   it("across windows, only a tab with the same subject matches; per-window static tabs never do", () => {
     const ids = createIdFactory();
-    let state = openTab(createDefaultLayout(ids), chat("s-timber", "Timber"), ids).state;
+    let state = openTab(createDefaultLayout(ids), chat("s-tech", "Tech"), ids).state;
     state = openTab(state, localShellOpenInput({ cwd: "/repo", title: "Shell /repo" }), ids).state;
     state = openTab(state, { kind: "files", title: "Files" }, ids).state;
     state = openTab(state, { kind: "browser", title: "Browser" }, ids).state;
-    const architect = Object.values(state.surfaces).find((s) => s.sessionId === "s-timber")!;
+    const architect = Object.values(state.surfaces).find((s) => s.sessionId === "s-tech")!;
     const shell = Object.values(state.surfaces).find((s) => s.kind === "terminal")!;
     const files = Object.values(state.surfaces).find((s) => s.kind === "files")!;
     const browser = Object.values(state.surfaces).find((s) => s.kind === "browser")!;
 
-    expect(surfaceMatchesOpenInputInAnotherWindow(architect, chat("s-timber", "Timber"))).toBe(true);
-    expect(surfaceMatchesOpenInputInAnotherWindow(architect, chat("s-bravo", "Bravo"))).toBe(false);
+    expect(surfaceMatchesOpenInputInAnotherWindow(architect, chat("s-tech", "Tech"))).toBe(true);
+    expect(surfaceMatchesOpenInputInAnotherWindow(architect, chat("s-bot", "Bot"))).toBe(false);
     expect(
       surfaceMatchesOpenInputInAnotherWindow(shell, localShellOpenInput({ cwd: "/repo", title: "Shell /repo" })),
     ).toBe(true);
@@ -123,11 +123,11 @@ describe("tabs leave and arrive between OS windows", () => {
 
   it("a tab coming back tabs in beside main's shown chat instead of replacing it", () => {
     const ids = createIdFactory();
-    const main = openTab(createDefaultLayout(ids), chat("s-indigo", "Indigo"), ids).state;
+    const main = openTab(createDefaultLayout(ids), chat("s-inspector", "Inspector"), ids).state;
     const observer = main.regions.main.activeSurfaceId!;
-    const back = adoptTab(main, { ...chat("s-timber", "Timber"), surfaceId: "surface-timber" }, ids);
+    const back = adoptTab(main, { ...chat("s-tech", "Tech"), surfaceId: "surface-tech" }, ids);
     expect(back.state.surfaces[observer]).toBeDefined();
-    expect(leafTabIds(mainPaneLeaf(back.state)!)).toEqual(expect.arrayContaining([observer, "surface-timber"]));
+    expect(leafTabIds(mainPaneLeaf(back.state)!)).toEqual(expect.arrayContaining([observer, "surface-tech"]));
   });
 
   it("a Files tab popped out alone takes the pop-out's main seat (not its rail)", () => {
@@ -144,7 +144,7 @@ describe("tabs leave and arrive between OS windows", () => {
 
   it("an in-window float may leave for an OS window and counts as one of the window's tabs", () => {
     const ids = createIdFactory();
-    const opened = openTab(createDefaultLayout(ids), chat("s-timber", "Timber"), ids, { asTab: true });
+    const opened = openTab(createDefaultLayout(ids), chat("s-tech", "Tech"), ids, { asTab: true });
     const floated = floatSurface(opened.state, opened.surfaceId, ids);
     expect(canTabLeaveWindow(floated, opened.surfaceId)).toBe(true);
     expect(windowTabIds(floated)).toContain(opened.surfaceId);

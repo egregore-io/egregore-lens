@@ -1,5 +1,5 @@
 /**
- * A pop-out's own slim rail (T-1806, re-ported from T-910 story 4, popout-v5 frame B): "This window" lists the
+ * A pop-out's own slim rail (shared window handling, popout design frame B): "This window" lists the
  * window's tabs (click focuses one) and the foot's "Main window" row brings the main
  * window forward. The rail is navigation, never a pane: tabs cannot be dropped on it.
  * Only window types that have one draw it: a window holding a chat does; a file-only

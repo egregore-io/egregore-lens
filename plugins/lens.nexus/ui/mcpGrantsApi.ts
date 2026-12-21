@@ -1,6 +1,6 @@
 /**
  * Thin typed client and pure presentation helpers for Nexus-owned MCP Hub
- * access grants (T-921 / T-1156).
+ * access grants.
  *
  * Grants live strictly in the Nexus daemon (`GET/POST /api/v1/mcp/grants*`);
  * Lens stores zero grant state and evaluates zero policy locally.
@@ -8,6 +8,44 @@
 
 export type McpGrantEffect = "allow" | "deny";
 export type McpGrantControlState = "allow" | "deny" | "default";
+export type McpGrantBlockedBy =
+  | "global_provider"
+  | "global_tool"
+  | "agent_wildcard"
+  | "agent_provider"
+  | "agent_tool";
+
+export type McpHubChangedDetail = Readonly<{
+  scope?: "global" | "grants" | "tools" | string;
+  revision?: number;
+  agentId?: string;
+  op?: string;
+  keys?: readonly string[];
+  resync?: boolean;
+}>;
+
+const mcpHubListeners = new Set<(detail: McpHubChangedDetail) => void>();
+
+/** Notify mounted MCP Hub & Agents UI views of a live `mcp_hub.changed` push. */
+export function notifyMcpHubChanged(detail: McpHubChangedDetail = {}): void {
+  for (const listener of [...mcpHubListeners]) {
+    try {
+      listener(detail);
+    } catch {
+      // Isolate listener errors.
+    }
+  }
+}
+
+/** Subscribe to live `mcp_hub.changed` push updates (zero polling). */
+export function subscribeMcpHubChanged(
+  listener: (detail: McpHubChangedDetail) => void,
+): () => void {
+  mcpHubListeners.add(listener);
+  return () => {
+    mcpHubListeners.delete(listener);
+  };
+}
 
 export type McpGrantsBackend = {
   invoke<T>(command: string, args?: Record<string, unknown>): Promise<T>;
@@ -56,6 +94,9 @@ export type McpGrantEffectiveTool = Readonly<{
   reason: string;
   matchedTarget?: string | null;
   isOverride: boolean;
+  globalEnabled?: boolean;
+  blockedBy?: McpGrantBlockedBy | string | null;
+  canGrantForAgent?: boolean;
 }>;
 
 export type McpGrantEffectiveProvider = Readonly<{
@@ -67,7 +108,63 @@ export type McpGrantEffectiveProvider = Readonly<{
   reason: string;
   matchedTarget?: string | null;
   isOverride: boolean;
+  globalEnabled?: boolean;
+  blockedBy?: McpGrantBlockedBy | string | null;
+  canGrantForAgent?: boolean;
   tools: readonly McpGrantEffectiveTool[];
+}>;
+
+export type McpGrantGlobalTool = Readonly<{
+  toolId: string;
+  wireName: string;
+  enabled: boolean;
+}>;
+
+export type McpGrantGlobalProvider = Readonly<{
+  providerId: string;
+  displayName: string;
+  online: boolean;
+  enabled: boolean;
+  source?: string | null;
+  pluginId?: string | null;
+  pluginDisplayName?: string | null;
+  tools: readonly McpGrantGlobalTool[];
+}>;
+
+export type McpGrantGlobalResponse = Readonly<{
+  revision: number;
+  defaultPolicy: string;
+  migrationVersion?: number;
+  enforceDenyAll?: boolean;
+  disabledProviders?: readonly string[];
+  disabledTools?: readonly string[];
+  providers: readonly McpGrantGlobalProvider[];
+}>;
+
+export type McpGrantGlobalMutationResponse = Readonly<{
+  revision: number;
+  target: string;
+  enabled: boolean;
+  changed: boolean;
+  notifiedSessions: number;
+}>;
+
+export type AgentToolRequirementSource = Readonly<{
+  kind: "role" | "skill";
+  id: string;
+  label: string;
+}>;
+
+export type AgentToolRequirement = Readonly<{
+  target: string;
+  providerId: string;
+  toolId?: string | null;
+  sources: readonly AgentToolRequirementSource[];
+}>;
+
+export type AgentToolRequirementsResponse = Readonly<{
+  agentId: string;
+  requirements: readonly AgentToolRequirement[];
 }>;
 
 export type McpGrantEffectiveResponse = Readonly<{
@@ -111,6 +208,24 @@ export type McpGrantsClient = Readonly<{
   ): Promise<McpGrantResetResponse>;
   effective(agent: string): Promise<McpGrantEffectiveResponse>;
   audit(limit?: number): Promise<McpGrantAuditResponse>;
+  global(): Promise<McpGrantGlobalResponse>;
+  setGlobal(
+    args: Readonly<{
+      target: string;
+      enabled: boolean;
+      note?: string;
+      expectedRevision?: number;
+    }>,
+  ): Promise<McpGrantGlobalMutationResponse>;
+  toolRequirements(
+    args: Readonly<{
+      agentId: string;
+      projectId?: string | null;
+      harness?: string | null;
+      cwd?: string | null;
+      role?: string | null;
+    }>,
+  ): Promise<AgentToolRequirementsResponse>;
 }>;
 
 function scopePayload(scope?: McpGrantsScope): Record<string, unknown> {
@@ -175,7 +290,68 @@ export function createMcpGrantsClient(
         limit,
       });
     },
+    global() {
+      return backend.invoke<McpGrantGlobalResponse>("mcp_grants_global", {
+        ...base,
+      });
+    },
+    setGlobal(args) {
+      const target = args.target.trim();
+      if (!target || target === "*") {
+        return Promise.reject(
+          new Error("Global toggle target must be a provider or provider/tool (never '*')"),
+        );
+      }
+      return backend.invoke<McpGrantGlobalMutationResponse>("mcp_grants_set_global", {
+        ...base,
+        target,
+        enabled: args.enabled,
+        ...(args.note?.trim() ? { note: args.note.trim() } : {}),
+        ...(args.expectedRevision !== undefined ? { expectedRevision: args.expectedRevision } : {}),
+      });
+    },
+    toolRequirements(args) {
+      return backend.invoke<AgentToolRequirementsResponse>("agent_tool_requirements", {
+        agentId: args.agentId,
+        ...(args.projectId?.trim() ? { projectId: args.projectId.trim() } : {}),
+        ...(args.harness?.trim() ? { harness: args.harness.trim() } : {}),
+        ...(args.cwd?.trim() ? { cwd: args.cwd.trim() } : {}),
+        ...(args.role?.trim() ? { role: args.role.trim() } : {}),
+        ...(scope?.expectedGatewayUrl?.trim()
+          ? { expectedGatewayUrl: scope.expectedGatewayUrl.trim() }
+          : {}),
+      });
+    },
   };
+}
+
+export function isEffectiveGrantLocked(
+  item: Readonly<{ globalEnabled?: boolean; canGrantForAgent?: boolean }> | null | undefined,
+): boolean {
+  if (!item) return false;
+  return item.globalEnabled === false || item.canGrantForAgent === false;
+}
+
+export function formatBlockedByReason(
+  blockedBy?: string | null,
+  globalEnabled?: boolean,
+): string | null {
+  if (globalEnabled === false || blockedBy === "global_provider") {
+    return "Disabled globally in MCP Hub";
+  }
+  if (blockedBy === "global_tool") {
+    return "Tool disabled globally in MCP Hub";
+  }
+  if (blockedBy === "agent_wildcard") {
+    return "Blocked by agent wildcard deny (*)";
+  }
+  if (blockedBy === "agent_provider") {
+    return "Blocked by server-level deny for this agent";
+  }
+  if (blockedBy === "agent_tool") {
+    return "Denied for this agent";
+  }
+  return null;
 }
 
 export function formatDefaultPolicy(policy: string | null | undefined): string {
@@ -208,6 +384,9 @@ export type EffectiveAccessAnswer = Readonly<{
   isOverride: boolean;
   matchedTarget: string | null;
   target: string;
+  globalEnabled: boolean;
+  blockedBy: string | null;
+  canGrantForAgent: boolean;
 }>;
 
 /**
@@ -243,6 +422,9 @@ export function explainEffectiveAccess(
           isOverride: tool.isOverride,
           matchedTarget: tool.matchedTarget ?? null,
           target,
+          globalEnabled: tool.globalEnabled ?? true,
+          blockedBy: tool.blockedBy ?? null,
+          canGrantForAgent: tool.canGrantForAgent ?? (tool.globalEnabled ?? true),
         };
       }
       return {
@@ -256,6 +438,9 @@ export function explainEffectiveAccess(
         isOverride: false,
         matchedTarget: null,
         target,
+        globalEnabled: provider.globalEnabled ?? true,
+        blockedBy: provider.blockedBy ?? null,
+        canGrantForAgent: provider.canGrantForAgent ?? (provider.globalEnabled ?? true),
       };
     }
 
@@ -272,6 +457,9 @@ export function explainEffectiveAccess(
       isOverride: provider.isOverride,
       matchedTarget: provider.matchedTarget ?? null,
       target,
+      globalEnabled: provider.globalEnabled ?? true,
+      blockedBy: provider.blockedBy ?? null,
+      canGrantForAgent: provider.canGrantForAgent ?? (provider.globalEnabled ?? true),
     };
   }
 
@@ -290,6 +478,9 @@ export function explainEffectiveAccess(
       isOverride: true,
       matchedTarget: exact.target,
       target,
+      globalEnabled: true,
+      blockedBy: null,
+      canGrantForAgent: true,
     };
   }
   return {
@@ -301,6 +492,9 @@ export function explainEffectiveAccess(
     isOverride: false,
     matchedTarget: null,
     target,
+    globalEnabled: true,
+    blockedBy: null,
+    canGrantForAgent: true,
   };
 }
 

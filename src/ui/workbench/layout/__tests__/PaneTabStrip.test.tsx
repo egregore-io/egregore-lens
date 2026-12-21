@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-// T-910 story 1: every work-area pane wears a tab strip (main-v3): its tabs in
-// order, the active one raised, close, the jump flash (jump-v3), "⋯ n more"
-// when narrow (narrow-v3), and drops (strip = tab, pane edge = split).
+// story 1: every work-area pane wears a tab strip (main design): its tabs in
+// order, the active one raised, close, the jump flash (jump design), "⋯ n more"
+// when narrow (narrow design), and drops (strip = tab, pane edge = split).
 import { act, cleanup, createEvent, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
@@ -52,7 +52,7 @@ function mount(titles: string[]) {
   const ids = createIdFactory();
   let state = createDefaultLayout(ids);
   const opened: string[] = [];
-  // T-910 r2: a plain open replaces main's one thing; these strips hold
+  // a plain open replaces main's one thing; these strips hold
   // several tabs, so each is tabbed in deliberately (a named pane).
   for (const title of titles) {
     const result = openTab(state, page(title.toLowerCase(), title), ids, { target: "current" });
@@ -216,7 +216,7 @@ describe("dropping a dragged tab", () => {
   });
 });
 
-// T-910 r2 (Owner, 134eb14b3): "tabbing in the center panel should have
+// (Operator, 134eb14b3): "tabbing in the center panel should have
 // intent, and it shouldn't be by default". A drag passing over a pane's body
 // neither previews nor makes a tab; a drop on its strip does, and so does a
 // drop after the pointer has rested on the body for the dwell. The edge
@@ -307,17 +307,17 @@ describe("dropping a tab on a pane's body needs intent", () => {
   });
 });
 
-// T-910 story 2 (main-v4: "Timber ●"): a chat tab owns its chat, so its tab
+// story 2 (main design: "Sender ●"): a chat tab owns its chat, so its tab
 // shows the agent's state with the same dot the chat's own header row draws
 // (the header item the chat marks for its tab), in every strip.
 describe("a chat tab shows its agent's presence", () => {
   it("draws the chat's own state dot after the tab title, with its tone and name, and follows it", () => {
-    const harness = mount(["Timber"]);
-    const [theo] = harness.opened;
+    const harness = mount(["Tech"]);
+    const [tech] = harness.opened;
     let publication!: ReturnType<typeof publishSurfaceHeader>;
     act(() => {
-      publication = publishSurfaceHeader(theo!, {
-        identity: { title: "Timber" },
+      publication = publishSurfaceHeader(tech!, {
+        identity: { title: "Tech" },
         items: [
           { id: "harness", label: "claude", display: "icon", fold: "always" },
           {
@@ -326,13 +326,13 @@ describe("a chat tab shows its agent's presence", () => {
             display: "icon",
             tone: "positive",
             tab: true,
-            icon: <span className="nx-lane-state-dot" data-testid="timber-dot" />,
+            icon: <span className="nx-lane-state-dot" data-testid="tech-dot" />,
           },
         ],
       });
     });
-    const tab = screen.getByRole("tab", { name: /Theo/ });
-    const dot = within(tab).getByTestId("timber-dot").closest("[data-frame-item]") as HTMLElement;
+    const tab = screen.getByRole("tab", { name: /Tech/ });
+    const dot = within(tab).getByTestId("tech-dot").closest("[data-frame-item]") as HTMLElement;
     expect(dot.getAttribute("data-frame-item")).toBe("state");
     expect(dot.getAttribute("data-tone")).toBe("positive");
     expect(dot.getAttribute("title")).toBe("working");
@@ -341,16 +341,16 @@ describe("a chat tab shows its agent's presence", () => {
 
     act(() => {
       publication.update({
-        identity: { title: "Timber" },
+        identity: { title: "Tech" },
         items: [{ id: "state", label: "idle", display: "icon", tone: "neutral", tab: true, icon: <span className="nx-lane-state-dot" /> }],
       });
     });
-    const idle = within(screen.getByRole("tab", { name: /Theo/ })).getByTitle("idle");
+    const idle = within(screen.getByRole("tab", { name: /Tech/ })).getByTitle("idle");
     expect(idle.getAttribute("data-tone")).toBe("neutral");
   });
 
   it("lists a surface's tabMenu items (a Shell tab's End shell) on the tab's right-click menu, and runs them", async () => {
-    const harness = mount(["Timber · Shell"]);
+    const harness = mount(["Tech · Shell"]);
     const [shell] = harness.opened;
     const end = vi.fn();
     act(() => {
@@ -361,7 +361,7 @@ describe("a chat tab shows its agent's presence", () => {
         ],
       });
     });
-    fireEvent.contextMenu(screen.getByRole("tab", { name: /Theo · Shell/ }));
+    fireEvent.contextMenu(screen.getByRole("tab", { name: /Tech · Shell/ }));
     const menu = await screen.findByRole("menu");
     expect(within(menu).queryByText("Folded only")).toBeNull();
     fireEvent.click(within(menu).getByText("End shell"));
@@ -375,7 +375,7 @@ describe("a chat tab shows its agent's presence", () => {
   });
 });
 
-// T-910 r2 (Owner, 134eb14b3: "I should always be able to open something in
+// (Operator, 134eb14b3: "I should always be able to open something in
 // the rail too"): every tab's menu has "Move to right rail" (disabled only
 // in the rail), and its header and move items read placement from ONE
 // lookup. A main-pane tab's menu said "· in the right rail" while its Move
@@ -402,7 +402,7 @@ describe("a main-pane tab's menu", () => {
   });
 });
 
-// T-910 r2 (Owner, 134eb14b3): "by default tabs don't show on main" and
+// (Operator, 134eb14b3): "by default tabs don't show on main" and
 // "tabbing in the center panel should have intent, and it shouldn't be by
 // default". The main pane shows its one thing: a plain open replaces it (the
 // replaced chat keeps its draft and queue in their registries), and a second
@@ -498,8 +498,8 @@ describe("the main pane shows its one thing", () => {
   });
 });
 
-// T-910 r2.1 (item 6, Owner's repro: Timber plus 13 tabbed-in agents came back
-// without Timber): the first deliberate tab-in to main keeps main's base item
+// (item 6, the repro: Sender plus 13 tabbed-in agents came back
+// without Sender): the first deliberate tab-in to main keeps main's base item
 // too, so a restart restores the whole set the user built.
 describe("main's base item survives a restore once a tab is dropped in deliberately", () => {
   const drag = (surfaceId: string) => ({

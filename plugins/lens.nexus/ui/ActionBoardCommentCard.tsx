@@ -1,4 +1,4 @@
-// T-1732: an Action Board comment relayed as a DM, drawn as a comment card in
+// an Action Board comment relayed as a DM, drawn as a comment card in
 // every DM view (the chat DM lane and the Agent Brief's DM preview) instead
 // of its raw `message-thread` JSON. The reply/history CLI commands in the
 // envelope are for agents and are never shown here.

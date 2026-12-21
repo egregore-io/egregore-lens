@@ -1,5 +1,5 @@
 // The plan-comment ticket a document keeps on its project's board (board
-// successor 2, Bravo 2026-11-24): completion by column KIND, for writers too.
+// successor 2): completion by column KIND, for writers too.
 // Created and reopened in the board's fallback column, closed in its
 // done-kind column (never the literal "todo" or "done"), skipped when it is
 // already done, nothing written when the board's columns are not read or

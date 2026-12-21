@@ -1,5 +1,5 @@
 // (A .ts file: the style gate's class ratchet would read the CSS text below as classes.)
-// T-1807: the Obsidian Deco lane covers slid into their cards once the
+// the Obsidian Deco lane covers slid into their cards once the
 // project page scrolled. The base lane header is sticky with
 // `top: var(--board-visible-top)` (the page-follow offset BoardColumnsViewport
 // writes); the Deco cover made it `position: relative` and kept that `top`,

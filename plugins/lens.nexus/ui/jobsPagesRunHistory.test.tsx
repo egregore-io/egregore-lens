@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// v5 Jobs pages: job page, run history, custom schedule and the owner row.
+// Jobs pages: job page, run history, custom schedule and the owner row.
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LoopsPage } from "./LoopsPage";
@@ -14,7 +14,7 @@ afterEach(() => {
 
 const job: LoopRow = {
   id: "0123456789abcdef0123456789abcdef", name: "Morning review", kind: "reminder", command: "Check the Lens review queue.",
-  target: "agent:triage", delivery: "wake", schedule: "Daily at 09:00", project: "lens", owner_kind: "agent", owner_id: "triage",
+  target: "agent:planner", delivery: "wake", schedule: "Daily at 09:00", project: "lens", owner_kind: "agent", owner_id: "planner",
   scheduler: "systemd", unit: "lens-nexus-loop-x.timer", origin: "managed", enabled: true, made_by: "You",
   result: "success", last_run: null, next_run: null, attention: null, changed_at: null, allowed_actors: [],
 };
@@ -58,7 +58,7 @@ describe("Jobs pages: wording helpers", () => {
 
 describe("Jobs pages: job page, run history, custom schedule and owner row", () => {
   it("shows the job page with its big clock, machine time zone and owner row that opens the exact agent", async () => {
-    const { backend } = backendWith(() => [{ at: new Date().toISOString(), result: "success", message: "Delivered to triage" }]);
+    const { backend } = backendWith(() => [{ at: new Date().toISOString(), result: "success", message: "Delivered to planner" }]);
     const onOpenAgent = vi.fn();
     render(<LoopsPage backend={backend} projectId="lens" projectName="Lens" onOpenAllJobs={vi.fn()} onOpenAgent={onOpenAgent} />);
     fireEvent.click(await screen.findByRole("button", { name: "Inspect Morning review" }));
@@ -68,9 +68,9 @@ describe("Jobs pages: job page, run history, custom schedule and owner row", () 
     expect(page.getByText(`Every day · ${machineTimeZone().label}`)).toBeTruthy();
     expect(page.getByText("Wake agent")).toBeTruthy();
     expect(page.getByText("Owner and you")).toBeTruthy();
-    expect(await page.findByText("Delivered to triage")).toBeTruthy();
-    fireEvent.click(page.getByRole("button", { name: "Open triage" }));
-    expect(onOpenAgent).toHaveBeenCalledWith("agent:triage");
+    expect(await page.findByText("Delivered to planner")).toBeTruthy();
+    fireEvent.click(page.getByRole("button", { name: "Open planner" }));
+    expect(onOpenAgent).toHaveBeenCalledWith("agent:planner");
     expect(page.getByText("Owner and recipient")).toBeTruthy();
   });
 
@@ -103,7 +103,7 @@ describe("Jobs pages: job page, run history, custom schedule and owner row", () 
 
   it("picks Monday to Friday on the custom schedule page and saves it with the new job", async () => {
     const { backend, invoke } = backendWith(() => []);
-    render(<LoopsPage backend={backend} projectId="lens" projectName="Lens" targets={["agent:triage"]} onOpenAllJobs={vi.fn()} />);
+    render(<LoopsPage backend={backend} projectId="lens" projectName="Lens" targets={["agent:planner"]} onOpenAllJobs={vi.fn()} />);
     fireEvent.click(await screen.findByRole("button", { name: "New job" }));
     let form = within(screen.getByRole("form", { name: "New job" }));
     fireEvent.change(form.getByLabelText("Name"), { target: { value: "Weekday review" } });

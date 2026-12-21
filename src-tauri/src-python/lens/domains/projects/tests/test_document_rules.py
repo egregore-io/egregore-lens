@@ -1,4 +1,4 @@
-"""T-1104. Context supplied to the shared parser contains no mutable state."""
+"""Context supplied to the shared parser contains no mutable state."""
 import pytest
 
 def issues(content, **kwargs):
@@ -83,12 +83,12 @@ def test_hook_and_staged_checks_use_different_snapshots(tmp_path):
 def test_cli_agent_save_has_explicit_project_and_guard(capsys):
     from lens.tests.test_lens_cli import execute
     calls = execute(
-        ["save", "p", "plans", "the-plan", "--create-only", "--who", "Timber"],
+        ["save", "p", "plans", "the-plan", "--create-only", "--who", "Tester"],
         replies=[("projects.project_doc_write", {"path": "plans/the-plan.md", "sha256": "1"*64})],
         stdin="# The plan", noun="page",
     )
     assert calls == [("projects.project_doc_write", dict(project_id="p", kind="plans", slug="the-plan",
-                                                         author="Timber", content="# The plan", create_only=True))]
+                                                         author="Tester", content="# The plan", create_only=True))]
     assert "plans/the-plan.md" in capsys.readouterr().out
 
 
@@ -96,8 +96,8 @@ def test_cli_advisory_and_rejection_before_save(capsys):
     from lens.tests.test_lens_cli import execute, ticket
     from lens.cli import CliError
     with pytest.raises(CliError, match="urgency"):
-        execute(["update", "T-12", "Urgent!", "--who", "Timber"], replies=[("projects.ref_lookup", {"task": ticket()})])
-    execute(["update", "T-12", "ask Ana for ticket 32", "--who", "Timber"],
+        execute(["update", "T-12", "Urgent!", "--who", "Tester"], replies=[("projects.ref_lookup", {"task": ticket()})])
+    execute(["update", "T-12", "ask Ana for ticket 32", "--who", "Tester"],
             replies=[("projects.ref_lookup", {"task": ticket()}), ("projects.action_item_update_add", {})])
     output = capsys.readouterr().err
     assert "mentions" in output and "prefix" in output
@@ -157,7 +157,7 @@ def test_offline_hook_accepts_the_same_starters_as_the_lens_writer(tmp_path, cap
 
 EXAMPLE_HEADER = "---\ntemplate: note\nplugins: [NerveCenter, Nexus]\nexample: true\n---\n# Agent identities\n"
 STEPS = '<NerveCenter.Steps items={[\n ["Open the plan", "Read the author."],\n ["Switch", "Check again."]\n]} />'
-MAP = '<Nexus.IdentityMap example={"Timber"} sessions={["Session A", "Session B"]} />'
+MAP = '<Nexus.IdentityMap example={"Tester"} sessions={["Session A", "Session B"]} />'
 REFERENCE = '<NerveCenter.Reference title={"A > B"} section={"Plans"} />'
 
 
@@ -171,9 +171,9 @@ def test_reader_and_checker_agree_on_multiline_component_examples():
 
 
 @pytest.mark.parametrize("body", [
-    MAP.replace('{"Timber"}', '{name()}'),
-    MAP.replace('{"Timber"}', '{"Timber"} example={"second"}'),
-    MAP.replace('{"Timber"}', '{"Timber"}onclick={1}'),
+    MAP.replace('{"Tester"}', '{name()}'),
+    MAP.replace('{"Tester"}', '{"Tester"} example={"second"}'),
+    MAP.replace('{"Tester"}', '{"Tester"}onclick={1}'),
     MAP.replace("Session B", " "),
     MAP.replace('["Session A", "Session B"]', '["Session A"]'),
     STEPS.replace('"Switch"', 'false'),
@@ -257,14 +257,14 @@ def test_plugin_examples_remain_text_and_do_not_grant_permission():
 LOCAL_OPEN = '<PageComponent name="Handoff" version="1" source="page" inputs="agent,task">'
 LOCAL_LINE = '  <BottomLine text="{{agent}} owns {{task}}" />'
 LOCAL_DEF = "\n".join([LOCAL_OPEN, LOCAL_LINE, "  <StageTrack />", "</PageComponent>"])
-LOCAL_USE = '<Local name="Handoff" version="1" agent="Timber" task="the reader" />'
+LOCAL_USE = '<Local name="Handoff" version="1" agent="Tester" task="the reader" />'
 
 
 def test_page_local_composition_is_scoped_to_one_page_and_supports_reuse():
-    page = "# Handoff\n" + LOCAL_DEF + "\n" + LOCAL_USE + "\n" + LOCAL_USE.replace("Timber", "Triage")
+    page = "# Handoff\n" + LOCAL_DEF + "\n" + LOCAL_USE + "\n" + LOCAL_USE.replace("Tester", "Triager")
     assert not issues(page, strict=True)
     reordered = page.replace(LOCAL_OPEN, '<PageComponent source="page" inputs="agent, task" version="1" name="Handoff">')
-    reordered = reordered.replace(LOCAL_USE, '<Local task="reader" agent="Timber" version="1" name="Handoff" />')
+    reordered = reordered.replace(LOCAL_USE, '<Local task="reader" agent="Tester" version="1" name="Handoff" />')
     assert not issues(reordered.replace("\n", "\r\n"), strict=True)
     assert issues(LOCAL_USE)[0].line == 1
     assert issues(LOCAL_USE + "\n" + LOCAL_DEF)[0].rule == "component"
@@ -328,14 +328,14 @@ def test_page_local_body_rejects_code_actions_and_nested_markup_on_the_source_li
 
 
 @pytest.mark.parametrize("bad", [
-    LOCAL_USE.replace('agent="Timber"', ''),
-    LOCAL_USE.replace("Timber", ""),
-    LOCAL_USE.replace("Timber", "x" * 257),
-    LOCAL_USE.replace("Timber", "{{task}}"),
-    LOCAL_USE.replace("Timber", "<Ticket />"),
-    LOCAL_USE.replace('agent="Timber"', 'agent="Timber" agent="Other"'),
-    LOCAL_USE.replace('agent="Timber"', 'agent="Timber" extra="x"'),
-    LOCAL_USE.replace('agent="Timber"', 'agent={getName()}'),
+    LOCAL_USE.replace('agent="Tester"', ''),
+    LOCAL_USE.replace("Tester", ""),
+    LOCAL_USE.replace("Tester", "x" * 257),
+    LOCAL_USE.replace("Tester", "{{task}}"),
+    LOCAL_USE.replace("Tester", "<Ticket />"),
+    LOCAL_USE.replace('agent="Tester"', 'agent="Tester" agent="Other"'),
+    LOCAL_USE.replace('agent="Tester"', 'agent="Tester" extra="x"'),
+    LOCAL_USE.replace('agent="Tester"', 'agent={getName()}'),
     LOCAL_USE.replace('version="1"', 'version="2"'),
     LOCAL_USE.replace("Handoff", "Other"),
     LOCAL_USE.replace("/>", "></Local>"),

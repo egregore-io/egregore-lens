@@ -63,7 +63,7 @@ describe("latestArtifactsFromStream", () => {
 });
 
 
-// Direct regressions for the overlay merge itself (Bravo blocker 4): the
+// Direct regressions for the overlay merge itself (Reviewer blocker 4): the
 // canonical/live composition rules must hold without going through the
 // plugin UI — turn-active demotion, quiescent merge, total accounting,
 // dedupe precedence, and search recency demotion.

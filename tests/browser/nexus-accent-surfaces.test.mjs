@@ -1,4 +1,4 @@
-// T-1719: Nexus selection and dialog controls must follow the active Lens
+// Nexus selection and dialog controls must follow the active Lens
 // accent and surface tokens across dark, light, and non-blue palettes while
 // preserving intentional provider marks.
 import test from 'node:test';
@@ -31,7 +31,7 @@ const FIXTURE = `
       <div class="nx-people-list">
         <button type="button" class="nx-person-row" data-on="true">
           <span class="nx-person-check"></span>
-          <span class="nx-person-name">vector</span>
+          <span class="nx-person-name">verifier</span>
         </button>
       </div>
       <div class="nx-seg">

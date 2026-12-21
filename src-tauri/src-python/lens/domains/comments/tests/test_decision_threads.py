@@ -1,4 +1,4 @@
-"""Comment threads about an Action Board decision (subject ``decision`` v1).
+"""Comment threads about an Action Board decision (subject ``decision`` revision 1).
 
 A decision thread mirrors a task thread: the subject names the decision's
 stable id, the thread's project is the decision's own (read inside the open's
@@ -86,7 +86,7 @@ def close(thread_id: str) -> Any:
     return run(comment_thread_close_impl(CommentThreadStateArgs(thread_id=thread_id), _FakeHandle()))
 
 
-def entry_send(entry_id: str, recipient: Any, label: str = "triage") -> Any:
+def entry_send(entry_id: str, recipient: Any, label: str = "triager") -> Any:
     """``comments.entry_address``: the Send of a saved comment to one resolved agent identity."""
     from lens.domains.comments.delivery import comment_entry_address_impl
     from lens.schemas import CommentEntryAddressArgs
@@ -140,7 +140,7 @@ def test_a_decision_thread_takes_the_decisions_project_and_shows_its_alias(store
     assert thread.subject == subject(asked.id)
     loose = open_decision_thread(decision(None).id)
     assert loose.project_id is None and loose.subject_ref.startswith("D-")
-    # T-1170 B3: a decision discussion's change is queued on the board lane, not a notice.
+    # B3: a decision discussion's change is queued on the board lane, not a notice.
     opened = [payload for _key, payload in thread_changes(store["lane"])]
     assert opened[0] == {"threadId": thread.id, "subjectKind": "decision", "subjectKey": asked.id, "change": "opened"}
     assert [payload for name, payload in store["events"] if name == "comment_threads_changed"] == []
@@ -293,9 +293,9 @@ def test_decision_summaries_name_each_decision_and_list_a_projects_discussed_dec
 
 def _linked_decision_thread() -> dict[str, Any]:
     proj = project("Nexus")
-    link(proj.id, "a_triage")
+    link(proj.id, "a_triager")
     asked = decision(proj.id)
-    thread = open_decision_thread(asked.id, [identity(proj.id, "a_triage")])
+    thread = open_decision_thread(asked.id, [identity(proj.id, "a_triager")])
     entry = append(thread.id, "Postgres or SQLite?", kind="note")
     (recipient,) = thread_recipients(thread.id)
     return {"project": proj, "decision": asked, "thread": thread, "entry": entry, "recipient": recipient}
@@ -318,7 +318,7 @@ def test_a_decision_comment_is_sent_as_the_task_envelope_with_type_decision(stor
 
 def test_an_agent_of_another_project_mentioned_on_a_decision_thread_is_sent_to_as_resolved(store) -> None:
     """Replaces 'a recipient of another project is never admitted': the Send goes to the
-    identity the renderer resolved from live data; no project or link proof (T-981)."""
+    identity the renderer resolved from live data; no project or link proof."""
     s = _linked_decision_thread()
     other = project("Lens")
     link(other.id, "a_ray")
@@ -356,7 +356,7 @@ def test_an_enveloped_agent_reply_files_on_the_decision_thread(store) -> None:
         body = json.dumps({"type": "message-thread", "source": "action-board", "payload": payload})
         return run(file_thread_reply(
             provider_id="lens.nexus", integration_id="agents", kind="nexus-agent", source=GATEWAY,
-            sender_id="a_triage", message_id=message_id, body=body, app_handle=_FakeHandle()))
+            sender_id="a_triager", message_id=message_id, body=body, app_handle=_FakeHandle()))
 
     # The wrong subject type for this discussion is not filed.
     assert not receive({"id": discussion, "type": "task", "content": "Wrong type"}, "m0")
@@ -379,7 +379,7 @@ def test_the_agent_script_reads_and_replies_on_a_decision_thread(store) -> None:
     thread = open_decision_thread(asked.id)
     first = append(thread.id, "Which database?")
     discussion = f"{asked.ref}/{thread.ref}"
-    reply = cli(store["home"], "reply", discussion, stdin="SQLite, for now.", who="beacon", guard_bus=True)
+    reply = cli(store["home"], "reply", discussion, stdin="SQLite, for now.", who="auditor", guard_bus=True)
     assert reply.returncode == 0, reply.stderr
     assert reply.stdout.splitlines() == [f"Replied on {discussion}."]
     history = cli(store["home"], "history", discussion)
@@ -390,7 +390,7 @@ def test_the_agent_script_reads_and_replies_on_a_decision_thread(store) -> None:
     assert lines == [
         {"type": "message-thread", "source": "action-board", "speaker": "user",
          "payload": {"id": discussion, "type": "decision", "seq": 0, "content": first.body}},
-        {"type": "message-thread", "source": "action-board", "speaker": "beacon",
+        {"type": "message-thread", "source": "action-board", "speaker": "auditor",
          "payload": {"id": discussion, "type": "decision", "seq": 1, "content": "SQLite, for now."}},
     ]
 
@@ -404,7 +404,7 @@ def test_the_agent_script_never_crosses_task_and_decision_refs(store) -> None:
     task_thread = open_thread(work.id)
     for wrong in (f"T-{asked.ref[2:]}/{decision_thread.ref}", f"{asked.ref}/{task_thread.ref}",
                   f"D-99/{decision_thread.ref}"):
-        result = cli(store["home"], "reply", wrong, "hello", who="beacon")
+        result = cli(store["home"], "reply", wrong, "hello", who="auditor")
         assert result.returncode != 0 and result.stdout == ""
         assert result.stderr.splitlines() == ["Unknown Action Board thread."]
     assert db_rows(store["db"], "comment_entries") == []

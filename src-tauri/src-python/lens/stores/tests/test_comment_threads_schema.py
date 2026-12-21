@@ -1,9 +1,9 @@
-"""Creation of the comment thread tables (v2) on stores that have none.
+"""Creation of the comment thread tables (revision 2) on stores that have none.
 
 Existing rows of other tables keep their ids and bytes, a rerun is a no-op, a
 failure midway rolls back completely, and session-cache cleanup never touches
-product rows. The v1 -> v2 reconstruction has its own suite
-(``test_comment_threads_v2_migration.py``).
+product rows. The revision 1 -> revision 2 reconstruction has its own suite
+(``test_comment_threads_migration.py``).
 """
 from __future__ import annotations
 
@@ -118,7 +118,7 @@ def _make_store(path: Path, monkeypatch: pytest.MonkeyPatch, *, with_action_boar
         )
         conn.execute(
             "INSERT INTO project_runtime_links (id, project_id, kind, source, target_id, created_at, updated_at)"
-            " VALUES ('link-1', 'p1', 'nexus-agent', 'http://127.0.0.1:8765', 'prism', 1.0, 1.0)"
+            " VALUES ('link-1', 'p1', 'nexus-agent', 'http://127.0.0.1:8765', 'planner', 1.0, 1.0)"
         )
         conn.commit()
     finally:
@@ -234,7 +234,7 @@ def test_session_cache_cleanup_leaves_comment_rows_intact(db_path: Path) -> None
         )
         conn.execute(
             "INSERT INTO comment_thread_recipients (id, thread_id, project_id, kind, source, target_id, added_at)"
-            " VALUES ('r', 'th', 'p1', 'nexus-agent', 'gw', 'prism', 1)"
+            " VALUES ('r', 'th', 'p1', 'nexus-agent', 'gw', 'planner', 1)"
         )
         conn.execute(
             "INSERT INTO comment_entries (id, thread_id, number, kind, author_type, author_id, author_label,"
@@ -243,7 +243,7 @@ def test_session_cache_cleanup_leaves_comment_rows_intact(db_path: Path) -> None
         conn.execute(
             "INSERT INTO comment_entry_recipients (id, entry_id, origin, thread_recipient_id, project_id, kind,"
             " source, target_id, label, admitted_at, admission_version)"
-            " VALUES ('s', 'e', 'thread', 'r', 'p1', 'nexus-agent', 'gw', 'prism', 'Prism', 3, 2)"
+            " VALUES ('s', 'e', 'thread', 'r', 'p1', 'nexus-agent', 'gw', 'planner', 'Planner', 3, 2)"
         )
         conn.execute(
             "INSERT INTO comment_entry_admissions (entry_id, admission_version, thread_id, store_identity_id,"
@@ -255,7 +255,7 @@ def test_session_cache_cleanup_leaves_comment_rows_intact(db_path: Path) -> None
             " store_identity_id, profile_binding, authority_kind, authority_account_uid, project_id, kind,"
             " source, target_id, label, digest, issued_at_ms, expires_at_ms, state)"
             " VALUES ('c', 'rq', 's', 'e', 'th', 'sid', 'pb1:x', 'host_local_user', 1000, 'p1',"
-            " 'nexus-agent', 'gw', 'prism', 'Prism', 'sha256:x', 3000, 86403000, 'issued')"
+            " 'nexus-agent', 'gw', 'planner', 'Planner', 'sha256:x', 3000, 86403000, 'issued')"
         )
         conn.execute(
             "INSERT INTO comment_entry_receipts (id, entry_recipient_id, number, state, recorded_at)"

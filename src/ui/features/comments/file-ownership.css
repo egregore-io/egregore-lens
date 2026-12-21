@@ -1,4 +1,4 @@
-/* T-660 File Ownership chip, picker popover, draft pill, and Batch Send Bar. */
+/* File Ownership chip, picker popover, draft pill, and Batch Send Bar. */
 
 .lens-file-owner-chip {
   display: inline-flex;
@@ -315,7 +315,7 @@
   color: var(--lens-danger, #ff5c66);
 }
 
-/* Per comment, Nexus's own answer after Send (T-981): no Retry */
+/* Per comment, Nexus's own answer after Send: no Retry */
 .lens-file-batch-outcomes {
   flex: 1 0 100%;
   margin: 0;

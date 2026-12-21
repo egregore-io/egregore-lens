@@ -26,9 +26,9 @@ const LONG_TITLE = "Permission requests answered by list position, not by what k
 const LONG_DESCRIPTION = [
   "Reliability bug, confirmed at core/crates/nexus-agent/src/adapter/engine.rs:2701-2713 (nightly f668596)",
   "for all headless ACP harnesses: Nexus answered each permission request by its place in the list, not by",
-  "what kind of answer it is. Interim fix (choose by kind, log every automatic answer) APPROVED by prism",
+  "what kind of answer it is. Interim fix (choose by kind, log every automatic answer) APPROVED by proctor",
   "through 4b2c2fc3; in nightly, not installed. Showing requests and agent questions to the operator still",
-  "waits on Operator. Owner: discussion.",
+  "waits on Director. Owner: moderator.",
 ].join(" ");
 
 const now = Date.now();
@@ -40,7 +40,7 @@ const ticket = (index: number, title: string, status: string, description = ""):
   description,
   status,
   egregoreProjectId: PROJECT,
-  assignee: { type: "user", id: "discussion" },
+  assignee: { type: "user", id: "moderator" },
   createdAt: now - 86_400_000,
   updatedAt: now - 86_400_000 - index * 60_000,
 } as unknown as ActionItem);

@@ -1,4 +1,4 @@
-// Real Chromium layout verification for T-269 Ticket Associations at
+// Real Chromium layout verification for Ticket Associations at
 // 360px, 630px, and 1400px viewports.
 //
 // Run: node tests/browser/ticket-associations-layout.mjs
@@ -238,7 +238,7 @@ try {
           assert.deepEqual(transferred, {
             item_id: "t242",
             kind: "file",
-            target: "/home/developer/Projects/lens/docs/dragged-spec.md",
+            target: "/home/operator/Projects/lens/docs/dragged-spec.md",
           });
         });
       }

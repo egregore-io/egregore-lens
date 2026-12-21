@@ -15,7 +15,7 @@ function normalizeCliSection(raw: unknown): ProxySection {
   return "accounts";
 }
 
-/** Contextual left-rail navigation for the `lens.cli-manager` plugin (v27 B-154).
+/** Contextual left-rail navigation for the `lens.cli-manager` plugin (B-154).
  *  Replaces the duplicate inner left column when CLI Manager is open in main. */
 export function CliManagerRail({ params }: RailRenderProps) {
   const usage = useUsage();

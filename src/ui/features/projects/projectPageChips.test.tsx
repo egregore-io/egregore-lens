@@ -50,8 +50,8 @@ function makeActionItem(patch: Partial<ActionItem> = {}): ActionItem {
     owner: "unassigned",
     createdAt: 1_700_000_000_000,
     updatedAt: 1_700_000_000_000,
-    assignee: { type: "user", id: "vector" },
-    origin: { type: "agent", id: "vector" },
+    assignee: { type: "user", id: "verifier" },
+    origin: { type: "agent", id: "verifier" },
     ...patch,
   } as ActionItem;
 }
@@ -174,8 +174,8 @@ describe("unified Nerve Center project-page reference chips", () => {
           recommended: false,
         },
       ],
-      askedBy: { type: "agent", id: "vector", label: "Vector" },
-      asker: { kind: "agent", id: "vector" },
+      askedBy: { type: "agent", id: "verifier", label: "Verifier" },
+      asker: { kind: "agent", id: "verifier" },
       createdAt: 1_700_000_000_000,
       revision: 1,
     };
@@ -254,7 +254,7 @@ describe("unified Nerve Center project-page reference chips", () => {
         kind: "held",
         body: `Audit in \`${REPORT_URI}\``,
         findings: [`Fix spec per \`docs/delivery-spec.md\``],
-        author: "runner",
+        author: "tester",
         source: "cli",
         auto: false,
         createdAt: Date.now() - 60_000,

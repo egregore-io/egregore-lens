@@ -3,7 +3,7 @@
  * Board (the projects dashboard's Actionables, other extensions): the board
  * registers its `openTicket(id, target)` here when it loads, and callers go
  * through `openTicketAnywhere`, so every entry point opens a ticket the same
- * way (the rail by default, swapping the board's rail tab; Owner 2026-11-25).
+ * way (the rail by default, swapping the board's rail tab).
  * "fallback" when no board is loaded or none could take it: the caller keeps
  * its own way.
  */

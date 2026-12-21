@@ -65,7 +65,7 @@ export type PeekTarget =
     }
   /** A person or agent the app names without a Nexus identity here (an assignee): its name, and what it is to this place. */
   | { kind: "person"; name: string; role?: string; projectId?: string | null; scope?: ReferenceScope | null; state?: string }
-  /** Shared peek protocol target (T-1739): resolved via the registered plugin/built-in PeekProvider. */
+  /** Shared peek protocol target: resolved via the registered plugin/built-in PeekProvider. */
   | { kind: "protocol"; target: PeekProtocolTarget; scope: ReferenceScope | null };
 
 export const PEEK_OPEN_DELAY_MS = 350;
@@ -126,7 +126,7 @@ export function usePeekKeepOpen() {
   return useContext(PeekKeepOpen);
 }
 
-/** T-958: explicit user pin toggle so an interactive peek can stay open until unpinned. */
+/** explicit user pin toggle so an interactive peek can stay open until unpinned. */
 export function usePeekPin() {
   return useContext(PeekPinContext);
 }
@@ -240,7 +240,7 @@ export function ReferencePeek({
   target: PeekTarget;
   actions: PeekActions;
   children: ReactElement;
-  /** The peek's accessible name ("T-242 preview"). */
+  /** The peek's accessible name ("T-42 preview"). */
   label: string;
   /**
    * The element is itself another popup's trigger (a menu or context-menu
@@ -250,7 +250,7 @@ export function ReferencePeek({
   anchor?: "inline" | "row" | "text";
   /** Clicking the trigger opens this peek card already expanded. */
   expandOnClick?: boolean;
-  /** Clicking the trigger toggles a pinned compact pop-out card (T-510 task chip). */
+  /** Clicking the trigger toggles a pinned compact pop-out card (task chip). */
   popoutOnClick?: boolean;
 }) {
   const inside = useContext(InsidePeek);

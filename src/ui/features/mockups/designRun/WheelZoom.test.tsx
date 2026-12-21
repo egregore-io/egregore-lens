@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-1764 (Operator): "I just wish that I had scroll zooming". Canvas: the wheel and a pinch zoom around
+// (Operator): "I just wish that I had scroll zooming". Canvas: the wheel and a pinch zoom around
 // the cursor, Shift+wheel pans. Focus: the plain wheel scrolls, Ctrl+wheel (or a pinch) zooms.
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

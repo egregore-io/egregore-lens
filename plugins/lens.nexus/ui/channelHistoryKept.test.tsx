@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-200: an open channel gets new messages by asking only for what is newer
+// an open channel gets new messages by asking only for what is newer
 // than the newest message Lens holds, and appends them without redrawing the
 // rows already shown. Opening shows Lens's kept copy at once, also after a
 // restart, and only for the Gateway it was kept under. Harness as in
@@ -33,7 +33,7 @@ afterEach(() => {
 });
 
 type Entry = { messageId: string; from: string; when: number; summary: null; body: string; clientMessageId?: string; fromSelf?: boolean };
-const msg = (id: string, when: number, body: string): Entry => ({ messageId: id, from: "triage", when, summary: null, body });
+const msg = (id: string, when: number, body: string): Entry => ({ messageId: id, from: "coordinator", when, summary: null, body });
 
 function harness(options: { gateway?: string; kept?: Record<string, Entry[]>; upstream?: Record<string, Entry[]> } = {}) {
   const backend = { gateway: options.gateway ?? A, holdSync: false };
@@ -47,12 +47,12 @@ function harness(options: { gateway?: string; kept?: Record<string, Entry[]>; up
       return { configured: true, connected: true, writeAuthenticated: true, gatewayUrl: backend.gateway, recordingMode: "gateway" };
     }
     if (verb === "members") return { members: [
-      { name: "triage", agentId: "a_t", sessionId: "s_t", agent: "claude", presence: "online" },
-      { name: "bravo", agentId: "a_b", sessionId: "s_b", agent: "codex", presence: "online" },
+      { name: "coordinator", agentId: "a_t", sessionId: "s_t", agent: "claude", presence: "online" },
+      { name: "implementer", agentId: "a_b", sessionId: "s_b", agent: "codex", presence: "online" },
     ] };
     if (verb === "dm_agent") return { status: "accepted", messageId: "m_dm" };
-    if (verb === "threads") return { threads: [{ name: "Nexus", members: ["triage"], lastAt: 1 }] };
-    if (verb === "channel_roster") return { members: [{ name: "triage", kind: "agent" }] };
+    if (verb === "threads") return { threads: [{ name: "Nexus", members: ["coordinator"], lastAt: 1 }] };
+    if (verb === "channel_roster") return { members: [{ name: "coordinator", kind: "agent" }] };
     if (verb === "post") return new Promise((resolve) => posts.push({ args, resolve }));
     if (verb === "thread_history_cached") {
       calls.cached += 1;
@@ -104,14 +104,14 @@ const push = async (ui: NexusUi, times = 1) => {
 
 describe("a channel kept by Lens", () => {
   it.each([true, false])("only authored block mentions notify, not the quoted source (%s)", async authored => {
-    const { ui, posts, invoke } = harness({ upstream: { [A]: [msg("m_1", 1000, "- Check with @bravo")] } });
+    const { ui, posts, invoke } = harness({ upstream: { [A]: [msg("m_1", 1000, "- Check with @implementer")] } });
     await ui.store.refresh();
     const Conversation = makeConversation(ui);
     render(<Conversation params={{ mode: "thread", target: "Nexus" }} active updateParams={() => {}} />);
     const composer = await screen.findByRole("textbox");
     fireEvent.click(await screen.findByRole("button", { name: /^Reply to item/ }));
     const input = screen.getByRole("textbox", { name: /^Your reply to/ });
-    const answer = authored ? "@bravo ready" : "ready";
+    const answer = authored ? "@implementer ready" : "ready";
     fireEvent.change(input, { target: { value: answer } });
     if (authored) expect(input.getAttribute("data-mention-ink")).toBe("true");
     fireEvent.change(composer, { target: { value: "summary" } });
@@ -120,7 +120,7 @@ describe("a channel kept by Lens", () => {
     await act(async () => posts[0]!.resolve({ status: "accepted", messageId: "m_post" }));
     const dms = invoke.mock.calls.filter(([verb]) => verb === "dm_agent");
     expect(dms).toHaveLength(authored ? 1 : 0);
-    if (authored) expect(dms[0]?.[1]).toMatchObject({ message: "@bravo ready\nsummary" });
+    if (authored) expect(dms[0]?.[1]).toMatchObject({ message: "@implementer ready\nsummary" });
   });
   it.each(["accepted", "unknown"])("mentions after a refused channel post and %s retry", async status => {
     const { ui, posts, invoke } = harness();
@@ -129,7 +129,7 @@ describe("a channel kept by Lens", () => {
     render(<Conversation params={{ mode: "thread", target: "Nexus" }} active updateParams={() => {}} />);
     await screen.findByText("first message");
     const composer = screen.getByRole("textbox");
-    const text = "@Triage @bravo @Bravo please review";
+    const text = "@Coordinator @implementer @Implementer please review";
     const dms = () => invoke.mock.calls.filter(([verb]) => verb === "dm_agent");
     fireEvent.change(composer, { target: { value: text } });
     await act(async () => fireEvent.keyDown(composer, { key: "Enter" }));

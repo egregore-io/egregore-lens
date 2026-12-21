@@ -1,6 +1,6 @@
 # Editor plane (C42)
 
-**Status:** 🟦 DEFINED (ratified 2026-11-25) · **Spec:** triage / quartz · **Owner:** core Lens editor (`src/ui/features/editor/`) · **Registry:** [00-index.md](./00-index.md) (row C42).
+**Status:** 🟦 DEFINED (ratified 2026-11-25) · **Spec:** manager / guest · **Owner:** core Lens editor (`src/ui/features/editor/`) · **Registry:** [00-index.md](./00-index.md) (row C42).
 
 **Related:** [file-version-recovery.md](./file-version-recovery.md) (C29, file saves), [comment-threads.md](./comment-threads.md) (C39, `file_range` ranges), [comment-threads-ui.md](./comment-threads-ui.md) (C40), [cardinal-surface-instance-state.md](./cardinal-surface-instance-state.md) (C31), [surface-header-descriptor.md](./surface-header-descriptor.md) (C36), [kernel-internals-doors.md](./kernel-internals-doors.md) (C25, `kernel:*` doors).
 

@@ -1,6 +1,6 @@
 /**
- * T-1806 (re-ported from T-910 story 4, d70175f57): tabs moving between OS windows
- * (popout-v5).
+ * (shared window handling, d70175f57): tabs moving between OS windows
+ * (popout design).
  *
  * - "Pop out" (and dragging a tab out of the window) moves the tab to a new OS window.
  * - The tab menu's "Move to ... window" moves it to another open window.
@@ -9,7 +9,7 @@
  * A tab travels as data: its open input with its own surface id, and what its state
  * carriers export (draft, queue, scroll, surface state). The source keeps the tab until the
  * destination has taken it (Gate W's source lease); only then does it let go of the tab and
- * its state. A local Shell tab's PTY is handed to the new window by Lens main (T-975 owner
+ * its state. A local Shell tab's PTY is handed to the new window by Lens main (owner
  * check), never shared.
  */
 import type { LayoutPort } from "@/ports";
@@ -154,7 +154,7 @@ export function allMovableTabIds(state: WorkbenchLayoutState): string[] {
 }
 
 /** A closed pop-out's saved tabs, when its renderer could not send them itself: its
- * layout from storage, else the copy Lens main mirrored (T-1806, the T-1724 pattern). */
+ * layout from storage, else the copy Lens main mirrored (the pattern). */
 function persistedTransfers(windowId: string, mirrored?: string): LensWindowTabTransfer[] {
   if (typeof window === "undefined") return [];
   let saved: WorkbenchLayoutState | null = null;

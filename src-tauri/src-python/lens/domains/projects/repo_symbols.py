@@ -1,4 +1,4 @@
-"""Read-only function and symbol definition lookup across a project's linked repositories (T-1480)."""
+"""Read-only function and symbol definition lookup across a project's linked repositories."""
 from __future__ import annotations
 
 import logging

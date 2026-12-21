@@ -754,7 +754,7 @@ describe("ComposerInput image attachments", () => {
     },
   );
 
-  it("keeps submitted and next-draft images on rejection without replacing newer text", async () => {
+  it("keeps submitted and next-draft images on rejection and brings the text back ahead of newer text", async () => {
     let reject!: (error: Error) => void;
     mockSendMessage.mockImplementation(
       () =>
@@ -789,7 +789,7 @@ describe("ComposerInput image attachments", () => {
       ).toBeTruthy(),
     );
     await act(async () => reject(new Error("rejected")));
-    expect(textbox).toHaveProperty("value", "next draft");
+    expect(textbox).toHaveProperty("value", "first prompt\n\nnext draft");
     expect(
       screen.getByRole("button", { name: "Remove submitted.png" }),
     ).toBeTruthy();
@@ -1247,7 +1247,7 @@ describe("ComposerInput image attachments", () => {
       const textarea = screen.getByPlaceholderText(
         "Message Lens…",
       ) as HTMLTextAreaElement;
-      fireEvent.change(textarea, { target: { value: "hello @kernel" } });
+      fireEvent.change(textarea, { target: { value: "hello @keeper" } });
 
       // No @ picker, no mention chips, and no "will be notified" row.
       expect(screen.queryByRole("listbox", { name: /mention/i })).toBeNull();
@@ -1423,7 +1423,7 @@ describe("ComposerInput image attachments", () => {
     await waitFor(() => expect(mockSurfaceUserActionError).toHaveBeenCalledWith(
       new Error(reason), expect.objectContaining({ action: "message.send" }),
     ));
-    // T-969: a send from a draft store carries its exact attempt witness.
+    // a send from a draft store carries its exact attempt witness.
     expect(mockSendMessage).toHaveBeenCalledWith({
       text,
       attachments: [expect.objectContaining({ path: attachment.path })],
@@ -1503,7 +1503,7 @@ describe("ComposerInput steer fork", () => {
     fireEvent.change(screen.getByRole("textbox"), {
       target: { value: "look at X instead" },
     });
-    // T-1277: single button switches from Stop to Send/Steer once text is entered.
+    // single button switches from Stop to Send/Steer once text is entered.
     expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
     expect(
       screen.queryByRole("group", { name: "Staged message delivery" }),
@@ -2233,7 +2233,7 @@ describe("ComposerInput steer fork", () => {
                 id: `cmd-native-${index}`,
                 commandId: `cmd-native-${index}`,
                 clientMessageId: `client-native-${index}`,
-                sessionId: "s_harbor",
+                sessionId: "s_helper",
                 content: "waiting in the agent queue",
                 timestamp: queue.timestamp ?? Date.now(),
                 state: "completed" as const,
@@ -2410,6 +2410,136 @@ describe("ComposerInput steer fork", () => {
     expect(
       screen.queryByRole("button", { name: "Cancel queued message" }),
     ).toBeNull();
+  });
+
+  it("shows a Retry action on confirmed-failed runtime rows without auto-dismissing, and hides Retry on unconfirmed rows", async () => {
+    vi.useFakeTimers();
+    try {
+      const retryQueuedMessage = vi.fn();
+      const removeQueuedMessage = vi.fn();
+      const base = contractWithSteer(vi.fn(), { auxiliaryBar: true });
+      const contract = buildChatContract({
+        ...base,
+        addOns: {
+          ...base.addOns,
+          queue: {
+            available: true,
+            authority: "runtime",
+            pendingMessages: [
+              {
+                id: "cmd-failed-retryable",
+                commandId: "cmd-failed-retryable",
+                clientMessageId: "lens:nexus:triage:cm-1",
+                content: "hehllo",
+                timestamp: 1,
+                state: "failed",
+                error: "startup failed",
+              },
+              {
+                id: "cmd-failed-uncertain",
+                commandId: "cmd-failed-uncertain",
+                clientMessageId: "lens:nexus:triage:cm-2",
+                content: "uncertain msg",
+                timestamp: 2,
+                state: "failed",
+                deliveryEvidence: "terminal_uncertain",
+                error: "uncertain",
+              },
+            ],
+            removeQueuedMessage,
+            retryQueuedMessage,
+          },
+        },
+      });
+      renderComposerWithAuxiliaryBar(contract);
+
+      // Only the confirmed-failed row gets a Retry button; the unconfirmed row never does.
+      const retryButtons = screen.getAllByRole("button", { name: "Retry" });
+      expect(retryButtons).toHaveLength(1);
+
+      // Must NOT auto-dismiss after 5s when Retry is available.
+      await act(async () => {
+        vi.advanceTimersByTime(6_000);
+      });
+      expect(removeQueuedMessage).not.toHaveBeenCalled();
+
+      // Clicking Retry invokes retryQueuedMessage with the exact failed command id.
+      fireEvent.click(retryButtons[0]!);
+      expect(retryQueuedMessage).toHaveBeenCalledTimes(1);
+      expect(retryQueuedMessage).toHaveBeenCalledWith("cmd-failed-retryable");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows the dead-letter reason, one Retry and an X discard on dead-lettered rows, and any action error", async () => {
+    vi.useFakeTimers();
+    try {
+      const retryQueuedMessage = vi.fn();
+      const discardQueuedMessage = vi.fn();
+      const removeQueuedMessage = vi.fn();
+      const base = contractWithSteer(vi.fn(), { auxiliaryBar: true });
+      const contract = buildChatContract({
+        ...base,
+        addOns: {
+          ...base.addOns,
+          queue: {
+            available: true,
+            authority: "runtime",
+            pendingMessages: [
+              {
+                id: "cmd-stopped",
+                commandId: "cmd-stopped",
+                content: "stopped msg",
+                timestamp: 1,
+                state: "failed",
+                failureReason: "agent's session stopped",
+                discardable: true,
+              },
+              {
+                id: "cmd-expired",
+                commandId: "cmd-expired",
+                content: "expired msg",
+                timestamp: 2,
+                state: "failed",
+                failureReason: "couldn't be delivered within 1h",
+                discardable: true,
+                actionError: "Discard failed: Gateway 503",
+              },
+            ],
+            removeQueuedMessage,
+            retryQueuedMessage,
+            discardQueuedMessage,
+          },
+        },
+      });
+      renderComposerWithAuxiliaryBar(contract);
+
+      expect(screen.getByText("agent's session stopped")).toBeTruthy();
+      expect(screen.getByText("couldn't be delivered within 1h")).toBeTruthy();
+      expect(screen.getByRole("alert").textContent).toBe("Discard failed: Gateway 503");
+      // One Retry per row (the existing action), an X instead of the local dismiss.
+      expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(2);
+      const discards = screen.getAllByRole("button", { name: "Discard undelivered message" });
+      expect(discards).toHaveLength(2);
+      expect(screen.queryByRole("button", { name: "Dismiss queue message" })).toBeNull();
+
+      await act(async () => {
+        vi.advanceTimersByTime(6_000);
+      });
+      expect(removeQueuedMessage).not.toHaveBeenCalled();
+
+      await act(async () => {
+        fireEvent.click(discards[0]!);
+      });
+      expect(discardQueuedMessage).toHaveBeenCalledWith("cmd-stopped");
+      await act(async () => {
+        fireEvent.click(screen.getAllByRole("button", { name: "Retry" })[1]!);
+      });
+      expect(retryQueuedMessage).toHaveBeenCalledWith("cmd-expired");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("never offers the fork when the backend does not declare Steer", () => {

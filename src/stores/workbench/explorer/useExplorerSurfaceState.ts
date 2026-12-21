@@ -698,7 +698,7 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
 
   const retired = () => new Error("This file is no longer the one shown. Press Edit again.");
   // A shortened preview (it carries the bridge's truncation note) is never an
-  // editable buffer, nor saved over the file: it would cut its tail (T-517).
+  // editable buffer, nor saved over the file: it would cut its tail.
   const shortenedPreview = () =>
     new Error("Lens holds only a shortened preview of this file, so it cannot be edited here.");
   const openWorkspaceFileEdit = useCallback<OpenFileEdit>(
@@ -830,7 +830,7 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
           "This edit belongs to an earlier visit of this file (another chat or pane). Your text is still here.",
         );
       }
-      // Defence in depth (T-517): never send a shortened buffer to any writer.
+      // Defence in depth: never send a shortened buffer to any writer.
       // The workspace baseline was proven whole at Edit; the session baseline
       // is the preview, so a truncation note anywhere in it refuses too.
       if (

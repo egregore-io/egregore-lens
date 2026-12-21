@@ -1,4 +1,4 @@
-// T-1774: the Approve sheet's ticket. The preselected ticket shows as a chip with Change; the
+// the Approve sheet's ticket. The preselected ticket shows as a chip with Change; the
 // picker (search by ref or title words, likely first, open by newest, closed behind a toggle) is
 // the fallback and stays one click away.
 import { useId, useMemo, useState, type KeyboardEvent } from "react";

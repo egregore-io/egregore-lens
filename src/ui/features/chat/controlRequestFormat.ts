@@ -1,8 +1,8 @@
 // Per-mode formatting for system_control decision cards.
 //
 // Source of truth: egregore's control purposes (see egregore-v2
-// internal/plans/2026-06-10-lens-task-control-integration-handoff.md and
-// the system_control research of 2026-06-11). Each purpose is a distinct
+// the design notes and
+// the system_control research in the earlier design). Each purpose is a distinct
 // MODE with its own semantics; unknown purposes fall back to generic copy
 // so new egregore modes degrade gracefully instead of breaking.
 

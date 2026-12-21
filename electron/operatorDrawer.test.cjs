@@ -304,7 +304,7 @@ test("P1: unsettled multi-key prefix (bindkey gx with only g typed), Ctrl+X pref
 
     let prompt = await waitReady("initial prompt");
 
-    // 1. Exact Bravo repro: bindkey 'gx', only 'g' typed -> empty BUFFER/PENDING/tty,
+    // 1. Exact Reviewer repro: bindkey 'gx', only 'g' typed -> empty BUFFER/PENDING/tty,
     //    but KEYS='g' is unsettled. Run MUST reject without executing before 'x'.
     type("g");
     await wait(60);

@@ -1,4 +1,4 @@
-// Chromium layout check for T-470 compacting strip (approved Mock-up B):
+// Chromium layout check for compacting strip (approved Mock-up B):
 // verifies wide (1200px), 736px, 630px, and 570px widths with zero overflow,
 // header pill still reading "working", 30px strip height, waiting badge,
 // transcript markers, rail avatar spinner badge, and opencode header icon.
@@ -99,7 +99,7 @@ try {
       // Placement is measured against a real app header: the fixture's header row takes the app
       // header's class (and so its var(--lens-header-height) height) for these checks only.
       await page.evaluate(() =>
-        document.querySelector('[data-testid="fixture-prism-header"]').classList.add("lens-app-header"),
+        document.querySelector('[data-testid="fixture-proctor-header"]').classList.add("lens-app-header"),
       );
       for (const font of [17, 21]) {
         await page.evaluate(font => {
@@ -124,16 +124,16 @@ try {
         console.log(JSON.stringify({width,font,...positions}));
         check(at+" UI"+font+" header clears strip", () => assert.ok(positions.stripTop + 1 >= positions.headerBottom, "strip overlaps header"));
         check(at+" UI"+font+" fade is behind strip", () => assert.ok(!positions.fadeOverLabel, "fade covers label"));
-        // Opt-in evidence only: set LENS_T470_SHOTS to a directory to keep the screenshots.
+        // Opt-in evidence only: set LENS__SHOTS to a directory to keep the screenshots.
         if (width === 1200 && process.env.LENS_T470_SHOTS) {
-          await page.locator('[data-testid="fixture-prism-lane"]').screenshot({
+          await page.locator('[data-testid="fixture-proctor-lane"]').screenshot({
             path: join(process.env.LENS_T470_SHOTS, "strip-ui" + font + ".png"),
           });
         }
       }
       // Back to the plain fixture header and default UI size for the original width checks below.
       await page.evaluate(() =>
-        document.querySelector('[data-testid="fixture-prism-header"]').classList.remove("lens-app-header"),
+        document.querySelector('[data-testid="fixture-proctor-header"]').classList.remove("lens-app-header"),
       );
       await page.evaluate((previous) => {
         if (previous) document.documentElement.style.setProperty("--lens-font-ui-size", previous);
@@ -148,8 +148,8 @@ try {
           const r = el.getBoundingClientRect();
           return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height };
         };
-        const lane = document.querySelector('[data-testid="fixture-prism-lane"]');
-        const header = document.querySelector('[data-testid="fixture-prism-header"]');
+        const lane = document.querySelector('[data-testid="fixture-proctor-lane"]');
+        const header = document.querySelector('[data-testid="fixture-proctor-header"]');
         const stateItem = header?.querySelector('[data-frame-item="state"]');
         const strip = document.querySelector('[data-testid="nexus-compacting-strip"]');
         const stripWait = document.querySelector('[data-testid="nexus-compacting-waiting"]');

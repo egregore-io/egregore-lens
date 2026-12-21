@@ -21,7 +21,7 @@ from lens.domains.projects.service import ProjectsService
 from lens.schemas import CommentAgentReplyArgs
 
 
-def reply(ref: str, *, body: str = "Reviewed", who: str = "timber", binding: str | None = None):
+def reply(ref: str, *, body: str = "Reviewed", who: str = "tester", binding: str | None = None):
     return run(CommentsService().agent_reply(CommentAgentReplyArgs(
         ref=ref, body=body, who=who,
         expected_profile_binding=profile_binding() if binding is None else binding,
@@ -70,8 +70,8 @@ def test_wrong_profile_refuses_before_opening_any_store(store, monkeypatch):
 
 
 @pytest.mark.parametrize(("body", "who"), [
-    ("  \n", "timber"), ("bad\x00body", "timber"),
-    ("Reviewed", "   "), ("Reviewed", "timber\nother"),
+    ("  \n", "tester"), ("bad\x00body", "tester"),
+    ("Reviewed", "   "), ("Reviewed", "tester\nother"),
 ])
 @pytest.mark.without_board_lane
 def test_script_input_validation_precedes_store_open(store, monkeypatch, body, who):
@@ -92,7 +92,7 @@ def test_script_input_validation_precedes_store_open(store, monkeypatch, body, w
     {"who": "x" * 121}, {"body": "x" * 8001},
 ])
 def test_wire_shape_requires_exact_ticket_thread_and_explicit_identity(changes):
-    payload = {"ref": "T-1/TH-1", "body": "Reviewed", "who": "timber",
+    payload = {"ref": "T-1/TH-1", "body": "Reviewed", "who": "tester",
                "expected_profile_binding": "pb1:" + "0" * 64}
     payload.update(changes)
     with pytest.raises(ValidationError):
@@ -105,9 +105,9 @@ def test_ipc_reply_preserves_script_author_body_and_event_after_commit(store, ca
     first = append(thread.id)
     store["events"].clear()
     body = '  café "yes"\nsecond line\n'
-    entry = reply(f"{work.ref}/{thread.ref}", body=body, who="  timber  ")
+    entry = reply(f"{work.ref}/{thread.ref}", body=body, who="  tester  ")
     assert (entry.number, entry.kind, entry.source, entry.body) == (2, "reply", "local_script", body)
-    assert entry.author.model_dump() == {"type": "agent", "id": "timber", "label": "timber"}
+    assert entry.author.model_dump() == {"type": "agent", "id": "tester", "label": "tester"}
     assert entry.relay is None and entry.recipients == []
     assert entry.reply_capability_id is None
     assert [item.id for item in _entries(thread.id).entries] == [first.id, entry.id]

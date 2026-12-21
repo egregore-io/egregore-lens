@@ -2,7 +2,7 @@
 
 **Status:** ENFORCED
 
-**Owner:** Owner / Unbob
+**Owner:** Operator / Contributor
 
 **Date:** 2026-07-14
 

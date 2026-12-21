@@ -14,7 +14,7 @@ import type { RankRow } from "./parts";
 type TicketFocus = { ticketRef: string; ticketTitle?: string };
 
 /**
- * Project Statistics · Work (T-1776, moved from Nexus Analytics): where this
+ * Project Statistics · Work (moved from Nexus Analytics): where this
  * project's model usage went, by ticket, role, PACT episode or review round.
  * Reads Nexus's public analytics contract (`analytics.summary({projectId})`);
  * Nexus itself never groups by ticket. A ticket link focuses one ticket.

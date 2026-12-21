@@ -45,7 +45,7 @@ def fallback(tmp_path, monkeypatch):
 
 def draft(**overrides):
     return dict({
-        "name": "Check", "kind": "reminder", "target": "triage", "delivery": "wake",
+        "name": "Check", "kind": "reminder", "target": "translator", "delivery": "wake",
         "command": "fixture notice", "schedule": "hourly", "project": "p1",
     }, **overrides)
 
@@ -89,7 +89,7 @@ def test_daemon_worker_runs_due_script_once_across_replicas_and_preserves_histor
         until(lambda: service.snapshot()["loops"][0]["result"] == "success")
     assert marker.read_text().splitlines() == ["ran"]
     assert calls.read_text().splitlines() == [
-        f"push lens-loop-{key} --json", f"notify --target triage --source lens-loop-{key} --stdin",
+        f"push lens-loop-{key} --json", f"notify --target translator --source lens-loop-{key} --stdin",
     ]
     assert replica.history(key)[0]["result"] == "success"
     assert all("fixture-registration-value" not in json.dumps(item) for item in replica.history(key))
@@ -227,5 +227,5 @@ def test_recorded_bus_survives_environment_changes_for_source_and_delivery(tmp_p
     service.delete(key)
     assert audit.read_text().splitlines() == [
         f"source register lens-loop-{key}", f"push lens-loop-{key} --json",
-        f"notify --target triage --source lens-loop-{key} --stdin", f"source rm lens-loop-{key}",
+        f"notify --target translator --source lens-loop-{key} --stdin", f"source rm lens-loop-{key}",
     ]

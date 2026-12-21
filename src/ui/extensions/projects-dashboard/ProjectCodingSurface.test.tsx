@@ -109,7 +109,7 @@ function codingContract(initialContent = "console.log('hi')") {
   };
 }
 
-// T-517 (Bravo's hold of c21db3c3): a 552,029-byte plan saved as its 500,089-byte transport preview.
+// (Reviewer's hold of c21db3c3): a 552,029-byte plan saved as its 500,089-byte transport preview.
 const PLAN_TAIL = "END-OF-PLAN-T517\n";
 function largePlan(): string {
   const head = "# Work plan\n";

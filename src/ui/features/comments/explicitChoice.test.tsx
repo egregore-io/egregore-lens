@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // Who a comment goes to, through the REAL comments port and runtime bindings,
 // with the fake backend behind `window.lensElectron`.
-// - Owner's rule (2026-12-10, T-981): "this is just supposed to be a parser:
+// - the rule: "this is just supposed to be a parser:
 //   check how many are mentioned, send them all in nexus". A comment goes ONLY
 //   to its owner (an exact id: a task's assignee) plus the agents its own text
 //   @mentions, resolved from live data AT SEND. A thread's recipient rows never
@@ -46,9 +46,9 @@ function agent(name: string, targetId = `a_${name}`, linkId = `link-${name}`, ex
   };
 }
 const COORDINATOR = agent("triage");
-const WORKER = agent("bravo");
+const WORKER = agent("bot");
 const RAY = agent("ray");
-/** The retired join hover (slice 4): no send says anyone joins the thread (Owner 12-10). */
+/** The retired join hover (slice 4): no send says anyone joins the thread. */
 const JOINS = /will receive later comments on this thread/;
 
 function delivery(fields: Partial<CommentDelivery> = {}): CommentDelivery & { send: ReturnType<typeof vi.fn> } {
@@ -86,7 +86,7 @@ function panel(host: CommentDelivery, port?: CommentsPort) {
 }
 
 /**
- * The open composer's send button, by what it visibly says. Owner 12-10: no sticky
+ * The open composer's send button, by what it visibly says.: no sticky
  * membership, so no send's hover ever says that someone joins the thread (the retired
  * slice-4 join hover); that is checked on every button found here.
  */
@@ -159,10 +159,10 @@ describe("a thread's rows never decide who a comment goes to", () => {
     const host = delivery({ ownerLinkId: RAY.linkId, ownerId: "a_ray" });
     panel(host);
     noPicker();
-    await reply("TH-1", "Please look @bravo");
-    fireEvent.click(await sendButton("Send to ray and bravo"));
+    await reply("TH-1", "Please look @bot");
+    fireEvent.click(await sendButton("Send to ray and bot"));
     await waitFor(() => expect(host.send).toHaveBeenCalledTimes(2));
-    expect(host.send.mock.calls.map(([target]) => target.label)).toEqual(["ray", "bravo"]);
+    expect(host.send.mock.calls.map(([target]) => target.label)).toEqual(["ray", "bot"]);
     // The send added nobody and admitted nothing: one address write, the thread's rows unchanged.
     expect(wire("comments.recipient_add")).toHaveLength(2);
     expect(wire("comments.entry_admit")).toEqual([]);
@@ -207,16 +207,16 @@ describe("a mention is resolved at Send to the one live agent with that name", (
     await savedThread();
     const host = delivery({ ownerLinkId: RAY.linkId });
     const view = panel(host);
-    await reply("TH-1", "Over to @bravo");
-    await sendButton("Send to ray and bravo");
-    // Bravo is unlinked between typing and Send.
+    await reply("TH-1", "Over to @bot");
+    await sendButton("Send to ray and bot");
+    // Reviewer is unlinked between typing and Send.
     view.rerender(
       <Bridge>
         <CommentThreads subject={subject} delivery={{ ...host, targets: [COORDINATOR, RAY] }} presentation="discussion" marks />
       </Bridge>,
     );
     fireEvent.click(await sendButton("Send to ray"));
-    await screen.findByText("Not sent to @bravo: @bravo isn't a live agent.");
+    await screen.findByText("Not sent to @bot: @bot isn't a live agent.");
     expect(host.send.mock.calls.map(([target]) => target.label)).toEqual(["ray"]);
   });
 
@@ -224,27 +224,27 @@ describe("a mention is resolved at Send to the one live agent with that name", (
     await savedThread();
     const host = delivery();
     const view = panel(host);
-    await reply("TH-1", "Over to @bravo");
-    await sendButton("Send to bravo");
-    const relinked = agent("bravo", "a_bravo_2", "link-bravo-2");
+    await reply("TH-1", "Over to @bot");
+    await sendButton("Send to bot");
+    const relinked = agent("bot", "a_bot_2", "link-bot-2");
     view.rerender(
       <Bridge>
         <CommentThreads subject={subject} delivery={{ ...host, targets: [COORDINATOR, relinked, RAY] }} presentation="discussion" marks />
       </Bridge>,
     );
-    fireEvent.click(await sendButton("Send to bravo"));
+    fireEvent.click(await sendButton("Send to bot"));
     await waitFor(() => expect(host.send).toHaveBeenCalledTimes(1));
     expect(host.send.mock.calls[0]![0]).toEqual(relinked);
   });
 
   it("a name two live agents share goes to neither, and says so", async () => {
     await savedThread();
-    const twin = agent("bravo", "a_bravo_twin", "link-bravo-twin", { source: "http://other:4100" });
+    const twin = agent("bot", "a_bot_twin", "link-bot-twin", { source: "http://other:4100" });
     const host = delivery({ targets: [COORDINATOR, WORKER, twin, RAY], ownerLinkId: RAY.linkId });
     panel(host);
-    await reply("TH-1", "Over to @bravo");
+    await reply("TH-1", "Over to @bot");
     fireEvent.click(await sendButton("Send to ray"));
-    await screen.findByText("Not sent to @bravo: @bravo matches more than one live agent; it was not sent to them.");
+    await screen.findByText("Not sent to @bot: @bot matches more than one live agent; it was not sent to them.");
     expect(host.send.mock.calls.map(([target]) => target.label)).toEqual(["ray"]);
   });
 });
@@ -308,7 +308,7 @@ describe("an operation never outlives its owner or refusal epoch", () => {
     await screen.findByRole("textbox", {name:"Comment on TH-1"});
     fireEvent.click(screen.getByRole("button",{name:"New comment thread"}));
     fireEvent.change(await screen.findByRole("textbox",{name:"First comment of a new comment thread"}),{target:{value:"not authorised after recovery"}});
-    fireEvent.click(await sendButton("Send to ray")); // Owner 12-10: ray is the owner (the task's assignee)
+    fireEvent.click(await sendButton("Send to ray")); //: ray is the owner (the task's assignee)
     await waitFor(()=>expect(reached).toBe(true));
     backend.comments.refuse("fixture refusal"); act(()=>backend.comments.notify(th.id,"recipient_removed"));
     await waitFor(()=>expect(screen.queryByRole("textbox",{name:"First comment of a new comment thread"})).toBeNull());
@@ -342,9 +342,9 @@ describe("an operation never outlives its owner or refusal epoch", () => {
     const th = await savedThread();
     const host = delivery();
     panel(host);
-    await reply("TH-1", n === 1 ? "Before refusal @triage" : "Before refusal @triage @bravo");
+    await reply("TH-1", n === 1 ? "Before refusal @triage" : "Before refusal @triage @bot");
     const hold = holdAfter("comments.entry_address");
-    fireEvent.click(await sendButton(n === 1 ? "Send to triage" : "Send to triage and bravo"));
+    fireEvent.click(await sendButton(n === 1 ? "Send to triage" : "Send to triage and bot"));
     await waitFor(() => expect(hold.reached()).toBe(true));
     await refuseThenRecover(th.id);
     hold.release();
@@ -359,8 +359,8 @@ describe("an operation never outlives its owner or refusal epoch", () => {
     const gate = new Promise<void>((resolve) => { release = resolve; });
     host.send.mockImplementation(async () => { await gate; return { status: "accepted", providerId: "lens.nexus", messageId: "m" }; });
     panel(host);
-    await reply("TH-1", n === 1 ? "Original send @triage" : "Original send @triage @bravo");
-    fireEvent.click(await sendButton(n === 1 ? "Send to triage" : "Send to triage and bravo"));
+    await reply("TH-1", n === 1 ? "Original send @triage" : "Original send @triage @bot");
+    fireEvent.click(await sendButton(n === 1 ? "Send to triage" : "Send to triage and bot"));
     await waitFor(() => expect(host.send).toHaveBeenCalledTimes(1));
     await refuseThenRecover(th.id);
     release();

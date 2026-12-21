@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-631: Conversation error and recording banners must be dismissible,
+// Conversation error and recording banners must be dismissible,
 // deduplicated, and placed inside ChatPanel's header slot below the floating
 // app header (never clipped behind it).
 import { readFileSync } from "node:fs";
@@ -26,7 +26,7 @@ import { retireIdleRuntimeWatchesForTests } from "../runtimeWatchHub";
 import { SurfaceFrame } from "@/ui/workbench/frame/SurfaceFrame";
 import type { ReactNode } from "react";
 
-/** A chat seated in the right rail's frame (T-910 story 2: the inset comes
+/** A chat seated in the right rail's frame (story 2: the inset comes
  *  from the frame it sits in, never from a placement-derived "side" role). */
 function InRail({ children }: { children: ReactNode }) {
   return (
@@ -317,7 +317,7 @@ describe("mounted Nexus Conversation banners", () => {
     const current = () => ui.agentLifecycle.getOperation("http://gateway", authority.agentId, authority.sessionId);
     await waitFor(() => expect(current()?.phase).toBe("resumed"));
     view.unmount();
-    // T-910 r2: the lane's shared watch lingers briefly for the next
+    // the lane's shared watch lingers briefly for the next
     // consumer, then closes (and unwatches).
     retireIdleRuntimeWatchesForTests(ui.ctx);
     expect(invoke).toHaveBeenCalledWith("runtime_unwatch", expect.anything(), { cleanup: expect.anything() });
@@ -897,7 +897,7 @@ describe("host inset, available-space clamp, and A->B->A dismissal policy", () =
       />
     );
 
-    // 1) Alone in main. T-910 (main-v3; was: the header seat, under the app header, 48px):
+    // 1) Alone in main. (main design; was: the header seat, under the app header, 48px):
     //    a lone pane draws its own tab strip and row like a split pane, so ChatPanel
     //    counts no app-header offset here either.
     const view = render(renderTiled(aloneState));
@@ -911,7 +911,7 @@ describe("host inset, available-space clamp, and A->B->A dismissal policy", () =
     expect(header().style.maxHeight).toBe("max(0px, calc(100% - 0px))");
 
     // 2) Tiled in a real main split (TiledRegion -> TileFrame draws its own row
-    //    at the top of the plate: v23 gate 1 fix 3, no lens-header-offset band):
+    // at the top of the plate: gate 1 fix 3, no lens-header-offset band):
     //    ChatPanel MUST NOT count the 48px app header offset.
     view.rerender(renderTiled(splitState));
     await act(async () => {});
@@ -943,7 +943,7 @@ describe("host inset, available-space clamp, and A->B->A dismissal policy", () =
     expect(header().style.top).toBe("0px");
     expect(header().style.maxHeight).toBe("max(0px, calc(100% - 0px))");
 
-    // 4) Moved back to alone in main: refreshes on the move. T-910 (was: restores the
+    // 4) Moved back to alone in main: refreshes on the move. (was: restores the
     //    48px under-header inset): alone, the pane draws its own strip and row, so 0px.
     view.rerender(renderTiled(aloneState));
     await act(async () => {});

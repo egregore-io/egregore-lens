@@ -211,7 +211,7 @@
         "lens.accent"
       ],
       "runtimeWriter": {
-        "file": "/home/developer/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
+        "file": "src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -228,7 +228,7 @@
         "lens.accent.faint"
       ],
       "runtimeWriter": {
-        "file": "/home/developer/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
+        "file": "src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -245,7 +245,7 @@
         "lens.accent.hover"
       ],
       "runtimeWriter": {
-        "file": "/home/developer/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
+        "file": "src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -272,7 +272,7 @@
         "lens.bg.active"
       ],
       "runtimeWriter": {
-        "file": "/home/developer/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
+        "file": "src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -289,7 +289,7 @@
         "lens.bg.hover"
       ],
       "runtimeWriter": {
-        "file": "/home/developer/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
+        "file": "src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -306,7 +306,7 @@
         "lens.bg.primary"
       ],
       "runtimeWriter": {
-        "file": "/home/developer/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
+        "file": "src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -323,7 +323,7 @@
         "lens.bg.secondary"
       ],
       "runtimeWriter": {
-        "file": "/home/developer/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
+        "file": "src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -340,7 +340,7 @@
         "lens.bg.tertiary"
       ],
       "runtimeWriter": {
-        "file": "/home/developer/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
+        "file": "src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -357,7 +357,7 @@
         "lens.border.default"
       ],
       "runtimeWriter": {
-        "file": "/home/developer/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
+        "file": "src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -374,7 +374,7 @@
         "lens.border.focus"
       ],
       "runtimeWriter": {
-        "file": "/home/developer/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
+        "file": "src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -391,7 +391,7 @@
         "lens.border.strong"
       ],
       "runtimeWriter": {
-        "file": "/home/developer/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
+        "file": "src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -408,7 +408,7 @@
         "lens.border.subtle"
       ],
       "runtimeWriter": {
-        "file": "/home/developer/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
+        "file": "src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -449,7 +449,7 @@
         "lens.chat.max.width"
       ],
       "runtimeWriter": {
-        "file": "/home/developer/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
+        "file": "src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -741,7 +741,7 @@
         "lens.font.code"
       ],
       "runtimeWriter": {
-        "file": "/home/developer/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
+        "file": "src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -758,7 +758,7 @@
         "lens.font.code.size"
       ],
       "runtimeWriter": {
-        "file": "/home/developer/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
+        "file": "src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -787,7 +787,7 @@
         "lens.font.ui"
       ],
       "runtimeWriter": {
-        "file": "/home/developer/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
+        "file": "src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -804,7 +804,7 @@
         "lens.font.ui.size"
       ],
       "runtimeWriter": {
-        "file": "/home/developer/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
+        "file": "src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -1829,7 +1829,7 @@
         "lens.surface.control"
       ],
       "runtimeWriter": {
-        "file": "/home/developer/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
+        "file": "src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -1846,7 +1846,7 @@
         "lens.surface.control.hover"
       ],
       "runtimeWriter": {
-        "file": "/home/developer/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
+        "file": "src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -1863,7 +1863,7 @@
         "lens.surface.hover.strong"
       ],
       "runtimeWriter": {
-        "file": "/home/developer/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
+        "file": "src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -2168,7 +2168,7 @@
         "lens.surface.inset"
       ],
       "runtimeWriter": {
-        "file": "/home/developer/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
+        "file": "src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -2185,7 +2185,7 @@
         "lens.surface.muted"
       ],
       "runtimeWriter": {
-        "file": "/home/developer/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
+        "file": "src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -2202,7 +2202,7 @@
         "lens.surface.panel"
       ],
       "runtimeWriter": {
-        "file": "/home/developer/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
+        "file": "src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -2219,7 +2219,7 @@
         "lens.surface.panel.alt"
       ],
       "runtimeWriter": {
-        "file": "/home/developer/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
+        "file": "src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -2236,7 +2236,7 @@
         "lens.surface.raised"
       ],
       "runtimeWriter": {
-        "file": "/home/developer/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
+        "file": "src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -2253,7 +2253,7 @@
         "lens.surface.selected"
       ],
       "runtimeWriter": {
-        "file": "/home/developer/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
+        "file": "src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -2270,7 +2270,7 @@
         "lens.surface.subtle"
       ],
       "runtimeWriter": {
-        "file": "/home/developer/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
+        "file": "src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -2379,7 +2379,7 @@
         "lens.text.faint"
       ],
       "runtimeWriter": {
-        "file": "/home/developer/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
+        "file": "src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -2420,7 +2420,7 @@
         "lens.text.muted"
       ],
       "runtimeWriter": {
-        "file": "/home/developer/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
+        "file": "src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -2449,7 +2449,7 @@
         "lens.text.on.accent"
       ],
       "runtimeWriter": {
-        "file": "/home/developer/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
+        "file": "src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -2466,7 +2466,7 @@
         "lens.text.primary"
       ],
       "runtimeWriter": {
-        "file": "/home/developer/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
+        "file": "src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -2495,7 +2495,7 @@
         "lens.text.secondary"
       ],
       "runtimeWriter": {
-        "file": "/home/developer/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
+        "file": "src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -3187,6 +3187,462 @@
     },
     {
       "name": "--lens-stage-base",
+      "kind": "surface",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-ws-ink",
+      "kind": "text",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-ws-sub",
+      "kind": "text",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-ws-heading",
+      "kind": "text",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-ws-entry",
+      "kind": "text",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-ws-entry-icon",
+      "kind": "text",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-ws-glyph",
+      "kind": "text",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-ws-settings-ink",
+      "kind": "text",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-ws-line",
+      "kind": "border",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-ws-rule-start",
+      "kind": "border",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-ws-rule-end",
+      "kind": "border",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-ws-hover",
+      "kind": "surface",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-ws-selected-from",
+      "kind": "surface",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-ws-selected-to",
+      "kind": "surface",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-ws-selected-ring",
+      "kind": "surface",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-ws-tile-from",
+      "kind": "surface",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-ws-tile-to",
+      "kind": "surface",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-ws-tile-ring",
+      "kind": "surface",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-ws-tile-active",
+      "kind": "surface",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-ws-field-bg",
+      "kind": "surface",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-ws-field-border",
+      "kind": "border",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-ws-field-focus",
+      "kind": "text",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-ws-field-ink",
+      "kind": "text",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-ws-dock-bg",
+      "kind": "surface",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-ws-dock-border",
+      "kind": "border",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-ws-dock-on-rim",
+      "kind": "border",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-ws-footer-fade",
+      "kind": "surface",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-ws-band-from",
+      "kind": "surface",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-ws-band-rule",
+      "kind": "surface",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-ws-band-hairline",
+      "kind": "surface",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-ws-dot-active",
+      "kind": "text",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-ws-dot-review",
+      "kind": "text",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-ws-dot-idle",
+      "kind": "text",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-ws-dot-ring",
+      "kind": "border",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-ws-dot-gap",
+      "kind": "text",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-ws-pressed",
+      "kind": "text",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-ws-pressed-bg",
+      "kind": "surface",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-ws-unread-bg",
+      "kind": "surface",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-ws-badge-bg",
       "kind": "surface",
       "source": "foundation",
       "foundationFiles": [

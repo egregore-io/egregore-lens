@@ -10,7 +10,7 @@ import {
 import { threadInBlock } from "./fileComments";
 import type { FileCommentMark } from "./useFileComments";
 
-const PATH = "/home/developer/.claude/statusline-command.sh";
+const PATH = "/home/operator/.claude/statusline-command.sh";
 const CONTENTS = ["#!/usr/bin/env bash", "# statusline", "", "input=$(cat)", "", "cwd=$(jq .cwd)", "model=$(jq .model)"].join("\n");
 
 function mark(alias: string, location: Partial<NonNullable<CommentThreadView["location"]>> | null, state: "open" | "closed" = "open"): FileCommentMark {

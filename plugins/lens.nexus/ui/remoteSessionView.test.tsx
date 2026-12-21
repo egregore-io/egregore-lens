@@ -47,9 +47,9 @@ const TALK_LINK: PeerLink = {
 };
 
 const REMOTE_MEMBER: NexusMember = {
-  agentId: "a_vertex",
-  name: "Vertex@agent-box",
-  sessionId: "s_vertex",
+  agentId: "a_visitor",
+  name: "Visitor@agent-box",
+  sessionId: "s_visitor",
   kind: "agent",
   agent: "claude",
   role: null,
@@ -57,7 +57,7 @@ const REMOTE_MEMBER: NexusMember = {
   currentWork: null,
   remote: true,
   node: "agent-box",
-  remoteName: "Vertex",
+  remoteName: "Visitor",
 };
 
 const TALK_REMOTE: NexusMember = {
@@ -75,8 +75,8 @@ const TALK_REMOTE: NexusMember = {
 };
 
 const REMOTE_RUNTIME: NexusRuntime = {
-  agentId: "a_vertex",
-  runtimeId: "s_vertex",
+  agentId: "a_visitor",
+  runtimeId: "s_visitor",
   harness: "claude",
   transport: "pty",
   presence: "online",
@@ -115,7 +115,7 @@ function makeHarness(opts?: {
         writeAuthenticated: true,
         agentLifecycleAuthorized: true,
         gatewayUrl: GATEWAY_URL,
-        localOperatorName: "owner",
+        localOperatorName: "supervisor",
         localOperatorProject: "default",
         recordingMode: "gateway",
         sourceGeneration: "gen-1",
@@ -124,8 +124,8 @@ function makeHarness(opts?: {
     if (verb === "members") return { members: [REMOTE_MEMBER, TALK_REMOTE] };
     if (verb === "threads") return { threads: [] };
     if (verb === "runtimes") return { runtimes: [REMOTE_RUNTIME, TALK_RUNTIME] };
-    if (verb === "links_list") return { node: "pop-os", links: [OWNER_LINK, TALK_LINK] };
-    if (verb === "link_invites_list") return { node: "pop-os", invites: [] };
+    if (verb === "links_list") return { node: "workstation", links: [OWNER_LINK, TALK_LINK] };
+    if (verb === "link_invites_list") return { node: "workstation", invites: [] };
     if (verb === "link_threads_list") return { node: String(args.node ?? ""), threads: [] };
     if (verb === "session_hitl_status") return { state: "idle" };
     if (verb === "agent_skills" || verb === "command_catalog" || verb === "commands") {
@@ -137,10 +137,10 @@ function makeHarness(opts?: {
       }
       return {
         version: 1,
-        binding: { agentId: "a_vertex", runtimeId: "s_vertex", sessionId: "s_vertex" },
-        agentId: "a_vertex",
-        sessionId: "s_vertex",
-        runtimeId: "s_vertex",
+        binding: { agentId: "a_visitor", runtimeId: "s_visitor", sessionId: "s_visitor" },
+        agentId: "a_visitor",
+        sessionId: "s_visitor",
+        runtimeId: "s_visitor",
         backend: "headed",
         revision: 3,
         availability: "available",
@@ -182,7 +182,7 @@ function makeHarness(opts?: {
           {
             id: "hist-1",
             role: "assistant",
-            text: "Previous Vertex history from agent-box",
+            text: "Previous Visitor history from agent-box",
             ts: 1700000000100,
             seq: 10,
           },
@@ -201,7 +201,7 @@ function makeHarness(opts?: {
           {
             id: "live-1",
             role: "assistant",
-            text: "Live Vertex reply from agent-box",
+            text: "Live Visitor reply from agent-box",
             ts: 1700000002000,
           },
         ],
@@ -301,7 +301,7 @@ describe("Owner remote session view: models, history, live stream, and queue", (
 
     await waitFor(() => {
       const modelCall = h.calls.find(
-        (c) => c.verb === "models" && c.args.agentId === "a_vertex" && c.args.node === "agent-box",
+        (c) => c.verb === "models" && c.args.agentId === "a_visitor" && c.args.node === "agent-box",
       );
       expect(modelCall).toBeDefined();
       expect(screen.queryByText("Model not reported")).toBeNull();
@@ -327,7 +327,7 @@ describe("Owner remote session view: models, history, live stream, and queue", (
         h.calls.some(
           (c) =>
             c.verb === "session_transcript" &&
-            c.args.agentId === "a_vertex" &&
+            c.args.agentId === "a_visitor" &&
             c.args.node === "agent-box",
         ),
       ).toBe(true);
@@ -335,7 +335,7 @@ describe("Owner remote session view: models, history, live stream, and queue", (
         h.calls.some(
           (c) =>
             c.verb === "queue_snapshot" &&
-            c.args.agentId === "a_vertex" &&
+            c.args.agentId === "a_visitor" &&
             c.args.node === "agent-box",
         ),
       ).toBe(true);
@@ -344,7 +344,7 @@ describe("Owner remote session view: models, history, live stream, and queue", (
     const laneKey = h.ui.sessionLaneKey(REMOTE_MEMBER.name, ownerAuth);
     await waitFor(() => {
       const rows = [...h.ui.sessionStream.getSnapshot(laneKey).rows.values()];
-      expect(rows.some((r) => r.text.includes("Previous Vertex history from agent-box"))).toBe(true);
+      expect(rows.some((r) => r.text.includes("Previous Visitor history from agent-box"))).toBe(true);
     });
 
     // Talk-only remote lane must still NOT call queue_snapshot.
@@ -384,7 +384,7 @@ describe("Owner remote session view: models, history, live stream, and queue", (
     const laneKey = h.ui.sessionLaneKey(REMOTE_MEMBER.name, ownerAuth);
     await waitFor(() => {
       const rows = [...h.ui.sessionStream.getSnapshot(laneKey).rows.values()];
-      expect(rows.some((r) => r.text.includes("Live Vertex reply from agent-box"))).toBe(true);
+      expect(rows.some((r) => r.text.includes("Live Visitor reply from agent-box"))).toBe(true);
     });
     unsubOwner();
     h.ui.dispose();

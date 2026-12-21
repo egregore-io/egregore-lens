@@ -86,7 +86,7 @@ beforeEach(() => {
     projects: { list: domain.listProjects } as unknown as ReturnType<typeof createTestRuntime>["projects"],
   }));
   backend.table.set("s", item("s", {
-    ref: "T-1", title: TITLE, updatedAt: 9, priority: "high", labels: ["type:feature"], assignee: { type: "user", id: "nimbus" },
+    ref: "T-1", title: TITLE, updatedAt: 9, priority: "high", labels: ["type:feature"], assignee: { type: "user", id: "navigator" },
     description: "Hard rule: Nexus is a broker.\nDesign: specs/design.md", acceptance_criteria: "- [x] Writes first\n- [ ] Never stalls",
   }));
   backend.table.set("c1", item("c1", { ref: "T-2", title: "Child one", parent_id: "s", status: "in_progress", labels: ["type:bug"] }));
@@ -110,7 +110,7 @@ const opener = (title: string) => new RegExp(`^Open (T-\\d+ )?${title.replace(/[
 
 /**
  * Open a task from the Overview panel. A click opens it in the right rail
- * (Owner 2026-11-25); with no workbench layout here, in the pop-up: the same
+ *; with no workbench layout here, in the pop-up: the same
  * ticket component either way. Returns the pop-up.
  */
 async function openInPanel(title: string) {
@@ -142,7 +142,7 @@ describe("the open task card", () => {
     expect(details.getByText(/Feature/)).toBeTruthy();
     const header = within(region.querySelector<HTMLElement>("[data-surface-frame-row]")!);
     expect(header.getByTitle("High")).toBeTruthy();
-    expect(header.getByTitle("Owner: nimbus").textContent).toContain("nimbus");
+    expect(header.getByTitle("Owner: navigator").textContent).toContain("navigator");
     expect(header.getByTitle(/^Updated /)).toBeTruthy();
     expect(header.getByRole("button", { name: "Edit ticket" })).toBeTruthy();
   });
@@ -239,7 +239,7 @@ describe("changing the owner in place", () => {
     globalActionBoardSelection.write("s");
     companion();
     await flush();
-    fireEvent.keyDown(screen.getByRole("button", { name: "Change owner: nimbus" }), { key: "Enter" });
+    fireEvent.keyDown(screen.getByRole("button", { name: "Change owner: navigator" }), { key: "Enter" });
     fireEvent.click(await screen.findByRole("menuitem", { name: "No owner" }));
     await flush();
     expect(backend.table.get("s")!.assignee.id).toBe("");
@@ -247,7 +247,7 @@ describe("changing the owner in place", () => {
   });
 
   it("does not stay disabled on the next task when the task changes while a change is in flight", async () => {
-    backend.table.set("other", item("other", { ref: "T-8", title: "Other owned", assignee: { type: "user", id: "pulse" } }));
+    backend.table.set("other", item("other", { ref: "T-8", title: "Other owned", assignee: { type: "user", id: "pilot" } }));
     globalActionBoardSelection.write("s");
     companion();
     await flush();
@@ -258,13 +258,13 @@ describe("changing the owner in place", () => {
       if (command !== "board.item_update") return invoke(command, args);
       return new Promise((resolve) => sent.push(() => resolve(invoke(command, args))));
     }) as typeof invoke;
-    fireEvent.keyDown(screen.getByRole("button", { name: "Change owner: nimbus" }), { key: "Enter" });
+    fireEvent.keyDown(screen.getByRole("button", { name: "Change owner: navigator" }), { key: "Enter" });
     fireEvent.click(await screen.findByRole("menuitem", { name: "No owner" }));
     await flush();
     expect(sent).toHaveLength(1);
     act(() => globalActionBoardSelection.write("other"));
     await flush();
-    expect((screen.getByRole("button", { name: "Change owner: pulse" }) as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByRole("button", { name: "Change owner: pilot" }) as HTMLButtonElement).disabled).toBe(false);
     window.lensElectron!.invoke = invoke;
     await act(async () => { for (const answer of sent) answer(); });
     await flush();
@@ -670,7 +670,7 @@ describe("the card as designed", () => {
     expect(within(rows[0] as HTMLElement).getByRole("button", { name: "Save comment" })).toBeTruthy();
   });
 
-  // Adapted (Owner 2026-11-25): a Board card never opens in place, so its
+  // Adapted: a Board card never opens in place, so its
   // four-subtask cut is gone; opened from a card, the ticket shows six, as everywhere.
   it("shows six subtasks of a ticket opened from a Board card before the rest", async () => {
     for (let n = 0; n < 8; n += 1) backend.table.set(`m${n}`, item(`m${n}`, { ref: `T-${20 + n}`, title: `More ${n}`, parent_id: "bare" }));

@@ -62,11 +62,11 @@ beforeEach(() => {
 afterEach(cleanup);
 it.each([subject, decision])("sends a compact $kind discussion to its owner and current mentions", async s => {
   const owner = linkedAgent("owner", "ray", "a_ray", "p-5");
-  const { send } = nexusSend({ bob: "Busy" });
+  const { send } = nexusSend({ bot: "Busy" });
   const receipts = addressingPort();
   ports.current = { ...api, ...receipts } as unknown as CommentsPort;
   vi.mocked(useProjectCommentDelivery).mockReturnValue(kitDelivery([owner], {
-    owner, send, rosterTargets: [rosterAgent("a_bravo", "bravo")],
+    owner, send, rosterTargets: [rosterAgent("a_bot", "bot")],
   }));
   if (s.kind === "decision") {
     pages = [];
@@ -89,19 +89,19 @@ it.each([subject, decision])("sends a compact $kind discussion to its owner and 
     ? { projectId: "p-5", assigneeId: "a_ray" } : { projectId: "p-5" });
   fireEvent.change(input, { target: { value: "@bo" } });
   fireEvent.keyDown(input, { key: "Enter" });
-  expect((input as HTMLInputElement).value).toBe("@bravo ");
-  fireEvent.change(input, { target: { value: "@bravo check" } });
+  expect((input as HTMLInputElement).value).toBe("@bot ");
+  fireEvent.change(input, { target: { value: "@bot check" } });
   expect(input.parentElement!.querySelectorAll(".lens-comments-mention-chip")).toHaveLength(2);
   vi.mocked(useProjectCommentDelivery).mockReturnValue(kitDelivery([owner], {
-    owner, send, rosterTargets: [rosterAgent("a_new_bravo", "bravo")],
+    owner, send, rosterTargets: [rosterAgent("a_new_bot", "bot")],
   }));
   view.rerender(panel());
-  fireEvent.click(screen.getByRole("button", { name: "Send to ray, bravo" }));
-  expect(await screen.findByText(/Not sent to @bob: Busy/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Send to ray, bot" }));
+  expect(await screen.findByText(/Not sent to @bot: Busy/)).toBeTruthy();
   expect(screen.getByText(/Sent to @ray/)).toBeTruthy();
-  expect(api.appendComment).toHaveBeenCalledWith(s.kind === "task" ? "t-a" : "new", "@ray @bravo check");
-  expect(send.mock.calls.map(([target]) => target.label)).toEqual(["ray", "bravo"]);
-  expect(send.mock.calls[1]![0].direct?.agentId).toBe("a_new_bravo");
+  expect(api.appendComment).toHaveBeenCalledWith(s.kind === "task" ? "t-a" : "new", "@ray @bot check");
+  expect(send.mock.calls.map(([target]) => target.label)).toEqual(["ray", "bot"]);
+  expect(send.mock.calls[1]![0].direct?.agentId).toBe("a_new_bot");
   expect(receipts.recordReceipt).toHaveBeenCalledTimes(2);
 });
 it("lazily reads the two newest entries and posts once to the displayed thread", async () => {

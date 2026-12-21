@@ -1,4 +1,4 @@
-"""T-1479 regression tests: commit reference URI validation, repo-scoped commit resolution, and page-save checks."""
+"""regression tests: commit reference URI validation, repo-scoped commit resolution, and page-save checks."""
 from __future__ import annotations
 
 import subprocess

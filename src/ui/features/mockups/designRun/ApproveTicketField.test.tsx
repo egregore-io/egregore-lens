@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-1774: the Approve sheet's ticket: a preselected chip with Change, and a searchable, ordered picker.
+// the Approve sheet's ticket: a preselected chip with Change, and a searchable, ordered picker.
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { useState } from "react";

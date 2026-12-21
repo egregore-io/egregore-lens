@@ -1,5 +1,5 @@
 /**
- * T-1768 (Unified Settings v9): job roles belong to each project. Settings >
+ * (Unified Settings): job roles belong to each project. Settings >
  * Job roles is a project-scoped page; the global page it replaced
  * ("job-roles") redirects here.
  */

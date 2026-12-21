@@ -238,7 +238,7 @@ describe("pane activation reveal", () => {
     expect(harness.layout.state.activeSurfaceId).toBe(filesId);
   });
 
-  // T-910 railfix (Owner, 2026-12-10; replaces story 1's "opens the Files tab in the top
+  // railfix (replaces story 1's "opens the Files tab in the top
   // (chat) pane when no Files tab is open anywhere"): Files opens in the right rail, and a
   // second open reuses the one Files tab.
   it("opens Files in the right rail when the rail never held one", () => {
@@ -330,7 +330,7 @@ describe("pane activation reveal", () => {
     expect(harness.layout.state.regions.right.activeSurfaceId).toBe(codingPanelsId);
     act(() => openFileInApp("/repo/file.md"));
     expect(harness.layout.state.regions.right.activeSurfaceId).toBe(codingPanelsId);
-    // T-910 railfix: restored (story 1 expected the Files tab in main); with the rail
+    // railfix: restored (story 1 expected the Files tab in main); with the rail
     // held exclusively, the rail-default Files tab floats.
     expect(harness.layout.state.floating).toHaveLength(1);
   });
@@ -341,7 +341,7 @@ describe("pane activation reveal", () => {
     act(() => harness.layout.maximizeSurface(mainId));
     expect(harness.layout.state.maximized?.surfaceId).toBe(mainId);
     act(() => openFileInApp("/repo/file.md"));
-    // T-910 railfix: restored (story 1 expected the Files tab in main).
+    // railfix: restored (story 1 expected the Files tab in main).
     expect(harness.layout.state.regions.right.mode).toBe("open");
     expect(harness.layout.state.maximized).toBeNull();
   });

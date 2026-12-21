@@ -1,5 +1,5 @@
-// The cue "this opened over there" (Owner approved 2026-11-25, mock-ups v3
-// screen 12, v4 screens 21 to 23): an outline lifts off what was clicked
+// The cue "this opened over there" (Operator approved mock-ups revision 3
+// screen 12, revision 4 screens 21 to 23): an outline lifts off what was clicked
 // and travels to where the ticket went (the rail's tab, or the pop-up), in
 // under 300 ms. With reduced motion nothing travels. It listens to the one
 // hook every open publishes (subscribeTicketOpenCue) and draws with the
@@ -50,7 +50,7 @@ export function cancelCue(): void {
 }
 
 /**
- * Smooth at 60 fps with a long list on screen (hand check 2026-11-25: "the
+ * Smooth at 60 fps with a long list on screen (hand check "the
  * animation is stuttering"): one element, sized once to the destination,
  * animates only transform and opacity, so the compositor runs it with no
  * layout or paint per frame. A filled shape, not a border, so the scale does

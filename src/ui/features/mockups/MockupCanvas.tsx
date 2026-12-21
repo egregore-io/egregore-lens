@@ -7,7 +7,7 @@ import "@/ui/features/explorer/review/ReviewPages.css";
 import { MobileMockupFrame, type MockupEditSpec } from "./MobileMockupFrame";
 import type { ElementInfo } from "./elementEdit/elementEditModel";
 
-// T-332 (C47 N1): the mock-up canvas for the review layer. The mock-up is shown live in a webview
+// (C47 N1): the mock-up canvas for the review layer. The mock-up is shown live in a webview
 // at its full page height, so the canvas scrolls rather than the page, and pins and marks sit over
 // it in page fractions, as on a review sheet. Lens's isolated-world picker (electron/mockupPicker.cjs)
 // reports the page size and, on click, the element's review key, quote and rect.
@@ -25,28 +25,28 @@ export type MockupCanvasProps = ReviewCanvasRenderProps & {
   overlay?: ReactNode;
   /**
    * A design run board (C47 R): the page lays out at the board's viewport (1360×850, 390×844),
-   * is shown `displayWidth` wide and scrolls inside its frame, as V2 draws it.
+   * is shown `displayWidth` wide and scrolls inside its frame, in the earlier implementation draws it.
    */
   board?: { width: number; height: number; displayWidth: number };
-  /** T-1574: a tap on this board's picture before it was live; pick at the same point once ready. */
+  /** a tap on this board's picture before it was live; pick at the same point once ready. */
   pickAt?: { x: number; y: number; serial: number } | null;
   onPickAtDone?: () => void;
   /** Reports the board guest's webContents id (design run previews and picking at a point). */
   onGuest?: (guestId: number | null) => void;
-  /** Drawn above a board (V2's label: letter, name, state marks). */
+  /** Drawn above a board ('s label: letter, name, state marks). */
   boardLabel?: ReactNode;
-  /** A design run edits a picked text run in V2's Edit text sheet instead of the inline editor. */
+  /** A design run edits a picked text run in the earlier implementation's Edit text sheet instead of the inline editor. */
   onEditPick?: (pick: { anchor: ReviewAnchor; original: string; current: string }) => void;
-  /** T-1765: the note a design run's dock links to: its mark is outlined and its pin lit. */
+  /** the note a design run's dock links to: its mark is outlined and its pin lit. */
   linkedNoteId?: string | null;
-  /** T-1765 (phone): the linked mark pulses once. */
+  /** (phone): the linked mark pulses once. */
   linkPulse?: boolean;
-  /** T-1765: scroll the page so this note's element is centred, without opening its card. */
+  /** scroll the page so this note's element is centred, without opening its card. */
   reveal?: { id: string; serial: number } | null;
-  /** T-1773: Edit (an element) is on: hover and click select, and the page previews the change set. */
+  /** Edit (an element) is on: hover and click select, and the page previews the change set. */
   edit?: MockupEditSpec | null;
   onInspect?: (info: ElementInfo | null, failed: string[]) => void;
-  /** T-1773 (phone): Lens's own small bar, placed above the selected element (page fractions). */
+  /** (phone): Lens's own small bar, placed above the selected element (page fractions). */
   editBar?: { rect: [number, number, number, number]; node: ReactNode } | null;
 };
 
@@ -116,7 +116,7 @@ export function MockupCanvas(props: MockupCanvasProps) {
 
   const board = props.board;
   const layoutWidth = board ? board.width : mockupLayoutWidth(available);
-  // A board's own scale replaces the canvas zoom: V2 sizes the board, the page keeps its viewport.
+  // A board's own scale replaces the canvas zoom: sizes the board, the page keeps its viewport.
   const scale = board ? board.displayWidth / board.width : zoom;
   const width = board ? board.displayWidth : Math.round(layoutWidth * zoom);
   const height = board
@@ -154,9 +154,9 @@ export function MockupCanvas(props: MockupCanvasProps) {
       try {
         const now = latest.current;
         // Mock-up guests share one origin, so Chromium shares their zoom. A board keeps zoom 1 and is
-        // scaled with CSS, as V2 scales its boards; the plain canvas keeps its own zoom.
+        // scaled with CSS, in the earlier implementation scales its boards; the plain canvas keeps its own zoom.
         element.setZoomFactor?.(now.board ? 1 : now.zoom);
-        // V2 draws a board without scrollbars; the page's own bytes are untouched.
+        // draws a board without scrollbars; the page's own bytes are untouched.
         if (now.board) void element.insertCSS?.("html{scrollbar-width:none}").catch(() => undefined);
         setGuestId(element.getWebContentsId?.() ?? null);
       } catch {
@@ -178,7 +178,7 @@ export function MockupCanvas(props: MockupCanvasProps) {
     latest.current.onGuest?.(guestId);
   }, [guestId]);
 
-  // Both review tools pick, on the desktop guest and on the phone frame alike (T-1772):
+  // Both review tools pick, on the desktop guest and on the phone frame alike:
   // Note anchors a note, Edit text opens the run under the pointer.
   const pick = useRef((anchor: ReviewAnchor) => {
     const now = latest.current;
@@ -226,14 +226,14 @@ export function MockupCanvas(props: MockupCanvasProps) {
     });
   }, [guestId]);
 
-  // A design run board shows its version's saved text edits in the page (C47 R, T-1561 5.3).
+  // A design run board shows its version's saved text edits in the page (C47 R, 5.3).
   const boardTexts = useMemo(
     () => (props.board ? Object.entries(props.texts).map(([key, text]) => ({ key, text })) : []),
     [props.board, props.texts],
   );
   const textsSpec = JSON.stringify(boardTexts);
   const editSpec = props.edit ? JSON.stringify(props.edit) : "";
-  // T-1727: pass resolved Lens accent, contrast, and UI scale to the picker overlay only
+  // pass resolved Lens accent, contrast, and UI scale to the picker overlay only
   // (never to document art), and re-arm when Appearance or theme styles change.
   const [pickerThemeSpec, setPickerThemeSpec] = useState(() => readPickerThemeSpec());
   useEffect(() => {
@@ -362,7 +362,7 @@ export function MockupCanvas(props: MockupCanvasProps) {
         height: anchor.height * viewport.height / frameHeight }
     : anchor && inBoard(anchor);
   const nextNumber = Math.max(0, ...notes.map((note) => note.number)) + 1;
-  // A design run board clips its page, pins and editor to V2's frame; plain mock-ups keep their DOM.
+  // A design run board clips its page, pins and editor to 's frame; plain mock-ups keep their DOM.
   const wrapBoard = (children: ReactNode) => board ? <div className="mockups-board-clip">{children}</div> : children;
   // A board on the phone lays its page out at the board's own size and is scaled with CSS, as the
   // desktop guest is; a plain mock-up's frame fills the canvas.

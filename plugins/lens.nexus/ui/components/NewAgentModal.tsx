@@ -1,11 +1,11 @@
-// The wire's New-agent modal (internal/wire/variants/nexus-new-agent.payload.html)
+// The wire's New-agent modal (the design notes)
 // made real: @name (launch gated on it), harness chips with the real marks,
 // Project, working directory, progressive "+ Join channels on boot"
 // and "+ Add initial prompt", Headed-PTY/Headless mode toggle, ghost Cancel +
 // primary Launch. Hosted on the shared ModalDialog and portalled to
-// document.body — an inline modal gets clipped by the rail (bit Owner live
-// 2026-07-10). No Role field: Nexus is unopinionated and roles live in Lens
-// (Owner 2026-12-16), so the launch never sends one, matching the v5 page.
+// document.body — an inline modal gets clipped by the rail (bit the operator during use
+// context). No Role field: Nexus is unopinionated and roles live in Lens
+//, so the launch never sends one, matching the page.
 import { useState } from "react";
 import { createPortal } from "react-dom";
 import { humanErrorMessage } from "@/lib/humanErrors";

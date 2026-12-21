@@ -1,6 +1,6 @@
-"""T-1895 acceptance & integration tests: Lens event bus running on Nexus consumer_bus.
+"""acceptance & integration tests: Lens event bus running on Nexus consumer_bus.
 
-Covers every T-1895 acceptance criterion:
+Covers every acceptance criterion:
 1. Existing Lens bus semantics run through Nexus's consumer_bus protocol
    (bus.create, bus.register, bus.subscribe, bus.send, bus.receive, bus.ack,
    bus.nack, bus.dlq) backed by lens-transport.db.
@@ -134,7 +134,7 @@ def test_default_transport_creates_wal_lens_transport_db_and_reports_status(tmp_
 
 def test_subscriber_blocked_for_30s_affects_nothing_else(tmp_path: Path) -> None:
     """A required subscriber blocked inside its callback (30 s full hold when
-    LENS_T1895_FULL_30S=1, or released immediately after concurrent proof in fast
+    LENS__FULL_30S=1, or released immediately after concurrent proof in fast
     CI) must never stall publishers, other required subscribers on the same lane,
     other lanes, live subscribers, or bus.status()."""
     full_30s = os.environ.get("LENS_T1895_FULL_30S") == "1"
@@ -387,7 +387,7 @@ def test_phone_and_desktop_receive_same_lane_events_in_same_order(tmp_path: Path
 
         for i in range(1, 41):
             desktop_bus.publish("lens.board", "lens.board/items", "item.changed", {"itemId": f"shared_{i}", "seqHint": i})
-        desktop_bus.set_now("lens.board", "lens.board/presence", "presence.set", "triage", {"state": "working"})
+        desktop_bus.set_now("lens.board", "lens.board/presence", "presence.set", "triager", {"state": "working"})
 
         # Phone pulls from the shared Nexus consumer_bus.
         phone_bus.pump("lens.board/items")
@@ -395,7 +395,7 @@ def test_phone_and_desktop_receive_same_lane_events_in_same_order(tmp_path: Path
 
         assert len(d_events) == 40
         assert p_events == d_events
-        assert p_now == [("triage", {"state": "working"})]
+        assert p_now == [("triager", {"state": "working"})]
     finally:
         desktop_bus.close()
         phone_bus.close()

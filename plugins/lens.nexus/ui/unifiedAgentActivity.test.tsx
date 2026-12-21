@@ -15,28 +15,28 @@ describe("unified Nexus-presence activity dot across rail, tabs, and lane header
   });
 
   it("uses Nexus member.presence as the single source of truth for rail, tab, and lane header", () => {
-    const busy = resolveAgentActivity({ member: { presence: "busy", sessionId: "s_rover" } });
+    const busy = resolveAgentActivity({ member: { presence: "busy", sessionId: "s_scout" } });
     expect(busy.working).toBe(true);
     expect(busy.presenceTone).toBe("busy");
     expect(busy.laneState).toEqual({ id: "working", label: "working", tone: "positive" });
 
-    const idle = resolveAgentActivity({ member: { presence: "online", sessionId: "s_rover" } });
+    const idle = resolveAgentActivity({ member: { presence: "online", sessionId: "s_scout" } });
     expect(idle.working).toBe(false);
     expect(idle.presenceTone).toBe("on");
     expect(idle.laneState).toEqual({ id: "idle", label: "idle", tone: "neutral" });
 
-    const offline = resolveAgentActivity({ member: { presence: "offline", sessionId: "s_rover" } });
+    const offline = resolveAgentActivity({ member: { presence: "offline", sessionId: "s_scout" } });
     expect(offline.working).toBe(false);
     expect(offline.presenceTone).toBe("off");
     expect(offline.laneState).toEqual({ id: "offline", label: "offline", tone: "neutral" });
 
     // laneState delegates to the same presence-driven rule (ignores mounted turnActive).
-    expect(laneState({ presence: "busy", sessionId: "s_rover" } as never, false)).toEqual({
+    expect(laneState({ presence: "busy", sessionId: "s_scout" } as never, false)).toEqual({
       id: "working",
       label: "working",
       tone: "positive",
     });
-    expect(laneState({ presence: "online", sessionId: "s_rover" } as never, true)).toEqual({
+    expect(laneState({ presence: "online", sessionId: "s_scout" } as never, true)).toEqual({
       id: "idle",
       label: "idle",
       tone: "neutral",
@@ -51,11 +51,11 @@ describe("unified Nexus-presence activity dot across rail, tabs, and lane header
       errors: {},
       avatars: new Map(),
       gatewayOffline: false,
-      members: [{ name: "rover", agentId: "a_rover", sessionId: "s_rover", presence: memberPresence }],
+      members: [{ name: "scout", agentId: "a_scout", sessionId: "s_scout", presence: memberPresence }],
     };
     const ui = {
       laneSourceCurrent: () => true,
-      memberForAgent: () => ({ name: "rover", agentId: "a_rover", sessionId: "s_rover", presence: memberPresence }),
+      memberForAgent: () => ({ name: "scout", agentId: "a_scout", sessionId: "s_scout", presence: memberPresence }),
       store: {
         getSnapshot: () => snap,
         subscribe: (fn: () => void) => {
@@ -70,9 +70,9 @@ describe("unified Nexus-presence activity dot across rail, tabs, and lane header
       surfaceInstanceId: "surf-1",
       params: {
         mode: "session",
-        target: "rover",
-        agentId: "a_rover",
-        sessionId: "s_rover",
+        target: "scout",
+        agentId: "a_scout",
+        sessionId: "s_scout",
         gatewayUrl: "http://127.0.0.1:4100",
       },
     });
@@ -82,7 +82,7 @@ describe("unified Nexus-presence activity dot across rail, tabs, and lane header
     memberPresence = "busy";
     snap = {
       ...snap,
-      members: [{ name: "rover", agentId: "a_rover", sessionId: "s_rover", presence: "busy" }],
+      members: [{ name: "scout", agentId: "a_scout", sessionId: "s_scout", presence: "busy" }],
     };
     for (const fn of listeners) fn();
 
@@ -105,7 +105,7 @@ describe("unified Nexus-presence activity dot across rail, tabs, and lane header
           if (verb === "members") {
             return {
               members: [
-                { name: "rover", agentId: "a_rover", sessionId: "s_rover", kind: "agent", presence: "online" },
+                { name: "scout", agentId: "a_scout", sessionId: "s_scout", kind: "agent", presence: "online" },
               ],
             };
           }
@@ -128,7 +128,7 @@ describe("unified Nexus-presence activity dot across rail, tabs, and lane header
       store.applyBusEvent({
         kind: "agent_lifecycle",
         lifecycle: "status",
-        sessionId: "s_rover",
+        sessionId: "s_scout",
         data: { presence: "busy" },
       });
       expect(store.getSnapshot().members[0]?.presence).toBe("busy");
@@ -136,7 +136,7 @@ describe("unified Nexus-presence activity dot across rail, tabs, and lane header
       store.applyBusEvent({
         kind: "agent_lifecycle",
         lifecycle: "status",
-        sessionId: "s_rover",
+        sessionId: "s_scout",
         data: { presence: "online" },
       });
       expect(store.getSnapshot().members[0]?.presence).toBe("online");
@@ -149,7 +149,7 @@ describe("unified Nexus-presence activity dot across rail, tabs, and lane header
     const bgShell = resolveAgentActivity({
       member: {
         presence: "busy",
-        sessionId: "s_vector",
+        sessionId: "s_prober",
         turnActive: false,
         backgroundTasks: 1,
         subagents: [
@@ -176,7 +176,7 @@ describe("unified Nexus-presence activity dot across rail, tabs, and lane header
     const fgAndBg = resolveAgentActivity({
       member: {
         presence: "busy",
-        sessionId: "s_vector",
+        sessionId: "s_prober",
         turnActive: true,
         backgroundTasks: 1,
       },
@@ -191,7 +191,7 @@ describe("unified Nexus-presence activity dot across rail, tabs, and lane header
     const cleared = resolveAgentActivity({
       member: {
         presence: "online",
-        sessionId: "s_vector",
+        sessionId: "s_prober",
         turnActive: false,
         backgroundTasks: 0,
         subagents: [],

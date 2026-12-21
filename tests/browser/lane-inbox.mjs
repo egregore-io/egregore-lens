@@ -1,4 +1,4 @@
-// Chromium layout check for the lane inbox (card T-248): an agent's session
+// Chromium layout check for the lane inbox (card): an agent's session
 // lane with the real chat panel and composer over a Nexus session contract
 // (fixtures/lane-inbox), bundled with the app's shipped CSS. No application,
 // backend or network.
@@ -98,7 +98,7 @@ function measure() {
     sideways: document.documentElement.scrollWidth > window.innerWidth + 1,
     // Bus message tiles only (a harness notice shares the tile shell).
     tiles: [...shell.querySelectorAll(".nx-signal-tile")].filter((node) => /^Nexus (message|comment) from/.test(node.querySelector("[aria-label]")?.getAttribute("aria-label") ?? "")).length,
-    deliveryText: (shell.querySelector(".lens-chat-shell-history")?.textContent ?? "").includes("Official c41b7476"),
+    deliveryText: (shell.querySelector(".lens-chat-shell-history")?.textContent ?? "").includes("Official b1c2d3e4"),
     marks: [...shell.querySelectorAll("[data-testid='nexus-inbox-mark']")].map((node) => {
       const rect = node.getBoundingClientRect();
       const row = [...shell.querySelectorAll("[data-chat-row-id]")].find((candidate) => candidate.dataset.chatRowId === node.dataset.rowId);
@@ -123,7 +123,7 @@ function measure() {
       return {
         head: tile.querySelector(".nx-signal-head").textContent,
         folded: !tile.querySelector(".nx-signal-body"),
-        text: tile.textContent.includes("Interim finding on triage"),
+        text: tile.textContent.includes("Interim finding on coordinator"),
         asUser: !!tile.closest(".lens-chat-user-text, .lens-chat-user-bubble, [data-role='user'] .lens-chat-user-text"),
         userTextHolds: [...shell.querySelectorAll(".lens-chat-user-text")].some((node) => node.textContent.includes("Interim finding")),
       };
@@ -296,7 +296,7 @@ try {
         clear(seen, "panel", `${at} item`);
         await page.getByRole("button", { name: "Back to the list" }).click();
       }
-      // Owner: channels are not DMs. Three tabs; a channel post sits under Channels.
+      // Operator: channels are not DMs. Three tabs; a channel post sits under Channels.
       {
         const tabs = await page.getByRole("tab").allTextContents();
         check(`${at}: DMs, Channels and Notifications tabs (${JSON.stringify(tabs)})`, () =>
@@ -322,7 +322,7 @@ try {
       await snap("notifications");
       clear(seen, "panel", `${at} notifications`);
       check(`${at}: nothing in the notifications is pushed past the panel ${JSON.stringify(seen.panelPast)}`, () => assert.deepEqual(seen.panelPast, []));
-      check(`${at}: the failed delivery is shown first`, () => assert.match(seen.selectedText, /Delivery to neon failed/));
+      check(`${at}: the failed delivery is shown first`, () => assert.match(seen.selectedText, /Delivery to moderator failed/));
 
       // Esc closes; focus returns to the tab.
       await page.keyboard.press("Escape");

@@ -1,4 +1,4 @@
-"""Lens core's own change notices on its declared lanes (T-1170).
+"""Lens core's own change notices on its declared lanes.
 
 Core has no plugin host, so its writers (the loader, the profile, agent,
 scaffold and display-shape services) publish here. A notice tells windows to

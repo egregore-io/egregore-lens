@@ -242,7 +242,7 @@ describe("Composer non-image file attachments (phone picker & desktop drag-and-d
         pickFolderPath: async () => undefined,
         pickFilePath: async () => undefined,
         pickImageFilePath: async () => undefined,
-        getPathForFile: (file: File) => `/Users/owner/Desktop/${file.name}`,
+        getPathForFile: (file: File) => `/Users/host/Desktop/${file.name}`,
         writeImageAttachment,
         writeFileAttachment,
         runNativeWindowCommand: async () => {},
@@ -307,20 +307,20 @@ describe("Composer non-image file attachments (phone picker & desktop drag-and-d
       expect.objectContaining({
         media_kind: "file",
         label: "recording.m4a",
-        path: "/Users/owner/Desktop/recording.m4a",
-        original_path: "/Users/owner/Desktop/recording.m4a",
+        path: "/Users/host/Desktop/recording.m4a",
+        original_path: "/Users/host/Desktop/recording.m4a",
       }),
       expect.objectContaining({
         media_kind: "file",
         label: "handout.pdf",
-        path: "/Users/owner/Desktop/handout.pdf",
-        original_path: "/Users/owner/Desktop/handout.pdf",
+        path: "/Users/host/Desktop/handout.pdf",
+        original_path: "/Users/host/Desktop/handout.pdf",
       }),
       expect.objectContaining({
         media_kind: "image",
         label: "board.png",
-        path: "/Users/owner/Desktop/board.png",
-        original_path: "/Users/owner/Desktop/board.png",
+        path: "/Users/host/Desktop/board.png",
+        original_path: "/Users/host/Desktop/board.png",
       }),
     ]);
   });

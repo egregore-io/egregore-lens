@@ -12,8 +12,8 @@ import type { OwnedProjectIntegration } from "./projectDependencyState";
 import { __actionColumnsTest, builtInColumns } from "../action-board/actionBoardColumns";
 
 afterEach(() => { cleanup(); __actionColumnsTest.reset(); });
-const work = { id: "a", name: "Alpha", text: "Checking T-7", state: "working" as const, open: vi.fn() };
-const idle = { id: "b", name: "Bravo", text: null, state: "idle" as const, open: vi.fn() };
+const work = { id: "a", name: "Ace", text: "Checking T-7", state: "working" as const, open: vi.fn() };
+const idle = { id: "b", name: "Bot", text: null, state: "idle" as const, open: vi.fn() };
 const fleet: OverviewFleet = { rows: [work, idle], working: 1, manager: work, partial: false, active: 2, sourceUnknown: false };
 const track = (id: string, name: string, position: number, state: ActionTrack["state"] = "active"): ActionTrack => ({
   id, project_id: "p1", name, position, state, ref: "TR-1", created_at: 0, updated_at: 0, summary: "",
@@ -55,11 +55,11 @@ it("opens working and idle agents, shows the PM, track progress and linked plan"
   const roster = within(screen.getByRole("region", { name: "Working now" }));
   expect(roster.getByText("Checking T-7")).toBeTruthy();
   expect(roster.getByText("PM")).toBeTruthy();
-  fireEvent.click(roster.getByRole("button", { name: /Ada/ }));
+  fireEvent.click(roster.getByRole("button", { name: /Ace/ }));
   expect(work.open).toHaveBeenCalledOnce();
-  expect(roster.queryByText("Bravo")).toBeNull();
+  expect(roster.queryByText("Bot")).toBeNull();
   fireEvent.click(roster.getByRole("button", { name: /1 idle/i }));
-  fireEvent.click(roster.getByRole("button", { name: /Bob/ }));
+  fireEvent.click(roster.getByRole("button", { name: /Bot/ }));
   expect(idle.open).toHaveBeenCalledOnce();
   expect(within(screen.getByRole("region", { name: "Tracks" })).getByText("1/3")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: /Roadmap/ }));
@@ -85,7 +85,7 @@ it("withholds progress for just the affected track until the custom column kind 
 it("uses the shared avatar action and PM badge for its designated manager", () => {
   const enter = vi.fn();
   render(<OverviewManagerAvatar fleet={{ ...fleet, manager: { ...work, open: enter } }} projectName="One" />);
-  const pm = screen.getByRole("button", { name: "Chat with Alpha, project manager of One" });
+  const pm = screen.getByRole("button", { name: "Chat with Ace, project manager of One" });
   expect(pm.classList.contains("lens-icon-button")).toBe(true);
   expect(within(pm).getByText("PM").classList.contains("lens-chip")).toBe(true);
   fireEvent.click(pm);

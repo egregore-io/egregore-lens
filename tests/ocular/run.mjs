@@ -56,7 +56,7 @@ if (args.includes("--list")) {
 
 const cfg = parseOcularEnv(process.env);
 // OCULAR_LAB=1 is set only inside the container lab, where the typed hooks
-// (lab-process / lab-fixture) exist on PATH per Prism's lifecycle contract.
+// (lab-process / lab-fixture) exist on PATH per Maintainer's lifecycle contract.
 const inLab = process.env.OCULAR_LAB === "1";
 
 // Exact hook a refused case needs, keyed off the typed dependency. lab-agent
@@ -72,7 +72,7 @@ function hookTextFor(dep) {
 
 // Deterministic fixture resolution (no globbing): lab-fixture owns atomic
 // creation of fixtures.json; in-lab fixture cases resolve sessions only here.
-// Run/readiness binding (Prism, m_341fd4a6 + m_5117745c): the manifest must be
+// Run/readiness binding (Maintainer, m_341fd4a6 + m_5117745c): the manifest must be
 // bound to THIS burn — runId from NEXUS_V015_RUN_ID plus the readiness-ledger
 // digest (NEXUS_V015_READINESS_LEDGER_SHA256) the packed lab propagates. A
 // same-version manifest from a previous burn fails here, before O13/O14
@@ -110,7 +110,7 @@ function loadFixtureEntry(kind) {
 // Case implementations keyed by id; each gets {client, cfg} and throws on fail.
 // Unimplemented cases report as SKIP so the driver can land before all 18 are scripted.
 //
-// NON-NEGOTIABLE OCULAR RULE (Owner, via Prism): every Lens-origin action must be
+// NON-NEGOTIABLE OCULAR RULE (Operator, via Maintainer): every Lens-origin action must be
 // driven through the rendered UI with CDP mouse/keyboard/focus/scroll/reload.
 // Runtime.evaluate is permitted for READ-ONLY DOM inspection (evidence) only —
 // never to call lensElectron/bridge/store/plugin internals. WS + network
@@ -125,7 +125,7 @@ export function countSincePolls(requests, fromWallTs, toWallTs) {
 
 // ---- in-lab plumbing + evidence snapshots (shared by O11-O18) ----
 // Typed lab hooks (lab-process / lab-fixture / lab-agent) exist on PATH only
-// inside the container lab (Prism's lifecycle contract). They control the LAB's
+// inside the container lab (Maintainer's lifecycle contract). They control the LAB's
 // processes — never the host runtime — and are the one sanctioned non-UI
 // action class; everything Lens-facing stays CDP mouse/keyboard/scroll/reload.
 function execLab(cmd, cmdArgs) {
@@ -196,7 +196,7 @@ async function fixtureCase(client, kind, expectRe, forbidRe) {
 // rather than duplicated here.
 async function liveAgentCase(client, kind) {
   await execLab("lab-agent", ["launch", kind]);
-  // Exact identity binding (Prism): resolve the seeded agent's name from the
+  // Exact identity binding (Maintainer): resolve the seeded agent's name from the
   // lab manifest and assert the roster row carries that exact name — a kind
   // regex could latch onto an unrelated row.
   const agentName = parseAgentsManifest(
@@ -258,7 +258,7 @@ const impl = {
     })()`);
     if (!ok.composer) throw new Error("composer input not found");
     if (ok.ready !== "complete") throw new Error(`readyState=${ok.ready}`);
-    // Primary PACTBIN2 binding (Prism m_2dce9627): establish ONE run-bound
+    // Primary PACTBIN2 binding (Maintainer m_2dce9627): establish ONE run-bound
     // session through visible UI input; exactly one NEW lab-owned
     // sessions/<id>/pact/session.pact vs the pre-action snapshot binds the
     // source for O1-O12/O15-O18. No latest-file/glob fallback. If the
@@ -301,7 +301,7 @@ const impl = {
     if (!status.length) throw new Error("no visible status surface found");
   },
   async O3({ client }) {
-    // Kickoff + mechanism folded (Prism m_59531f46): the canonical validator
+    // Kickoff + mechanism folded (Maintainer m_59531f46): the canonical validator
     // rejects pseudocases, so the former O3a WS/no-poll gate rides the same
     // human path here. KNOWN-RED BASELINE: current implementation polls at
     // 250 ms; the mechanism gate stays red until the WS path lands. Do not relax.
@@ -344,7 +344,7 @@ const impl = {
       }
       await new Promise((r) => setTimeout(r, 1000));
     }
-    // Mechanism gate, OPTION B (Prism m_37224dd4): backend push frames drive
+    // Mechanism gate, OPTION B (Maintainer m_37224dd4): backend push frames drive
     // the renderer paint. The observe WebSocket lives in the Python backend,
     // so renderer CDP proves (1) ZERO renderer polling/network reads in the
     // window, and (2) backend provenance records (evidence-only JSONL from
@@ -355,7 +355,7 @@ const impl = {
     // Mid-stream steer: kick off a streaming turn with mouse+keyboard, then
     // submit steer text WHILE the stream is live. Nothing may be lost: the
     // steer paints as a user row and the turn settles cleanly.
-    // Mechanism gate folded from O4a (Prism m_59531f46): steer delivery must
+    // Mechanism gate folded from O4a (Maintainer m_59531f46): steer delivery must
     // be observed on WS with ZERO since-polls — stays red until WS path lands.
     const from = Date.now();
     await client.clickSelector(SELECTORS.composerInput);
@@ -593,7 +593,7 @@ const impl = {
     await fixtureCase(client, "pactbin2-bitflip", /corrupt/, /pre-?v0\.1/);
   },
   async O15({ client, cfg }) {
-    // Root-bracketed credential wedge (Prism m_7bf41e92): the hook is
+    // Root-bracketed credential wedge (Maintainer m_7bf41e92): the hook is
     // root-only with a 0600 receipt, so this case NEVER execs it. It
     // consumes the root wrapper's redacted attestation (bound to THIS
     // run/readiness), probes with the attestation's unique marker, and only
@@ -637,7 +637,7 @@ const impl = {
   async O18({ client }) { await liveAgentCase(client, "claude"); },
 };
 
-// ---- canonical E2/G1 evidence bundle (Prism, 2026-07-19) ----
+// ---- canonical E2/G1 evidence bundle ----
 // meta+screenshot alone is not candidate evidence; every case dir also gets
 // dom.html, console.json, network.json, ws-frames.json, process.json and a
 // manifest.json binding artifacts to sha256 hashes + run/candidate identity.
@@ -698,7 +698,7 @@ async function processEvidence(client) {
   return out;
 }
 
-// pactbin2 evidence (Prism m_2dce9627): actual raw .pact bytes, never a JSON
+// pactbin2 evidence (Maintainer m_2dce9627): actual raw.pact bytes, never a JSON
 // substitute. O13/O14 read the exact run-bound fixtures.json pactPath; every
 // other O-case copies current bytes from the O1-bound primary session pact
 // after settle (PACTBIN2 magic required). The source session/path/hash is
@@ -710,7 +710,7 @@ function pactbin2Evidence(caseId) {
     const kind = caseId === "O13" ? "pactbin2-truncated" : "pactbin2-bitflip";
     const entry = loadFixtureEntry(kind);
     // The candidate-bound manifest alone must not authorize an arbitrary
-    // absolute path (Prism m_6a1ad52f): the entry must name the exact
+    // absolute path (Maintainer m_6a1ad52f): the entry must name the exact
     // contained sessions/<safe-id>/pact/session.pact with no-follow
     // ancestry, single-link regular file, and PACTBIN2 magic.
     const contained = assertContainedSessionPact(
@@ -733,14 +733,14 @@ function pactbin2Evidence(caseId) {
   return bytes;
 }
 
-// Mechanism evidence (O3/O4, Prism m_a5fb8cc1): measured INSIDE the case
+// Mechanism evidence (O3/O4, Maintainer m_a5fb8cc1): measured INSIDE the case
 // impls — correlated pushed frames after the visible input/steer, zero
 // since-polls, post-commit wakes inferred only from pushed turn/ack boundary
 // frames. A PASS without a capture is impossible by construction; if it ever
 // happens, fail closed rather than synthesize counts.
 let lastMechanism = null;
 
-// OPTION B mechanism window (Prism m_37224dd4/m_2d92e3c8): the renderer must
+// OPTION B mechanism window (Maintainer m_37224dd4/m_2d92e3c8): the renderer must
 // make ZERO network reads in the observation window (no polling of any
 // kind), and the backend's evidence-only provenance artifact must show push
 // frames received in the same window, with at least one turn/message
@@ -901,7 +901,7 @@ async function runCase(c, client, identity) {
 }
 
 
-// Child-runner fixture preflight (Bravo's read-only review): prove from a real
+// Child-runner fixture preflight (Reviewer's read-only review): prove from a real
 // process — not just helper units — that O13/O14 (1) EXECUTE the lab-fixture
 // hook before resolving (a fresh packed lab has no fixtures.json), (2) fail
 // loudly when the hook fails or the manifest is stale, and (3) write an
@@ -979,7 +979,7 @@ for (const r of results) {
   const ev = r.evidenceComplete === undefined ? "" : (r.evidenceComplete ? "" : " [evidence:partial]");
   console.log(`${r.status.padEnd(7)} ${r.id.padEnd(4)} ${r.blocking ? "BLOCKER" : "        "} ${r.title}${r.error ? ` — ${r.error}` : ""}${ev}`);
 }
-// Release gate (Prism's audit blocker 4): --release refuses to pass with ANY
+// Release gate (Maintainer's audit blocker 4): --release refuses to pass with ANY
 // non-PASS case; default keeps the historical blocking-FAIL-only gate.
 const verdict = releaseVerdict(results, { release: releaseMode });
 if (releaseMode && verdict.offenders.length) {

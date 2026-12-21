@@ -22,7 +22,7 @@ const DOC = [
   "",
   "| Step | Owner |", // 3: header row
   "| ---- | ----- |", // 4: delimiter
-  "| Build | Alpha |", // 5
+  "| Build | Ace |", // 5
   "| Test | Grace |", // 6
   "| Ship | Linus |", // 7
   "",
@@ -171,7 +171,7 @@ describe("comments on table rows", () => {
     const onFocus = vi.fn();
     const marks = [
       thread("TH-1", 6, 6),
-      thread("TH-2", 5, 5, { quote: "Alpha" }),
+      thread("TH-2", 5, 5, { quote: "Ace" }),
       thread("TH-3", 3, 7),
       // A whole-table comment placed again after a row was appended under it.
       thread("TH-4", 3, 6),

@@ -809,23 +809,23 @@ describe("useCommentThreads: the latch opens only with an adopted page, and stal
     const a = makePort();
     const inlineRecipient = {
       id: "r1",
-      label: "Bravo",
+      label: "Bot",
       projectId: "p1",
       kind: "nexus-agent",
       source: "nexus",
-      targetId: "a_bravo",
+      targetId: "a_bot",
       removed: false,
     };
     const inlineRemoved = {
       id: "r2",
-      label: "Prism",
+      label: "Peer",
       projectId: "p1",
       kind: "nexus-agent",
       source: "nexus",
-      targetId: "a_prism",
+      targetId: "a_peer",
       removed: true,
     };
-    const inlineReplier = { via: "relay" as const, authorId: "a_bravo", label: "Bravo", lastReplyAt: 123 };
+    const inlineReplier = { via: "relay" as const, authorId: "a_bot", label: "Bot", lastReplyAt: 123 };
     vi.mocked(a.port.listThreads).mockResolvedValueOnce({
       threads: [
         {
@@ -896,7 +896,7 @@ describe("useCommentThreads: the latch opens only with an adopted page, and stal
   });
 });
 
-// T-981 (Owner 2026-12-10): Send saves the comment, then resolves who it goes to from the host's
+// Send saves the comment, then resolves who it goes to from the host's
 // delivery AT THAT MOMENT (owner by exact id, then each @mention) and hands it to Nexus once
 // per recipient. The outcomes stay on the comment; nothing is retried.
 describe("useCommentThreads: Send resolves who it goes to at the click and sends once each", () => {
@@ -945,23 +945,23 @@ describe("useCommentThreads: Send resolves who it goes to at the click and sends
   it("reads the host's delivery when the comment is sent, not when it was typed: a replaced worker gets it, a gone worker gets nothing", async () => {
     const a = sendingPort();
     const send = vi.fn(async () => ({ status: "accepted" as const, providerId: "lens.nexus", messageId: "m" }));
-    let current = deliveryOf([rosterAgent("bravo", "a_bravo_old")], null, send);
+    let current = deliveryOf([rosterAgent("bot", "a_bot_old")], null, send);
     const saved = deferred<CommentEntryView>();
     vi.mocked(a.port.appendComment).mockReturnValueOnce(saved.promise);
     const hook = renderHook(() => useCommentThreads(a.port, subjectA));
     await waitFor(() => expect(hook.result.current.state.phase).toBe("ready"));
     let outcomes!: Promise<unknown>;
     act(() => {
-      void hook.result.current.appendTo("t1", "@bravo look", {
+      void hook.result.current.appendTo("t1", "@bot look", {
         delivery: () => current,
-        typed: "@bravo look",
+        typed: "@bot look",
         onSent: (sent) => {
           outcomes = sent;
         },
       });
     });
-    // Between typing and Send landing, another agent now answers to "bravo".
-    current = deliveryOf([rosterAgent("bravo", "a_bravo_new")], null, send);
+    // Between typing and Send landing, another agent now answers to "reviewer".
+    current = deliveryOf([rosterAgent("bot", "a_bot_new")], null, send);
     await act(async () => {
       saved.resolve(entry);
     });
@@ -969,16 +969,16 @@ describe("useCommentThreads: Send resolves who it goes to at the click and sends
       await outcomes;
     });
     expect(send).toHaveBeenCalledTimes(1);
-    expect((send.mock.calls[0] as unknown[])[0]).toMatchObject({ direct: { agentId: "a_bravo_new" } });
-    expect(hook.result.current.state.threads[0]!.sendOutcomes.e1).toEqual([{ label: "bravo", role: "mention", ok: true, error: null }]);
+    expect((send.mock.calls[0] as unknown[])[0]).toMatchObject({ direct: { agentId: "a_bot_new" } });
+    expect(hook.result.current.state.threads[0]!.sendOutcomes.e1).toEqual([{ label: "bot", role: "mention", ok: true, error: null }]);
 
-    // Bravo gone by the next Send: nothing is sent, and it says so.
+    // Reviewer gone by the next Send: nothing is sent, and it says so.
     current = deliveryOf([], null, send);
     let second!: Promise<unknown>;
     await act(async () => {
-      await hook.result.current.appendTo("t1", "@bravo again", {
+      await hook.result.current.appendTo("t1", "@bot again", {
         delivery: () => current,
-        typed: "@bravo again",
+        typed: "@bot again",
         onSent: (sent) => {
           second = sent;
         },
@@ -986,7 +986,7 @@ describe("useCommentThreads: Send resolves who it goes to at the click and sends
       await second;
     });
     expect(send).toHaveBeenCalledTimes(1);
-    expect(await second).toEqual([{ label: "bravo", role: "mention", ok: false, error: "@bravo isn't a live agent." }]);
+    expect(await second).toEqual([{ label: "bot", role: "mention", ok: false, error: "@bot isn't a live agent." }]);
     hook.unmount();
   });
 
@@ -995,28 +995,28 @@ describe("useCommentThreads: Send resolves who it goes to at the click and sends
     try {
       const a = sendingPort();
       const send = vi.fn(async (target: { label: string }) =>
-        target.label === "bravo"
+        target.label === "bot"
           ? { status: "refused" as const, reason: "agent not found" }
           : { status: "accepted" as const, providerId: "lens.nexus", messageId: "m" });
-      const delivery = deliveryOf([rosterAgent("triage", "a_triage"), rosterAgent("bravo", "a_bravo"), rosterAgent("atlas", "a_atlas")], "a_triage", send);
+      const delivery = deliveryOf([rosterAgent("triage", "a_triage"), rosterAgent("bot", "a_bot"), rosterAgent("analyst", "a_analyst")], "a_triage", send);
       const hook = renderHook(() => useCommentThreads(a.port, subjectA));
       await waitFor(() => expect(hook.result.current.state.phase).toBe("ready"));
       let sent!: Promise<unknown>;
       await act(async () => {
-        await hook.result.current.appendTo("t1", "@triage @bravo @atlas @ghost", {
+        await hook.result.current.appendTo("t1", "@triage @bot @analyst @ghost", {
           delivery: () => delivery,
-          typed: "@bravo @atlas @ghost",
+          typed: "@bot @analyst @ghost",
           onSent: (outcomes) => {
             sent = outcomes;
           },
         });
         await sent;
       });
-      expect(send.mock.calls.map(([target]) => (target as { label: string }).label)).toEqual(["triage", "bravo", "atlas"]);
+      expect(send.mock.calls.map(([target]) => (target as { label: string }).label)).toEqual(["triage", "bot", "analyst"]);
       expect(hook.result.current.state.threads[0]!.sendOutcomes.e1).toEqual([
         { label: "triage", role: "owner", ok: true, error: null },
-        { label: "bravo", role: "mention", ok: false, error: "agent not found" },
-        { label: "atlas", role: "mention", ok: true, error: null },
+        { label: "bot", role: "mention", ok: false, error: "agent not found" },
+        { label: "analyst", role: "mention", ok: true, error: null },
         { label: "ghost", role: "mention", ok: false, error: "@ghost isn't a live agent." },
       ]);
       await act(async () => {
@@ -1034,7 +1034,7 @@ describe("useCommentThreads: Send resolves who it goes to at the click and sends
   it("an owner id that is not live gets nothing, even when a live agent has the owner's old name", async () => {
     const a = sendingPort();
     const send = vi.fn(async () => ({ status: "accepted" as const, providerId: "lens.nexus", messageId: "m" }));
-    // The stored owner is a_triage_old; the live "triage" is another agent.
+    // The stored owner is a_manager_old; the live "manager" is another agent.
     const delivery = deliveryOf([rosterAgent("triage", "a_triage_new")], "a_triage_old", send);
     const hook = renderHook(() => useCommentThreads(a.port, subjectA));
     await waitFor(() => expect(hook.result.current.state.phase).toBe("ready"));

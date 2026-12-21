@@ -209,18 +209,18 @@ describe("board card face", () => {
   });
 
   it("shows the assignee's identicon and non-default priority with the age below the description", () => {
-    const { card } = board({ assignee: { type: "profile", id: "prism" }, priority: "high" });
+    const { card } = board({ assignee: { type: "profile", id: "peer" }, priority: "high" });
     expect(card.querySelector(".lens-board-kanban-card-desc")?.textContent).toBe(task.description);
     const meta = card.querySelector(".lens-project-action-card-meta");
-    expect(meta?.querySelector("[title='prism'] svg.lens-project-action-avatar-mark")).toBeTruthy();
-    expect(meta?.querySelector(".lens-board-card-owner")?.textContent).toBe("prism");
+    expect(meta?.querySelector("[title='peer'] svg.lens-project-action-avatar-mark")).toBeTruthy();
+    expect(meta?.querySelector(".lens-board-card-owner")?.textContent).toBe("peer");
     expect(meta?.querySelector("[data-priority='high']")).toBeTruthy();
     expect(meta?.lastElementChild?.className).toBe("lens-project-action-age");
   });
 
   it("folds a Markdown description to clean text on the card face", () => {
-    const { card } = board({ description: "**Now:** Built.\n\n**Left:**\n- prism checks `r9`\n- Owner installs" });
-    expect(card.querySelector(".lens-board-kanban-card-desc")?.textContent).toBe("Now: Built. Left: prism checks r9 Owner installs");
+    const { card } = board({ description: "**Now:** Built.\n\n**Left:**\n- peer checks `r9`\n- Host installs" });
+    expect(card.querySelector(".lens-board-kanban-card-desc")?.textContent).toBe("Now: Built. Left: peer checks r9 Host installs");
   });
 
   it("wraps the title to two lines and truncates the description to one", () => {

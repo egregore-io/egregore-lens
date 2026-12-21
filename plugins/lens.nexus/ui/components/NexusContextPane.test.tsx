@@ -22,14 +22,14 @@ afterEach(cleanup);
 const snapshot: NexusSnapshot = {
   status: { configured: true, connected: true, gatewayUrl: "http://gateway-a" },
   threads: [
-    { name: "egregore-lens", members: ["indigo", "dexter"], lastAt: 100 },
-    { name: "Nexus-lens", members: ["osprey"], lastAt: 90 },
+    { name: "egregore-lens", members: ["watcher", "drafter"], lastAt: 100 },
+    { name: "Nexus-lens", members: ["organizer"], lastAt: 90 },
   ],
   members: [
     {
-      agentId: "agent-dexter",
-      name: "dexter",
-      sessionId: "s_dexter0001",
+      agentId: "agent-drafter",
+      name: "drafter",
+      sessionId: "s_drafter0001",
       agent: "codex",
       role: "review",
       presence: "online",
@@ -91,7 +91,7 @@ describe("NexusContextPane chat chooser", () => {
       screen.getByRole("button", { name: /Open thread #Nexus-lens/i }),
     ).toBeTruthy();
     expect(
-      screen.getByRole("button", { name: /Open agent dexter/i }),
+      screen.getByRole("button", { name: /Open agent drafter/i }),
     ).toBeTruthy();
     expect(
       screen.queryByRole("button", { name: /Open agent internal/i }),
@@ -126,23 +126,23 @@ describe("NexusContextPane chat chooser", () => {
     const Pane = makeNexusContextPane(ui);
     render(<Pane {...props} updateParams={updateParams} />);
 
-    fireEvent.click(screen.getByRole("button", { name: /Open agent dexter/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Open agent drafter/i }));
 
     expect(openSideChat).not.toHaveBeenCalled();
     expect(updateParams).toHaveBeenCalledWith(
       {
         mode: "session",
-        target: "dexter",
-        agentId: "agent-dexter", sessionId: "s_dexter0001", gatewayUrl: "http://gateway-a", node: null, me: null, suggestedName: null,
+        target: "drafter",
+        agentId: "agent-drafter", sessionId: "s_drafter0001", gatewayUrl: "http://gateway-a", node: null, me: null, suggestedName: null,
       },
-      { title: "dexter" },
+      { title: "drafter" },
     );
   });
 
   it("selects the peer session with its explicit node and keeps the bus DM qualified", () => {
     const updateParams = vi.fn();
     const openConversation = vi.fn();
-    const remote = { ...snapshot.members[0]!, name: "dexter@box2", node: "box2", remote: true };
+    const remote = { ...snapshot.members[0]!, name: "drafter@box2", node: "box2", remote: true };
     const remoteSnapshot = { ...snapshot, members: [snapshot.members[0]!, remote] };
     const { ui } = makeUi({
       store: {
@@ -152,21 +152,21 @@ describe("NexusContextPane chat chooser", () => {
       openConversation,
     });
     const Pane = makeNexusContextPane(ui);
-    render(<Pane {...props} params={{ mode: "session", target: "dexter@box2", node: "box2" }} updateParams={updateParams} />);
+    render(<Pane {...props} params={{ mode: "session", target: "drafter@box2", node: "box2" }} updateParams={updateParams} />);
 
-    fireEvent.click(screen.getByRole("button", { name: "DM dexter@box2" }));
-    expect(openConversation).toHaveBeenCalledWith("dm", "dexter@box2");
-    fireEvent.click(screen.getByRole("button", { name: "Open agent dexter@box2" }));
+    fireEvent.click(screen.getByRole("button", { name: "DM drafter@box2" }));
+    expect(openConversation).toHaveBeenCalledWith("dm", "drafter@box2");
+    fireEvent.click(screen.getByRole("button", { name: "Open agent drafter@box2" }));
     expect(updateParams).toHaveBeenCalledWith(expect.objectContaining({
-      mode: "dm", target: "dexter@box2", agentId: "agent-dexter",
-      sessionId: "s_dexter0001", gatewayUrl: "http://gateway-a", node: "box2",
-    }), { title: "\u2709 dexter@box2" });
+      mode: "dm", target: "drafter@box2", agentId: "agent-drafter",
+      sessionId: "s_drafter0001", gatewayUrl: "http://gateway-a", node: "box2",
+    }), { title: "\u2709 drafter@box2" });
 
-    fireEvent.click(screen.getByRole("button", { name: "Open agent dexter" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open agent drafter" }));
     expect(updateParams).toHaveBeenLastCalledWith(expect.objectContaining({
-      mode: "session", target: "dexter", agentId: "agent-dexter",
-      sessionId: "s_dexter0001", gatewayUrl: "http://gateway-a", node: null,
-    }), { title: "dexter" });
+      mode: "session", target: "drafter", agentId: "agent-drafter",
+      sessionId: "s_drafter0001", gatewayUrl: "http://gateway-a", node: null,
+    }), { title: "drafter" });
 
     fireEvent.click(screen.getByRole("button", { name: "Open thread #egregore-lens" }));
     expect(updateParams).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -193,7 +193,7 @@ describe("NexusContextPane chat chooser", () => {
     const updateParams = vi.fn();
     const invoke = vi
       .fn()
-      .mockResolvedValue({ name: "alpha", sessionId: "s_alpha" });
+      .mockResolvedValue({ name: "sender", sessionId: "s_sender" });
     const { ui, refresh } = makeUi({
       ctx: {
         backend: { invoke },
@@ -206,14 +206,14 @@ describe("NexusContextPane chat chooser", () => {
     // Collapsed by default; the toggle lives in the Agents section head.
     fireEvent.click(screen.getByRole("button", { name: /Launch agent/i }));
     fireEvent.change(screen.getByLabelText("Agent name"), {
-      target: { value: "alpha" },
+      target: { value: "sender" },
     });
     fireEvent.click(screen.getByRole("button", { name: /^Launch$/i }));
 
     await screen.findByRole("button", { name: /Launch agent/i });
     expect(invoke).toHaveBeenCalledWith("agent_launch", {
       kind: "claude",
-      name: "alpha",
+      name: "sender",
       initialPrompt: "Load skills: lens-projects, nexus-bus, lens-commands",
     });
     expect(refresh).toHaveBeenCalled();
@@ -224,7 +224,7 @@ describe("NexusContextPane chat chooser", () => {
 });
 
 describe("chooser exact session authority", () => {
-  const exact = { mode: "session", target: "dexter", agentId: "agent-dexter", sessionId: "s_dexter0001", gatewayUrl: "http://gateway-a" };
+  const exact = { mode: "session", target: "drafter", agentId: "agent-drafter", sessionId: "s_drafter0001", gatewayUrl: "http://gateway-a" };
   it.each(["agentId", "sessionId", "gatewayUrl"])("fails closed when restored %s is missing, despite a matching name", (missing) => {
     const { ui } = makeUi();
     const Pane = makeNexusContextPane(ui);
@@ -236,8 +236,8 @@ describe("chooser exact session authority", () => {
     const { ui } = makeUi();
     const Pane = makeNexusContextPane(ui);
     const updateParams = vi.fn();
-    render(<Pane {...props} updateParams={updateParams} params={{ suggestedName: "dexter" }} />);
-    expect(screen.getByText("Suggested: dexter")).toBeTruthy();
+    render(<Pane {...props} updateParams={updateParams} params={{ suggestedName: "drafter" }} />);
+    expect(screen.getByText("Suggested: drafter")).toBeTruthy();
     expect(updateParams).not.toHaveBeenCalled();
     expect(screen.queryByTestId("mock-side-chat")).toBeNull();
   });
@@ -250,8 +250,8 @@ describe("chooser exact session authority", () => {
     const Pane = makeNexusContextPane(ui);
     const updateParams = vi.fn();
     render(<Pane {...props} updateParams={updateParams} />);
-    fireEvent.click(screen.getAllByRole("button", { name: "Open agent dexter" })[1]);
-    expect(updateParams).toHaveBeenCalledWith({ ...exact, agentId: "other-agent", sessionId: "other-session", node: null, me: null, suggestedName: null }, { title: "dexter" });
+    fireEvent.click(screen.getAllByRole("button", { name: "Open agent drafter" })[1]);
+    expect(updateParams).toHaveBeenCalledWith({ ...exact, agentId: "other-agent", sessionId: "other-session", node: null, me: null, suggestedName: null }, { title: "drafter" });
   });
   it("keeps the restored exact tuple when a name has been reused", () => {
     const { ui } = makeUi();
@@ -270,8 +270,8 @@ describe("chooser exact session authority", () => {
     rendered.rerender(<Pane {...props} params={exact} updateParams={updateParams} />);
     expect(screen.queryByTestId("mock-side-chat")).toBeNull();
     expect(updateParams).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Open agent dexter" }));
-    expect(updateParams).toHaveBeenCalledWith({ ...exact, gatewayUrl: "http://gateway-b", node: null, me: null, suggestedName: null }, { title: "dexter" });
+    fireEvent.click(screen.getByRole("button", { name: "Open agent drafter" }));
+    expect(updateParams).toHaveBeenCalledWith({ ...exact, gatewayUrl: "http://gateway-b", node: null, me: null, suggestedName: null }, { title: "drafter" });
   });
   it.each(["agentId", "sessionId", "gatewayUrl"])("does not select a roster entry without %s", (missing) => {
     const incomplete = { ...snapshot, status: { ...snapshot.status!, ...(missing === "gatewayUrl" ? { gatewayUrl: undefined } : {}) }, members: [{ ...snapshot.members[0], ...(missing !== "gatewayUrl" ? { [missing]: "" } : {}) }] };
@@ -279,14 +279,14 @@ describe("chooser exact session authority", () => {
     const Pane = makeNexusContextPane(ui);
     const updateParams = vi.fn();
     render(<Pane {...props} updateParams={updateParams} />);
-    fireEvent.click(screen.getByRole("button", { name: "Open agent dexter" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open agent drafter" }));
     expect(updateParams).not.toHaveBeenCalled();
   });
   it("keeps ordinary DM restoration unchanged", () => {
     const { ui } = makeUi();
     const Pane = makeNexusContextPane(ui);
-    render(<Pane {...props} params={{ mode: "dm", target: "dexter", me: "human" }} />);
-    expect(JSON.parse(screen.getByTestId("chat-params").textContent!)).toEqual({ mode: "dm", target: "dexter", me: "human" });
+    render(<Pane {...props} params={{ mode: "dm", target: "drafter", me: "human" }} />);
+    expect(JSON.parse(screen.getByTestId("chat-params").textContent!)).toEqual({ mode: "dm", target: "drafter", me: "human" });
   });
 });
 
@@ -297,7 +297,7 @@ describe("visible DM entry", () => {
     const Pane = makeNexusContextPane(ui);
     render(<Pane {...props} />);
 
-    fireEvent.click(screen.getByRole("button", { name: "DM dexter" }));
-    expect(openConversation).toHaveBeenCalledWith("dm", "dexter");
+    fireEvent.click(screen.getByRole("button", { name: "DM drafter" }));
+    expect(openConversation).toHaveBeenCalledWith("dm", "drafter");
   });
 });

@@ -10,7 +10,7 @@ export type PreviewRequest = {
   path: string;
   /** The review version shown (text edits); absent serves the file itself. */
   review?: { version: number; sourceHash: string };
-  /** That version's saved text edits: applied to the page before it is pictured (T-1576). */
+  /** That version's saved text edits: applied to the page before it is pictured. */
   texts?: readonly { key: string; text: string }[];
   width: number;
   height: number;
@@ -92,7 +92,7 @@ export function useBoardPreview(request: PreviewRequest | null): {
 }
 
 /** Record a picture taken elsewhere (the live board's own guest), so returning to Canvas is instant. */
-/** T-1574: the page height a phone frame reports for its picture, so pins land on it. */
+/** the page height a phone frame reports for its picture, so pins land on it. */
 export function rememberPageHeight(key: string, height: number) {
   if (!(height > 0) || heights.get(key) === height) return;
   heights.set(key, height);

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// v5 New agent page: the launch payload (no role: roles live in Lens) and the
+// New agent page: the launch payload (no role: roles live in Lens) and the
 // join-on-boot channels it carries over from the modal launcher.
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -14,7 +14,7 @@ afterEach(cleanup);
 const snapshot = {
   status: { configured: true, connected: true },
   threads: [
-    { name: "egregore-lens", members: ["indigo"], lastAt: 100 },
+    { name: "egregore-lens", members: ["watcher"], lastAt: 100 },
     { name: "nexus-project", members: [], lastAt: 90 },
     { name: "old-room", members: [], lastAt: 10 },
   ],
@@ -26,7 +26,7 @@ const snapshot = {
 } as unknown as NexusSnapshot;
 
 function makeUi() {
-  const invoke = vi.fn().mockResolvedValue({ name: "a_alpha", sessionId: "s_alpha" });
+  const invoke = vi.fn().mockResolvedValue({ name: "a_sender", sessionId: "s_sender" });
   const addThreadMember = vi.fn().mockResolvedValue(undefined);
   const openAgentSession = vi.fn();
   const ui = {
@@ -49,7 +49,7 @@ describe("New agent page", () => {
     render(<NewAgentView ui={ui} />);
 
     expect(screen.queryByLabelText(/Role/)).toBeNull();
-    fireEvent.change(screen.getByLabelText("Agent name"), { target: { value: "alpha" } });
+    fireEvent.change(screen.getByLabelText("Agent name"), { target: { value: "sender" } });
     fireEvent.change(screen.getByLabelText("Project"), { target: { value: "lens" } });
     fireEvent.change(screen.getByLabelText("Working folder"), { target: { value: "/repo" } });
     fireEvent.change(screen.getByLabelText("First instruction"), {
@@ -57,11 +57,11 @@ describe("New agent page", () => {
     });
     launch();
 
-    await vi.waitFor(() => expect(openAgentSession).toHaveBeenCalledWith("a_alpha"));
+    await vi.waitFor(() => expect(openAgentSession).toHaveBeenCalledWith("a_sender"));
     expect(invoke).toHaveBeenCalledTimes(1);
     expect(invoke).toHaveBeenCalledWith("agent_launch", {
       kind: "codex",
-      name: "alpha",
+      name: "sender",
       cwd: "/repo",
       project: "lens",
       initialPrompt: `${BOOT}\n\nRead the plan.`,
@@ -82,20 +82,20 @@ describe("New agent page", () => {
     fireEvent.click(screen.getByLabelText("#nexus-project"));
     fireEvent.click(screen.getByLabelText("#nexus-project"));
     fireEvent.click(screen.getByLabelText("#nexus-project"));
-    fireEvent.change(screen.getByLabelText("Agent name"), { target: { value: "alpha" } });
+    fireEvent.change(screen.getByLabelText("Agent name"), { target: { value: "sender" } });
     fireEvent.change(screen.getByLabelText("Interface"), { target: { value: "headed" } });
     launch();
 
-    await vi.waitFor(() => expect(openAgentSession).toHaveBeenCalledWith("a_alpha"));
+    await vi.waitFor(() => expect(openAgentSession).toHaveBeenCalledWith("a_sender"));
     // The joins ride beside the launch, not inside its body.
     expect(invoke).toHaveBeenCalledWith("agent_launch", {
       kind: "codex",
-      name: "alpha",
+      name: "sender",
       initialPrompt: BOOT,
     });
     expect(addThreadMember.mock.calls).toEqual([
-      ["egregore-lens", "a_alpha"],
-      ["nexus-project", "a_alpha"],
+      ["egregore-lens", "a_sender"],
+      ["nexus-project", "a_sender"],
     ]);
     expect(invoke.mock.invocationCallOrder[0]!).toBeLessThan(
       addThreadMember.mock.invocationCallOrder[0]!,
@@ -111,7 +111,7 @@ describe("New agent page", () => {
     fireEvent.click(screen.getByLabelText("#nexus-project"));
     launch();
 
-    await vi.waitFor(() => expect(openAgentSession).toHaveBeenCalledWith("a_alpha"));
+    await vi.waitFor(() => expect(openAgentSession).toHaveBeenCalledWith("a_sender"));
     expect(addThreadMember).toHaveBeenCalledTimes(2);
   });
 });

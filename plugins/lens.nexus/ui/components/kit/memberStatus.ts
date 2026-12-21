@@ -8,7 +8,7 @@ import type { StatusPillTone } from "./NexusKit";
 
 export type StatusLabel = { label: string; tone: StatusPillTone };
 
-/** Agent presence as the v5 pills read it: Working, Idle, Sign-in required, Offline. */
+/** Agent presence as the pills read it: Working, Idle, Sign-in required, Offline. */
 export function agentStatus(
   presence: string | null | undefined,
   gatewayOffline = false,

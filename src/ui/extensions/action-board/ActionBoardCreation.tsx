@@ -117,7 +117,7 @@ function TicketForm({ initial, close }: {
     assignees.set(key, owner);
     ownerCounts.set(owner.id, (ownerCounts.get(owner.id) ?? 0) + 1);
   }
-  // T-981 r2: a linked agent is given the task by its exact target id (the comment owner's
+  // a linked agent is given the task by its exact target id (the comment owner's
   // key), shown by its name; an older assignee stored by that same name is not offered twice.
   const linkedOwners = linkedTicketOwners(delivery?.targets ?? []);
   const linkedNames = new Set(linkedOwners.map((owner) => owner.label));
@@ -412,7 +412,7 @@ function TicketForm({ initial, close }: {
       </details>}
       <div className="lens-new-body">
         {idea ? <section>
-          <label>Earl’s words<textarea name="words" rows={2} placeholder="What’s the idea?" /></label>
+          <label>Operator’s words<textarea name="words" rows={2} placeholder="What’s the idea?" /></label>
           {picker}
         </section> : decision ? <section>
           <label>Question<textarea name="question" rows={1} required placeholder="What needs deciding?" /></label>

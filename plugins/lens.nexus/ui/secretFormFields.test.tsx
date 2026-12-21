@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-465: secret form fields are masked and submitted exactly (Bravo HOLD 3930d0e controls).
+// secret form fields are masked and submitted exactly (Reviewer HOLD 3930d0e controls).
 import {cleanup, fireEvent, render, screen, waitFor} from "@testing-library/react";
 import {afterEach, expect, it, vi} from "vitest";
 import {createChatPlaneContract} from "@/plugin/chat-plane";

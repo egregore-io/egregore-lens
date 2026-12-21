@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Live fault 2026-11-25 (Owner's screenshot, triage's lane): rows from 13:55
+// Live fault (Operator's screenshot, manager's lane): rows from 13:55
 // sat directly above a reply written at 18:10, with nothing between them.
 // Transcript, saved Gateway history and the live ring were all in order and
 // held each message once (history revisions 15014/15019/15024 and 17869).
@@ -22,7 +22,7 @@ import { HistoryGapDivider, NEXUS_HISTORY_GAP_KIND } from "./recordingEvidence";
 afterEach(cleanup);
 
 const gateway = "http://127.0.0.1:4100";
-const authority = { agentId: "a_triage", sessionId: "s_triage" };
+const authority = { agentId: "a_coordinator", sessionId: "s_coordinator" };
 const binding = { gateway, ...authority };
 const FILE = "file-1";
 
@@ -103,7 +103,7 @@ describe("the lane store marks a real gap between saved windows", () => {
 function laneUi(history: () => NexusStreamRow[]) {
   const invoke = vi.fn(async (verb: string, args?: Record<string, unknown>): Promise<unknown> => {
     if (verb === "status") return { configured: true, connected: true, gatewayUrl: gateway, recordingMode: "gateway" };
-    if (verb === "members") return { members: [{ name: "triage", ...authority, agent: "claude", presence: "online" }] };
+    if (verb === "members") return { members: [{ name: "coordinator", ...authority, agent: "claude", presence: "online" }] };
     if (verb === "threads") return { threads: [] };
     if (verb === "queue_snapshot") return { sessionId: authority.sessionId, commands: [] };
     // The live stream is down (1013 loop): the lane follows its saved history.
@@ -139,7 +139,7 @@ function laneUi(history: () => NexusStreamRow[]) {
   let pushSeq = 0;
   const pushTranscript = async () => {
     listeners.get("session-stream")?.({
-      session: "triage",
+      session: "coordinator",
       gateway,
       agentId: authority.agentId,
       runtimeSessionId: authority.sessionId,
@@ -159,19 +159,19 @@ describe("a lane reopened after its session moved on (tail-first load)", () => {
     const { ui, pushTranscript } = laneUi(() => rowsFor(1, head));
     try {
       await ui.store.refresh();
-      const key = ui.sessionLaneKey("triage", authority);
-      let release = ui.retainSessionObserver("triage", authority.sessionId, authority);
-      await ui.bootstrapSession("triage", authority.sessionId, true, authority);
+      const key = ui.sessionLaneKey("coordinator", authority);
+      let release = ui.retainSessionObserver("coordinator", authority.sessionId, authority);
+      await ui.bootstrapSession("coordinator", authority.sessionId, true, authority);
       release();
       // While the lane is closed the session writes far more than one page.
       head = 90;
-      release = ui.retainSessionObserver("triage", authority.sessionId, authority);
-      await ui.bootstrapSession("triage", authority.sessionId, true, authority);
+      release = ui.retainSessionObserver("coordinator", authority.sessionId, authority);
+      await ui.bootstrapSession("coordinator", authority.sessionId, true, authority);
       await vi.advanceTimersByTimeAsync(14_000);
       await pushTranscript();
       expect(ui.sessionFollowingHistory(key)).toBe(true);
 
-      const drawn = ui.sessionConversationRows("triage", "Owner", authority);
+      const drawn = ui.sessionConversationRows("coordinator", "Principal", authority);
       const revisionOf = (row: NexusConversationRow) => Number(String(row.key).split(":").pop());
       const revisions = drawn.map(revisionOf);
       expect([...revisions].sort((a, b) => a - b)).toEqual(revisions);
@@ -182,14 +182,14 @@ describe("a lane reopened after its session moved on (tail-first load)", () => {
       expect(drawn.filter((row) => row.gapBefore)).toHaveLength(0);
 
       const transcript = buildNexusChatContract({ chatPlane: createChatPlaneContract(), mode: "session",
-        target: "triage", operatorName: "Owner", inFlight: false, onSubmit: async () => {}, rows: drawn }).core.transcript.rows;
+        target: "coordinator", operatorName: "Principal", inFlight: false, onSubmit: async () => {}, rows: drawn }).core.transcript.rows;
       const dividers = transcript.filter((row) => "renderKind" in row && row.renderKind === NEXUS_HISTORY_GAP_KIND);
       expect(dividers).toHaveLength(0);
 
       // Scrolling up loads the older page seamlessly before the newest page.
       expect(ui.sessionStream.getSnapshot(key).hasBefore).toBe(true);
-      await ui.loadEarlierSessionPage("triage", authority);
-      const afterScroll = ui.sessionConversationRows("triage", "Owner", authority);
+      await ui.loadEarlierSessionPage("coordinator", authority);
+      const afterScroll = ui.sessionConversationRows("coordinator", "Principal", authority);
       const scrollRevs = afterScroll.map(revisionOf);
       expect(scrollRevs[0]).toBeLessThanOrEqual(80);
       expect(scrollRevs[scrollRevs.length - 1]).toBe(90);
@@ -209,7 +209,7 @@ describe("the divider in a conversation", () => {
     ...(gapBefore ? { gapBefore: true } : {}),
   } as NexusConversationRow);
   const contract = (rows: NexusConversationRow[]) => buildNexusChatContract({ chatPlane: createChatPlaneContract(),
-    mode: "session", target: "triage", operatorName: "Owner", inFlight: false, onSubmit: async () => {}, rows }).core.transcript;
+    mode: "session", target: "coordinator", operatorName: "Principal", inFlight: false, onSubmit: async () => {}, rows }).core.transcript;
 
   it("draws neither raw saved-record windows nor a separator without visible conversation rows", () => {
     const rows = [evidenceRow(1), evidenceRow(2), evidenceRow(9, true), evidenceRow(10)];

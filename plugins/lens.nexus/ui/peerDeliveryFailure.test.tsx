@@ -26,12 +26,12 @@ vi.mock("@/stores/ai/providers", () => ({
   disconnect() {}
 };
 
-const OPERATOR = "operator";
+const OPERATOR = "supervisorlogin";
 const GATEWAY = "http://127.0.0.1:8795";
 
 const ECHO_UNREACHABLE: NexusMember = {
   agentId: "a_echo",
-  name: "echo@owner-test",
+  name: "echo@supervisor-test",
   sessionId: "s_echo",
   agent: "claude",
   kind: "remote.agent",
@@ -39,7 +39,7 @@ const ECHO_UNREACHABLE: NexusMember = {
   presence: "unreachable",
   currentWork: null,
   remote: true,
-  node: "owner-test",
+  node: "supervisor-test",
   remoteName: "echo",
 };
 
@@ -100,7 +100,7 @@ function makeHarness(options: {
     if (verb === "dm_agent") {
       return options.dmAgentResult ? options.dmAgentResult() : { status: "accepted", messageId: "m_dm_1" };
     }
-    if (verb === "links_list") return { node: "desktop", ownerName: "Owner", ...options.links() };
+    if (verb === "links_list") return { node: "desktop", ownerName: "Supervisor", ...options.links() };
     if (verb === "link_invites_list") return { node: "desktop", invites: [] };
     return {};
   });
@@ -169,14 +169,14 @@ function report(localMessageId: string, overrides: Partial<Entry> = {}): Entry {
       failedRecipientAgentId: "a_echo_remote",
       attempt: 1,
       errorCode: "receiver_delivery_failed",
-      operatorName: "Owner",
+      operatorName: "Supervisor",
     }),
     ...overrides,
   };
 }
 
 const connected = () => ({
-  links: [link({ node: "owner-test", ownerName: "Milan", status: "connected", queuedDmCount: 0 })],
+  links: [link({ node: "supervisor-test", ownerName: "Outpost", status: "connected", queuedDmCount: 0 })],
 });
 
 function labelOf(body: string): string | null | undefined {
@@ -250,7 +250,7 @@ describe("peer delivery failure reports", () => {
       links: connected,
       dmEntries: [
         { messageId: "m_a", from: OPERATOR, when: 1_700_000_001_000, summary: null, body: "first", deliveryStatus: "delivered" },
-        { messageId: "m_b", from: "echo@owner-test", when: 1_700_000_002_000, summary: null, body: "got it" },
+        { messageId: "m_b", from: "echo@supervisor-test", when: 1_700_000_002_000, summary: null, body: "got it" },
         { messageId: "m_c", from: OPERATOR, when: 1_700_000_003_000, summary: null, body: "second" },
       ],
     });
@@ -269,15 +269,15 @@ describe("peer delivery failure reports", () => {
   it("goes waiting -> delivered -> Not delivered when the report arrives", async () => {
     const entry: Entry = {
       messageId: "m_wait_1", from: OPERATOR, when: 1_700_000_001_000, summary: null,
-      body: "queued hello", deliveryStatus: "waiting_for_peer", waitingReason: "waiting for Milan's machine",
+      body: "queued hello", deliveryStatus: "waiting_for_peer", waitingReason: "waiting for Outpost's machine",
     };
-    let links = { links: [link({ node: "owner-test", ownerName: "Milan", status: "disconnected", queuedDmCount: 1 })] };
+    let links = { links: [link({ node: "supervisor-test", ownerName: "Outpost", status: "disconnected", queuedDmCount: 1 })] };
     const h = makeHarness({ links: () => links, dmEntries: [entry] });
     try {
       await h.ui.store.refresh();
       renderDm(h.ui);
       await waitFor(() => {
-        expect(deliveryStatusOf("queued hello")?.textContent).toBe("Waiting for Milan's machine");
+        expect(deliveryStatusOf("queued hello")?.textContent).toBe("Waiting for Outpost's machine");
       });
 
       links = connected();

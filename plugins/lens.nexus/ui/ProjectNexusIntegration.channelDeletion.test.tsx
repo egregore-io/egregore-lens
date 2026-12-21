@@ -53,7 +53,7 @@ function makeThreadLink(
 }
 
 function makeHarness({
-  threads = [{ name: "sprint-sync", threadId: THREAD_ID, members: ["alpha"], lastAt: null }],
+  threads = [{ name: "sprint-sync", threadId: THREAD_ID, members: ["sender"], lastAt: null }],
   connected = true,
   gatewayOffline = false,
   gatewayUrl = GATEWAY,
@@ -431,7 +431,7 @@ describe("project rail channel deletion with confirmation", () => {
   it("requires durable threadId and refuses deletion if the channel is replaced by a different threadId", async () => {
     // Missing threadId fails closed on menu admission.
     const missingIdHarness = makeHarness({
-      threads: [{ name: "sprint-sync", members: ["alpha"], lastAt: null }],
+      threads: [{ name: "sprint-sync", members: ["sender"], lastAt: null }],
     });
     const actions: ProjectRuntimeLinkActions = { add: vi.fn(), remove: vi.fn() };
     const { unmount } = render(
@@ -468,7 +468,7 @@ describe("project rail channel deletion with confirmation", () => {
 
     act(() => {
       harness.setSnapshot({
-        threads: [{ name: "sprint-sync", threadId: "th_sprint_2", members: ["alpha"], lastAt: null }],
+        threads: [{ name: "sprint-sync", threadId: "th_sprint_2", members: ["sender"], lastAt: null }],
       });
     });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -627,16 +627,16 @@ describe("project rail channel deletion with confirmation", () => {
   it("turns an already-mounted deleted channel read-only without a writable composer", async () => {
     vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
     let threads: NexusThread[] = [
-      { name: "sprint-sync", threadId: THREAD_ID, members: ["alpha"], lastAt: 1000 },
+      { name: "sprint-sync", threadId: THREAD_ID, members: ["sender"], lastAt: 1000 },
     ];
     const invoke = vi.fn(async (verb: string) => {
       if (verb === "status") {
         return { configured: true, connected: true, gatewayUrl: GATEWAY, writeAuthenticated: true };
       }
-      if (verb === "members") return { members: [{ name: "alpha", agentId: "a_1", sessionId: "s_1", presence: "online" }] };
+      if (verb === "members") return { members: [{ name: "sender", agentId: "a_1", sessionId: "s_1", presence: "online" }] };
       if (verb === "threads") return { threads };
       if (verb === "thread_history") {
-        return { entries: [{ from: "alpha", when: 1000, summary: null, body: "Before deletion" }] };
+        return { entries: [{ from: "sender", when: 1000, summary: null, body: "Before deletion" }] };
       }
       if (verb === "thread_metadata") return { metadata: {} };
       if (verb === "delete_thread") {
@@ -690,21 +690,21 @@ describe("project rail channel deletion with confirmation", () => {
   it("retires an already-mounted old composer immediately when a same-Gateway replacement takes the channel name", async () => {
     vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
     let threads: NexusThread[] = [
-      { name: "sprint-sync", threadId: "t_original", members: ["alpha"], lastAt: 1000 },
+      { name: "sprint-sync", threadId: "t_original", members: ["sender"], lastAt: 1000 },
     ];
     const invoke = vi.fn(async (verb: string) => {
       if (verb === "status") {
         return { configured: true, connected: true, gatewayUrl: GATEWAY, writeAuthenticated: true };
       }
-      if (verb === "members") return { members: [{ name: "alpha", agentId: "a_1", sessionId: "s_1", presence: "online" }] };
+      if (verb === "members") return { members: [{ name: "sender", agentId: "a_1", sessionId: "s_1", presence: "online" }] };
       if (verb === "threads") return { threads };
       if (verb === "thread_history") {
-        return { entries: [{ from: "alpha", when: 1000, summary: null, body: "Original channel message" }] };
+        return { entries: [{ from: "sender", when: 1000, summary: null, body: "Original channel message" }] };
       }
       if (verb === "thread_metadata") return { metadata: {} };
       if (verb === "delete_thread") {
         // Replacement channel recreated under the same name before roster settles.
-        threads = [{ name: "sprint-sync", threadId: "t_replacement", members: ["bravo"], lastAt: 2000 }];
+        threads = [{ name: "sprint-sync", threadId: "t_replacement", members: ["implementer"], lastAt: 2000 }];
         return { ok: true };
       }
       return {};
@@ -813,7 +813,7 @@ describe("project rail channel deletion with confirmation", () => {
     const harness = makeHarness();
     harness.deleteThread.mockImplementationOnce(async () => {
       harness.setSnapshot({
-        threads: [{ name: "sprint-sync", threadId: "th_replacement_2", members: ["bravo"], lastAt: null }],
+        threads: [{ name: "sprint-sync", threadId: "th_replacement_2", members: ["implementer"], lastAt: null }],
       });
     });
     const actions: ProjectRuntimeLinkActions = {
@@ -850,7 +850,7 @@ describe("project rail channel deletion with confirmation", () => {
   it("retires the mounted framed channel header and blocks stale membership mutations when replaced by a new threadId", async () => {
     vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
     let threads: NexusThread[] = [
-      { name: "sprint-sync", threadId: "t_original", members: ["alpha"], lastAt: 1000 },
+      { name: "sprint-sync", threadId: "t_original", members: ["sender"], lastAt: 1000 },
     ];
     const invoke = vi.fn(async (verb: string) => {
       if (verb === "status") {
@@ -859,26 +859,26 @@ describe("project rail channel deletion with confirmation", () => {
       if (verb === "members") {
         return {
           members: [
-            { name: "alpha", agentId: "a_1", sessionId: "s_1", presence: "online" },
-            { name: "eve", agentId: "a_2", sessionId: "s_2", presence: "online" },
+            { name: "sender", agentId: "a_1", sessionId: "s_1", presence: "online" },
+            { name: "evaluator", agentId: "a_2", sessionId: "s_2", presence: "online" },
           ],
         };
       }
       if (verb === "channel_roster") {
         return {
           members: [
-            { name: "alpha", agentId: "a_1", sessionId: "s_1", presence: "online", kind: "agent" },
-            { name: "eve", agentId: "a_2", sessionId: "s_2", presence: "online", kind: "agent" },
+            { name: "sender", agentId: "a_1", sessionId: "s_1", presence: "online", kind: "agent" },
+            { name: "evaluator", agentId: "a_2", sessionId: "s_2", presence: "online", kind: "agent" },
           ],
         };
       }
       if (verb === "threads") return { threads };
       if (verb === "thread_history") {
-        return { entries: [{ from: "alpha", when: 1000, summary: null, body: "Framed original message" }] };
+        return { entries: [{ from: "sender", when: 1000, summary: null, body: "Framed original message" }] };
       }
       if (verb === "thread_metadata") return { metadata: {} };
       if (verb === "delete_thread") {
-        threads = [{ name: "sprint-sync", threadId: "t_replacement", members: ["bravo"], lastAt: 2000 }];
+        threads = [{ name: "sprint-sync", threadId: "t_replacement", members: ["implementer"], lastAt: 2000 }];
         return { ok: true };
       }
       if (verb === "add_thread_member" || verb === "remove_thread_member") return { ok: true };
@@ -947,14 +947,14 @@ describe("project rail channel deletion with confirmation", () => {
 
       // Direct membership write carrying A's stale incarnation refuses at dispatch.
       await expect(
-        ui.addThreadMember("sprint-sync", "eve", {
+        ui.addThreadMember("sprint-sync", "evaluator", {
           gatewayUrl: GATEWAY,
           sourceEpoch: 1,
           threadId: "t_original",
         }),
       ).rejects.toThrow(/membership source has changed/i);
       await expect(
-        ui.removeThreadMember("sprint-sync", "bravo", {
+        ui.removeThreadMember("sprint-sync", "implementer", {
           gatewayUrl: GATEWAY,
           sourceEpoch: 1,
           threadId: "t_original",
@@ -975,7 +975,7 @@ describe("project rail channel deletion with confirmation", () => {
       gatewayOffline: false,
       loading: false,
       members: [],
-      threads: [{ name: "sprint-sync", threadId: "t_original", members: ["alpha"], lastAt: 1000 }],
+      threads: [{ name: "sprint-sync", threadId: "t_original", members: ["sender"], lastAt: 1000 }],
       runtimes: [],
       avatars: new Map(),
       conversationRevisions: {},
@@ -985,7 +985,7 @@ describe("project rail channel deletion with confirmation", () => {
     };
     const snapB: NexusSnapshot = {
       ...snapA,
-      threads: [{ name: "sprint-sync", threadId: "t_replacement", members: ["bravo"], lastAt: 2000 }],
+      threads: [{ name: "sprint-sync", threadId: "t_replacement", members: ["implementer"], lastAt: 2000 }],
     };
 
     const targetA = openProjectNexusLink(snapA, {

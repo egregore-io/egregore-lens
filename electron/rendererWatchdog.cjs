@@ -1,7 +1,7 @@
 "use strict";
 
 /**
- * Event-driven main-process freeze supervision for an Electron BrowserWindow (T-1909).
+ * Event-driven main-process freeze supervision for an Electron BrowserWindow.
  *
  * Listens strictly to Chromium's `unresponsive` and `responsive` BrowserWindow
  * events (zero periodic polling) so a stalled renderer that cannot flush an

@@ -103,8 +103,7 @@ TOOL_TASK_FAILED_FACT = "tool.task.failed"
 TOOL_TASK_DEFERRED_FACT = "tool.task.deferred"
 TOOL_TASK_OUTPUT_FACT = "tool.task.output"
 
-# Task-control integration (internal/plans/2026-06-10-lens-task-control-
-# integration-handoff.md): control requests/resolutions ride the bus; Lens
+# Task-control integration (see the design notes): control requests/resolutions ride the bus; Lens
 # must surface audience != "model" requests or nobody will.
 CONTROL_REQUEST_FACT = "control.request"
 CONTROL_RESOLVED_FACT = "control.resolved"

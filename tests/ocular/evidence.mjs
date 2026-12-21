@@ -1,4 +1,4 @@
-// Canonical E2/G1 evidence bundle (Prism, 2026-07-19): a case directory is
+// Canonical E2/G1 evidence bundle: a case directory is
 // candidate-grade only when it contains — beyond meta.json + screenshot.jpeg —
 // a DOM snapshot, console findings, network requests, WS frames (where
 // applicable, always written even if empty so absence is explicit), process/
@@ -63,7 +63,7 @@ export function buildManifest({ caseId, status, identity, hashes, createdAt, exp
 }
 
 // ---------------------------------------------------------------------------
-// Canonical v0.1.5 case producer — ocular-evidence/2 (Prism m_7fca9eff +
+// Canonical v0.1.5 case producer — ocular-evidence/2 (Maintainer m_7fca9eff +
 // m_8eb06886). The per-case manifest.json is the SOLE canonical case record:
 // document envelope schemaVersion:1 plus schema:"ocular-evidence/2"; bound to
 // runId + readinessSha256 (candidate identity is bound later by the external
@@ -180,7 +180,7 @@ export const ARTIFACT_FILENAMES = Object.freeze({
   mechanism: "mechanism.json",
 });
 
-// Payload substance checks (Prism m_43782682): the validator inspects
+// Payload substance checks (Maintainer m_43782682): the validator inspects
 // substance, not just hashes — fail closed at write time so a wrong-shaped
 // artifact can never publish.
 const JPEG_MAGIC = Buffer.from([0xff, 0xd8, 0xff]);
@@ -209,13 +209,13 @@ function requireShapes(caseId, buffers, gatewayUrl) {
     || !["daemon", "gateway", "lens"].every((k) => k in pl.logs)) {
     throw new Error("processLogs must be {capturedAt, runnerPid, rendererTarget, logs:{daemon,gateway,lens}}");
   }
-  // Semantic delta (Prism m_27661e2e): the renderer target must be a REAL
+  // Semantic delta (Maintainer m_27661e2e): the renderer target must be a REAL
   // attachment record, not null — a vanished renderer cannot canonical-PASS.
   if (typeof pl.rendererTarget?.id !== "string" || typeof pl.rendererTarget?.url !== "string") {
     throw new Error("processLogs.rendererTarget must carry the attached renderer's {id, url}");
   }
   // Canonical PASS demands real log EVIDENCE at the exact lab-contract
-  // paths, not placeholders (Prism m_7a077687 + m_27661e2e). Debug bundles
+  // paths, not placeholders (Maintainer m_7a077687 + m_27661e2e). Debug bundles
   // may record absence; a canonical publication may not.
   const LOG_SUFFIX = {
     daemon: "nexus/daemon.log",
@@ -242,7 +242,7 @@ function requireShapes(caseId, buffers, gatewayUrl) {
   }
 }
 
-// Retry safety (Prism m_1ce4e703): cases/<id> is stable within a run, so a
+// Retry safety (Maintainer m_1ce4e703): cases/<id> is stable within a run, so a
 // retry could inherit a prior PASS manifest. Every attempt must invalidate
 // the previous canonical dir BEFORE running; publication is a single atomic
 // rename of a fully-built staging dir with the manifest written last, so a
@@ -266,7 +266,7 @@ export function writeCanonicalCase({ runRoot, caseId, runId, readinessSha256, ga
   if (given.length !== bufferNames.length || bufferNames.some((name) => !given.includes(name))) {
     throw new Error(`case buffers must be exactly: ${bufferNames.join(", ")}`);
   }
-  // Central redaction choke point (Prism m_fcf57762): every TEXTUAL artifact
+  // Central redaction choke point (Maintainer m_fcf57762): every TEXTUAL artifact
   // is scrubbed of credential-shaped values before shape checks, hashing,
   // and publication — screenshots and raw pact bytes pass through untouched.
   const TEXTUAL = new Set(["dom", "console", "network", "websocket", "processLogs", "health"]);

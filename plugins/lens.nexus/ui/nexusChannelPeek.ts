@@ -1,4 +1,4 @@
-// Live channel peek session bridge for Nexus #channel references (T-481).
+// Live channel peek session bridge for Nexus #channel references.
 // Reads real Gateway channel history and fences reply-in-place posting to the
 // exact captured Gateway, sourceEpoch, and live channel membership.
 import { decodePeekMessageText } from "@/ui/features/references/chips/peekMessageContent";

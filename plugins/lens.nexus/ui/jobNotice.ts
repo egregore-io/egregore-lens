@@ -1,5 +1,5 @@
 /**
- * T-391: Classification and structured-JSON summarization for Nexus job
+ * Classification and structured-JSON summarization for Nexus job
  * notifications (watchers, routines, reminders, and source notices).
  *
  * Pure helpers shared by LaneInbox (inbox list/detail) and SystemNoticeTurn

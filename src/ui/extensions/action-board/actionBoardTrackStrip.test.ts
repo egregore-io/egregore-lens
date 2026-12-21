@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Hand check 2026-11-25 (1100 px): the track tabs ran off the right edge with
+// Hand check (1100 px): the track tabs ran off the right edge with
 // the active one ("All tasks") cut. The strip scrolls; the active tab is kept
 // whole in view, and each edge says when more tabs lie beyond it.
 import { describe, expect, it } from "vitest";

@@ -26,9 +26,9 @@ vi.mock("@/stores/ai/providers", () => ({
 
 const GW_A = "http://127.0.0.1:4100";
 const GW_B = "http://127.0.0.1:4200";
-const CODEX_AGENT_ID = "a_timber";
-const DEAD_LEGACY_SID = "s_9e69df3a";
-const LIVE_ACP_SID = "s_bea62bf8";
+const CODEX_AGENT_ID = "a_drafter";
+const DEAD_LEGACY_SID = "s_11111111";
+const LIVE_ACP_SID = "s_33333333";
 
 const disposers: Array<() => void> = [];
 
@@ -55,7 +55,7 @@ async function createHarness(initial: {
     gateway: initial.gateway ?? GW_A,
     members: initial.members ?? [
       {
-        name: "Timber",
+        name: "Drafter",
         agentId: CODEX_AGENT_ID,
         sessionId: LIVE_ACP_SID,
         agent: "codex",
@@ -97,7 +97,7 @@ async function createHarness(initial: {
           agentLifecycleAuthorized: true,
           gatewayUrl: backend.gateway,
           recordingMode: "gateway",
-          localOperatorName: "Owner",
+          localOperatorName: "Supervisor",
           localOperatorProject: "default",
         };
       case "members":
@@ -178,7 +178,7 @@ describe("stale session rebind & canonical ACP selection", () => {
       <Conversation
         params={{
           mode: "session",
-          target: "Timber",
+          target: "Drafter",
           agentId: CODEX_AGENT_ID,
           sessionId: DEAD_LEGACY_SID,
           gatewayUrl: GW_A,
@@ -203,7 +203,7 @@ describe("stale session rebind & canonical ACP selection", () => {
 
     await waitFor(() => expect(calls(invoke, "prompt")).toHaveLength(1));
     expect(calls(invoke, "prompt")[0]).toMatchObject({
-      name: "Timber",
+      name: "Drafter",
       agentId: CODEX_AGENT_ID,
       sessionId: LIVE_ACP_SID,
       expectedGatewayUrl: GW_A,
@@ -219,14 +219,14 @@ describe("stale session rebind & canonical ACP selection", () => {
     const Conversation = makeConversation(ui);
     const binding = exactAgentSideChatBinding(
       { gatewayUrl: GW_A, agentId: CODEX_AGENT_ID, sessionId: DEAD_LEGACY_SID },
-      "Timber",
+      "Drafter",
     );
 
     render(
       <Conversation
         params={{
           mode: "session",
-          target: "Timber",
+          target: "Drafter",
           agentId: CODEX_AGENT_ID,
           sessionId: DEAD_LEGACY_SID,
           gatewayUrl: GW_A,
@@ -257,8 +257,8 @@ describe("stale session rebind & canonical ACP selection", () => {
   it("never rebinds across Gateways, different agentIds, or different nodes", async () => {
     const { ui, updateFleet } = await createHarness({
       members: [
-        { name: "Timber", agentId: "a_other_agent", sessionId: LIVE_ACP_SID, agent: "codex", role: null, currentWork: null, presence: "online" },
-        { name: "Timber", agentId: CODEX_AGENT_ID, sessionId: "s_remote", agent: "codex", role: null, currentWork: null, presence: "online", remote: true, node: "laptop" },
+        { name: "Drafter", agentId: "a_other_agent", sessionId: LIVE_ACP_SID, agent: "codex", role: null, currentWork: null, presence: "online" },
+        { name: "Drafter", agentId: CODEX_AGENT_ID, sessionId: "s_remote", agent: "codex", role: null, currentWork: null, presence: "online", remote: true, node: "laptop" },
       ],
       runtimes: [
         { agentId: CODEX_AGENT_ID, runtimeId: DEAD_LEGACY_SID, harness: "codex", active: false, presence: "offline", stoppedAt: 1000 },
@@ -267,9 +267,9 @@ describe("stale session rebind & canonical ACP selection", () => {
       ],
     });
 
-    // Different agentId or remote node must never match a local Timber authority.
+    // Different agentId or remote node must never match a local Drafter authority.
     expect(
-      ui.liveSuccessorMemberForAgent("Timber", {
+      ui.liveSuccessorMemberForAgent("Drafter", {
         gatewayUrl: GW_A,
         agentId: CODEX_AGENT_ID,
         sessionId: DEAD_LEGACY_SID,
@@ -280,14 +280,14 @@ describe("stale session rebind & canonical ACP selection", () => {
     await updateFleet({
       gateway: GW_B,
       members: [
-        { name: "Timber", agentId: CODEX_AGENT_ID, sessionId: LIVE_ACP_SID, agent: "codex", role: null, currentWork: null, presence: "online" },
+        { name: "Drafter", agentId: CODEX_AGENT_ID, sessionId: LIVE_ACP_SID, agent: "codex", role: null, currentWork: null, presence: "online" },
       ],
       runtimes: [
         { agentId: CODEX_AGENT_ID, runtimeId: LIVE_ACP_SID, harness: "codex", active: true, presence: "online" },
       ],
     });
     expect(
-      ui.liveSuccessorMemberForAgent("Timber", {
+      ui.liveSuccessorMemberForAgent("Drafter", {
         gatewayUrl: GW_A,
         agentId: CODEX_AGENT_ID,
         sessionId: DEAD_LEGACY_SID,
@@ -299,7 +299,7 @@ describe("stale session rebind & canonical ACP selection", () => {
     // Case 1: snapshot.members still only has the dead legacy row, snapshot.runtimes already has the live active ACP row.
     const { ui, updateFleet } = await createHarness({
       members: [
-        { name: "Timber", agentId: CODEX_AGENT_ID, sessionId: DEAD_LEGACY_SID, agent: "codex", role: null, currentWork: null, presence: "offline" },
+        { name: "Drafter", agentId: CODEX_AGENT_ID, sessionId: DEAD_LEGACY_SID, agent: "codex", role: null, currentWork: null, presence: "offline" },
       ],
       runtimes: [
         { agentId: CODEX_AGENT_ID, runtimeId: DEAD_LEGACY_SID, harness: "codex", transport: "codex-appserver", active: false, presence: "offline", stoppedAt: 1000 },
@@ -307,7 +307,7 @@ describe("stale session rebind & canonical ACP selection", () => {
       ],
     });
 
-    const fromRuntime = ui.liveSuccessorMemberForAgent("Timber", {
+    const fromRuntime = ui.liveSuccessorMemberForAgent("Drafter", {
       gatewayUrl: GW_A,
       agentId: CODEX_AGENT_ID,
       sessionId: DEAD_LEGACY_SID,
@@ -321,15 +321,15 @@ describe("stale session rebind & canonical ACP selection", () => {
     // Case 2: two live member rows exist, only the ACP runtime has active === true.
     await updateFleet({
       members: [
-        { name: "Timber", agentId: CODEX_AGENT_ID, sessionId: "s_lingering", agent: "codex", role: null, currentWork: null, presence: "online" },
-        { name: "Timber", agentId: CODEX_AGENT_ID, sessionId: LIVE_ACP_SID, agent: "codex", role: null, currentWork: null, presence: "online" },
+        { name: "Drafter", agentId: CODEX_AGENT_ID, sessionId: "s_lingering", agent: "codex", role: null, currentWork: null, presence: "online" },
+        { name: "Drafter", agentId: CODEX_AGENT_ID, sessionId: LIVE_ACP_SID, agent: "codex", role: null, currentWork: null, presence: "online" },
       ],
       runtimes: [
         { agentId: CODEX_AGENT_ID, runtimeId: "s_lingering", harness: "codex", transport: "codex-appserver", presence: "online", startedAt: 1000 },
         { agentId: CODEX_AGENT_ID, runtimeId: LIVE_ACP_SID, harness: "codex", transport: "acp", active: true, presence: "online", startedAt: 2000 },
       ],
     });
-    const activeWinner = ui.liveSuccessorMemberForAgent("Timber", {
+    const activeWinner = ui.liveSuccessorMemberForAgent("Drafter", {
       gatewayUrl: GW_A,
       agentId: CODEX_AGENT_ID,
       sessionId: DEAD_LEGACY_SID,
@@ -480,7 +480,7 @@ describe("lifecycle banner & outgoing waiting clear on live runtime activity", (
     const baseTime = 1_700_000_000_000;
     vi.setSystemTime(baseTime);
     let activity: "idle" | "busy" = "busy";
-    const lane = "lane:timber";
+    const lane = "lane:drafter";
     const outgoing = new SessionOutgoingRows({ settleTimeoutMs: 30_000 });
     const stream = new NexusSessionStreamStore();
 
@@ -499,31 +499,31 @@ describe("lifecycle banner & outgoing waiting clear on live runtime activity", (
 
     // 30s elapses while busy -> shows neutral "Waiting for agent…".
     vi.advanceTimersByTime(30_000);
-    expect(outgoing.project(lane, [], "Owner")[0]?.outgoingWaiting).toBe("busy");
+    expect(outgoing.project(lane, [], "Supervisor")[0]?.outgoingWaiting).toBe("busy");
 
-    // Timber delivers a live assistant reply in the stream while PACT recording is still delayed/frozen.
+    // Drafter delivers a live assistant reply in the stream while PACT recording is still delayed/frozen.
     stream.applyBatch([
       {
         session: lane,
         op: "upsert",
         row: {
-          id: "msg_timber_reply_1",
+          id: "msg_drafter_reply_1",
           role: "assistant",
-          text: "I'm here, Owner — ready to pick up.",
+          text: "I'm here, Supervisor — ready to pick up.",
           when: baseTime + 35_000,
         },
       },
     ]);
     outgoing.observe(stream);
 
-    const afterReply = outgoing.project(lane, [], "Owner")[0];
+    const afterReply = outgoing.project(lane, [], "Supervisor")[0];
     expect(afterReply?.outgoingStatus).toBe("sent");
     expect(afterReply?.outgoingWaiting).toBeUndefined();
 
     // Even when the agent later goes idle and 60s passes without PACT catching up, it does NOT flip to failed.
     activity = "idle";
     vi.advanceTimersByTime(60_000);
-    const afterIdle = outgoing.project(lane, [], "Owner")[0];
+    const afterIdle = outgoing.project(lane, [], "Supervisor")[0];
     expect(afterIdle?.outgoingStatus).toBe("sent");
     expect(afterIdle?.outgoingWaiting).toBeUndefined();
 
@@ -535,7 +535,7 @@ describe("lifecycle banner & outgoing waiting clear on live runtime activity", (
         {
           key: "canon:hello",
           clientMessageId: "cmsg_hello",
-          author: "Owner",
+          author: "Supervisor",
           authorKind: "human",
           sessionId: LIVE_ACP_SID,
           mine: true,
@@ -543,7 +543,7 @@ describe("lifecycle banner & outgoing waiting clear on live runtime activity", (
           body: "hello",
         },
       ],
-      "Owner",
+      "Supervisor",
     )[0];
     expect(settled?.outgoingStatus).toBe("in_context");
     expect(settled?.outgoingTier).toBe("pact");
@@ -553,7 +553,7 @@ describe("lifecycle banner & outgoing waiting clear on live runtime activity", (
     const { ui, invoke } = await createHarness({
       members: [
         {
-          name: "Timber",
+          name: "Drafter",
           agentId: CODEX_AGENT_ID,
           sessionId: LIVE_ACP_SID,
           agent: "codex",
@@ -599,7 +599,7 @@ describe("lifecycle banner & outgoing waiting clear on live runtime activity", (
           agentLifecycleAuthorized: true,
           gatewayUrl: GW_A,
           recordingMode: "gateway",
-          localOperatorName: "Owner",
+          localOperatorName: "Supervisor",
           localOperatorProject: "default",
         };
       }
@@ -607,7 +607,7 @@ describe("lifecycle banner & outgoing waiting clear on live runtime activity", (
         return {
           members: [
             {
-              name: "Timber",
+              name: "Drafter",
               agentId: CODEX_AGENT_ID,
               sessionId: LIVE_ACP_SID,
               agent: "codex",
@@ -639,7 +639,7 @@ describe("lifecycle banner & outgoing waiting clear on live runtime activity", (
 
     await act(async () => {
       await ui.runAgentLifecycleAction(
-        { name: "Timber", agentId: CODEX_AGENT_ID, sessionId: LIVE_ACP_SID, agent: "codex" },
+        { name: "Drafter", agentId: CODEX_AGENT_ID, sessionId: LIVE_ACP_SID, agent: "codex" },
         "resume",
       );
     });
@@ -649,7 +649,7 @@ describe("lifecycle banner & outgoing waiting clear on live runtime activity", (
       <Conversation
         params={{
           mode: "session",
-          target: "Timber",
+          target: "Drafter",
           agentId: CODEX_AGENT_ID,
           sessionId: LIVE_ACP_SID,
           gatewayUrl: GW_A,
@@ -757,7 +757,7 @@ describe("lifecycle banner & outgoing waiting clear on live runtime activity", (
     const { ui, invoke } = await createHarness({
       members: [
         {
-          name: "Timber",
+          name: "Drafter",
           agentId: CODEX_AGENT_ID,
           sessionId: LIVE_ACP_SID,
           agent: "codex",
@@ -805,7 +805,7 @@ describe("lifecycle banner & outgoing waiting clear on live runtime activity", (
           agentLifecycleAuthorized: true,
           gatewayUrl: GW_A,
           recordingMode: "gateway",
-          localOperatorName: "Owner",
+          localOperatorName: "Supervisor",
           localOperatorProject: "default",
         };
       }
@@ -813,7 +813,7 @@ describe("lifecycle banner & outgoing waiting clear on live runtime activity", (
         return {
           members: [
             {
-              name: "Timber",
+              name: "Drafter",
               agentId: CODEX_AGENT_ID,
               sessionId: LIVE_ACP_SID,
               agent: "codex",
@@ -847,11 +847,11 @@ describe("lifecycle banner & outgoing waiting clear on live runtime activity", (
 
     await act(async () => {
       await ui.runAgentLifecycleAction(
-        { name: "Timber", agentId: CODEX_AGENT_ID, sessionId: LIVE_ACP_SID, agent: "codex" },
+        { name: "Drafter", agentId: CODEX_AGENT_ID, sessionId: LIVE_ACP_SID, agent: "codex" },
         "resume",
       );
     });
-    const laneKey = ui.sessionLaneKey("Timber", {
+    const laneKey = ui.sessionLaneKey("Drafter", {
       gatewayUrl: GW_A,
       agentId: CODEX_AGENT_ID,
       sessionId: LIVE_ACP_SID,
@@ -863,7 +863,7 @@ describe("lifecycle banner & outgoing waiting clear on live runtime activity", (
       <Conversation
         params={{
           mode: "session",
-          target: "Timber",
+          target: "Drafter",
           agentId: CODEX_AGENT_ID,
           sessionId: LIVE_ACP_SID,
           gatewayUrl: GW_A,

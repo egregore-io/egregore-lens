@@ -18,16 +18,16 @@ function snapshot(): NexusSnapshot {
   return {
     status: {
       configured: true, connected: true, gatewayUrl: GATEWAY, writeAuthenticated: true,
-      localOperatorName: "Operator", localOperatorProject: "default",
+      localOperatorName: "Human Supervisor", localOperatorProject: "default",
     } as NexusStatus,
     threads: [
-      { name: "Nexus", members: ["Operator", "triage"], lastAt: 9 },
-      { name: "nexus-team", members: ["Operator"], lastAt: 10 },
+      { name: "Nexus", members: ["Human Supervisor", "planner"], lastAt: 9 },
+      { name: "nexus-team", members: ["Human Supervisor"], lastAt: 10 },
       { name: "quiet", members: [], lastAt: 1 },
     ],
     members: [
-      { name: "triage", agentId: "a_triage", sessionId: "s_1", agent: "claude", presence: "online" },
-      { name: "prism", agentId: "a_prism", sessionId: "s_2", agent: "codex", presence: "online" },
+      { name: "planner", agentId: "a_planner", sessionId: "s_1", agent: "claude", presence: "online" },
+      { name: "auditor", agentId: "a_auditor", sessionId: "s_2", agent: "codex", presence: "online" },
     ] as NexusMember[],
     runtimes: [],
     avatars: new Map(),
@@ -89,7 +89,7 @@ function renderRail(tracker: ReturnType<typeof fakeTracker>) {
       ui={ui(tracker)} mode="summary" projectId="project-7"
       runtimeLinks={[
         link("nexus-thread", "Nexus"), link("nexus-thread", "nexus-team"), link("nexus-thread", "quiet"),
-        link("nexus-agent", "a_triage"), link("nexus-agent", "a_prism"),
+        link("nexus-agent", "a_planner"), link("nexus-agent", "a_auditor"),
       ]}
       selectedId={null} onSelect={() => undefined}
     />,
@@ -104,8 +104,8 @@ describe("rail unread marks", () => {
       { kind: "thread", name: "Nexus" },
       { kind: "thread", name: "nexus-team" },
       { kind: "thread", name: "quiet" },
-      { kind: "agent", agentId: "a_triage", sessionId: "s_1" },
-      { kind: "agent", agentId: "a_prism", sessionId: "s_2" },
+      { kind: "agent", agentId: "a_planner", sessionId: "s_1" },
+      { kind: "agent", agentId: "a_auditor", sessionId: "s_2" },
     ]);
   });
 
@@ -113,7 +113,7 @@ describe("rail unread marks", () => {
     const tracker = fakeTracker({
       "thread:Nexus": { kind: "count", count: 3 },
       "thread:nexus-team": { kind: "dot", atLeast: 50 },
-      "agent:a_triage:s_1": { kind: "dot", atLeast: null },
+      "agent:a_planner:s_1": { kind: "dot", atLeast: null },
     });
     renderRail(tracker);
     const nexus = screen.getByRole("button", { name: /^#Nexus,/ });
@@ -130,13 +130,13 @@ describe("rail unread marks", () => {
     expect(team.querySelector(".nx-project-unread")!.textContent).toBe("");
     expect(team.getAttribute("title")).toContain("At least 50 unread messages");
 
-    const agentButton = screen.getByRole("button", { name: /^trisha,/ });
+    const agentButton = screen.getByRole("button", { name: /^planner,/ });
     expect(agentButton.querySelector(".nx-project-unread")!.getAttribute("data-kind")).toBe("dot");
     expect(agentButton.getAttribute("aria-label")).toContain("unread");
-    // An agent row's hover is its details card (T-638); the mark carries the detail.
+    // An agent row's hover is its details card; the mark carries the detail.
     expect(agentButton.querySelector(".nx-project-unread")!.getAttribute("title")).toContain("New messages");
 
-    for (const name of [/^#quiet,/, /^paul,/]) {
+    for (const name of [/^#quiet,/, /^auditor,/]) {
       const row = screen.getByRole("button", { name });
       expect(row.querySelector(".nx-project-unread")).toBeNull();
       expect(row.getAttribute("aria-label")).not.toContain("unread");
@@ -148,9 +148,9 @@ describe("rail unread marks", () => {
     const tracker = fakeTracker({ "thread:Nexus": { kind: "count", count: 2 } });
     renderRail(tracker);
     expect(screen.getByRole("button", { name: /^#Nexus,/ }).querySelector(".nx-project-unread")).not.toBeNull();
-    act(() => tracker.set({ "thread:Nexus": null, "agent:a_prism:s_2": { kind: "count", count: 1 } }));
+    act(() => tracker.set({ "thread:Nexus": null, "agent:a_auditor:s_2": { kind: "count", count: 1 } }));
     expect(screen.getByRole("button", { name: /^#Nexus,/ }).querySelector(".nx-project-unread")).toBeNull();
-    expect(screen.getByRole("button", { name: /^paul,/ }).getAttribute("aria-label")).toContain("1 unread");
+    expect(screen.getByRole("button", { name: /^auditor,/ }).getAttribute("aria-label")).toContain("1 unread");
   });
 
   it("draws no mark and tracks nothing when the plugin has no tracker", () => {

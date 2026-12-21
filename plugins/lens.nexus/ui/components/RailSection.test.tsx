@@ -14,12 +14,12 @@ afterEach(cleanup);
 
 const snapshot: NexusSnapshot = {
   status: { configured: true, connected: true },
-  threads: [{ name: "egregore-lens", members: ["indigo"], lastAt: 100 }],
+  threads: [{ name: "egregore-lens", members: ["watcher"], lastAt: 100 }],
   members: [
     {
-      agentId: "agent-dexter",
-      name: "dexter",
-      sessionId: "s_dexter0001",
+      agentId: "agent-drafter",
+      name: "drafter",
+      sessionId: "s_drafter0001",
       agent: "codex",
       role: "review",
       presence: "online",
@@ -80,7 +80,7 @@ describe("Nexus workspace contributions", () => {
     const agents = within(screen.getByLabelText("Workspace agents"));
     const channels = within(screen.getByLabelText("Workspace channels"));
     expect(agents.queryByText("egregore-lens")).toBeNull();
-    expect(channels.queryByText("dexter")).toBeNull();
+    expect(channels.queryByText("drafter")).toBeNull();
     expect(agents.getByText("Design")).toBeTruthy();
     expect(agents.getByLabelText("More agent actions")).toBeTruthy();
     expect(channels.getByLabelText("More channel actions")).toBeTruthy();
@@ -89,9 +89,9 @@ describe("Nexus workspace contributions", () => {
     expect(screen.queryByLabelText("New channel")).toBeNull();
     expect(subscribeAgentLifecycle).toHaveBeenCalledTimes(1);
     expect(onArchiveChange).toHaveBeenCalledTimes(1);
-    fireEvent.click(agents.getByRole("button", { name: /dexter/ }));
-    expect(openAgentSession).toHaveBeenCalledWith("dexter", {
-      agentId: "agent-dexter", sessionId: "s_dexter0001", gatewayUrl,
+    fireEvent.click(agents.getByRole("button", { name: /drafter/ }));
+    expect(openAgentSession).toHaveBeenCalledWith("drafter", {
+      agentId: "agent-drafter", sessionId: "s_drafter0001", gatewayUrl,
     });
     fireEvent.click(channels.getByRole("button", { name: /egregore-lens/ }));
     expect(ui.openConversation).toHaveBeenCalledWith("thread", "egregore-lens");
@@ -103,47 +103,87 @@ describe("Nexus workspace contributions", () => {
       ...snapshot,
       members: [
         snapshot.members[0],
-        { ...snapshot.members[0], agentId: "a2", sessionId: "s2", name: "quartz", agent: "antigravity", presence: "busy" },
+        { ...snapshot.members[0], agentId: "a2", sessionId: "s2", name: "scribe", agent: "antigravity", presence: "busy" },
         { ...snapshot.members[0], agentId: "a3", sessionId: "s3", name: "sue", agent: "claude", presence: "offline" },
-        { ...snapshot.members[0], agentId: "a4", sessionId: "s4", name: "atlas", agent: "human" },
+        { ...snapshot.members[0], agentId: "a5", sessionId: "", name: "legacy", agent: "other", kind: "local.agent", tier: "admin", presence: "offline" },
+        { ...snapshot.members[0], agentId: "a6", sessionId: "s6", name: "daemon", agent: "other" },
+        { ...snapshot.members[0], agentId: "a7", sessionId: "s7", name: "visitor", kind: "remote.human" },
+        { ...snapshot.members[0], agentId: "a8", sessionId: "s8", name: "helper", kind: "local.app" },
+        { ...snapshot.members[0], agentId: "a4", sessionId: "s4", name: "assessor", agent: "human" },
       ],
     });
     const Rail = makeRailSection(ui);
     const { container } = render(layout === "compact" ? <Rail params={{ workspaceSection: "agents" }} /> : <Rail />);
     expect(container.querySelector(".nx-sess-title :is(.nx-av-mark, [data-harness])")).toBeNull();
-    const dexter = screen.getByRole("button", { name: /dexter/ });
-    expect(dexter.querySelectorAll('[data-harness]')).toHaveLength(1);
-    expect(dexter.querySelector('.nx-agent-ident-wrap .nx-av-mark[data-presence="on"] [data-harness="codex"]')).toBeTruthy();
-    expect(dexter.getAttribute("aria-description")).toBe("Codex · Online");
-    const antigravityRow = screen.getByRole("button", { name: /quill/ });
+    const drafter = screen.getByRole("button", { name: /drafter/ });
+    expect(drafter.querySelectorAll('[data-harness]')).toHaveLength(1);
+    expect(drafter.querySelector('.nx-agent-ident-wrap .nx-av-mark[data-presence="on"] [data-harness="codex"]')).toBeTruthy();
+    expect(drafter.getAttribute("aria-description")).toBe("Codex · Online");
+    const antigravityRow = screen.getByRole("button", { name: /scribe/ });
     expect(antigravityRow.querySelector('.nx-av-mark[data-presence="busy"] [data-harness="agy"]')).toBeTruthy();
     expect(antigravityRow.getAttribute("aria-description")).toBe("Antigravity · Working");
     const sue = screen.getByRole("button", { name: /sue/ });
     expect(sue.querySelectorAll("[data-harness]")).toHaveLength(1);
     expect(sue.querySelector('.nx-agent-ident-wrap .nx-rail-harness[data-presence="off"] [data-harness="claude"]')).toBeTruthy();
     expect(sue.getAttribute("aria-description")).toBe("Claude Code · Offline");
-    expect(screen.getByRole("button", { name: /^ann/ }).querySelector("[data-harness]")).toBeNull();
+    expect(screen.queryByRole("button", { name: /^(legacy|daemon|visitor|helper|assessor)/ })).toBeNull();
   });
 
   it("bounds the local roster and allows expansion without changing the full Nexus rail", () => {
     const { ui } = makeUi();
     vi.spyOn(ui.store, "getSnapshot").mockReturnValue({
       ...snapshot,
-      members: Array.from({ length: 6 }, (_, i) => ({
+      members: Array.from({ length: 9 }, (_, i) => ({
         ...snapshot.members[0], name: "agent" + i, agentId: "id" + i, sessionId: "session" + i,
       })),
     });
     const Rail = makeRailSection(ui);
-    const { rerender } = render(<Rail params={{ workspaceSection: "agents" }} />);
-    expect(screen.getAllByText(/^agent[0-9]/)).toHaveLength(4);
-    fireEvent.click(screen.getByRole("button", { name: "Show all 6 agents" }));
+    const { rerender, container } = render(<Rail params={{ workspaceSection: "agents" }} />);
+    // Three featured tiles, then three roster rows.
+    expect(container.querySelectorAll(".nx-ws-person")).toHaveLength(3);
+    expect(container.querySelectorAll(".nx-sess-row")).toHaveLength(3);
     expect(screen.getAllByText(/^agent[0-9]/)).toHaveLength(6);
+    fireEvent.click(screen.getByRole("button", { name: "Show all 9" }));
+    expect(screen.getAllByText(/^agent[0-9]/)).toHaveLength(9);
     fireEvent.click(screen.getByRole("button", { name: "Show fewer" }));
-    expect(screen.getAllByText(/^agent[0-9]/)).toHaveLength(4);
-    rerender(<Rail />);
     expect(screen.getAllByText(/^agent[0-9]/)).toHaveLength(6);
+    // Search filters the whole roster and clears back to the tiles.
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search agents" }), { target: { value: "agent8" } });
+    expect(container.querySelectorAll(".nx-ws-person")).toHaveLength(0);
+    expect(screen.getAllByText(/^agent[0-9]/).map((el) => el.textContent)).toEqual(["agent8"]);
+    fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
+    expect(container.querySelectorAll(".nx-ws-person")).toHaveLength(3);
+    rerender(<Rail />);
+    expect(container.querySelectorAll(".nx-ws-person")).toHaveLength(0);
+    expect(screen.getAllByText(/^agent[0-9]/)).toHaveLength(9);
     expect(screen.getByLabelText("New agent")).toBeTruthy();
     expect(screen.getByText("egregore-lens")).toBeTruthy();
+  });
+
+  it("marks the agent and channel open in main, by exact session first", () => {
+    const { ui } = makeUi();
+    vi.spyOn(ui.store, "getSnapshot").mockReturnValue({
+      ...snapshot,
+      members: [
+        snapshot.members[0],
+        { ...snapshot.members[0], name: "drafter", agentId: "agent-drafter", sessionId: "s_other" },
+      ],
+    });
+    const Rail = makeRailSection(ui);
+    const { rerender } = render(<>
+      <section aria-label="agents"><Rail params={{ workspaceSection: "agents", activeMode: "session", activeTarget: "drafter", activeAgentId: "agent-drafter", activeSessionId: "s_drafter0001" }} /></section>
+      <section aria-label="channels"><Rail params={{ workspaceSection: "channels", activeMode: "session", activeTarget: "drafter" }} /></section>
+    </>);
+    const current = () => screen.queryAllByRole("button", { current: "page" });
+    expect(current()).toHaveLength(1);
+    expect(current()[0].closest(".nx-sess-row")).toBeTruthy();
+    rerender(<>
+      <section aria-label="agents"><Rail params={{ workspaceSection: "agents", activeMode: "thread", activeTarget: "egregore-lens" }} /></section>
+      <section aria-label="channels"><Rail params={{ workspaceSection: "channels", activeMode: "thread", activeTarget: "egregore-lens" }} /></section>
+    </>);
+    expect(current()).toHaveLength(1);
+    expect(current()[0].textContent).toContain("egregore-lens");
+    expect(within(screen.getByLabelText("agents")).queryAllByRole("button", { current: "page" })).toHaveLength(0);
   });
 });
 
@@ -158,11 +198,11 @@ describe("NexusRailSection launch affordance", () => {
     const Rail = makeRailSection(ui);
     render(<Rail />);
 
-    fireEvent.click(screen.getByRole("button", { name: /dexter/i }));
+    fireEvent.click(screen.getByRole("button", { name: /drafter/i }));
 
-    expect(openAgentSession).toHaveBeenCalledWith("dexter", {
-      agentId: "agent-dexter",
-      sessionId: "s_dexter0001",
+    expect(openAgentSession).toHaveBeenCalledWith("drafter", {
+      agentId: "agent-drafter",
+      sessionId: "s_drafter0001",
       gatewayUrl,
     });
   });
@@ -179,7 +219,7 @@ describe("NexusRailSection launch affordance", () => {
 
     const member = snapshot.members[0];
     const stale = reportLaneAttention(agentAttentionEndpoint(gatewayUrl, { ...member, sessionId: "old" })!, "waiting");
-    const row = screen.getByRole("button", { name: /dexter/i });
+    const row = screen.getByRole("button", { name: /drafter/i });
     let settle: ReturnType<typeof reportLaneAttention> | undefined;
     try {
       expect(screen.queryByRole("img", { name: "waiting on you" })).toBeNull();
@@ -216,8 +256,8 @@ describe("NexusRailSection launch affordance", () => {
     expect(screen.queryByText("Delete channel")).toBeNull();
     fireEvent.click(channel);
     expect(ui.openConversation).toHaveBeenCalledWith("thread", "egregore-lens");
-    fireEvent.click(screen.getByRole("button", { name: /dexter/i }));
-    expect(openAgentSession).toHaveBeenCalledWith("dexter", { agentId: "agent-dexter", sessionId: "s_dexter0001" });
+    fireEvent.click(screen.getByRole("button", { name: /drafter/i }));
+    expect(openAgentSession).toHaveBeenCalledWith("drafter", { agentId: "agent-drafter", sessionId: "s_drafter0001" });
   });
 
   it("groups threads truthfully as global without canonical project links", () => {
@@ -232,7 +272,7 @@ describe("NexusRailSection launch affordance", () => {
   it("launches an agent from the wire New-agent modal and opens its session", async () => {
     const invoke = vi
       .fn()
-      .mockResolvedValue({ name: "alpha", sessionId: "s_alpha" });
+      .mockResolvedValue({ name: "sender", sessionId: "s_sender" });
     const { ui, openAgentSession, refresh } = makeUi();
     (ui.ctx as unknown as { backend: unknown }).backend = { invoke };
     const Rail = makeRailSection(ui);
@@ -246,21 +286,21 @@ describe("NexusRailSection launch affordance", () => {
     const launch = screen.getByRole("button", { name: "Launch agent" });
     expect((launch as HTMLButtonElement).disabled).toBe(true);
     fireEvent.change(screen.getByLabelText("Name"), {
-      target: { value: "alpha" },
+      target: { value: "sender" },
     });
     expect((launch as HTMLButtonElement).disabled).toBe(false);
     fireEvent.change(screen.getByLabelText(/Working directory/), {
-      target: { value: "/home/owner/Projects/egregore-lens" },
+      target: { value: "/home/principal/Projects/egregore-lens" },
     });
     fireEvent.click(launch);
 
     await vi.waitFor(() => {
-      expect(openAgentSession).toHaveBeenCalledWith("alpha");
+      expect(openAgentSession).toHaveBeenCalledWith("sender");
     });
     expect(invoke).toHaveBeenCalledWith("agent_launch", expect.objectContaining({
       kind: "claude",
-      name: "alpha",
-      cwd: "/home/owner/Projects/egregore-lens",
+      name: "sender",
+      cwd: "/home/principal/Projects/egregore-lens",
     }));
     expect(invoke.mock.calls.filter(([verb]) => verb === "agent_launch")).toHaveLength(1);
     expect(refresh).toHaveBeenCalled();
@@ -445,7 +485,7 @@ describe("NexusRailSection launch affordance", () => {
     const gatewayUrl = "http://nexus.test";
     const localMember = {
       agentId: "a_shared",
-      name: "alpha",
+      name: "sender",
       sessionId: "s_shared",
       agent: "claude",
       role: null,
@@ -454,9 +494,9 @@ describe("NexusRailSection launch affordance", () => {
     };
     const remoteMember = {
       agentId: "a_shared",
-      name: "alpha@box2",
+      name: "sender@box2",
       sessionId: "s_shared",
-      agent: "other",
+      agent: "custom-harness",
       role: null,
       presence: "online",
       currentWork: null,
@@ -483,7 +523,7 @@ describe("NexusRailSection launch affordance", () => {
     try {
       const Rail = makeRailSection(ui);
       render(<Rail />);
-      // T-960: remote agents sit in a node group that starts collapsed.
+      // remote agents sit in a node group that starts collapsed.
       fireEvent.click(screen.getByRole("button", { name: "Remote · box2" }));
 
       const agentRows = Array.from(document.querySelectorAll("button.nx-agent-card-row"));
@@ -497,7 +537,7 @@ describe("NexusRailSection launch affordance", () => {
       expect(localRow.querySelector(".nx-agent-waiting-dot")).toBeTruthy();
       expect(peerRow.querySelector(".nx-agent-waiting-dot")).toBeNull();
       expect(localRow.querySelector('.nx-av-mark [data-harness="claude"]')).toBeTruthy();
-      expect(peerRow.querySelector('.nx-av-mark [data-harness="other"]')).toBeTruthy();
+      expect(peerRow.querySelector('.nx-av-mark [data-harness="custom-harness"]')).toBeTruthy();
       expect(peerRow.querySelector(".nx-remote-avatar-mark")).toBeTruthy();
       expect(peerRow.querySelector(".nx-on")).toBeNull();
     } finally {
@@ -515,7 +555,7 @@ describe("NexusRailSection launch affordance", () => {
       track: vi.fn(() => () => {}),
       mark: vi.fn((gw: string, conv: { kind: string; name?: string; agentId?: string }) => {
         if (gw !== gatewayUrl) return null;
-        if (conv.kind === "agent" && conv.agentId === "agent-dexter") {
+        if (conv.kind === "agent" && conv.agentId === "agent-drafter") {
           return { kind: "count" as const, count: 4 };
         }
         if (conv.kind === "thread" && conv.name === "egregore-lens") {
@@ -537,31 +577,31 @@ describe("NexusRailSection launch affordance", () => {
     const { container } = render(<Rail />);
 
     // B-020 / B-038: Agents renders before Channels.
-    // v5: the heads read "Agents · n" / "Channels · n".
+    // the heads read "Agents · n" / "Channels · n".
     const labels = [...container.querySelectorAll(".nx-fold-label")].map((el) => el.textContent ?? "");
     const agentsAt = labels.findIndex((label) => /^Agents · \d+$/.test(label));
     expect(agentsAt).toBeGreaterThanOrEqual(0);
     expect(labels.findIndex((label) => /^Channels · \d+$/.test(label))).toBeGreaterThan(agentsAt);
 
     // B-020 / B-024..B-027: Activity/idle subline (no vendor/session dump), avatar presence dot, unread pill.
-    const agentRow = screen.getByRole("button", { name: /dexter/i });
+    const agentRow = screen.getByRole("button", { name: /drafter/i });
     expect(agentRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
     expect(agentRow.querySelector(".nx-rail-unread-pill")?.textContent).toBe("4");
     expect(agentRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
-    expect(agentRow.textContent).not.toContain("s_dexter");
+    expect(agentRow.textContent).not.toContain("s_drafter");
 
     // B-039: Unread dot replaces member count in the trailing slot on channel row.
     const channelRow = screen.getByRole("button", { name: /egregore-lens/ });
     expect(channelRow.querySelector(".nx-chan-unread")).toBeTruthy();
     expect(channelRow.querySelector(".nx-rail-count")).toBeNull();
 
-    // B-041..B-043 (v5): right-click opens the full keyboard-focused channel
+    // B-041..B-043: right-click opens the full keyboard-focused channel
     // menu, Escape restores focus, and Open in right rail moves an existing
     // main channel to the right rail (moveToRegion: true).
     fireEvent.contextMenu(channelRow, { clientX: 20, clientY: 20 });
     const channelMenu = screen.getByRole("menu");
     expect(channelMenu.contains(document.activeElement)).toBe(true);
-    // T-910 r2: "Open as tab in main" follows "Open channel".
+    // "Open as tab in main" follows "Open channel".
     fireEvent.keyDown(channelMenu, { key: "ArrowDown" });
     expect(document.activeElement).toBe(
       screen.getByRole("menuitem", { name: "Open as tab in main" }),
@@ -583,7 +623,7 @@ describe("NexusRailSection launch affordance", () => {
       { moveToRegion: true },
     );
 
-    // v5: the row's ⋯ opens the Channel actions sheet.
+    // the row's ⋯ opens the Channel actions sheet.
     fireEvent.click(screen.getByRole("button", { name: "More channel actions" }));
     const sheet = screen.getByTestId("nexus-channel-actions");
     expect(screen.getByRole("dialog", { name: "#egregore-lens · Channel actions" })).toBeTruthy();
@@ -612,13 +652,13 @@ describe("NexusRailSection launch affordance", () => {
     };
     const laneStates = new Map<string, LaneStateMock>([
       [
-        "lane:dexter",
+        "lane:drafter",
         {
           revision: 1,
-          runtimeSessionId: "s_dexter0001",
+          runtimeSessionId: "s_drafter0001",
           turnActive: true,
           observation: {
-            sessionId: "s_dexter0001",
+            sessionId: "s_drafter0001",
             state: "nativeOpen",
             owner: "boot-1",
             revision: 1,
@@ -635,13 +675,13 @@ describe("NexusRailSection launch affordance", () => {
         },
       ],
       [
-        "lane:alpha",
+        "lane:sender",
         {
           revision: 2,
-          runtimeSessionId: "s_ada0001",
+          runtimeSessionId: "s_sender0001",
           turnActive: true,
           observation: {
-            sessionId: "s_ada0001",
+            sessionId: "s_sender0001",
             state: "nativeOpen",
             owner: "boot-1",
             revision: 2,
@@ -650,10 +690,10 @@ describe("NexusRailSection launch affordance", () => {
         },
       ],
       [
-        "lane:cody",
+        "lane:cashier",
         {
           revision: 2,
-          runtimeSessionId: "s_cody0001",
+          runtimeSessionId: "s_cashier0001",
           turnActive: true,
         },
       ],
@@ -681,9 +721,9 @@ describe("NexusRailSection launch affordance", () => {
       status: { ...snapshot.status!, gatewayUrl },
       members: [
         {
-          agentId: "agent-dexter",
-          name: "dexter",
-          sessionId: "s_dexter0001",
+          agentId: "agent-drafter",
+          name: "drafter",
+          sessionId: "s_drafter0001",
           agent: "codex",
           role: "review",
           presence: "online",
@@ -700,8 +740,8 @@ describe("NexusRailSection launch affordance", () => {
         },
         {
           agentId: "agent-stopped",
-          name: "alpha",
-          sessionId: "s_ada0001",
+          name: "sender",
+          sessionId: "s_sender0001",
           agent: "codex",
           role: "review",
           presence: "busy",
@@ -709,8 +749,8 @@ describe("NexusRailSection launch affordance", () => {
         },
         {
           agentId: "agent-offline",
-          name: "cody",
-          sessionId: "s_cody0001",
+          name: "cashier",
+          sessionId: "s_cashier0001",
           agent: "codex",
           role: "review",
           presence: "offline",
@@ -727,8 +767,8 @@ describe("NexusRailSection launch affordance", () => {
         },
         {
           agentId: "agent-remote",
-          name: "bravo@box2",
-          sessionId: "s_bob0001",
+          name: "implementer@box2",
+          sessionId: "s_implementer0001",
           agent: "codex",
           role: "review",
           presence: "unreachable",
@@ -740,7 +780,7 @@ describe("NexusRailSection launch affordance", () => {
       runtimes: [
         {
           agentId: "agent-stopped",
-          runtimeId: "s_ada0001",
+          runtimeId: "s_sender0001",
           active: false,
           presence: "offline",
           harness: "codex",
@@ -751,10 +791,10 @@ describe("NexusRailSection launch affordance", () => {
     };
     const storeListeners = new Set<() => void>();
     const observedLanes = new Set<string>([
-      "lane:dexter",
+      "lane:drafter",
       "lane:von",
-      "lane:alpha",
-      "lane:cody",
+      "lane:sender",
+      "lane:cashier",
     ]);
     const observedLanesListeners = new Set<() => void>();
     let observedLanesRev = 0;
@@ -805,27 +845,27 @@ describe("NexusRailSection launch affordance", () => {
       });
     };
 
-    // 1. Live online member stays Idle + on dot even with mounted-observer turnActive=true (T-1545: Nexus presence is source of truth).
-    const dexterRow = screen.getByRole("button", { name: /dexter/i });
-    expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
-    expect(dexterRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
+    // 1. Live online member stays Idle + on dot even with mounted-observer turnActive=true (Nexus presence is source of truth).
+    const drafterRow = screen.getByRole("button", { name: /drafter/i });
+    expect(drafterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
+    expect(drafterRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
 
     // Busy roster presence -> Working + busy dot.
     const vonRow = screen.getByRole("button", { name: /von/i });
     expect(vonRow.querySelector(".nx-sess-sub")?.textContent).toBe("Working");
     expect(vonRow.querySelector('.nx-av-mark[data-presence="busy"]')).toBeTruthy();
 
-    // 4. Stopped Alpha (even with stale member.presence="busy" and turnActive=true) -> Stopped + off dot (NEVER busy).
-    const stoppedRow = screen.getByRole("button", { name: /ada/i });
+    // 4. Stopped Developer (even with stale member.presence="busy" and turnActive=true) -> Stopped + off dot (NEVER busy).
+    const stoppedRow = screen.getByRole("button", { name: /sender/i });
     expect(screen.getByTestId("nexus-rail-lifecycle-agent-stopped").textContent).toBe("Stopped");
     expect(stoppedRow.querySelector('.nx-av-mark[data-presence="off"] [data-harness="codex"]')).toBeTruthy();
     expect(stoppedRow.querySelector('.nx-av-mark[data-presence="busy"]')).toBeNull();
 
     // 5. Offline member (even with stale currentWork and turnActive=true) -> Offline + off dot.
-    const codyRow = screen.getByRole("button", { name: /cody/i });
-    expect(codyRow.querySelector(".nx-sess-sub")?.textContent).toBe("Offline");
-    expect(codyRow.querySelector('.nx-av-mark[data-presence="off"]')).toBeTruthy();
-    expect(codyRow.querySelector('.nx-av-mark[data-presence="busy"]')).toBeNull();
+    const cashierRow = screen.getByRole("button", { name: /cashier/i });
+    expect(cashierRow.querySelector(".nx-sess-sub")?.textContent).toBe("Offline");
+    expect(cashierRow.querySelector('.nx-av-mark[data-presence="off"]')).toBeTruthy();
+    expect(cashierRow.querySelector('.nx-av-mark[data-presence="busy"]')).toBeNull();
 
     // 6. Unreachable member (local -> Unreachable + off dot; remote -> Unreachable + unreachable dot).
     const rexRow = screen.getByRole("button", { name: /rex/i });
@@ -835,31 +875,31 @@ describe("NexusRailSection launch affordance", () => {
     expect(rexRow.querySelector('.nx-av-mark[data-presence="busy"]')).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Remote · box2" }));
-    const remoteUnreachableRow = screen.getByRole("button", { name: /bob/i });
-    expect(screen.getByTestId("nexus-rail-unreachable-bravo@box2").textContent).toBe("Unreachable");
+    const remoteUnreachableRow = screen.getByRole("button", { name: /implementer/i });
+    expect(screen.getByTestId("nexus-rail-unreachable-implementer@box2").textContent).toBe("Unreachable");
     expect(remoteUnreachableRow.querySelector('[data-presence="unreachable"]')).toBeTruthy();
 
     // 2. Mounted-observer mutations (unknown/unavailable/stale session/turnActive) never flip an online member to Working/busy.
-    laneStates.set("lane:dexter", {
+    laneStates.set("lane:drafter", {
       revision: 5,
-      runtimeSessionId: "s_dexter0001",
+      runtimeSessionId: "s_drafter0001",
       turnActive: true,
     });
     notifyStream();
-    expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
-    expect(dexterRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
+    expect(drafterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
+    expect(drafterRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
 
     // 3. Nexus presence="busy" drives Working + busy dot even when the conversation lane is NOT observed.
-    setLaneObserved("lane:dexter", false);
-    setMemberPresence("agent-dexter", "busy");
-    expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Working");
-    expect(dexterRow.querySelector('.nx-av-mark[data-presence="busy"]')).toBeTruthy();
+    setLaneObserved("lane:drafter", false);
+    setMemberPresence("agent-drafter", "busy");
+    expect(drafterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Working");
+    expect(drafterRow.querySelector('.nx-av-mark[data-presence="busy"]')).toBeTruthy();
 
     // 4. Nexus presence="online" clears Working -> Idle + on dot cleanly.
-    setMemberPresence("agent-dexter", "online");
-    expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
-    expect(dexterRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
-    expect(dexterRow.querySelector('.nx-av-mark[data-presence="busy"]')).toBeNull();
+    setMemberPresence("agent-drafter", "online");
+    expect(drafterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
+    expect(drafterRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
+    expect(drafterRow.querySelector('.nx-av-mark[data-presence="busy"]')).toBeNull();
 
     setMemberPresence("agent-von", "online");
     expect(vonRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
@@ -882,15 +922,15 @@ describe("NexusRailSection launch affordance", () => {
       };
       for (const listener of storeListeners) listener();
     });
-    expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
-    expect(dexterRow.querySelector(".nx-av-mark")).toBeNull();
-    expect(dexterRow.querySelector("[data-harness]")).toBeNull();
+    expect(drafterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
+    expect(drafterRow.querySelector(".nx-av-mark")).toBeNull();
+    expect(drafterRow.querySelector("[data-harness]")).toBeNull();
   });
 
   it("Control (4): does not re-arm Working/busy on remount with retained nativeOpen/turnActive until fresh observation arrives", () => {
     const stream = new NexusSessionStreamStore();
-    const laneKey = "lane:dexter";
-    stream.bindRuntimeSession(laneKey, "s_dexter0001");
+    const laneKey = "lane:drafter";
+    stream.bindRuntimeSession(laneKey, "s_drafter0001");
 
     const baselines = new Map<string, number>();
     const observedListeners = new Set<() => void>();
@@ -915,9 +955,9 @@ describe("NexusRailSection launch affordance", () => {
       status: { configured: true, connected: true, gatewayUrl: "http://127.0.0.1:4551" },
       members: [
         {
-          agentId: "agent-dexter",
-          name: "dexter",
-          sessionId: "s_dexter0001",
+          agentId: "agent-drafter",
+          name: "drafter",
+          sessionId: "s_drafter0001",
           agent: "codex",
           role: "review",
           presence: "online",
@@ -948,18 +988,18 @@ describe("NexusRailSection launch affordance", () => {
 
     const Rail = makeRailSection(ui);
     render(<Rail />);
-    const dexterRow = screen.getByRole("button", { name: /dexter/i });
+    const drafterRow = screen.getByRole("button", { name: /drafter/i });
 
-    // 1. Mounted nativeOpen + turnActive alone does NOT flip online member to Working/busy (T-1545: Nexus presence is source of truth).
+    // 1. Mounted nativeOpen + turnActive alone does NOT flip online member to Working/busy (Nexus presence is source of truth).
     setObserved(true);
     act(() => {
       stream.apply({
-        session: "dexter",
+        session: "drafter",
         laneKey,
         op: "queue_snapshot",
         observationReadCurrent: true,
         observation: {
-          sessionId: "s_dexter0001",
+          sessionId: "s_drafter0001",
           state: "nativeOpen",
           owner: "boot-1",
           revision: 5,
@@ -968,8 +1008,8 @@ describe("NexusRailSection launch affordance", () => {
         commands: [],
       });
     });
-    expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
-    expect(dexterRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
+    expect(drafterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
+    expect(drafterRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
 
     // 2. Unmount / retire + evict transcript cache -> still Idle + on.
     setObserved(false);
@@ -978,8 +1018,8 @@ describe("NexusRailSection launch affordance", () => {
     });
     expect(stream.getSnapshot(laneKey).observation?.state).toBe("nativeOpen");
     expect(stream.getSnapshot(laneKey).turnActive).toBe(true);
-    expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
-    expect(dexterRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
+    expect(drafterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
+    expect(drafterRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
 
     // 3. Remount with retained nativeOpen/turnActive and PACT seed -> still Idle + on.
     setObserved(true);
@@ -994,9 +1034,9 @@ describe("NexusRailSection launch affordance", () => {
       );
     });
     expect(stream.getSnapshot(laneKey).activityRevision).toBe(baselineAtReopen);
-    expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
-    expect(dexterRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
-    expect(dexterRow.querySelector('.nx-av-mark[data-presence="busy"]')).toBeNull();
+    expect(drafterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
+    expect(drafterRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
+    expect(drafterRow.querySelector('.nx-av-mark[data-presence="busy"]')).toBeNull();
 
     // 4. Nexus pushes presence="busy" -> Working + busy even when unobserved!
     setObserved(false);
@@ -1004,43 +1044,43 @@ describe("NexusRailSection launch affordance", () => {
       currentSnapshot = {
         ...currentSnapshot,
         members: currentSnapshot.members.map((m) =>
-          m.agentId === "agent-dexter" ? { ...m, presence: "busy" } : m,
+          m.agentId === "agent-drafter" ? { ...m, presence: "busy" } : m,
         ),
       };
       for (const listener of storeListeners) listener();
     });
-    expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Working");
-    expect(dexterRow.querySelector('.nx-av-mark[data-presence="busy"]')).toBeTruthy();
+    expect(drafterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Working");
+    expect(drafterRow.querySelector('.nx-av-mark[data-presence="busy"]')).toBeTruthy();
 
     // 5. Nexus pushes presence="online" -> back to Idle + on.
     act(() => {
       currentSnapshot = {
         ...currentSnapshot,
         members: currentSnapshot.members.map((m) =>
-          m.agentId === "agent-dexter" ? { ...m, presence: "online" } : m,
+          m.agentId === "agent-drafter" ? { ...m, presence: "online" } : m,
         ),
       };
       for (const listener of storeListeners) listener();
     });
-    expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
-    expect(dexterRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
-    expect(dexterRow.querySelector('.nx-av-mark[data-presence="busy"]')).toBeNull();
+    expect(drafterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
+    expect(drafterRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
+    expect(drafterRow.querySelector('.nx-av-mark[data-presence="busy"]')).toBeNull();
   });
 
 
   it("does not re-render NexusRailSection on routine sessionStream commits and isolates sibling AgentRows", () => {
     const gatewayUrl = "http://nexus.test";
     const sessionStream = new NexusSessionStreamStore();
-    sessionStream.bindRuntimeSession("dexter", "s_dexter0001");
+    sessionStream.bindRuntimeSession("drafter", "s_drafter0001");
     let currentSnapshot: NexusSnapshot = {
       ...snapshot,
       status: { ...snapshot.status!, gatewayUrl },
       members: [
         snapshot.members[0]!,
         {
-          agentId: "agent-alpha",
-          name: "alpha",
-          sessionId: "s_ada0001",
+          agentId: "agent-sender",
+          name: "sender",
+          sessionId: "s_sender0001",
           agent: "claude",
           role: "dev",
           presence: "online",
@@ -1049,9 +1089,9 @@ describe("NexusRailSection launch affordance", () => {
       ],
       runtimes: [
         {
-          agent: "dexter",
-          agentId: "agent-dexter",
-          runtimeId: "s_dexter0001",
+          agent: "drafter",
+          agentId: "agent-drafter",
+          runtimeId: "s_drafter0001",
           harness: "codex",
           presence: "online",
           compacting: false,
@@ -1086,13 +1126,13 @@ describe("NexusRailSection launch affordance", () => {
     // Routine text delta and unchanged queue_snapshot must cause 0 rail re-renders.
     act(() => {
       sessionStream.apply({
-        session: "dexter",
+        session: "drafter",
         op: "upsert",
         row: { id: "m1", messageId: "m1", role: "agent", when: 1, text: "hello" },
       });
       sessionStream.apply({
-        session: "dexter",
-        runtimeSessionId: "s_dexter0001",
+        session: "drafter",
+        runtimeSessionId: "s_drafter0001",
         op: "queue_snapshot",
         queueSequence: 1,
         queueRevision: 1,
@@ -1101,23 +1141,23 @@ describe("NexusRailSection launch affordance", () => {
     });
     expect(onRender).not.toHaveBeenCalled();
 
-    // T-1071 + T-1082: flipping dexter's turn_active updates only dexter's row (not alpha's),
+    // flipping drafter's turn_active updates only drafter's row (not analyst's),
     // and repeated identical turn_active causes 0 rail re-renders.
     act(() => {
-      sessionStream.apply({ session: "dexter", op: "turn_active", turnActive: true });
+      sessionStream.apply({ session: "drafter", op: "turn_active", turnActive: true });
     });
     expect(
-      attentionSpy.mock.calls.filter(([, member]) => member?.agentId === "agent-alpha").length,
+      attentionSpy.mock.calls.filter(([, member]) => member?.agentId === "agent-sender").length,
     ).toBe(0);
     onRender.mockClear();
     attentionSpy.mockClear();
     act(() => {
-      sessionStream.apply({ session: "dexter", op: "turn_active", turnActive: true });
+      sessionStream.apply({ session: "drafter", op: "turn_active", turnActive: true });
     });
     expect(onRender).not.toHaveBeenCalled();
 
-    // Updating only alpha's currentWork re-renders alpha's row, while dexter's memoized AgentRow skips re-render
-    // (NexusRailSection calls agentAttentionEndpoint equally for dexter & alpha; AgentRow adds +1 only for alpha).
+    // Updating only analyst's currentWork re-renders analyst's row, while drafter's memoized AgentRow skips re-render
+    // (NexusRailSection calls agentAttentionEndpoint equally for drafter & analyst; AgentRow adds +1 only for analyst).
     act(() => {
       currentSnapshot = {
         ...currentSnapshot,
@@ -1129,19 +1169,19 @@ describe("NexusRailSection launch affordance", () => {
       for (const listener of storeListeners) listener();
     });
     expect(onRender).toHaveBeenCalled();
-    const dexterAttentionCalls = attentionSpy.mock.calls.filter(
-      ([, member]) => member?.agentId === "agent-dexter",
+    const drafterAttentionCalls = attentionSpy.mock.calls.filter(
+      ([, member]) => member?.agentId === "agent-drafter",
     ).length;
     const otherAgentAttentionCalls = attentionSpy.mock.calls.filter(
-      ([, member]) => member?.agentId === "agent-alpha",
+      ([, member]) => member?.agentId === "agent-sender",
     ).length;
-    expect(otherAgentAttentionCalls - dexterAttentionCalls).toBe(1);
+    expect(otherAgentAttentionCalls - drafterAttentionCalls).toBe(1);
     onRender.mockClear();
 
-    // Compaction transition on dexter DOES re-render the rail.
+    // Compaction transition on drafter DOES re-render the rail.
     act(() => {
       sessionStream.apply({
-        session: "dexter",
+        session: "drafter",
         op: "compaction_state",
         state: "active",
         compaction: { operationId: "cmp-1", phase: "started", trigger: "auto" },

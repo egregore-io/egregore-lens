@@ -324,7 +324,7 @@ describe("LogsDockSurface", () => {
 
   it("expands a log row on click to show the full raw line", async () => {
     const raw =
-      "00:28:44.054 INFO egregore.providers.core.provider: [WIRE] [12] role=tool tool_call_id=call_00_Lva4DJr8JRf084OVAL9H7533 content='<shell session=\"137b7cf7\" cwd=\"/home/developer/Projects/egregore-lens\" history_count=\"2\" tokens=\"397\"><shell_history>[No prior commands in viewport]</shell_history><current_input>ls -la /home/developer/Downloads</current_input></shell>'";
+      "00:28:44.054 INFO egregore.providers.core.provider: [WIRE] [12] role=tool tool_call_id=call_00_Lva4DJr8JRf084OVAL9H7533 content='<shell session=\"137b7cf7\" cwd=\"/home/operator/Projects/egregore-lens\" history_count=\"2\" tokens=\"397\"><shell_history>[No prior commands in viewport]</shell_history><current_input>ls -la /home/operator/Downloads</current_input></shell>'";
     mockSearch.mockResolvedValue({
       capabilities,
       error: null,

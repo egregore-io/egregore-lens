@@ -49,7 +49,7 @@ export function InternalNotesSurface({
   // Internal notes ARE the agent's memory — there is no off-model version. The
   // surface only authors/shows memory when a live session-scoped scaffold backs
   // it; with no backing (fresh chat, no session) it is inert, never an authoring
-  // box. See internal/specs/2026-06-25-scaffold-surface-contract.md.
+  // box. See the design notes.
   const backed = data != null;
   const state = data?.state as InternalNotesState | undefined;
   const notes = state?.notes ?? [];

@@ -48,7 +48,7 @@ function ToolCallGroupRowImpl({
   const isOpen = canOpen && (open ?? uncontrolledOpen);
   // Only the CALL that errored goes red (its own row / prompt line); the
   // group chrome stays neutral unless EVERY call failed — the "N errors"
-  // text in the label carries the signal (Owner, 2026-07-05).
+  // text in the label carries the signal.
   const allErrored =
     calls.length > 0 && calls.every((call) => call.status === "error");
   const isAuxiliaryGroup =

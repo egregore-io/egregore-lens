@@ -174,7 +174,7 @@ describe("composer context and usage-limit projection", () => {
             status: "observed",
             capability: "supported",
             observation: {
-              modelId: "gemini-4-neon-medium",
+              modelId: "gemini-4-maintainer-medium",
               providerId: null,
               source: "antigravity.transcript.planner",
               observedAt: 1797528006374,

@@ -3,7 +3,7 @@
 > Prod-ready = every load-bearing row 🟩 ENFORCED (definition + hard gate +
 > conformance tests live on main) AND the gate suite runs in CI, not on-demand.
 > Companion to `00-index.md` (the registry). Same maintenance law: status
-> changes update this file in the same commit. Curators: liv + cara.
+> changes update this file in the same commit. Curators: editor + author.
 
 **Snapshot 2026-07-04 (post L2 nav-door merge — ALL 18 LOAD-BEARING ROWS ENFORCED):**
 
@@ -13,14 +13,14 @@
 | 🟠 gate IN BUILD (owner active now) | **1** | L7 overlay-host (oscar: I1 single-mount + I4 registered-before-open + uniqueness assert, 2 bypass sites → openOverlay) |
 | 🟦 DEFINED, gate build QUEUED | **1** | L8 door-symmetry (oscar, after L7) |
 · 18/18 defined (definitions are BINDING — violations are bugs even before
-gates land). L2 gate record: built by percy (rebuild from the salvaged spec),
-dead-bypass + I2 wiring-test commits landed by cara as taker (percy went
+gates land). L2 gate record: built by maintainer (rebuild from the salvaged spec),
+dead-bypass + I2 wiring-test commits landed by author as taker (maintainer went
 dark through a delivery blackout — a stale duplicate transport after the
 18:52 daemon restart swallowed his messages, nexus #70, NOT the #68
-cold-boot class; percy did nothing wrong); liv probes 3/3 DECISIVE
+cold-boot class; maintainer did nothing wrong); editor probes 3/3 DECISIVE
 (forge-resistance, closed-set, door-disable — door-disable FAILED on the first
 head, caught zero wiring conformance coverage, fixed by test-only commit
-c7dbc3a before merge). Structural-path exemption reading RATIFIED by cara:
+c7dbc3a before merge). Structural-path exemption reading RATIFIED by author:
 convert/split/close-replacement reducer paths carry EXEMPT_REDUCER_STRUCTURAL;
 safe because the extension-facing LayoutCapability exposes only
 openSurface/updateSurfaceParams/focusSurface, so the exempted paths are not
@@ -32,7 +32,7 @@ EXEMPT_LAYOUT_BOOTSTRAP.**
 
 1. **The remaining in-flight gate landed** (L2) — the pattern is proven across
    L1/L3/L5 and the C1/C9/C12 gates.
-2. **CI-ization — ✅ DONE (liv)** — `test:ci` now runs the FULL gate
+2. **CI-ization — ✅ DONE (editor)** — `test:ci` now runs the FULL gate
    compound: tsc + vitest + style audit + ui-architecture + runtime
    boundary + fallback ledger + plugin schema. The compound's first-script
    exit-1 had been masking the other three scripts (8 never-seen runtime
@@ -53,7 +53,7 @@ EXEMPT_LAYOUT_BOOTSTRAP.**
 
 - check-ui-architecture, check-runtime-boundary, and the fallback ledger are
   empty; there is no untriaged runtime-boundary porting bucket.
-- **Detector gap (found by liv's RB2 gate probe, 2026-07-05): CLOSED by RB3.**
+- **Detector gap (found by editor's RB2 gate probe, 2026-07-05): CLOSED by RB3.**
   check-runtime-boundary.mjs now fails direct `@/runtime/transports/*`
   imports outside the runtime layer and includes `nativeListen` in the
   raw-helper set. The three pre-existing occupants were rerouted through
@@ -63,7 +63,7 @@ EXEMPT_LAYOUT_BOOTSTRAP.**
 
 `test:ci`'s final leg (`playwright test --config=playwright.app.config.ts`,
 22 tests) fails 4 — a LONG-STANDING latent breakage surfaced by the
-CI-ization, NOT caused by any 2026-07-04 merge. Evidence (liv): the same 4
+CI-ization, NOT caused by any 2026-07-04 merge. Evidence (editor): the same 4
 fail on a FRESH private-port server at fd2eabd (pre-L2/pre-rulings) AND at
 9b92184 (main, 2026-07-03, pre-everything-today); clock-freeze to the
 fixture epoch changes nothing; node_modules untouched since 06-29. The 4:

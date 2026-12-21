@@ -13,7 +13,7 @@ Nerve Center pages follow two tiers of rules. The checker (`scripts/lens-cli pro
 3. **One title source:** Front matter `title:` and the leading `# ` heading must match (or omit the duplicate `# ` heading).
 4. **Clean headings:** Use sentence case for `##` and `###` headings. Never put inline code spans or raw angle-bracket tags (`<D-88>`) inside a heading.
 5. **Openable references and no inline code soup:** Write body paragraphs in plain words with at most three inline code spans per paragraph. Move file paths, symbols, commands, and fields into clickable references or a closing `## Technical details` section. Never use raw `file://` URLs or local host paths (`/home/...`, `~/.local/...`) in prose — use `lens://project/<id>/<kind>/<slug>` for Nerve Center pages and workspace-relative paths for repository files. Every linked page, ticket, decision, or repository file must resolve in Lens.
-6. **Decisions as live Decision cards:** Questions for Owner inside a plan must use live `<Decision id="D-nnn" />` cards on their own lines outside lists (with `plugins: [action-board]`), never plain Markdown A/B question blocks or list items. Every Board decision that cites a plan or document must link to it with `lens://project/<id>/<kind>/<slug>`, never a bare path.
+6. **Decisions as live Decision cards:** Questions for Operator inside a plan must use live `<Decision id="D-nnn" />` cards on their own lines outside lists (with `plugins: [action-board]`), never plain Markdown A/B question blocks or list items. Every Board decision that cites a plan or document must link to it with `lens://project/<id>/<kind>/<slug>`, never a bare path.
 
 ### Advisory guidance (checker hints)
 
@@ -65,7 +65,7 @@ Set `plugins: [NerveCenter]` in the header. These components accept JSON inside 
 <NerveCenter.Reference title={"Agent identities"} section={"Plans"} />
 ```
 
-For a sample handoff diagram only, use `example: true` and `plugins: [NerveCenter, Nexus]` together. Add `<Nexus.IdentityMap example={"Timber"} sessions={["Session A", "Session B"]} />`. This illustration reads no live sessions.
+For a sample handoff diagram only, use `example: true` and `plugins: [NerveCenter, Nexus]` together. Add `<Nexus.IdentityMap example={"Sender"} sessions={["Session A", "Session B"]} />`. This illustration reads no live sessions.
 
  The checker accepts reviewed version 1 components. JavaScript expressions, module imports and unregistered components from design previews are unsupported. A plain Markdown table is a useful fallback.
 
@@ -245,7 +245,7 @@ Example — adding a `Runbooks` section and placing a page in it:
 title: Deploy a new release
 section: runbooks
 status: active
-author: kalman
+author: reviewer
 date: 2026-12-15
 plugins: []
 ---

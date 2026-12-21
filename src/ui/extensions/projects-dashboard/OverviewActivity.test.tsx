@@ -11,7 +11,7 @@ vi.mock("@/ui/extensions/host", async importOriginal => ({
 afterEach(cleanup);
 const entry = (n: number): ProjectActivityEntry => ({
   id: String(n), kind: "review", source_kind: "action_item_update", auto: false, created_at: Date.now()-n*1000,
-  actor: "Bravo", summary: `Ready for review ${n}`, target_kind: "ticket", target_ref: `T-${n}`, target_id: `t${n}`,
+  actor: "Bot", summary: `Ready for review ${n}`, target_kind: "ticket", target_ref: `T-${n}`, target_id: `t${n}`,
   ticket_ref: `T-${n}`, ticket_id: `t${n}`,
 });
 function page(items: ProjectActivityEntry[], next_cursor: string|null = null) {

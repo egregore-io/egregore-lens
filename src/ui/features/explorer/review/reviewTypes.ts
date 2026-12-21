@@ -78,15 +78,15 @@ export interface ReviewCanvasRenderProps {
 }
 
 /**
- * What a comment box hands back with Save. T-981 (Owner 12-10): no review send carries a
- * screenshot; the box camera is dormant (no surface offers it) until T-1035 is redone.
+ * What a comment box hands back with Save. no review send carries a
+ * screenshot; the box camera is dormant (no surface offers it) until is redone.
  */
 export interface ReviewSendOptions {
   includeScreenshot: boolean;
 }
 
 /**
- * What one Send did, per recipient, in Nexus's own words (T-981, Owner 12-10). Nothing is retried.
+ * What one Send did, per recipient, in Nexus's own words. Nothing is retried.
  */
 export interface ReviewSendReport {
   /** Agents Nexus accepted a note for, once each, in send order. */
@@ -97,7 +97,7 @@ export interface ReviewSendReport {
   notices: string[];
 }
 
-/** T-1035 slice 1: one recipient chip on the Send island and the waiting notes it gets. */
+/** slice 1: one recipient chip on the Send island and the waiting notes it gets. */
 export interface ReviewSendRoute {
   /** The recipient's link id. */
   key: string;
@@ -119,7 +119,7 @@ export interface ReviewLayerProps {
   onToolChange?: (tool: "note" | "edit") => void;
   toolInactive?: boolean;
   recipientLabel?: string;
-  /** T-1035 slice 1: who each waiting note goes to (the Send island's chips). */
+  /** slice 1: who each waiting note goes to (the Send island's chips). */
   sendRoutes?: ReviewSendRoute[];
   onEditingVersion?: (version: number | null) => void;
   onActiveNoteChange?: (id: string | null) => void;
@@ -137,7 +137,7 @@ export interface ReviewLayerProps {
   mentionHint?: string;
   renderCanvas: (props: ReviewCanvasRenderProps) => ReactNode;
   onVersionChange: (version: number) => void;
-  /** T-1035 slice 1: Save stores the note (or reply) and never sends it. */
+  /** slice 1: Save stores the note (or reply) and never sends it. */
   onCreateNote: (anchor: ReviewAnchor, body: string) => Promise<string>;
   onReply: (id: string, body: string) => Promise<void>;
   onResolve: (id: string, resolved: boolean) => Promise<void>;

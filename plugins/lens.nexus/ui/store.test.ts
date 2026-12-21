@@ -148,9 +148,9 @@ describe("NexusStore.refresh", () => {
         members: [
           {
             agentId: "agent-id-should-not-key-avatar",
-            identity: "nexus-identity-liv",
-            name: "liv",
-            sessionId: "s_liv",
+            identity: "nexus-identity-lookout",
+            name: "lookout",
+            sessionId: "s_lookout",
             agent: "claude",
             role: null,
             presence: "online",
@@ -163,10 +163,10 @@ describe("NexusStore.refresh", () => {
 
     await store.refresh();
 
-    expect(store.getSnapshot().avatars.get("nexus-identity-liv")).toEqual({
+    expect(store.getSnapshot().avatars.get("nexus-identity-lookout")).toEqual({
       kind: "identicon",
-      identity: "nexus-identity-liv",
-      seed: "nexus-identity-liv",
+      identity: "nexus-identity-lookout",
+      seed: "nexus-identity-lookout",
     });
     expect(
       store.getSnapshot().avatars.has("agent-id-should-not-key-avatar"),
@@ -245,30 +245,30 @@ describe("NexusStore.applyBusEvent", () => {
 
   it("patches the matching member's presence on a status event", async () => {
     const { store } = await loadedStore([
-      memberRow("s_indigo", "online"),
-      memberRow("s_osprey", "online"),
+      memberRow("s_watcher", "online"),
+      memberRow("s_organizer", "online"),
     ]);
     store.applyBusEvent({
       kind: "agent_lifecycle",
       lifecycle: "status",
-      sessionId: "s_indigo",
+      sessionId: "s_watcher",
       data: { presence: "offline" },
     });
     const members = store.getSnapshot().members;
-    expect(members.find((m) => m.sessionId === "s_indigo")?.presence).toBe(
+    expect(members.find((m) => m.sessionId === "s_watcher")?.presence).toBe(
       "offline",
     );
-    expect(members.find((m) => m.sessionId === "s_osprey")?.presence).toBe(
+    expect(members.find((m) => m.sessionId === "s_organizer")?.presence).toBe(
       "online",
     );
   });
 
   it("patches presence and top-level current work on a live status event", async () => {
-    const { store } = await loadedStore([memberRow("s_indigo", "online")]);
+    const { store } = await loadedStore([memberRow("s_watcher", "online")]);
     store.applyBusEvent({
       kind: "agent_lifecycle",
       lifecycle: "status",
-      sessionId: "s_indigo",
+      sessionId: "s_watcher",
       currentWork: "reviewing websocket delivery",
       data: { presence: "busy" },
     });
@@ -288,7 +288,7 @@ describe("NexusStore.applyBusEvent", () => {
       if (verb === "status") return CONNECTED;
       if (verb === "threads") return { threads: [] };
       if (verb === "members") {
-        return { members: [memberRow("s_bravo", "online")] };
+        return { members: [memberRow("s_checker", "online")] };
       }
       throw new Error(`unexpected ${verb}`);
     });
@@ -297,14 +297,14 @@ describe("NexusStore.applyBusEvent", () => {
     store.applyBusEvent({
       kind: "agent_lifecycle",
       lifecycle: "status",
-      sessionId: "s_bravo",
+      sessionId: "s_checker",
       data: { presence: "online" },
     });
 
     await vi.waitFor(() => {
       expect(
         store.getSnapshot().members.map((member) => member.sessionId),
-      ).toEqual(["s_bravo"]);
+      ).toEqual(["s_checker"]);
     });
     expect(
       invoke.mock.calls.filter(([verb]) => verb === "status"),
@@ -315,14 +315,42 @@ describe("NexusStore.applyBusEvent", () => {
     const { store } = await loadedStore([]);
 
     store.applyBusEvent({ kind: "message", thread: "core-leads" });
-    store.applyBusEvent({ kind: "message", dm: "prism" });
+    store.applyBusEvent({ kind: "message", dm: "auditor" });
     store.applyBusEvent({ kind: "message", thread: "core-leads" });
     store.applyBusEvent({ kind: "message", thread: "ticket-updates" });
+    store.flushPendingConversationRevisions();
 
     expect(store.getSnapshot().conversationRevisions).toEqual({
       "thread:core-leads": 2,
-      "dm:prism": 1,
+      "dm:auditor": 1,
     });
+  });
+
+  it("coalesces bursty pushed message notices into leading + single trailing commit", async () => {
+    vi.useFakeTimers();
+    try {
+      const { store } = await loadedStore([]);
+      let commits = 0;
+      store.subscribe(() => {
+        commits += 1;
+      });
+
+      for (let i = 0; i < 500; i += 1) {
+        store.applyBusEvent({ kind: "message", thread: i % 2 === 0 ? "ops" : "builds" });
+      }
+      // Leading event commits synchronously; the remaining 499 buffer inside the 50ms window.
+      expect(commits).toBe(1);
+      expect(store.getSnapshot().conversationRevisions).toEqual({ "thread:ops": 1 });
+
+      vi.advanceTimersByTime(50);
+      expect(commits).toBe(2);
+      expect(store.getSnapshot().conversationRevisions).toEqual({
+        "thread:ops": 250,
+        "thread:builds": 250,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("routes DM bus events to the exact peer key when from differs from dm", async () => {
@@ -331,28 +359,29 @@ describe("NexusStore.applyBusEvent", () => {
     // Self-sent outbound DM (from === dm) increments the dm field key
     store.applyBusEvent({
       kind: "message",
-      dm: "operator",
-      from: "operator",
+      dm: "supervisorlogin",
+      from: "supervisorlogin",
     });
     // Inbound peer DM (from !== dm) increments dm:<from> without touching dm:<dm> or unrelated peers
     store.applyBusEvent({
       kind: "message",
-      dm: "operator",
-      from: "echo@owner-test",
+      dm: "supervisorlogin",
+      from: "echo@supervisor-test",
     });
     // Legacy DM event without from still increments dm:<dm>
-    store.applyBusEvent({ kind: "message", dm: "prism" });
+    store.applyBusEvent({ kind: "message", dm: "auditor" });
+    store.flushPendingConversationRevisions();
 
     expect(store.getSnapshot().conversationRevisions).toEqual({
-      "dm:operator": 1,
-      "dm:echo@owner-test": 1,
-      "dm:prism": 1,
+      "dm:supervisorlogin": 1,
+      "dm:echo@supervisor-test": 1,
+      "dm:auditor": 1,
     });
-    expect(store.getSnapshot().conversationRevisions["dm:other@owner-test"]).toBeUndefined();
+    expect(store.getSnapshot().conversationRevisions["dm:other@supervisor-test"]).toBeUndefined();
   });
 
   it("singleflights ordered resync lifecycle refreshes", async () => {
-    const { store, ctx } = await loadedStore([memberRow("s_indigo", "online")]);
+    const { store, ctx } = await loadedStore([memberRow("s_watcher", "online")]);
     const invoke = ctx.backend.invoke as ReturnType<typeof vi.fn>;
     invoke.mockClear();
 
@@ -367,7 +396,7 @@ describe("NexusStore.applyBusEvent", () => {
   });
 
   it("does not let a stale resync response overwrite newer live status", async () => {
-    const { store, ctx } = await loadedStore([memberRow("s_indigo", "online")]);
+    const { store, ctx } = await loadedStore([memberRow("s_watcher", "online")]);
     const invoke = ctx.backend.invoke as ReturnType<typeof vi.fn>;
     let resolveMembers!: (value: {
       members: ReturnType<typeof memberRow>[];
@@ -390,11 +419,11 @@ describe("NexusStore.applyBusEvent", () => {
     store.applyBusEvent({
       kind: "agent_lifecycle",
       lifecycle: "status",
-      sessionId: "s_indigo",
+      sessionId: "s_watcher",
       currentWork: "new live work",
       data: { presence: "busy" },
     });
-    resolveMembers({ members: [memberRow("s_indigo", "offline")] });
+    resolveMembers({ members: [memberRow("s_watcher", "offline")] });
     await Promise.resolve();
     await Promise.resolve();
 
@@ -410,15 +439,15 @@ describe("NexusStore.applyBusEvent", () => {
     const child = { id: "sub-1", who: "worker", startedAt: 1_000, live: true };
     let serverRuntimes = [
       {
-        agentId: "a_s_indigo",
-        runtimeId: "s_indigo",
+        agentId: "a_s_watcher",
+        runtimeId: "s_watcher",
         active: true,
         presence: "online",
         harness: "claude",
         subagents: [child],
       },
     ];
-    let serverMembers = [{ ...memberRow("s_indigo", "online"), subagents: [child] }];
+    let serverMembers = [{ ...memberRow("s_watcher", "online"), subagents: [child] }];
     let holdMembers = false;
     let releaseMembers!: () => void;
     const { ctx } = contextWith({});
@@ -443,12 +472,12 @@ describe("NexusStore.applyBusEvent", () => {
     store.applyBusEvent({
       kind: "agent_lifecycle",
       lifecycle: "status",
-      sessionId: "s_indigo",
+      sessionId: "s_watcher",
       data: { subagents: [child] },
     });
 
     // Next refresh observes empty subagents (child finished), while a presence-only event arrives in flight.
-    serverMembers = [{ ...memberRow("s_indigo", "online"), subagents: [] }];
+    serverMembers = [{ ...memberRow("s_watcher", "online"), subagents: [] }];
     serverRuntimes = [{ ...serverRuntimes[0]!, subagents: [] }];
     holdMembers = true;
     const pending = store.refresh();
@@ -457,7 +486,7 @@ describe("NexusStore.applyBusEvent", () => {
     store.applyBusEvent({
       kind: "agent_lifecycle",
       lifecycle: "status",
-      sessionId: "s_indigo",
+      sessionId: "s_watcher",
       data: { presence: "busy" },
     });
     releaseMembers();
@@ -469,20 +498,20 @@ describe("NexusStore.applyBusEvent", () => {
   });
 
   it("does not commit when a known member status is unchanged", async () => {
-    const { store } = await loadedStore([memberRow("s_indigo", "online")]);
+    const { store } = await loadedStore([memberRow("s_watcher", "online")]);
     const listener = vi.fn();
     store.subscribe(listener);
     store.applyBusEvent({
       kind: "agent_lifecycle",
       lifecycle: "status",
-      sessionId: "s_indigo",
+      sessionId: "s_watcher",
       data: { presence: "online" },
     });
     expect(listener).not.toHaveBeenCalled();
   });
 
   it("re-reads the roster on spawned/removed (shape changes)", async () => {
-    const { store, ctx } = await loadedStore([memberRow("s_indigo", "online")]);
+    const { store, ctx } = await loadedStore([memberRow("s_watcher", "online")]);
     const invoke = ctx.backend.invoke as ReturnType<typeof vi.fn>;
     invoke.mockClear();
     store.applyBusEvent({
@@ -497,7 +526,7 @@ describe("NexusStore.applyBusEvent", () => {
   it("re-reads the roster on revive/death/rename transitions", async () => {
     // The daemon's revival path emits `started`/`resume` and its death path
     // `stopped`/`offline` — none carry a presence payload. Ignoring them froze the
-    // rail on stale "offline" rows after every daemon restart (2026-07-11) while the
+    // rail on stale "offline" rows after every daemon restart while the
     // REST roster said online.
     for (const lifecycle of [
       "started",
@@ -507,14 +536,14 @@ describe("NexusStore.applyBusEvent", () => {
       "rename",
     ]) {
       const { store, ctx } = await loadedStore([
-        memberRow("s_indigo", "offline"),
+        memberRow("s_watcher", "offline"),
       ]);
       const invoke = ctx.backend.invoke as ReturnType<typeof vi.fn>;
       invoke.mockClear();
       store.applyBusEvent({
         kind: "agent_lifecycle",
         lifecycle,
-        sessionId: "s_indigo",
+        sessionId: "s_watcher",
       });
       await Promise.resolve();
       expect(
@@ -525,36 +554,36 @@ describe("NexusStore.applyBusEvent", () => {
   });
 
   it("ignores malformed events", async () => {
-    const { store } = await loadedStore([memberRow("s_indigo", "online")]);
+    const { store } = await loadedStore([memberRow("s_watcher", "online")]);
     store.applyBusEvent({});
     store.applyBusEvent({ kind: "agent_lifecycle", lifecycle: "status" });
     store.applyBusEvent({
       kind: "agent_lifecycle",
       lifecycle: "status",
-      sessionId: "s_indigo",
+      sessionId: "s_watcher",
     });
     expect(
-      store.getSnapshot().members.find((m) => m.sessionId === "s_indigo")
+      store.getSnapshot().members.find((m) => m.sessionId === "s_watcher")
         ?.presence,
     ).toBe("online");
   });
 });
 
-// Owner 2026-11-25: "weird flickering here in the nexus dashboard". A refresh
+//: "weird flickering here in the nexus dashboard". A refresh
 // that brings back what is already shown must change nothing a view can see:
 // no loading flash, no new snapshot, no new list or row identities.
 describe("NexusStore.refresh with unchanged data", () => {
   const STATUS = {
     configured: true, connected: true, gatewayUrl: "http://g", writeAuthenticated: true,
-    localOperatorName: "Operator", localOperatorProject: "default",
+    localOperatorName: "Human Supervisor", localOperatorProject: "default",
   };
   const THREADS = [
-    { name: "Nexus", members: ["Operator", "triage"], lastAt: 10 },
-    { name: "nexus-team", members: ["Operator"], lastAt: 20 },
+    { name: "Nexus", members: ["Human Supervisor", "planner"], lastAt: 10 },
+    { name: "nexus-team", members: ["Human Supervisor"], lastAt: 20 },
   ];
   const MEMBERS = [
-    { agentId: "a_triage", identity: "id-triage", name: "triage", sessionId: "s_1", agent: "claude", role: null, presence: "online", currentWork: null },
-    { agentId: "a_prism", identity: "id-prism", name: "prism", sessionId: "s_2", agent: "codex", role: null, presence: "busy", currentWork: "T-241" },
+    { agentId: "a_planner", identity: "id-planner", name: "planner", sessionId: "s_1", agent: "claude", role: null, presence: "online", currentWork: null },
+    { agentId: "a_auditor", identity: "id-auditor", name: "auditor", sessionId: "s_2", agent: "codex", role: null, presence: "busy", currentWork: "T-241" },
   ];
   // Every answer is a fresh copy, as the bridge delivers it.
   function freshContext(answers: { status: unknown; threads: unknown; members: unknown }) {
@@ -633,7 +662,7 @@ describe("deleted-agent tombstones and error classification", () => {
   it("immediately removes a retired ghost by exact (agentId, sessionId) and prevents resurrection across stale refreshes", async () => {
     const staleOrbit = {
       agentId: "a_orbit",
-      sessionId: "s_012345678667b818eb37376aa5a3c47f",
+      sessionId: "s_01234567008c29a1fce35b19805fb6d6",
       name: "orbit",
       agent: "codex",
       role: null,
@@ -641,9 +670,9 @@ describe("deleted-agent tombstones and error classification", () => {
       currentWork: null,
     };
     const otherAgent = {
-      agentId: "a_triage",
-      sessionId: "s_triage",
-      name: "triage",
+      agentId: "a_planner",
+      sessionId: "s_planner",
+      name: "planner",
       agent: "claude",
       role: null,
       presence: "online",
@@ -665,18 +694,18 @@ describe("deleted-agent tombstones and error classification", () => {
     } as unknown as PluginContext;
     const store = new NexusStore(ctx);
     await store.refresh();
-    expect(store.getSnapshot().members.map((m) => m.name)).toEqual(["orbit", "triage"]);
+    expect(store.getSnapshot().members.map((m) => m.name)).toEqual(["orbit", "planner"]);
 
     store.retireDeletedAgent({
       gatewayUrl: "http://g",
       agentId: staleOrbit.agentId,
       sessionId: staleOrbit.sessionId,
     });
-    expect(store.getSnapshot().members.map((m) => m.name)).toEqual(["triage"]);
+    expect(store.getSnapshot().members.map((m) => m.name)).toEqual(["planner"]);
 
     // Gateway /api/v1/members?includeOffline=true still returns the stale ghost.
     await store.refresh();
-    expect(store.getSnapshot().members.map((m) => m.name)).toEqual(["triage"]);
+    expect(store.getSnapshot().members.map((m) => m.name)).toEqual(["planner"]);
 
     // A brand-new agent reusing the display name "orbit" with new IDs MUST appear.
     const freshOrbit = {
@@ -692,7 +721,7 @@ describe("deleted-agent tombstones and error classification", () => {
     await store.refresh();
     expect(store.getSnapshot().members.map((m) => `${m.name}:${m.sessionId}`)).toEqual([
       "orbit:s_orbit_new",
-      "triage:s_triage",
+      "planner:s_planner",
     ]);
 
     // Once Gateway stops returning the stale ghost, its tombstone is pruned.
@@ -700,15 +729,15 @@ describe("deleted-agent tombstones and error classification", () => {
     await store.refresh();
     expect(store.getSnapshot().members.map((m) => `${m.name}:${m.sessionId}`)).toEqual([
       "orbit:s_orbit_new",
-      "triage:s_triage",
+      "planner:s_planner",
     ]);
   });
 
   it("keeps a durable deleted agent hidden across stale session rollover while keeping replacement visible", async () => {
     const staleIntegrator = {
-      agentId: "a_harbor",
-      sessionId: "s_harbor",
-      name: "harbor",
+      agentId: "a_integrator",
+      sessionId: "s_integrator",
+      name: "integrator",
       agent: "claude",
       role: null,
       presence: "offline",
@@ -716,12 +745,12 @@ describe("deleted-agent tombstones and error classification", () => {
     };
     const rolledOverIntegrator = {
       ...staleIntegrator,
-      sessionId: "s_harbor_new",
+      sessionId: "s_integrator_new",
     };
     const replacementIntegrator = {
-      agentId: "a_harbor_new",
-      sessionId: "s_harbor_rep",
-      name: "harbor",
+      agentId: "a_integrator_new",
+      sessionId: "s_integrator_rep",
+      name: "integrator",
       agent: "claude",
       role: null,
       presence: "online",
@@ -754,7 +783,7 @@ describe("deleted-agent tombstones and error classification", () => {
     // Stale roster advances sessionId while retaining deleted agentId: must stay hidden.
     serverMembers = [rolledOverIntegrator, replacementIntegrator];
     await store.refresh();
-    expect(store.getSnapshot().members.map((m) => m.agentId)).toEqual(["a_harbor_new"]);
+    expect(store.getSnapshot().members.map((m) => m.agentId)).toEqual(["a_integrator_new"]);
 
     // Subsequent refresh still hides rolled-over deleted agentId (tombstone was not pruned).
     serverMembers = [rolledOverIntegrator];
@@ -769,7 +798,7 @@ describe("deleted-agent tombstones and error classification", () => {
     } as unknown as typeof rolledOverIntegrator;
     serverMembers = [ownerlessRollover, replacementIntegrator];
     await store.refresh();
-    expect(store.getSnapshot().members.map((m) => m.agentId)).toEqual(["a_harbor_new"]);
+    expect(store.getSnapshot().members.map((m) => m.agentId)).toEqual(["a_integrator_new"]);
   });
 
   it("does not allow an ownerless sessionId tombstone to shadow a real agent with a durable agentId", async () => {
@@ -822,9 +851,9 @@ describe("deleted-agent tombstones and error classification", () => {
 
   it("keeps a trailing ownerless row for the exact deleted session hidden without hiding other ownerless sessions", async () => {
     const durableIntegrator = {
-      agentId: "a_harbor",
-      sessionId: "s_harbor",
-      name: "harbor",
+      agentId: "a_integrator",
+      sessionId: "s_integrator",
+      name: "integrator",
       agent: "claude",
       role: null,
       presence: "offline",
@@ -832,8 +861,8 @@ describe("deleted-agent tombstones and error classification", () => {
     };
     const trailingOwnerlessSameSession = {
       agentId: null,
-      sessionId: "s_harbor",
-      name: "harbor",
+      sessionId: "s_integrator",
+      name: "integrator",
       agent: "claude",
       role: null,
       presence: "offline",
@@ -907,7 +936,7 @@ describe("deleted-agent tombstones and error classification", () => {
     expect(
       isAgentAlreadyGoneError(
         new Error(
-          'nexus gateway 404 on /api/v1/agents/a_harbor: {"error":{"code":"not_found","message":"no route for DELETE /api/v1/agents/a_harbor"}}',
+          'nexus gateway 404 on /api/v1/agents/a_integrator: {"error":{"code":"not_found","message":"no route for DELETE /api/v1/agents/a_integrator"}}',
         ),
       ),
     ).toBe(false);
@@ -943,7 +972,7 @@ describe("deleted-agent tombstones and error classification", () => {
             return {
               ...CONNECTED,
               writeAuthenticated: true,
-              localOperatorName: "owner",
+              localOperatorName: "supervisor",
               localOperatorProject: "default",
               sourceGeneration,
             };
@@ -958,9 +987,9 @@ describe("deleted-agent tombstones and error classification", () => {
             return {
               members: [
                 {
-                  agentId: "a_harbor",
-                  sessionId: "s_harbor",
-                  name: "harbor",
+                  agentId: "a_integrator",
+                  sessionId: "s_integrator",
+                  name: "integrator",
                   agent: "claude",
                   role: null,
                   presence: "online",
@@ -1028,16 +1057,16 @@ describe("deleted-agent tombstones and error classification", () => {
     // Matching gateway increments revision; foreign gateway is ignored.
     store.applyBusEvent({
       kind: "message",
-      dm: "bravo@laptop",
+      dm: "checker@laptop",
       gatewayUrl: "http://gateway-a/",
     });
     store.applyBusEvent({
       kind: "message",
-      dm: "bravo@laptop",
+      dm: "checker@laptop",
       gatewayUrl: "http://gateway-b",
     });
     expect(store.getSnapshot().conversationRevisions).toEqual({
-      "dm:bravo@laptop": 1,
+      "dm:checker@laptop": 1,
     });
 
     // Switching gatewayUrl clears prior conversationRevisions.
@@ -1050,16 +1079,16 @@ describe("deleted-agent tombstones and error classification", () => {
     let fetchCount = 0;
     let firstMembersGate: { resolve: (value: { members: unknown[] }) => void } | null = null;
     const staleRemoteAgent = {
-      agentId: "a_vertex",
-      sessionId: "s_vertex",
-      name: "Vertex@agent-box",
+      agentId: "a_visitor",
+      sessionId: "s_visitor",
+      name: "Visitor@agent-box",
       agent: "claude",
       role: null,
       presence: "offline",
       currentWork: null,
       remote: true,
       node: "agent-box",
-      remoteName: "Vertex",
+      remoteName: "Visitor",
     };
     const onlineRemoteAgent = {
       ...staleRemoteAgent,
@@ -1098,7 +1127,7 @@ describe("deleted-agent tombstones and error classification", () => {
     const followUpB = store.refresh();
     expect(followUpB).toBe(followUpA);
 
-    // Release the first fetch with stale offline Vertex@agent-box.
+    // Release the first fetch with stale offline Visitor@agent-box.
     firstMembersGate!.resolve({ members: [staleRemoteAgent] });
     await firstRefresh;
     await Promise.all([followUpA, followUpB]);
@@ -1106,7 +1135,7 @@ describe("deleted-agent tombstones and error classification", () => {
     expect(fetchCount).toBe(2);
     expect(store.getSnapshot().members).toEqual([
       expect.objectContaining({
-        name: "Vertex@agent-box",
+        name: "Visitor@agent-box",
         presence: "online",
         node: "agent-box",
       }),
@@ -1155,14 +1184,14 @@ describe("deleted-agent tombstones and error classification", () => {
       configured: true,
       connected: true,
       writeAuthenticated: true,
-      localOperatorName: "Owner",
+      localOperatorName: "Supervisor",
       localOperatorProject: "default",
       gatewayUrl: "http://g",
     };
     const retainedMember = {
-      agentId: "a_vertex",
-      sessionId: "s_vertex",
-      name: "vertex",
+      agentId: "a_visitor",
+      sessionId: "s_visitor",
+      name: "visitor",
       agent: "claude",
       role: null,
       presence: "online",
@@ -1197,8 +1226,8 @@ describe("deleted-agent tombstones and error classification", () => {
       "http://g",
       epoch,
       {
-        key: "session:s_vertex",
-        sessionId: "s_vertex",
+        key: "session:s_visitor",
+        sessionId: "s_visitor",
         read: () => {
           probeStarted = true;
           return probePending;
@@ -1246,7 +1275,7 @@ describe("NexusStore live status coalescing", () => {
       const { ctx } = contextWith({
         status: CONNECTED,
         threads: { threads: [] },
-        members: { members: [memberRow("s_indigo", "online"), memberRow("s_osprey", "online")] },
+        members: { members: [memberRow("s_watcher", "online"), memberRow("s_organizer", "online")] },
       });
       const store = new NexusStore(ctx, { statusCoalesceMs: 160 });
       await store.refresh();
@@ -1258,19 +1287,19 @@ describe("NexusStore live status coalescing", () => {
       store.applyBusEvent({
         kind: "agent_lifecycle",
         lifecycle: "status",
-        sessionId: "s_indigo",
+        sessionId: "s_watcher",
         currentWork: "step 0",
         data: { presence: "busy" },
       });
       expect(commits).toHaveBeenCalledTimes(1);
-      expect(store.getSnapshot().members.find((m) => m.sessionId === "s_indigo")?.currentWork).toBe("step 0");
+      expect(store.getSnapshot().members.find((m) => m.sessionId === "s_watcher")?.currentWork).toBe("step 0");
 
       // Rapid burst within the coalescing window buffers without committing on every event.
       for (let i = 1; i <= 10; i++) {
         store.applyBusEvent({
           kind: "agent_lifecycle",
           lifecycle: "status",
-          sessionId: i % 2 === 0 ? "s_indigo" : "s_osprey",
+          sessionId: i % 2 === 0 ? "s_watcher" : "s_organizer",
           currentWork: `step ${i}`,
           data: { presence: i % 2 === 0 ? "busy" : "online" },
         });
@@ -1280,8 +1309,8 @@ describe("NexusStore live status coalescing", () => {
       // Trailing edge flushes all latest values in one commit.
       vi.advanceTimersByTime(160);
       expect(commits).toHaveBeenCalledTimes(2);
-      expect(store.getSnapshot().members.find((m) => m.sessionId === "s_indigo")?.currentWork).toBe("step 10");
-      expect(store.getSnapshot().members.find((m) => m.sessionId === "s_osprey")?.currentWork).toBe("step 9");
+      expect(store.getSnapshot().members.find((m) => m.sessionId === "s_watcher")?.currentWork).toBe("step 10");
+      expect(store.getSnapshot().members.find((m) => m.sessionId === "s_organizer")?.currentWork).toBe("step 9");
     } finally {
       vi.useRealTimers();
     }
@@ -1293,7 +1322,7 @@ describe("NexusStore live status coalescing", () => {
       const { ctx } = contextWith({
         status: CONNECTED,
         threads: { threads: [] },
-        members: { members: [memberRow("s_indigo", "online"), memberRow("s_osprey", "online")] },
+        members: { members: [memberRow("s_watcher", "online"), memberRow("s_organizer", "online")] },
       });
       const store = new NexusStore(ctx, { statusCoalesceMs: 160 });
       await store.refresh();
@@ -1304,39 +1333,39 @@ describe("NexusStore live status coalescing", () => {
       store.applyBusEvent({
         kind: "agent_lifecycle",
         lifecycle: "status",
-        sessionId: "s_indigo",
+        sessionId: "s_watcher",
         currentWork: "leading",
         data: { presence: "busy" },
       });
       store.applyBusEvent({
         kind: "agent_lifecycle",
         lifecycle: "status",
-        sessionId: "s_indigo",
+        sessionId: "s_watcher",
         currentWork: "buffered-before-delete",
         data: { presence: "busy" },
       });
       expect(commits).toHaveBeenCalledTimes(1);
 
-      store.retireDeletedAgent({ agentId: "a_s_indigo", sessionId: "s_indigo" });
-      expect(store.getSnapshot().members.some((m) => m.sessionId === "s_indigo")).toBe(false);
+      store.retireDeletedAgent({ agentId: "a_s_watcher", sessionId: "s_watcher" });
+      expect(store.getSnapshot().members.some((m) => m.sessionId === "s_watcher")).toBe(false);
       const commitsAfterRetire = commits.mock.calls.length;
 
       vi.advanceTimersByTime(200);
       expect(commits).toHaveBeenCalledTimes(commitsAfterRetire);
-      expect(store.getSnapshot().members.some((m) => m.sessionId === "s_indigo")).toBe(false);
+      expect(store.getSnapshot().members.some((m) => m.sessionId === "s_watcher")).toBe(false);
 
       // Buffered patch before dispose must never fire after dispose.
       store.applyBusEvent({
         kind: "agent_lifecycle",
         lifecycle: "status",
-        sessionId: "s_osprey",
-        currentWork: "leading-osprey",
+        sessionId: "s_organizer",
+        currentWork: "leading-organizer",
         data: { presence: "busy" },
       });
       store.applyBusEvent({
         kind: "agent_lifecycle",
         lifecycle: "status",
-        sessionId: "s_osprey",
+        sessionId: "s_organizer",
         currentWork: "buffered-before-dispose",
         data: { presence: "busy" },
       });
@@ -1353,7 +1382,7 @@ describe("NexusStore live status coalescing", () => {
     const { ctx } = contextWith({
       status: CONNECTED,
       threads: { threads: [] },
-      members: { members: [memberRow("s_indigo", "online"), memberRow("s_osprey", "online")] },
+      members: { members: [memberRow("s_watcher", "online"), memberRow("s_organizer", "online")] },
     });
     const store = new NexusStore(ctx, { statusCoalesceMs: 0 });
     await store.refresh();
@@ -1362,14 +1391,14 @@ describe("NexusStore live status coalescing", () => {
     const onChangedAgent = vi.fn();
     const onOrganizer = vi.fn();
     const unsubStructure = store.subscribeFleetStructure(onStructure);
-    const unsubChangedAgent = store.subscribeAgent({ sessionId: "s_indigo", agentId: "a_s_indigo", name: "indigo" }, onChangedAgent);
-    const unsubOrganizer = store.subscribeAgent({ sessionId: "s_osprey", agentId: "a_s_osprey", name: "osprey" }, onOrganizer);
+    const unsubChangedAgent = store.subscribeAgent({ sessionId: "s_watcher", agentId: "a_s_watcher", name: "watcher" }, onChangedAgent);
+    const unsubOrganizer = store.subscribeAgent({ sessionId: "s_organizer", agentId: "a_s_organizer", name: "organizer" }, onOrganizer);
 
-    // Volatile status patch on indigo notifies ONLY indigo (not osprey, not fleet structure).
+    // Volatile status patch on watcher notifies ONLY watcher (not organizer, not fleet structure).
     store.applyBusEvent({
       kind: "agent_lifecycle",
       lifecycle: "status",
-      sessionId: "s_indigo",
+      sessionId: "s_watcher",
       currentWork: "triaging",
       data: { presence: "busy" },
     });
@@ -1384,7 +1413,7 @@ describe("NexusStore live status coalescing", () => {
     expect(onStructure).not.toHaveBeenCalled();
 
     // Structural agent deletion notifies structure + affected agent.
-    store.retireDeletedAgent({ agentId: "a_s_indigo", sessionId: "s_indigo" });
+    store.retireDeletedAgent({ agentId: "a_s_watcher", sessionId: "s_watcher" });
     expect(onStructure).toHaveBeenCalledTimes(1);
     expect(onChangedAgent).toHaveBeenCalledTimes(2);
     expect(onOrganizer).not.toHaveBeenCalled();
@@ -1398,22 +1427,22 @@ describe("NexusStore live status coalescing", () => {
     const { ctx } = contextWith({
       status: CONNECTED,
       threads: { threads: [] },
-      members: { members: [memberRow("s_indigo", "online"), memberRow("s_osprey", "online")] },
+      members: { members: [memberRow("s_watcher", "online"), memberRow("s_organizer", "online")] },
     });
     const store = new NexusStore(ctx, { statusCoalesceMs: 0 });
     await store.refresh();
 
-    const changedAgentSelector = { sessionId: "s_indigo", agentId: "a_s_indigo", name: "indigo" };
-    const organizerSelector = { sessionId: "s_osprey", agentId: "a_s_osprey", name: "osprey" };
+    const changedAgentSelector = { sessionId: "s_watcher", agentId: "a_s_watcher", name: "watcher" };
+    const organizerSelector = { sessionId: "s_organizer", agentId: "a_s_organizer", name: "organizer" };
     const s0 = store.getStructureVersion();
     const i0 = store.getAgentVersion(changedAgentSelector);
     const o0 = store.getAgentVersion(organizerSelector);
 
-    // Mutate indigo BEFORE any subscriber attaches (simulates mutation between render & useSyncExternalStore subscribe).
+    // Mutate watcher BEFORE any subscriber attaches (simulates mutation between render & useSyncExternalStore subscribe).
     store.applyBusEvent({
       kind: "agent_lifecycle",
       lifecycle: "status",
-      sessionId: "s_indigo",
+      sessionId: "s_watcher",
       currentWork: "working",
       data: { presence: "busy" },
     });
@@ -1422,37 +1451,37 @@ describe("NexusStore live status coalescing", () => {
     expect(store.getAgentVersion(organizerSelector)).toBe(o0);
 
     // Structural change advances structure version even with zero listeners attached.
-    store.retireDeletedAgent({ agentId: "a_s_indigo", sessionId: "s_indigo" });
+    store.retireDeletedAgent({ agentId: "a_s_watcher", sessionId: "s_watcher" });
     expect(store.getStructureVersion()).toBeGreaterThan(s0);
     expect(store.getAgentVersion(organizerSelector)).toBe(o0);
   });
 
   it("agent_lifecycle mode_switched refreshes roster and runtimes so a switched headless agent stays visible", async () => {
     let membersCalls = 0;
-    const offlineHeadedNel = {
-      agentId: "a_s_nel",
-      sessionId: "s_nel",
-      name: "nel",
+    const offlineHeadedMentor = {
+      agentId: "a_s_mentor",
+      sessionId: "s_mentor",
+      name: "mentor",
       agent: "agy",
       role: null,
       presence: "offline",
       currentWork: null,
     };
-    const onlineHeadlessNel = {
-      ...offlineHeadedNel,
+    const onlineHeadlessMentor = {
+      ...offlineHeadedMentor,
       presence: "online",
     };
     const headedRuntime = {
-      runtimeId: "s_nel",
-      agentId: "a_s_nel",
+      runtimeId: "s_mentor",
+      agentId: "a_s_mentor",
       harness: "agy",
       transport: "pty",
       presence: "offline",
       active: false,
     };
     const headlessRuntime = {
-      runtimeId: "s_nel",
-      agentId: "a_s_nel",
+      runtimeId: "s_mentor",
+      agentId: "a_s_mentor",
       harness: "agy",
       transport: "acp",
       presence: "online",
@@ -1466,7 +1495,7 @@ describe("NexusStore live status coalescing", () => {
           if (verb === "threads") return { threads: [] };
           if (verb === "members") {
             membersCalls += 1;
-            return { members: [membersCalls === 1 ? offlineHeadedNel : onlineHeadlessNel] };
+            return { members: [membersCalls === 1 ? offlineHeadedMentor : onlineHeadlessMentor] };
           }
           if (verb === "runtimes") {
             return { runtimes: [membersCalls <= 1 ? headedRuntime : headlessRuntime] };
@@ -1485,7 +1514,7 @@ describe("NexusStore live status coalescing", () => {
     store.applyBusEvent({
       kind: "agent_lifecycle",
       lifecycle: "mode_switched",
-      sessionId: "s_nel",
+      sessionId: "s_mentor",
     });
 
     await vi.waitFor(() => {

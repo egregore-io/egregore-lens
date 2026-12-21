@@ -422,7 +422,7 @@ function buildMultiplexedTerminalSnapshot(hostVersion: "v1-adopted" | "v2"): str
 }
 
 it.each<"v1-adopted" | "v2">(["v1-adopted", "v2"])(
-  "T-664: restores a 2,000-line multi-style %s mux snapshot cleanly in TerminalPane without page integrity violation",
+  "restores a 2,000-line multi-style %s mux snapshot cleanly in TerminalPane without page integrity violation",
   async (hostVersion) => {
     const endpoint = {
       providerId: "lens.plugins.nexus.terminal",
@@ -477,7 +477,7 @@ it.each<"v1-adopted" | "v2">(["v1-adopted", "v2"])(
 );
 
 it.each<"v1-adopted" | "v2">(["v1-adopted", "v2"])(
-  "T-664: escalates once to safe-redraw fallback instead of blanking the pane if a %s snapshot faults during standard recovery",
+  "escalates once to safe-redraw fallback instead of blanking the pane if a %s snapshot faults during standard recovery",
   async (hostVersion) => {
     const originalWrite = GhosttyCore.prototype.writeRaw;
     // Simulate an unforeseen styled-snapshot integrity violation on the first two mounts

@@ -12,7 +12,7 @@ second pane mounts, proving that exact-runtime late views restore from the sourc
 bridge counts all input and resize writes; both must remain zero.
 
 The private Electron driver, launcher, receipt and before/after PNGs are retained at:
-`/home/developer/Downloads/temp/task-audit/projects-center/t472-terminal-initial-screen/`.
+`/home/operator/Downloads/temp/task-audit/projects-center/t472-terminal-initial-screen/`.
 Run `native-launch.sh` there only with the shared test-Lens lane available. It takes
 `test-lens.lock`, uses private HOME/data/socket directories, Vite cache and Xvfb, captures
 at dark/UI 17px/Electron zoom level 0.5, then stops its processes. `native-main.cjs` and

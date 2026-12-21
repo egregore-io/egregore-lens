@@ -55,7 +55,7 @@ class _FakeSystemd:
 @pytest.mark.asyncio
 async def test_loops_adopt_sets_explicit_owner_and_validates(tmp_path: Path):
     svc = PlatformLoops(state_dir=tmp_path / "loops", systemd=_FakeSystemd(tmp_path), platform="linux")
-    known = {"a_s_orig1111", "a_s_theo2222"}
+    known = {"a_s_orig1111", "a_s_stylist2222"}
     cmds = LoopCommands(lambda: None, service=svc, known_agent_ids=lambda: known)
 
     # Display name (not durable agentId) is rejected.
@@ -63,7 +63,7 @@ async def test_loops_adopt_sets_explicit_owner_and_validates(tmp_path: Path):
         await cmds.loops_adopt(
             AdoptLoop(
                 loopId="systemd:nightly.timer",
-                ownerId="Timber",
+                ownerId="Stylist",
                 actor=LoopActor(kind="person", id="operator", privileged=True),
             )
         )
@@ -83,23 +83,23 @@ async def test_loops_adopt_sets_explicit_owner_and_validates(tmp_path: Path):
         await cmds.loops_adopt(
             AdoptLoop(
                 loopId="systemd:nightly.timer",
-                ownerId="a_s_theo2222",
+                ownerId="a_s_stylist2222",
                 actor=LoopActor(kind="agent", id="a_s_orig1111", privileged=False),
             )
         )
 
-    # Privileged operator adopts and assigns owner_id=a_s_theo2222.
+    # Privileged operator adopts and assigns owner_id=a_s_steward2222.
     receipt = await cmds.loops_adopt(
         AdoptLoop(
             loopId="systemd:nightly.timer",
-            ownerId="a_s_theo2222",
+            ownerId="a_s_stylist2222",
             actor=LoopActor(kind="person", id="operator", privileged=True),
         )
     )
     assert receipt.adopted_from == "systemd:nightly.timer"
     record = svc.fallback._record(receipt.id)
     assert record["owner_kind"] == "agent"
-    assert record["owner_id"] == "a_s_theo2222"
+    assert record["owner_id"] == "a_s_stylist2222"
 
 
 @pytest.mark.asyncio
@@ -121,7 +121,7 @@ async def test_schedule_timezone_and_multi_weekdays(tmp_path: Path):
     )
 
     # 3. Next-run math in Asia/Manila (UTC+8):
-    # 2026-12-14 is Monday. 00:30 UTC == 08:30 Asia/Manila -> next 09:00 Manila is 01:00 UTC same day.
+    # is Monday. 00:30 UTC == 08:30 Asia/Manila -> next 09:00 Manila is 01:00 UTC same day.
     after_utc = datetime(2026, 12, 14, 0, 30, tzinfo=timezone.utc).timestamp()
     nxt = next_run_for_schedule("Mon, Wed, Fri at 09:00", after_utc, time_zone="Asia/Manila")
     assert nxt is not None
@@ -231,9 +231,9 @@ async def test_known_loop_agent_ids_uses_portable_members_list():
             assert by_alias is True
             return {
                 "members": [
-                    {"agentId": "a_s_timber2222", "kind": "agent", "name": "Timber"},
-                    {"agentId": "a_s_orbit3333", "kind": "agent", "name": "Orbit"},
-                    {"agentId": "h_owner", "kind": "human", "name": "Owner"},
+                    {"agentId": "a_s_stylist2222", "kind": "agent", "name": "Stylist"},
+                    {"agentId": "a_s_designer3333", "kind": "agent", "name": "Designer"},
+                    {"agentId": "h_overseer", "kind": "human", "name": "Overseer"},
                     {"agentId": "", "kind": "agent", "name": "blank"},
                 ]
             }
@@ -247,7 +247,7 @@ async def test_known_loop_agent_ids_uses_portable_members_list():
             return SimpleNamespace(members=_FakeMembersClient())
 
     known = await _fetch_known_loop_agent_ids(_FakeBackend())
-    assert known == {"a_s_theo2222", "a_s_orin3333"}
+    assert known == {"a_s_stylist2222", "a_s_designer3333"}
 
 
 @pytest.mark.asyncio

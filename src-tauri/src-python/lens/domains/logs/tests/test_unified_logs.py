@@ -79,7 +79,7 @@ def _create_nexus_db(path: Path) -> None:
             "retry",
             "tr_unified_1",
             "node-a",
-            "vector",
+            "validator",
             None,
             None,
             15,
@@ -170,7 +170,7 @@ def test_unified_all_search_and_facets_include_nexus_logs_db(tmp_path: Path, mon
     facets = _run(service.facets(LogFacetArgs(source="all", scope="all"), _FakeHandle()))
     assert "nexus" in facets.sources
     assert "lens-renderer" in facets.sources
-    assert "vector" in facets.agents
+    assert "validator" in facets.agents
     assert "delivery.retry" in facets.events
     assert "retry" in facets.outcomes
 

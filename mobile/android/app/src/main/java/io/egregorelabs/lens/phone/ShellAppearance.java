@@ -5,7 +5,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import java.util.regex.Pattern;
 
-/** T-1726: validated shell appearance payload sent by the Lens web workbench. */
+/** validated shell appearance payload sent by the Lens web workbench. */
 final class ShellAppearance {
     private static final int MAX_BYTES = 256;
     private static final Pattern HEX_RGB = Pattern.compile("^#[0-9a-fA-F]{6}$");

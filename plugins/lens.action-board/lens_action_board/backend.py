@@ -1,4 +1,4 @@
-"""Action Board MCP plugin backend (T-781).
+"""Action Board MCP plugin backend.
 
 Binds the 9 manifest-declared Action Board tools to Lens's real Action Board
 SQLite stores (``action_items``, ``action_item_updates``,
@@ -767,7 +767,7 @@ async def _comment_item(
             if not entry_id:
                 raise RuntimeError("failed to append opening agent comment")
             action = "opened"
-        # T-1170 B3: a ticket discussion's change rides the board lane,
+        # B3: a ticket discussion's change rides the board lane,
         # queued in this transaction so it commits with the comment.
         board_lane.stage_thread(conn, {
             "threadId": thread_id,
@@ -1031,7 +1031,7 @@ async def _resolve_attention(
 
 
 def _on_board_bus_event(envelope: Any) -> None:
-    """Required-subscriber hook on lens.action-board/items (T-1297)."""
+    """Required-subscriber hook on lens.action-board/items."""
     ev_type = getattr(envelope, "type", "")
     if ev_type in ("board.changed", "thread.changed"):
         return
@@ -1055,7 +1055,7 @@ def _on_board_bus_event(envelope: Any) -> None:
 
 def register(host: BackendHost) -> None:
     """Bind all Action Board MCP agent tools and required hook subscriber on the plugin host."""
-    # T-1170 B3 / T-1297: lens.action-board/items lives in the board's own store file,
+    # B3 / lens.action-board/items lives in the board's own store file,
     # bound now, before any window can subscribe (or the bus would bind it to
     # its default store and refuse the first board write).
     lanes = getattr(host, "lanes", None)
@@ -1067,6 +1067,12 @@ def register(host: BackendHost) -> None:
             lanes.subscribe("lens.action-board/items", _on_board_bus_event)
         except Exception:
             logging.getLogger(__name__).exception("could not bind/subscribe lens.action-board/items")
+        try:
+            from lens.domains.projects.needs_badge import install_needs_badge_board_watcher
+
+            install_needs_badge_board_watcher(getattr(host, "_lane_bus", None))
+        except Exception:
+            logging.getLogger(__name__).debug("could not install needs_badge board watcher", exc_info=True)
     host.tool("list_items", _list_items)
     host.tool("get_item", _get_item)
     host.tool("create_item", _create_item, scope_resolver=_create_scope_resolver)

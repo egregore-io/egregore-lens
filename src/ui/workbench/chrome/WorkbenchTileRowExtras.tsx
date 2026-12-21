@@ -1,5 +1,5 @@
 /**
- * The shell's row extras for work-area panes (T-910 story 1). What used to
+ * The shell's row extras for work-area panes (story 1). What used to
  * reach only the lone main pane's row seated in the app header now reaches
  * every pane's own row:
  * - a surface's contribution header controls (identity fallback) and right

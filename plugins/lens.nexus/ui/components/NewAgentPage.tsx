@@ -1,4 +1,4 @@
-// v5 New agent page: agent setup on the left, the "Before launch" summary
+// New agent page: agent setup on the left, the "Before launch" summary
 // on the right. Launches through the same agent_launch body as the modal and,
 // like it, joins the chosen channels once the launch has succeeded.
 import { useMemo, useState } from "react";

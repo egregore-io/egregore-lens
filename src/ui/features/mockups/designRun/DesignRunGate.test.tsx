@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Tester's T-1561 gate probes (HOLD at 4872b1821), kept as regression tests. Only unused imports were trimmed for tsc.
+// Sender's gate probes (HOLD at 4872b1821), kept as regression tests. Only unused imports were trimmed for tsc.
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { useState } from "react";

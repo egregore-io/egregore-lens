@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-// T-638: Rail agent lists show a details-only hover peek (never the mention
+// Rail agent lists show a details-only hover peek (never the mention
 // chat peek) and expose 'Open agent session in main' / 'Open agent session in
-// rail' in the right-click context menu on both the Nexus rail and the T-600
+// rail' in the right-click context menu on both the Nexus rail and the
 // project rail.
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -44,9 +44,9 @@ function makeSnapshot(now = Date.now()): NexusSnapshot {
     threads: [],
     members: [
       {
-        agentId: "a_rover",
-        name: "rover",
-        sessionId: "s_rook0001",
+        agentId: "a_reviewer",
+        name: "reviewer",
+        sessionId: "s_reviewer0001",
         agent: "claude",
         role: "design",
         project: "egregore-lens",
@@ -56,13 +56,13 @@ function makeSnapshot(now = Date.now()): NexusSnapshot {
     ],
     runtimes: [
       {
-        agentId: "a_rover",
-        runtimeId: "s_rook0001",
+        agentId: "a_reviewer",
+        runtimeId: "s_reviewer0001",
         active: true,
         harness: "claude",
         presence: "busy",
         model: "claude-opus-4-6",
-        cwd: "/home/owner/Projects/egregore-lens",
+        cwd: "/home/principal/Projects/egregore-lens",
         lastHeartbeat: now - 120_000,
         subagents: [
           { id: "sub-1", who: "researcher", task: "Inspect rail", startedAt: now - 12_000, live: true },
@@ -108,16 +108,16 @@ describe("rail agent details-only hover peek & context menu", () => {
     const Rail = makeRailSection(ui);
     render(<Rail />);
 
-    const row = screen.getByRole("button", { name: /rook/i });
+    const row = screen.getByRole("button", { name: /reviewer/i });
     fireEvent.pointerEnter(row, { pointerType: "mouse" });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(400);
     });
 
-    // v5 agent preview: name, role · project, status, the session row and
+    // agent preview: name, role · project, status, the session row and
     // the question/footer actions. No model, subagent or usage rows.
     const peek = screen.getByTestId("nexus-agent-details-peek");
-    expect(peek.textContent).toContain("rover");
+    expect(peek.textContent).toContain("reviewer");
     expect(peek.textContent).toContain("design · egregore-lens");
     expect(peek.textContent).toContain("Claude Code");
     expect(peek.textContent).toContain("Working");
@@ -147,17 +147,17 @@ describe("rail agent details-only hover peek & context menu", () => {
     expect(openRail).toBeTruthy();
 
     fireEvent.click(openMain);
-    expect(openAgentSession).toHaveBeenCalledWith("rover", {
-      agentId: "a_rover",
-      sessionId: "s_rook0001",
+    expect(openAgentSession).toHaveBeenCalledWith("reviewer", {
+      agentId: "a_reviewer",
+      sessionId: "s_reviewer0001",
       gatewayUrl: GATEWAY,
     });
 
     fireEvent.contextMenu(row);
     fireEvent.click(await screen.findByRole("menuitem", { name: "Open agent session in rail" }));
-    expect(openAgentSessionInRail).toHaveBeenCalledWith("rover", {
-      agentId: "a_rover",
-      sessionId: "s_rook0001",
+    expect(openAgentSessionInRail).toHaveBeenCalledWith("reviewer", {
+      agentId: "a_reviewer",
+      sessionId: "s_reviewer0001",
       gatewayUrl: GATEWAY,
     });
   });
@@ -181,15 +181,15 @@ describe("rail agent details-only hover peek & context menu", () => {
       deleteAgent: vi.fn(),
     };
     const link: ProjectIntegrationRuntimeLink = {
-      id: "link-rover",
+      id: "link-reviewer",
       project_id: "proj-1",
       kind: NEXUS_AGENT_LINK_KIND,
       source: GATEWAY,
-      target_id: "a_rover",
+      target_id: "a_reviewer",
       role: "member",
       created_at: 1,
       updated_at: 1,
-      metadata: { label: "rover" },
+      metadata: { label: "reviewer" },
       provider_id: "lens.nexus",
       integration_id: "nexus",
     };
@@ -205,14 +205,14 @@ describe("rail agent details-only hover peek & context menu", () => {
       />,
     );
 
-    const row = screen.getByRole("button", { name: /^rook,/i });
+    const row = screen.getByRole("button", { name: /^reviewer,/i });
     fireEvent.pointerEnter(row, { pointerType: "mouse" });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(400);
     });
 
     const peek = screen.getByTestId("nexus-agent-details-peek");
-    expect(peek.textContent).toContain("rover");
+    expect(peek.textContent).toContain("reviewer");
     expect(peek.textContent).toContain("Updated 2 min ago");
     expect(peek.textContent).not.toContain("claude-opus-4-6");
     expect(peek.textContent).toContain("Polishing T-638 details peek");
@@ -222,17 +222,17 @@ describe("rail agent details-only hover peek & context menu", () => {
     vi.useRealTimers();
     fireEvent.contextMenu(row);
     fireEvent.click(await screen.findByRole("menuitem", { name: "Open agent session in main" }));
-    expect(openAgentSession).toHaveBeenCalledWith("rover", {
-      agentId: "a_rover",
-      sessionId: "s_rook0001",
+    expect(openAgentSession).toHaveBeenCalledWith("reviewer", {
+      agentId: "a_reviewer",
+      sessionId: "s_reviewer0001",
       gatewayUrl: GATEWAY,
     });
 
     fireEvent.contextMenu(row);
     fireEvent.click(await screen.findByRole("menuitem", { name: "Open agent session in rail" }));
-    expect(openAgentSessionInRail).toHaveBeenCalledWith("rover", {
-      agentId: "a_rover",
-      sessionId: "s_rook0001",
+    expect(openAgentSessionInRail).toHaveBeenCalledWith("reviewer", {
+      agentId: "a_reviewer",
+      sessionId: "s_reviewer0001",
       gatewayUrl: GATEWAY,
     });
   });
@@ -266,7 +266,7 @@ describe("rail agent details-only hover peek & context menu", () => {
     const Rail = makeRailSection(railUi);
     render(<Rail />);
 
-    const railRow = screen.getByRole("button", { name: /rook/i });
+    const railRow = screen.getByRole("button", { name: /reviewer/i });
     fireEvent.contextMenu(railRow);
     const railOpenMain = await screen.findByRole("menuitem", { name: "Open agent session in main" });
 
@@ -282,7 +282,7 @@ describe("rail agent details-only hover peek & context menu", () => {
 
     cleanup();
 
-    // 2) Project rail (T-600): open menu under sourceEpoch 1, bump sourceEpoch to 2 before clicking.
+    // 2) Project rail: open menu under sourceEpoch 1, bump sourceEpoch to 2 before clicking.
     currentSnapshot = makeSnapshot(Date.now());
     const projUi: ProjectNexusUi = {
       store: {
@@ -298,15 +298,15 @@ describe("rail agent details-only hover peek & context menu", () => {
       deleteAgent: vi.fn(),
     };
     const link: ProjectIntegrationRuntimeLink = {
-      id: "link-rover",
+      id: "link-reviewer",
       project_id: "proj-1",
       kind: NEXUS_AGENT_LINK_KIND,
       source: GATEWAY,
-      target_id: "a_rover",
+      target_id: "a_reviewer",
       role: "member",
       created_at: 1,
       updated_at: 1,
-      metadata: { label: "rover" },
+      metadata: { label: "reviewer" },
       provider_id: "lens.nexus",
       integration_id: "nexus",
     };
@@ -320,7 +320,7 @@ describe("rail agent details-only hover peek & context menu", () => {
         ui={projUi}
       />,
     );
-    const projRow = screen.getByRole("button", { name: /^rook,/i });
+    const projRow = screen.getByRole("button", { name: /^reviewer,/i });
     fireEvent.contextMenu(projRow);
     const projOpenRail = await screen.findByRole("menuitem", { name: "Open agent session in rail" });
 
@@ -337,14 +337,14 @@ describe("rail agent details-only hover peek & context menu", () => {
   it("never attributes another runtime's model or subagents to the selected session and distinguishes disconnected telemetry", async () => {
     vi.useFakeTimers();
     const now = Date.now();
-    // Member has sessionId s_rover_selected, while snapshot.runtimes ONLY has a DIFFERENT runtime s_rover_other.
+    // Member has sessionId s_reviewer_selected, while snapshot.runtimes ONLY has a DIFFERENT runtime s_reviewer_other.
     const mismatchedSnapshot: NexusSnapshot = {
       ...makeSnapshot(now),
       members: [
         {
-          agentId: "a_rover",
-          name: "rover",
-          sessionId: "s_rover_selected",
+          agentId: "a_reviewer",
+          name: "reviewer",
+          sessionId: "s_reviewer_selected",
           agent: "claude",
           role: "design",
           project: "egregore-lens",
@@ -354,13 +354,13 @@ describe("rail agent details-only hover peek & context menu", () => {
       ],
       runtimes: [
         {
-          agentId: "a_rover",
-          runtimeId: "s_rover_other",
+          agentId: "a_reviewer",
+          runtimeId: "s_reviewer_other",
           active: true,
           harness: "claude",
           presence: "busy",
           model: "claude-other-session-model",
-          cwd: "/home/owner/Projects/wrong-project",
+          cwd: "/home/principal/Projects/wrong-project",
           lastHeartbeat: now - 30_000,
           subagents: [
             { id: "sub-other", who: "foreign-subagent", task: "Wrong session", startedAt: now - 5_000, live: true },
@@ -391,7 +391,7 @@ describe("rail agent details-only hover peek & context menu", () => {
     const Rail = makeRailSection(railUi);
     render(<Rail />);
 
-    const row = screen.getByRole("button", { name: /rook/i });
+    const row = screen.getByRole("button", { name: /reviewer/i });
     fireEvent.pointerEnter(row, { pointerType: "mouse" });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(400);
@@ -447,7 +447,7 @@ describe("rail agent details-only hover peek & context menu", () => {
 
     const LiveRail = makeRailSection(liveUi);
     render(<LiveRail />);
-    fireEvent.pointerEnter(screen.getByRole("button", { name: /rook/i }), { pointerType: "mouse" });
+    fireEvent.pointerEnter(screen.getByRole("button", { name: /reviewer/i }), { pointerType: "mouse" });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(400);
     });
@@ -457,7 +457,7 @@ describe("rail agent details-only hover peek & context menu", () => {
       listener?.({
         watchId: watchIdCaptured,
         gatewayUrl: GATEWAY,
-        agentId: "a_rover",
+        agentId: "a_reviewer",
         kind: "connecting",
         connectionGeneration: 1,
         subscriptionId: "sub-1",
@@ -465,20 +465,20 @@ describe("rail agent details-only hover peek & context menu", () => {
       listener?.({
         watchId: watchIdCaptured,
         gatewayUrl: GATEWAY,
-        agentId: "a_rover",
+        agentId: "a_reviewer",
         kind: "frame",
         connectionGeneration: 1,
         subscriptionId: "sub-1",
         frame: {
           t: "runtime.snapshot",
           subscriptionId: "sub-1",
-          agentId: "a_rover",
+          agentId: "a_reviewer",
           sequence: 1,
           runtimes: [
             {
               ...telemetryFixture,
-              agentId: "a_rover",
-              runtimeId: "s_rook0001",
+              agentId: "a_reviewer",
+              runtimeId: "s_reviewer0001",
               active: true,
               presence: "busy",
               modelReport: {
@@ -490,7 +490,7 @@ describe("rail agent details-only hover peek & context menu", () => {
         },
       });
     });
-    // v5 shows the live state, never usage rows.
+    // shows the live state, never usage rows.
     const readyPeek = screen.getByTestId("nexus-agent-details-peek");
     expect(readyPeek.textContent).toContain("Working");
     expect(readyPeek.textContent).not.toContain("75% remaining");
@@ -500,7 +500,7 @@ describe("rail agent details-only hover peek & context menu", () => {
       listener?.({
         watchId: watchIdCaptured,
         gatewayUrl: GATEWAY,
-        agentId: "a_rover",
+        agentId: "a_reviewer",
         kind: "disconnected",
         connectionGeneration: 1,
         subscriptionId: "sub-1",
@@ -558,7 +558,7 @@ describe("rail agent details-only hover peek & context menu", () => {
 
     const ZeroSubagentsRail = makeRailSection(zeroUi);
     render(<ZeroSubagentsRail />);
-    fireEvent.pointerEnter(screen.getByRole("button", { name: /rook/i }), { pointerType: "mouse" });
+    fireEvent.pointerEnter(screen.getByRole("button", { name: /reviewer/i }), { pointerType: "mouse" });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(400);
     });
@@ -568,7 +568,7 @@ describe("rail agent details-only hover peek & context menu", () => {
       zeroSubagentListener?.({
         watchId: zeroWatchId,
         gatewayUrl: GATEWAY,
-        agentId: "a_rover",
+        agentId: "a_reviewer",
         kind: "connecting",
         connectionGeneration: 1,
         subscriptionId: "sub-zero",
@@ -576,20 +576,20 @@ describe("rail agent details-only hover peek & context menu", () => {
       zeroSubagentListener?.({
         watchId: zeroWatchId,
         gatewayUrl: GATEWAY,
-        agentId: "a_rover",
+        agentId: "a_reviewer",
         kind: "frame",
         connectionGeneration: 1,
         subscriptionId: "sub-zero",
         frame: {
           t: "runtime.snapshot",
           subscriptionId: "sub-zero",
-          agentId: "a_rover",
+          agentId: "a_reviewer",
           sequence: 1,
           runtimes: [
             {
               ...telemetryFixture,
-              agentId: "a_rover",
-              runtimeId: "s_rook0001",
+              agentId: "a_reviewer",
+              runtimeId: "s_reviewer0001",
               active: true,
               presence: "busy",
               subagents: [],
@@ -612,7 +612,7 @@ describe("rail agent details-only hover peek & context menu", () => {
     const now = Date.now();
     const snapshot = makeSnapshot(now);
     const sessionStream = new NexusSessionStreamStore();
-    const laneKey = "rover:a_rover/s_rover0001";
+    const laneKey = "reviewer:a_reviewer/s_reviewer0001";
     sessionStream.apply({
       session: laneKey,
       op: "compaction_state",
@@ -670,7 +670,7 @@ describe("rail agent details-only hover peek & context menu", () => {
 
     const Rail = makeRailSection(ui);
     render(<Rail />);
-    fireEvent.pointerEnter(screen.getByRole("button", { name: /rook/i }), { pointerType: "mouse" });
+    fireEvent.pointerEnter(screen.getByRole("button", { name: /reviewer/i }), { pointerType: "mouse" });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(400);
     });
@@ -684,7 +684,7 @@ describe("rail agent details-only hover peek & context menu", () => {
       listener?.({
         watchId: watchIdCaptured,
         gatewayUrl: GATEWAY,
-        agentId: "a_rover",
+        agentId: "a_reviewer",
         kind: "connecting",
         connectionGeneration: 1,
         subscriptionId: "sub-cmp",
@@ -692,20 +692,20 @@ describe("rail agent details-only hover peek & context menu", () => {
       listener?.({
         watchId: watchIdCaptured,
         gatewayUrl: GATEWAY,
-        agentId: "a_rover",
+        agentId: "a_reviewer",
         kind: "frame",
         connectionGeneration: 1,
         subscriptionId: "sub-cmp",
         frame: {
           t: "runtime.snapshot",
           subscriptionId: "sub-cmp",
-          agentId: "a_rover",
+          agentId: "a_reviewer",
           sequence: 1,
           runtimes: [
             {
               ...telemetryFixture,
-              agentId: "a_rover",
-              runtimeId: "s_rook0001",
+              agentId: "a_reviewer",
+              runtimeId: "s_reviewer0001",
               active: true,
               presence: "busy",
             },
@@ -720,14 +720,14 @@ describe("rail agent details-only hover peek & context menu", () => {
       listener?.({
         watchId: watchIdCaptured,
         gatewayUrl: GATEWAY,
-        agentId: "a_rover",
+        agentId: "a_reviewer",
         kind: "frame",
         connectionGeneration: 1,
         subscriptionId: "sub-cmp",
         frame: {
           t: "runtime.snapshot",
           subscriptionId: "sub-cmp",
-          agentId: "a_rover",
+          agentId: "a_reviewer",
           sequence: 2,
           runtimes: [],
         },
@@ -742,20 +742,20 @@ describe("rail agent details-only hover peek & context menu", () => {
       listener?.({
         watchId: watchIdCaptured,
         gatewayUrl: GATEWAY,
-        agentId: "a_rover",
+        agentId: "a_reviewer",
         kind: "frame",
         connectionGeneration: 1,
         subscriptionId: "sub-cmp",
         frame: {
           t: "runtime.snapshot",
           subscriptionId: "sub-cmp",
-          agentId: "a_rover",
+          agentId: "a_reviewer",
           sequence: 3,
           runtimes: [
             {
               ...telemetryFixture,
-              agentId: "a_rover",
-              runtimeId: "s_rook0001",
+              agentId: "a_reviewer",
+              runtimeId: "s_reviewer0001",
               active: false,
               stoppedAt: now,
               presence: "offline",
@@ -777,7 +777,7 @@ describe("rail agent details-only hover peek & context menu", () => {
       listener?.({
         watchId: watchIdCaptured,
         gatewayUrl: GATEWAY,
-        agentId: "a_rover",
+        agentId: "a_reviewer",
         kind: "disconnected",
         connectionGeneration: 1,
         subscriptionId: "sub-cmp",
@@ -789,7 +789,7 @@ describe("rail agent details-only hover peek & context menu", () => {
       listener?.({
         watchId: watchIdCaptured,
         gatewayUrl: GATEWAY,
-        agentId: "a_rover",
+        agentId: "a_reviewer",
         kind: "connecting",
         connectionGeneration: 2,
         subscriptionId: "sub-cmp-2",
@@ -797,20 +797,20 @@ describe("rail agent details-only hover peek & context menu", () => {
       listener?.({
         watchId: watchIdCaptured,
         gatewayUrl: GATEWAY,
-        agentId: "a_rover",
+        agentId: "a_reviewer",
         kind: "frame",
         connectionGeneration: 2,
         subscriptionId: "sub-cmp-2",
         frame: {
           t: "runtime.snapshot",
           subscriptionId: "sub-cmp-2",
-          agentId: "a_rover",
+          agentId: "a_reviewer",
           sequence: 1,
           runtimes: [
             {
               ...telemetryFixture,
-              agentId: "a_rover",
-              runtimeId: "s_rook0001",
+              agentId: "a_reviewer",
+              runtimeId: "s_reviewer0001",
               active: true,
               presence: "busy",
               modelReport: {
@@ -834,7 +834,7 @@ describe("rail agent details-only hover peek & context menu", () => {
       members: [
         {
           agentId: "a_shared",
-          name: "rover",
+          name: "reviewer",
           sessionId: "s_shared",
           agent: "claude",
           role: null,
@@ -843,7 +843,7 @@ describe("rail agent details-only hover peek & context menu", () => {
         },
         {
           agentId: "a_shared",
-          name: "rover@box2",
+          name: "reviewer@box2",
           sessionId: "s_shared",
           agent: "codex",
           role: null,
@@ -898,17 +898,17 @@ describe("rail agent details-only hover peek & context menu", () => {
 
     const Rail = makeRailSection(ui);
     render(<Rail />);
-    // T-960: remote agents sit in a node group that starts collapsed.
+    // remote agents sit in a node group that starts collapsed.
     fireEvent.click(screen.getByRole("button", { name: "Remote · box2" }));
 
-    const peerRow = screen.getByRole("button", { name: /rook@box2/i });
+    const peerRow = screen.getByRole("button", { name: /reviewer@box2/i });
     fireEvent.pointerEnter(peerRow, { pointerType: "mouse" });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(400);
     });
 
     const peek = screen.getByTestId("nexus-agent-details-peek");
-    expect(peek.textContent).toContain("rover");
+    expect(peek.textContent).toContain("reviewer");
     expect(peek.textContent).toContain("@box2");
     expect(peek.textContent).toContain("Codex");
     expect(peek.textContent).toContain("Idle");
@@ -969,7 +969,7 @@ describe("rail agent details-only hover peek & context menu", () => {
     const Rail = makeRailSection(ui);
     render(<Rail />);
 
-    const row = screen.getByRole("button", { name: /rook/i });
+    const row = screen.getByRole("button", { name: /reviewer/i });
     // ZERO role pills on rail row.
     expect(row.querySelector(".nx-lane-tag")).toBeNull();
     expect(row.textContent).not.toContain("Designer");
@@ -983,7 +983,7 @@ describe("rail agent details-only hover peek & context menu", () => {
     // Title row has NO competing role pill; the role reads beside the project.
     expect(peek.querySelector(".nx-adp-title-row .nx-adp-tag")).toBeNull();
     expect(peek.textContent).toContain("Designer · egregore-lens");
-    // v5: no inline role picker in the Nexus preview (roles are assigned from
+    // no inline role picker in the Nexus preview (roles are assigned from
     // the row's Job role menu and in Projects).
     expect(within(peek).queryByRole("button", { name: "Job role" })).toBeNull();
 
@@ -1033,7 +1033,7 @@ describe("rail agent details-only hover peek & context menu", () => {
       deleteAgent: vi.fn(),
     } as unknown as NexusUi;
 
-    // v5: the Nexus rail preview has no role picker; the picker stays where
+    // the Nexus rail preview has no role picker; the picker stays where
     // roles are assigned (the Projects agent rows pass onSetJobRole). Drive
     // that peek directly, with the row's ⋯ after it as in the rails.
     void ui;
@@ -1045,13 +1045,13 @@ describe("rail agent details-only hover peek & context menu", () => {
           gatewayUrl={GATEWAY}
           onSetJobRole={vi.fn(async () => undefined)}
         >
-          <button type="button">rook</button>
+          <button type="button">reviewer</button>
         </AgentDetailsPeek>
-        <button type="button" aria-label="More agent actions" title="Actions for rover" />
+        <button type="button" aria-label="More agent actions" title="Actions for reviewer" />
         <button type="button">Next workbench control</button>
       </>,
     );
-    const row = screen.getByRole("button", { name: /^rook$/i });
+    const row = screen.getByRole("button", { name: /^reviewer$/i });
     act(() => row.focus());
     let roleTrigger = screen.getByRole<HTMLButtonElement>("button", { name: "Job role" });
     expect(roleTrigger.tabIndex).toBe(0);
@@ -1073,7 +1073,7 @@ describe("rail agent details-only hover peek & context menu", () => {
     // The redesigned row has its own ⋯ (More agent actions) after the peek's
     // control, so Tab leaves the peek onto that row's ⋯.
     expect(document.activeElement).toBe(
-      screen.getAllByRole("button", { name: "More agent actions" }).find((el) => el.getAttribute("title") === "Actions for rover"),
+      screen.getAllByRole("button", { name: "More agent actions" }).find((el) => el.getAttribute("title") === "Actions for reviewer"),
     );
 
     act(() => row.focus());

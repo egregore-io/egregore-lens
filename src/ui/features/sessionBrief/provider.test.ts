@@ -26,14 +26,14 @@ function register(
 
 describe("session brief provider seam", () => {
   it("resolves the first registration whose matcher claims the target", () => {
-    register((target) => target.agentName === "harbor", LaneA);
+    register((target) => target.agentName === "helper", LaneA);
     register((target) => Boolean(target.agentName), LaneB);
-    expect(resolveSessionBrief({ agentName: "harbor" })).toBe(LaneA);
-    expect(resolveSessionBrief({ agentName: "indigo" })).toBe(LaneB);
+    expect(resolveSessionBrief({ agentName: "helper" })).toBe(LaneA);
+    expect(resolveSessionBrief({ agentName: "inspector" })).toBe(LaneB);
   });
 
   it("returns null for unclaimed targets (kernel filler path)", () => {
-    register((target) => target.agentName === "harbor", LaneA);
+    register((target) => target.agentName === "helper", LaneA);
     expect(resolveSessionBrief({ sessionId: "s1" })).toBeNull();
     expect(resolveSessionBrief({})).toBeNull();
   });

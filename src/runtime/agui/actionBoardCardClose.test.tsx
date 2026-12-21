@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Close controls on the card and the row menu (gate 2, triage): Close…
+// Close controls on the card and the row menu (gate 2, manager): Close…
 // opens the shared close controls (Done or Abandon, with an optional note);
 // a closed ticket offers Reopen. The controls are the ticket lane's
 // TicketCloseControls, reused as they are.

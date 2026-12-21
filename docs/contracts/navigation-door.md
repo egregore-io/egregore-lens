@@ -1,10 +1,8 @@
 # Navigation Door Contract — standard-contract spec
 
-Status: RATIFIED (liv, 2026-07-04) · authored oscar · cara cross-review standing
-Tracker row: L2 in `internal/trackers/missing-contracts-hunt.md`
-Reference implementation of the pattern: `internal/design/header-contract.md`
-Evidence: `internal/msg/liv/contract-enforcement-audit.md` row 4
-> **Tracker** · row L2 · stage: **🟩 ENFORCED** · spec: oscar · build: percy
+Status: RATIFIED (editor, 2026-07-04) · authored oscar · author cross-review standing
+Tracker row: L2
+> **Tracker** · row L2 · stage: **🟩 ENFORCED** · spec: oscar · build: maintainer
 > 🟩 ENFORCED — branded NavProvenance + closed exemption set; main-region materialization door wired
 > Hub: [00-index.md](./00-index.md) · Burn-down: [PROD-READINESS.md](./PROD-READINESS.md)
 
@@ -121,9 +119,9 @@ smuggled truth is "this open belongs in history."
 - Market internals beyond the `record`-without-`to` exemption.
 - Wire/backend nav doors (→ L8 door-symmetry).
 
-## 6. Post-ratification rulings (recorded at merge, liv 2026-07-04)
+## 6. Post-ratification rulings (recorded at merge, editor 2026-07-04)
 
-- **Structural-path exemption reading — RATIFIED (cara), follow-up closed.**
+- **Structural-path exemption reading — RATIFIED (author), follow-up closed.**
   The reducer stamps `EXEMPT_REDUCER_STRUCTURAL` on three reducer-owned
   structural paths when the
   caller passes no provenance: `convertSurface` (in-place kind conversion),
@@ -135,11 +133,11 @@ smuggled truth is "this open belongs in history."
   reading cannot become an extension escape. These paths transform an
   already-authorized main layout; navigation enters only through the doors
   that assert.
-- **Tracked follow-up (non-blocking) — CLOSED (percy, 2026-07-05):** the
+- **Tracked follow-up (non-blocking) — CLOSED (maintainer, 2026-07-05):** the
   structural reducer paths now use the named `EXEMPT_REDUCER_STRUCTURAL`
   constant; `EXEMPT_LAYOUT_BOOTSTRAP` is reserved for initial layout
   bootstrap.
-- **Gate record:** liv probes 3/3 decisive on merge head `c7dbc3a`
+- **Gate record:** editor probes 3/3 decisive on merge head `c7dbc3a`
   (forge-resistance brand knockout → exactly the 2 forged tests red;
   closed-set `markExempt` injection → exactly the structural test red;
   door-disable at both reducer call sites → exactly the 2 I2 wiring tests

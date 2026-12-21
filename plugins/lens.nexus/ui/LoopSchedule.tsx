@@ -8,7 +8,7 @@ import { BackLink, dayStamp, machineTimeZone, zoneOption } from "./JobParts";
 const days = ["Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays", "Sundays"];
 const choices = ["Daily", "Weekdays", ...days];
 const short = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-/** The weekday codes nexus_sdk_jobs accepts (T-1528). */
+/** The weekday codes nexus_sdk_jobs accepts. */
 export const WEEKDAY_CODES = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
 
 /** True for an IANA zone this runtime knows. */
@@ -102,10 +102,10 @@ function nextPlanRun(plan: Plan, now: Date) {
 }
 
 /** What the schedule page hands back: the schedule text and, for daily and
- * weekly plans, the time zone and the chosen days (T-1528). */
+ * weekly plans, the time zone and the chosen days. */
 export type ScheduleChoice = { timeZone?: string; weekdays?: string[] };
 
-/** v5 Custom schedule page: repeat, days, local time and time zone, with a
+/** Custom schedule page: repeat, days, local time and time zone, with a
  * preview of the next run and who it reaches. */
 export function LoopSchedule({ value, timeZone, weekdays, change, back, backLabel, reach }: {
   value: string; timeZone?: string | null; weekdays?: readonly string[] | null;

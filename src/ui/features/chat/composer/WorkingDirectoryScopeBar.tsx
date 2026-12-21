@@ -7,10 +7,10 @@ type WorkingDirectory = NonNullable<ChatContract["core"]["composer"]["workingDir
 type ChannelFooter = NonNullable<ChatContract["core"]["composer"]["channelFooter"]>;
 
 /**
- * v23 A-051..A-054: quiet scope footer beneath the composer showing project,
- * reported working folder, and branch (when reported). T-969 / T-910 story 2:
+ * A-051..A-054: quiet scope footer beneath the composer showing project,
+ * reported working folder, and branch (when reported). story 2:
  * every chat host shows all three, wherever it sits; a narrow host (fold level
- * 1, narrow-v4) moves the project and folder into the composer's More and
+ * 1, narrow design) moves the project and folder into the composer's More and
  * keeps the branch. When the session owns a project picker, `projectPicker`
  * takes the read-only project note's seat.
  */
@@ -22,7 +22,7 @@ export function WorkingDirectoryScopeBar({
   /** The session's project picker; undefined keeps the read-only note. */
   projectPicker?: ReactNode;
 }) {
-  // T-910 story 2 (narrow-v4): at fold level 1 and below the project note and
+  // story 2 (narrow design): at fold level 1 and below the project note and
   // the working folder fold with the picker into the composer's More (which
   // lists them); the branch stays. Only when a full composer with More is
   // mounted in this host, so nothing is ever dropped.
@@ -75,7 +75,7 @@ export function WorkingDirectoryScopeBar({
   );
 }
 
-/** v23 A-171: quiet channel name and description footer under a channel composer. */
+/** A-171: quiet channel name and description footer under a channel composer. */
 export function ChannelScopeFooter({ channel }: { channel: ChannelFooter }) {
   const description = channel.description?.trim() || null;
   const name = channel.name.replace(/^#/, "");

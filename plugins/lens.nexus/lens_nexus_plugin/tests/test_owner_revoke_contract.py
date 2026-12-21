@@ -1,4 +1,4 @@
-"""T-1108 Part B r3 H2: the owner-passkey revoke contract with the Gateway.
+"""Part B r3 H2: the owner-passkey revoke contract with the Gateway.
 
 "Revoke everywhere" posts to the Gateway's POST /api/v1/devices/owner/revoke, which revokes every
 owner passkey and replies with the set it revoked (Nexus gateway/src/server/devices/routes.ts,

@@ -33,7 +33,7 @@ export type DocumentChipProps = {
 const folders = new Map<string, DocumentKind>([
   ["specs", "spec"], ["plans", "plan"], ["reports", "report"], ["briefs", "brief"],
   ["decisions", "decision"], ["research", "research"], ["reviews", "review"],
-  ["handoffs", "handoff"], [".trisha-handoff", "handoff"],
+  ["handoffs", "handoff"], [".pm-handoff", "handoff"],
 ]);
 
 // Presentation hint only. Never probe a document for its type or infer a verdict,

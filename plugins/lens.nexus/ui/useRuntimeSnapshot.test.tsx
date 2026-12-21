@@ -52,7 +52,7 @@ describe("runtime watch hook lifetime", () => {
     expect(hook.result.current?.phase).toBe("unavailable");
     hook.unmount();
   });
-  // T-910 story 2 r2: the watch is the agent lane's shared watch; it outlives
+  // story 2 r2: the watch is the agent lane's shared watch; it outlives
   // its last consumer by a short linger (a tab switch or restore does not
   // churn it), then stops and unwatches.
   it("starts only after actual listener registration and seats canonical empty snapshots", async () => {
@@ -111,7 +111,7 @@ describe("runtime watch hook lifetime", () => {
     expect(hook.result.current?.closed).toBe(false);
     hook.rerender({ target: { ...binding, runtimeId: "new" } });
     expect(hook.result.current?.runtime).toBeUndefined();
-    // T-910 story 2 r2: another runtime of the same agent reads the agent's
+    // story 2 r2: another runtime of the same agent reads the agent's
     // one shared watch; no second watch is started for it.
     await act(async () => {});
     expect(f.invoke.mock.calls.filter(([verb]) => verb === "runtime_watch")).toHaveLength(1);
@@ -199,7 +199,7 @@ describe("runtime watch hook lifetime", () => {
   });
 });
 
-// T-910 r2.1 (Tester): the shared watch's replay keeps 256 events. With more
+// (Sender): the shared watch's replay keeps 256 events. With more
 // frames than that on one socket, a consumer joining later (a second tab on
 // the same agent, or a tab back within the linger) must still sync: the
 // socket's "connecting" is sent once and must survive the bound.
@@ -249,7 +249,7 @@ describe("a late consumer of the shared watch syncs after many frames", () => {
     } finally { vi.useRealTimers(); }
   });
 });
-// T-910 r2.2 (Tester): a late consumer must end in the SAME state as an
+// (Sender): a late consumer must end in the SAME state as an
 // always-on consumer under the existing reducer's acceptance rules, however
 // long the stream: an invalid high-water mark, a same-revision conflict, a
 // report that drops modelReport, a reconnect mid-stream, and a higher
@@ -353,7 +353,7 @@ describe("a late consumer converges to the always-on consumer's state", () => {
 
 function bindingWithoutRuntime() { return { gatewayUrl: binding.gatewayUrl, agentId: binding.agentId }; }
 
-// T-910 r2.3 (Tester, review of cfd6b9d76): the hub's folded states must follow
+// (Sender, review of cfd6b9d76): the hub's folded states must follow
 // a mounted consumer across an ACTUAL closed reader and a NEW watch, and its
 // bound on tracked runtimes must never evict a subscribed runtime nor turn
 // lost history into a never-seen (revision 0) seed.

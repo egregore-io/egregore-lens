@@ -155,8 +155,11 @@ export function buildCodexTurns({
   }
 
   // Live output rows are real message items now (live response segments,
-  // component-id keyed) — the thinking indicator only fills the gap before
-  // the first live row or running tool appears.
+  // component-id keyed) — the thinking indicator only fills the gap after a
+  // user prompt or finished tool group while waiting for the next output.
+  // Never emit a standalone orphaned indicator on an empty stream or below an
+  // assistant message (e.g. cold boot before history or Nexus turns whose rows
+  // do not carry lens_ephemeral).
   const hasLiveResponseRow = collapsedStream.some(
     (item) =>
       item.kind === "message" &&
@@ -166,7 +169,12 @@ export function buildCodexTurns({
   const visibleRunningTool =
     lastGroupedItem?.kind === "tool_call_group" &&
     lastGroupedItem.calls.some((call) => call.status === "running");
-  if (inFlight && !hasLiveResponseRow && !visibleRunningTool) {
+  const canAttachThinking =
+    turnItems.length > 0 &&
+    lastGroupedItem != null &&
+    ((lastGroupedItem.kind === "message" && lastGroupedItem.role === "user") ||
+      (lastGroupedItem.kind === "tool_call_group" && !visibleRunningTool));
+  if (inFlight && !hasLiveResponseRow && canAttachThinking) {
     turnItems.push({ key: "thinking", kind: "thinking" });
   }
   flush();

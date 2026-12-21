@@ -1,5 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import type { PluginContext } from "../plugin-api";
+import {
+  getAutoApproveWarmCache,
+  invalidateAutoApproveCache,
+  setAutoApproveWarmEntry,
+  subscribeAutoApproveInvalidation,
+  WARM_UI_CACHE_TTL_MS,
+} from "../warmUiCache";
 
 export type AutoApproveScope = { gatewayUrl: string; agentId: string; sessionId: string; node?: string };
 type State = { enabled: boolean; revision: number };
@@ -37,6 +44,34 @@ type AutoApproveChangedDetail = {
   revision: number;
 };
 
+const autoApproveResetBound = new WeakSet<PluginContext>();
+
+function autoApproveScopeKey(scope: AutoApproveScope): string {
+  return `${scope.gatewayUrl}\u0000${scope.agentId}\u0000${scope.sessionId}\u0000${scope.node ?? ""}`;
+}
+
+function getAutoApproveCache(ctx: PluginContext) {
+  const cache = getAutoApproveWarmCache(ctx);
+  if (!autoApproveResetBound.has(ctx) && typeof ctx.events?.on === "function") {
+    autoApproveResetBound.add(ctx);
+    ctx.events.on<{ kind?: string }>("hook-requests", (event) => {
+      if (event?.kind === "auto-approve-reset") {
+        invalidateAutoApproveCache(ctx);
+      }
+    });
+  }
+  return cache;
+}
+
+function setCachedAutoApprove(ctx: PluginContext, scope: AutoApproveScope, state: State): void {
+  getAutoApproveCache(ctx);
+  setAutoApproveWarmEntry(ctx, autoApproveScopeKey(scope), {
+    enabled: state.enabled,
+    revision: state.revision,
+    cachedAtMs: Date.now(),
+  });
+}
+
 function sameScope(a: AutoApproveScope | null | undefined, b: AutoApproveScope | null | undefined): boolean {
   if (!a || !b) return false;
   return (
@@ -60,15 +95,35 @@ function broadcastAutoApproveChanged(scope: AutoApproveScope, state: State): voi
  * step with every other view of the same scope. */
 export function useAgentAutoApprove(ctx: PluginContext, scope: AutoApproveScope) {
   const { gatewayUrl, agentId, sessionId, node } = scope;
-  const [setting, setSetting] = useState<State | null>(null);
+  const cachedEntryInitial = node
+    ? null
+    : (getAutoApproveWarmCache(ctx).get(autoApproveScopeKey(scope)) ?? null);
+  const cachedInitial: State | null = cachedEntryInitial
+    ? { enabled: cachedEntryInitial.enabled, revision: cachedEntryInitial.revision }
+    : null;
+  const [setting, setSetting] = useState<State | null>(cachedInitial);
   const [busy, setBusy] = useState(false);
   const [issue, setIssue] = useState<AutoApproveIssue | null>(null);
   const operation = useRef(0);
-  const revisionSeen = useRef(-1);
+  const revisionSeen = useRef(cachedInitial ? cachedInitial.revision : -1);
 
   useEffect(() => {
-    revisionSeen.current = -1;
-    setSetting(null);
+    const currentScope: AutoApproveScope = {
+      gatewayUrl,
+      agentId,
+      sessionId,
+      ...(node ? { node } : {}),
+    };
+    const cachedEntry = node
+      ? null
+      : (getAutoApproveCache(ctx).get(autoApproveScopeKey(currentScope)) ?? null);
+    const cached: State | null = cachedEntry
+      ? { enabled: cachedEntry.enabled, revision: cachedEntry.revision }
+      : null;
+    const cacheFresh =
+      cachedEntry !== null && Date.now() - cachedEntry.cachedAtMs < WARM_UI_CACHE_TTL_MS;
+    revisionSeen.current = cached ? cached.revision : -1;
+    setSetting(cached);
     setBusy(false);
     setIssue(null);
     // The Gateway route is local to the chosen Gateway; a lane on another node has no setting here.
@@ -76,12 +131,6 @@ export function useAgentAutoApprove(ctx: PluginContext, scope: AutoApproveScope)
       setIssue(REMOTE_UNSUPPORTED);
       return;
     }
-    const currentScope: AutoApproveScope = {
-      gatewayUrl,
-      agentId,
-      sessionId,
-      ...(node ? { node } : {}),
-    };
     function refresh() {
       const load = ++operation.current;
       void ctx.backend.invoke<State>("agent_auto_approve_get", currentScope, { read: true }).then(state => {
@@ -92,6 +141,7 @@ export function useAgentAutoApprove(ctx: PluginContext, scope: AutoApproveScope)
           return;
         }
         revisionSeen.current = state.revision;
+        setCachedAutoApprove(ctx, currentScope, state);
         setSetting(state);
       }, (error: unknown) => {
         if (operation.current === load) setIssue(issueFrom(error, "read"));
@@ -101,10 +151,14 @@ export function useAgentAutoApprove(ctx: PluginContext, scope: AutoApproveScope)
       const revision = event?.revision;
       if (event?.kind !== "auto-approve-reset" || typeof revision !== "number" ||
           !Number.isSafeInteger(revision) || revision <= revisionSeen.current) return;
+      getAutoApproveCache(ctx).delete(autoApproveScopeKey(currentScope));
       revisionSeen.current = revision;
       setBusy(false);
       setIssue(null);
       setSetting(null);
+      refresh();
+    });
+    const offInvalidated = subscribeAutoApproveInvalidation(ctx, () => {
       refresh();
     });
     const onChanged = (event: Event) => {
@@ -116,15 +170,20 @@ export function useAgentAutoApprove(ctx: PluginContext, scope: AutoApproveScope)
       setBusy(false);
       setIssue(null);
       revisionSeen.current = detail.revision;
-      setSetting({ enabled: detail.enabled === true, revision: detail.revision });
+      const next = { enabled: detail.enabled === true, revision: detail.revision };
+      setCachedAutoApprove(ctx, currentScope, next);
+      setSetting(next);
     };
     if (typeof window !== "undefined") {
       window.addEventListener(AUTO_APPROVE_CHANGED_EVENT, onChanged);
     }
-    refresh();
+    if (!cacheFresh) {
+      refresh();
+    }
     return () => {
       ++operation.current;
       off?.();
+      offInvalidated();
       if (typeof window !== "undefined") {
         window.removeEventListener(AUTO_APPROVE_CHANGED_EVENT, onChanged);
       }
@@ -142,6 +201,7 @@ export function useAgentAutoApprove(ctx: PluginContext, scope: AutoApproveScope)
     }).then((state) => {
       if (operation.current === write) {
         revisionSeen.current = state.revision;
+        setCachedAutoApprove(ctx, { gatewayUrl, agentId, sessionId, ...(node ? { node } : {}) }, state);
         setSetting(state);
         broadcastAutoApproveChanged({ gatewayUrl, agentId, sessionId, node }, state);
       }

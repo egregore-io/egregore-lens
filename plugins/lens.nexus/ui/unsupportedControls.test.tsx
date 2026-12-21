@@ -114,7 +114,7 @@ describe("explicit unsupported model switch and compact in chat", () => {
     });
 
     const contract = createChatPlaneContract().buildConversation({
-      identity: { chatId: "t1050-unsupported", scope: "primary" },
+      identity: { chatId: "unsupported-controls", scope: "primary" },
       transcript: { messages: [], rows: [] },
       composer: {
         inFlight: false,
@@ -207,7 +207,7 @@ describe("explicit unsupported model switch and compact in chat", () => {
       <Dashboard params={{ view: "harness-status", harness: "opencode" }} active updateParams={() => {}} />,
     );
     expect(screen.getByTestId("nexus-harness-controls")).toBeTruthy();
-    // v5 wording: Ready / When offered by session / Not available.
+    // wording: Ready / When offered by session / Not available.
     expect(screen.getByTestId("nexus-harness-control-compact-headed").textContent).toContain("Not available");
     expect(screen.getByTestId("nexus-harness-control-compact-headed").getAttribute("data-support")).toBe("unsupported");
 

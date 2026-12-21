@@ -1,6 +1,6 @@
 # Shared Peek Protocol Contract (T-1735 / T-1739)
 
-Status: RATIFIED (Owner signed off T-1735 v2 / 18 checks, 2026-12-17) · authored Timber · host build Kernel
+Status: RATIFIED (Operator signed off T-1735 v2 / 18 checks, 2026-12-17) · authored Sender · host build Reviewer
 Hub: [00-index.md](./00-index.md) · Theme scoping: [overlay-host.md](./overlay-host.md#theme-inheritance-across-placements-t-1740)
 
 ## 1. Decision — one host frame, plugin-owned peeks, scoped themes

@@ -7,7 +7,6 @@ are distinct outcomes. The original S7a read-only view is historical.
 Owner: Action Board (Lens product state). Projects owns the `projects` rows
 and [C37](./action-board-store.md) the tracks a decision may name.
 Registry: [00-index.md](./00-index.md) (row C43)
-Design: `internal/plans/2026-11-22-action-board-decisions-design-triage.md`
 (body and the binding rulings of 2026-11-22; the rulings win where they
 differ). This contract number is C43; C42 stays reserved for the editor.
 
@@ -392,7 +391,7 @@ the backend's validation errors.
   through the real path; `scripts/dev/seed-isolated-decisions.test.mjs`: the
   dev seeding refusals and its seeds against the fake.
 
-## Asking identity metadata and outcome delivery (T-389, T-392; Owner 2026-11-27)
+## Asking identity metadata and outcome delivery (T-389, T-392; Operator 2026-11-27)
 
 Trusted local IPC may accept `asker: {kind: person|agent|system, id}` and
 `linked_ticket_id` on create. These are bounded descriptive metadata, not

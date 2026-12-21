@@ -1,5 +1,5 @@
 /**
- * T-1824 r3 regression guard: every shell/chrome/tab/rail/dock stylesheet must
+ * regression guard: every shell/chrome/tab/rail/dock stylesheet must
  * stay reachable from the boot entry graph (so cold start renders styled chrome
  * before any lazy surface loads), and every lazy surface chunk must statically
  * reach the stylesheets for its own rendered markup without freeloading on

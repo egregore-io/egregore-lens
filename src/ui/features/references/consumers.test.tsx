@@ -21,7 +21,7 @@ afterEach(async () => {
 
 const prose = Array.from({ length: REFERENCE_LINK_LIMIT }, (_, i) => `T-${i + 1}`).join(" ");
 const tail = [
-  "Then `T-9001`, `/home/owner/x/after.md` and [spec](https://example.org/spec \"lens-reference:ticket\").",
+  "Then `T-9001`, `/home/operator/x/after.md` and [spec](https://example.org/spec \"lens-reference:ticket\").",
   "A URL https://example.org/issues/T-9002 and code:",
   "```\nT-9003 in code\n```",
 ].join("\n\n");

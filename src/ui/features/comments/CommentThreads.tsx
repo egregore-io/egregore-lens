@@ -166,7 +166,7 @@ type ComposerTarget = readonly CommentDeliveryTarget[] | undefined;
 /** A click whose authority ended (comments refused, even if recovered, or the panel moved on) before it was sent. */
 const STALE_CLICK = "Comments became read-only or this panel moved on before this was sent: nothing was sent. Send again.";
 
-/** "triage", "triage and ray", "triage, ray and bravo". */
+/** "manager", "manager and ray", "manager, ray and reviewer". */
 function namesOf(targets: readonly CommentDeliveryTarget[]): string {
   const names = targets.map((target) => target.label);
   return names.length <= 1 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
@@ -399,7 +399,7 @@ function CommentThreadsPanel({
     else setComposingNew((current) => (current === local ? null : current));
   }, [composeRequest, local]);
   // The subject is done, dropped, decided or withdrawn: nothing starts or
-  // reopens here (Owner 2026-11-25); its discussions stay readable.
+  // reopens here; its discussions stay readable.
   const subjectClosed = state.subjectClosed;
   const showNewComposer =
     canWrite &&
@@ -450,20 +450,20 @@ function CommentThreadsPanel({
   const nameForRecipient = (recipient: CommentRecipientInput) =>
     allTargets.find((candidate) => sameRecipient(candidate.recipient, recipient))?.label
     ?? delivery?.storedRecipientLabel?.(recipient) ?? "Agent";
-  // The host's delivery as of its latest render, read AT SEND (T-981, Owner 12-10): who a
+  // The host's delivery as of its latest render, read AT SEND: who a
   // comment goes to is resolved from it at the click, never from a copy taken while typing.
   const deliveryRef = useRef(delivery);
   deliveryRef.current = delivery;
   const latestDelivery = useCallback(() => deliveryRef.current, []);
-  // Who a comment goes to (C40; Owner's rule of 2026-12-10): the owner first, then each agent
+  // Who a comment goes to (C40; the rule in the earlier design): the owner first, then each agent
   // its own text @mentions. The composer previews that (`recipientsDecision`); Send resolves
   // it again from live data at the click. With no delivery host (or a port that cannot
   // send): Save only. While the delivery is being read: not known yet.
   type Decision = RecipientDecision;
-  // @mentions (A-137 to A-140; T-1073 / T-1055 / T-978): linked project agents first (PM
+  // @mentions (A-137 to A-140): linked project agents first (PM
   // first), then unlinked live Gateway agents (`rosterTargets`), so @mentions route even when
   // an agent is not linked to the project or there is no project (a projectless task or
-  // file). T-978: same-name targets are deduped to the single best live identity.
+  // file). same-name targets are deduped to the single best live identity.
   const mentionTargets = useMemo(
     () => (deliveryOn ? mentionTargetsOf(delivery) : []),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -521,7 +521,7 @@ function CommentThreadsPanel({
   const newTarget = newDecision.targets;
 
   const edit = useCallback((key: string, text: string, voiceContext?: CommentVoiceContext) => {
-    // Nothing is bound while typing (T-981, Owner 12-10): mentions are read again at Send.
+    // Nothing is bound while typing: mentions are read again at Send.
     setDrafts((current) => editCommentDraft(current, key, text, voiceContext));
     setAcks((current) => (key in current ? withoutKey(current, key) : current));
   }, [setDrafts]);
@@ -536,7 +536,7 @@ function CommentThreadsPanel({
     setAcks((current) => ({ ...current, [key]: text }));
   };
 
-  // The Send of a comment (T-981, Owner 12-10): it is saved, then handed to Nexus for the
+  // The Send of a comment: it is saved, then handed to Nexus for the
   // owner and every agent it @mentions, resolved from the host's delivery AT THIS CLICK.
   const sendIntentFor = (key: string, written: string, saveOnly: boolean) => {
     if (!deliveryOn || saveOnly) return undefined;
@@ -552,7 +552,7 @@ function CommentThreadsPanel({
     const key = commentDraftKey(identity, thread.id);
     const written = readCommentDraft(drafts, key);
     if (!written.trim() || (chosen === undefined && !saveOnly)) return;
-    // Owner 12-10: the owner leads the comment it is sent to them in ("@triage I need this to change").
+    //: the owner leads the comment it is sent to them in ("@manager I need this to change").
     const body = !saveOnly && chosen?.length ? withOwnerLead(written, commentOwner) : written;
     const intent = sendIntent.capture();
     const send = sendIntentFor(key, written, saveOnly);
@@ -567,7 +567,7 @@ function CommentThreadsPanel({
     const written = readCommentDraft(drafts, newKey);
     // The host's refusal as of this render: checked again at the moment of saving.
     if (!written.trim() || (chosen === undefined && !saveOnly) || newThreadBlocked || checkingNew) return;
-    // Owner 12-10: the owner leads the comment it is sent to them in.
+    //: the owner leads the comment it is sent to them in.
     const body = !saveOnly && chosen?.length ? withOwnerLead(written, commentOwner) : written;
     // The CLICK's authority and owner, taken BEFORE any await (the host's
     // preflight check included): after each await they are checked again,

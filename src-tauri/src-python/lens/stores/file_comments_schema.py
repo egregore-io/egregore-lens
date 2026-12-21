@@ -18,7 +18,7 @@ captured; these tables hold what changes after it:
 - ``comment_file_owner_envelopes``: exact standalone-owner delivery text
   frozen with each admitted recipient, independent of later anchor moves.
 
-Not part of the C39 comment-table set (``comment_threads_v2_migration``
+Not part of the C39 comment-table set (``comment_threads_migration``
 recognises only its own tables). Additive migrations, one transaction, a
 read-only no-op when current (``lens.stores.additive_schema``).
 """

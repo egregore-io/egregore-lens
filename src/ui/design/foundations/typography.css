@@ -1,5 +1,5 @@
 @layer base {
-  /* THE root fix (Owner): one zoom source. 1rem = 16px at the default 17px
+  /* THE root fix (Operator): one zoom source. 1rem = 16px at the default 17px
      UI size; the UI font-size knob scales the document root and every
      rem-authored token and box follows. px stays for borders/hairlines
      and for values driven by their own knob (code font size). */
@@ -12,7 +12,7 @@
   /* Defaults MUST equal what the appearance defaults ship (appearance.ts
      DEFAULT_APPEARANCE) — the appearance compiler emits only user DELTAS,
      so an untouched knob renders from here. Values below were reconciled
-     2026-07-09: the old 15px/Inter-first set had silently drifted behind
+     the old 15px/Inter-first set had silently drifted behind
      the JS writer (theme-unification-plan.md P2). */
   :root {
     --lens-font-ui: "Google Sans Flex", "Google Sans Text", "Google Sans", Inter,
@@ -26,10 +26,10 @@
     /* Mono UI text (chips, ids, meta) — rides the code font, so the
        Code-font setting reaches every mono surface. Was a GHOST token:
        ~30 consumers referenced it with ui-monospace fallbacks (chat rows,
-       logs dock, nexus chips) and never saw the setting (Owner). */
+       logs dock, nexus chips) and never saw the setting (Operator). */
     --lens-font-mono: var(--lens-font-code);
     --lens-font-ui-size: 17px;
-    /* Chat rides the ONE zoom (Owner: two chat font sizes were one too
+    /* Chat rides the ONE zoom (Operator: two chat font sizes were one too
        many); code keeps its own knob. */
     --lens-font-chat-size: var(--lens-font-ui-size);
     --lens-font-code-size: 13px;

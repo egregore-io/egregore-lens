@@ -26,8 +26,8 @@ const quiet = { id: "quiet", name: "Quiet", status: "active" } as ProjectMeta;
 const busy = { ...quiet, id: "busy", name: "Busy" };
 const groups = [quiet, busy, { ...quiet, id: "archive", name: "Hidden", status: "archived" }].map(project => ({ project }));
 const open = vi.fn();
-const agent = { kind: "link", id: "member", linkId: "link", label: "Alpha", openable: true, state: "online" } as ProjectsHomeFleet["members"][number];
-const inactive = { ...agent, id: "down", linkId: "prior", label: "Bravo", state: "offline" as const };
+const agent = { kind: "link", id: "member", linkId: "link", label: "Ace", openable: true, state: "online" } as ProjectsHomeFleet["members"][number];
+const inactive = { ...agent, id: "down", linkId: "prior", label: "Bot", state: "offline" as const };
 const fleet: ProjectsHomeFleet = { members: [agent, inactive], links: [], manager: agent, working: 2, loaded: true, isCurrent: () => true, open, refreshLinks() {} };
 const elsewhere = { ...fleet, manager: null, members: [], working: 0 };
 const here = new Map([["busy", fleet], ["quiet", elsewhere]]);
@@ -48,21 +48,21 @@ it("uses the main pane's projected counts and Fleet, with working projects first
   expect(names()).toEqual(["Busy", "Quiet"]);
   expect(screen.queryByText("Hidden")).toBeNull();
   expect(within(screen.getByRole("button", { name: "Projects Center" })).getByText("5")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Chat with Alpha, project manager of Busy" }));
+  fireEvent.click(screen.getByRole("button", { name: "Chat with Ace, project manager of Busy" }));
   expect(open).toHaveBeenCalledWith(agent);
   expect(screen.queryByRole("group", { name: "Busy Fleet" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Busy" }));
   const group = within(screen.getByRole("group", { name: "Busy Fleet" }));
-  expect(group.queryByRole("button", { name: "Bravo" })).toBeNull();
+  expect(group.queryByRole("button", { name: "Bot" })).toBeNull();
   fireEvent.click(group.getByRole("button", { name: "1 inactive" }));
-  fireEvent.click(group.getByRole("button", { name: "Bravo" }));
+  fireEvent.click(group.getByRole("button", { name: "Bot" }));
   expect(open).toHaveBeenLastCalledWith(inactive);
   expect(go).not.toHaveBeenCalled();
   view.rerender(show("other-home"));
   expect(names()).toEqual(["Quiet", "Busy"]);
-  expect(screen.getByRole("button", { name: "Chat with Alpha, project manager of Quiet" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Chat with Ace, project manager of Quiet" })).toBeTruthy();
   view.rerender(show("unpublished"));
-  expect(screen.queryByRole("button", { name: /Chat with Ada/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Chat with Ace/ })).toBeNull();
 });
 
 it("carries shared theme targets on rail search, counts, manager and project row", () => {
@@ -71,7 +71,7 @@ it("carries shared theme targets on rail search, counts, manager and project row
   expect(screen.getByRole("searchbox").classList.contains("lens-input")).toBe(true);
   expect(screen.getByRole("button", { name: "Busy" }).closest(".lens-row")).toBeTruthy();
   expect(screen.getAllByLabelText("5 need you").every(node => node.classList.contains("lens-chip"))).toBe(true);
-  expect(screen.getByRole("button", { name: /Chat with Ada/ }).classList.contains("lens-icon-button")).toBe(true);
+  expect(screen.getByRole("button", { name: /Chat with Ace/ }).classList.contains("lens-icon-button")).toBe(true);
   fireEvent.change(screen.getByRole("searchbox"), { target: { value: "no match" } });
   expect(screen.getByText("No projects match.").closest(".lens-empty-state")).toBeTruthy();
 });

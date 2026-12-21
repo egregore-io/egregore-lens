@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-465 follow-up: Codex closes an unanswered question itself (~2 min). Nexus settles it as
+// follow-up: Codex closes an unanswered question itself (~2 min). Nexus settles it as
 // expired/timeout; Lens keeps the card as "Codex gave up waiting", and a late answer is sent to
 // the agent as an ordinary message. Secret questions are answered in the terminal only.
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";

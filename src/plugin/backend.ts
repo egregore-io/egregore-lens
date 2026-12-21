@@ -1,6 +1,6 @@
 /**
  * Plugin backend — FE view. Source: contract §2 (`ctx.backend`) + §3
- * (`BackendHost`, the python-side host felix owns). This file holds the
+ * (`BackendHost`, the python-side host collaborator owns). This file holds the
  * FRONTEND projection only: the manifest declaration + the `invoke` signature.
  *
  * The namespace is IMPLICIT and unforgeable. `ctx.backend.invoke("threads")`
@@ -25,7 +25,7 @@ export interface PluginBackendInvoke {
 }
 
 /**
- * How the kernel admits one backend call (T-910 r2.1/r2.2). By default a
+ * How the kernel admits one backend call (r2.2). By default a
  * call is admitted at once: controls and user actions (Stop, status, sends)
  * never wait. A view read says `read: true` and cleanup says `cleanup`; each
  * shares its own bounded lane of the bridge, so Stop always has room. A read
@@ -36,10 +36,10 @@ export type BackendInvokeOptions = {
   read?: boolean;
   /** Cleanup (an observer park/stop, an unwatch): its own bounded lane,
    * never behind reads. It is an obligation: never refused for waiting, and
-   * retried after a failed or refused send until one send succeeds (T-910
+   * retried after a failed or refused send until one send succeeds (
    * r2.3). A string is a coalescing key: a newer cleanup with the same key
    * supersedes a waiting or retrying older one, which settles undefined
-   * (T-910 r2.2). */
+   *. */
   cleanup?: boolean | string;
 };
 

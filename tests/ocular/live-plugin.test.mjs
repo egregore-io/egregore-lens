@@ -14,11 +14,11 @@ describe("live-plugin gate spine", () => {
   });
 
   it("attribution: human caller preserved, agent-as-caller refused, agent replies own rows only", () => {
-    const ids = { humanId: "h_owner", agentId: "a_codex" };
-    expect(attributionVerdict({ origin: "human", callerId: "h_owner" }, ids).ok).toBe(true);
+    const ids = { humanId: "h_host", agentId: "a_codex" };
+    expect(attributionVerdict({ origin: "human", callerId: "h_host" }, ids).ok).toBe(true);
     expect(attributionVerdict({ origin: "human", callerId: "a_codex" }, ids).ok).toBe(false);
     expect(attributionVerdict({ origin: "agent", authorId: "a_codex" }, ids).ok).toBe(true);
-    expect(attributionVerdict({ origin: "agent", authorId: "h_owner" }, ids).ok).toBe(false);
+    expect(attributionVerdict({ origin: "agent", authorId: "h_host" }, ids).ok).toBe(false);
     expect(attributionVerdict({ origin: "human" }, ids).ok).toBe(false); // no durable identity
   });
 
@@ -27,7 +27,7 @@ describe("live-plugin gate spine", () => {
   });
 });
 
-// Hostile-env pins (Prism, dm m_316bc6ca + m_b9639d55): hostStateRefused is
+// Hostile-env pins (Maintainer, dm m_316bc6ca + m_b9639d55): hostStateRefused is
 // DERIVED — every stateful root a canonical descendant of NEXUS_LAB_ROOT,
 // no env gateway/bearer pre-emption, no ambient host Nexus identity vars.
 import { mkdtempSync, mkdirSync, symlinkSync } from "node:fs";
@@ -70,9 +70,9 @@ describe("assertLabBinding hostile-env isolation", () => {
   });
 
   it("refuses HOME/NEXUS_HOME outside the lab root even when LAB_ROOT is /tmp", () => {
-    const { env } = labEnv({ HOME: "/home/developer" });
+    const { env } = labEnv({ HOME: "/home/operator" });
     expect(() => assertLabBinding(env)).toThrow(/HOME=.*escapes|does not exist/);
-    const { env: env2 } = labEnv({ NEXUS_HOME: "/home/developer/.nexus" });
+    const { env: env2 } = labEnv({ NEXUS_HOME: "/home/operator/.nexus" });
     expect(() => assertLabBinding(env2)).toThrow(/NEXUS_HOME/);
   });
 
@@ -314,8 +314,8 @@ describe("Worker's consolidated LP correction (m_555cc1d2)", () => {
     const { provenanceDelta } = await import("./live-drivers.mjs");
     const binding = { runId: "burn-1", readinessSha256: "a".repeat(64) };
     const mk = (over = {}) => ({
-      t: "input", session: "harbor", seq: 5,
-      clientMessageId: "lens:nexus:harbor:x1",
+      t: "input", session: "helper", seq: 5,
+      clientMessageId: "lens:nexus:helper:x1",
       runId: binding.runId, readinessSha256: binding.readinessSha256,
       ...over,
     });
@@ -331,14 +331,14 @@ describe("Worker's consolidated LP correction (m_555cc1d2)", () => {
   });
 
   it("provenance delta: missing/invalid expected readiness and missing/mismatched row readiness all reject", async () => {
-    // Prism m_4f5f9c89: a fresh observe row with a missing readinessSha256 —
+    // Maintainer m_4f5f9c89: a fresh observe row with a missing readinessSha256 —
     // exactly the preserved-lab process shape — must never correlate, and a
     // caller without a valid expected readiness must be refused up front.
     const { provenanceDelta } = await import("./live-drivers.mjs");
     const binding = { runId: "burn-1", readinessSha256: "a".repeat(64) };
     const mk = (over = {}) => ({
-      t: "input", session: "harbor", seq: 5,
-      clientMessageId: "lens:nexus:harbor:x1",
+      t: "input", session: "helper", seq: 5,
+      clientMessageId: "lens:nexus:helper:x1",
       runId: binding.runId, readinessSha256: binding.readinessSha256,
       ...over,
     });
@@ -535,7 +535,7 @@ describe("canonical attribution rows (Researcher m_f1d3508d)", () => {
 
   it("session ops: caller identity comes from a NEW completed command.receipt PROVENANCE row, never assumed", async () => {
     // The agent-session WebSocket is owned by the Python ObserveReader —
-    // renderer CDP sees NONE of its frames (Prism m_647f2264). The only
+    // renderer CDP sees NONE of its frames (Maintainer m_647f2264). The only
     // honest source is the backend's evidence JSONL delta.
     const { receiptAttribution } = await import("./live-drivers.mjs");
     const row = {

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-1561 HOLD (Tester, 4872b1821): focused tests for the fixes his probes (TimberGate.test.tsx) don't cover.
+// HOLD (Sender, 4872b1821): focused tests for the fixes his probes (DesignRunGate.test.tsx) don't cover.
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { useState } from "react";
@@ -167,7 +167,7 @@ it("a phone picture reports its page height so pins land on it", () => {
 it("under Note, a click on another board's picture makes it live and picks at the same point", () => {
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
     { left: 0, top: 0, width: 200, height: 100, right: 200, bottom: 100, x: 0, y: 0, toJSON: () => ({}) } as DOMRect);
-  // T-1764: a wide pane, so the Canvas tiles hold the note card and Note stays on the Canvas.
+  // a wide pane, so the Canvas tiles hold the note card and Note stays on the Canvas.
   if (!globalThis.CSS?.escape) vi.stubGlobal("CSS", { escape: (value: string) => value });
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(2400);
   vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(1600);
@@ -178,7 +178,7 @@ it("under Note, a click on another board's picture makes it live and picks at th
   expect(host?.pickAt).toMatchObject({ x: 0.25, y: 0.25 });
 });
 
-// Tester HOLD r2 (99e88b715): his three probes, kept as regression tests.
+// Sender HOLD r2 (99e88b715): his three probes, kept as regression tests.
 const initialTarget={...sampleRun.default,version:1}
 function twoVersions(){
  runtimeFixture.runtime={comments:{review:{open:async()=>({versions,marks:[]})}}}

@@ -13,7 +13,7 @@
   contain: layout style;
   overflow-x: hidden;
   overflow-y: auto;
-  overflow-anchor: auto;
+  overflow-anchor: none;
   overscroll-behavior-y: contain;
   -webkit-overflow-scrolling: touch;
   scroll-behavior: auto;
@@ -63,6 +63,20 @@
   animation: lens-turn-arrive 260ms cubic-bezier(0.2, 0.75, 0.22, 1) both;
 }
 
+/* Soft opacity-only reveal when settled rows replace a loading skeleton (zero layout shift). */
+.lens-copilot[data-transcript-reveal="true"] .lens-copilot__column {
+  animation: lens-transcript-reveal 150ms cubic-bezier(0.2, 0, 0, 1) both;
+}
+
+@keyframes lens-transcript-reveal {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
 @keyframes lens-turn-arrive {
   from {
     opacity: 0;
@@ -79,22 +93,19 @@
     transition: none;
   }
 
-  .lens-copilot__turn[data-turn-enter="true"] {
+  .lens-copilot__turn[data-turn-enter="true"],
+  .lens-copilot[data-transcript-reveal="true"] .lens-copilot__column {
     animation: none;
   }
 }
 
-/* The transcript keeps its full scroll area. Only the button floats above
-   the bottom fade (10), below composer chrome (20). On phones the composer
-   follows the transcript in normal flow. */
-[data-lens-mobile] .lens-copilot__latest {
-  inset-block-end: var(--lens-space-2);
-}
-
+/* The transcript keeps its full scroll area. Float the button cleanly above
+   the bottom fade (10) and composer/attention chrome (20) with breathing room.
+   On phone layout the composer follows the transcript in normal flow. */
 .lens-copilot__latest {
   position: absolute;
   grid-row: 1 / 2;
-  inset-block-end: max(var(--lens-space-2), var(--lens-copilot-bottom-occlusion, 0px));
+  inset-block-end: calc(var(--lens-copilot-bottom-occlusion, 0px) + var(--lens-space-2));
   inset-inline: 0;
   margin-inline: auto;
   inline-size: max-content;
@@ -113,6 +124,10 @@
   font-size: var(--lens-text-xs);
   font-variant-numeric: tabular-nums;
   cursor: pointer;
+}
+
+html[data-lens-phone] .lens-copilot__latest {
+  inset-block-end: var(--lens-space-2);
 }
 
 .lens-copilot__latest:is(:hover, :focus-visible) {

@@ -1,4 +1,4 @@
-"""Swappable StorageBackend contract and backend factory for the Lens Storage Standard (T-1896).
+"""Swappable StorageBackend contract and backend factory for the Lens Storage Standard.
 
 SQLite (``SQLiteDataEngine``) is the local-first default. Postgres
 (``PostgresDataBackend``) plugs into the exact same ``StorageBackend`` protocol
@@ -30,7 +30,7 @@ from lens.plugin.data.query import ExtFilter, Filter, OrderBy
 
 @runtime_checkable
 class StorageBackend(Protocol):
-    """Swappable storage engine protocol consumed by ``DataLayer`` (T-1896)."""
+    """Swappable storage engine protocol consumed by ``DataLayer`` ."""
 
     backend_kind: str
 
@@ -243,7 +243,7 @@ class StorageBackend(Protocol):
 
 
 class PostgresDataBackend:
-    """UNIMPLEMENTED placeholder for a future Postgres ``StorageBackend`` (T-1896).
+    """UNIMPLEMENTED placeholder for a future Postgres ``StorageBackend``.
 
     Postgres support is planned for a later hosted/team deployment phase; today
     only ``SQLiteDataEngine`` is implemented. Selecting ``postgres`` reserves

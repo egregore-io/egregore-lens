@@ -1,5 +1,5 @@
 /**
- * Provider-agnostic Nexus Manager client & local UI preferences (T-1310 §9.2–9.3).
+ * Provider-agnostic Nexus Manager client & local UI preferences (§9.2–9.3).
  *
  * Talks exclusively to Gateway's neutral `/api/v1/accounts*` and
  * `/api/v1/identities/:agentId/accounts/*` surface via `lens.nexus` backend commands.

@@ -1,4 +1,4 @@
-"""Regression tests for T-1485: zero Pydantic schema warnings and stdlib-only agent scripts."""
+"""Regression tests for zero Pydantic schema warnings and stdlib-only agent scripts."""
 from __future__ import annotations
 
 import json

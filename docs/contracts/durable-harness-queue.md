@@ -1,6 +1,6 @@
 # Durable Harness Queue (C26)
 
-**Status:** 🟦 DEFINED · **Authority:** Owner, 2026-07-11 · **Scope:** every
+**Status:** 🟦 DEFINED · **Authority:** Operator, 2026-07-11 · **Scope:** every
 Nexus/Egregore harness lane exposed through Lens
 
 Lens renders and controls a durable runtime queue. It never creates a second,

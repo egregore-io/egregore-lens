@@ -109,12 +109,8 @@ Do not work from vibes alone. Check the relevant plan first.
   footer, wire, or lifecycle seams.
 - `docs/contracts/*.md` — ratified contracts. Behavior that violates them is
   a bug; new load-bearing seams need a contract before implementation.
-- `docs/action-board-extension-plan.md` — current Action Board plan. Treat
-  this as canonical for the extension direction.
 - `features.md` — committed roadmap and architecture decisions.
-- `wishlist.md` — framework asks Lens has discovered while integrating.
 - `DESIGN.md` — visual/design guidance.
-- `prototypes/` — exploratory sketches only.
 
 ### Egregore Canon
 
@@ -124,32 +120,6 @@ In the sibling repo:
 - `../egregore-v2/README.md` — prompt-as-DOM thesis.
 - `../egregore-v2/docs/core-concepts/*.mdx` — public explanation of PACT,
   agents, messaging, providers, context management, and scheduling.
-- `../egregore-v2/internal/plans/index.md` — active roadmap and plan index.
-- `../egregore-v2/internal/plans/completed-plans.md` — completed work.
-
-Deep-plan anchors:
-
-- Session authority:
-  `internal/plans/egregore-session-runner-authority-plan.md`
-- Message queue:
-  `internal/plans/session-runner-message-queue-plan.md`
-- Native PACT storage:
-  `internal/plans/pact-file-format/`
-- Lens/session store alignment:
-  `internal/plans/lens-session-store-plan.md`
-- Peer/Overseer substrate:
-  `internal/plans/root-overseer-peer-auxiliary-base-plan.md`
-- Archive/event scaffolds:
-  `internal/plans/archive-scaffold-plan.md`
-- Workflow future:
-  `internal/plans/emergent-workflow-engine-plan.md`
-  and `internal/plans/graph-driven-execution.md`
-- Validation gaps:
-  `internal/plans/workflow-behavior-tests-plan.md`
-  and `internal/plans/hook-behavior-tests-plan.md`
-
-Older documents in `../egregore-v2/internal/docs/` can explain strategic
-intent, but implementation should follow the active `internal/plans/` files.
 
 ## Layer Ownership
 
@@ -170,8 +140,8 @@ intent, but implementation should follow the active `internal/plans/` files.
   Tool Curator, Retagger, archive/event scaffolds.
 - Runtime-level event semantics.
 
-If Lens wants to expose one of these and Egregore lacks the primitive, add a
-framework ask to `wishlist.md` or implement the primitive in `egregore-v2`.
+If Lens wants to expose one of these and Egregore lacks the primitive, implement
+the primitive in `egregore-v2`.
 Do not make a permanent Lens-only runtime substitute.
 
 ### Egregore Lens Owns
@@ -349,8 +319,6 @@ such as the planned `ViewportMixin`/`ArchiveScaffold` shapes, not bespoke Lens
 pagination semantics that the model cannot see.
 
 ## Action Board: First Real Extension
-
-Canonical plan: `docs/action-board-extension-plan.md`.
 
 Action Board is Lens-owned product state, but it is designed to hand work to
 Egregore intentionally.

@@ -599,47 +599,47 @@ export type ChatComposerContract = {
   workingDirectory?: {
     path: string | null;
     status: "reported" | "unavailable";
-    /** Optional project display name bound to this lane/session (v23 A-051). */
+    /** Optional project display name bound to this lane/session (A-051). */
     project?: string | null;
-    /** Optional git branch/worktree label bound to this cwd (v23 A-053). */
+    /** Optional git branch/worktree label bound to this cwd (A-053). */
     branch?: string | null;
   };
   /** Read-only, adapter-reported session runtime presentation ("headed" or
    * "headless"). Omitted when unknown, disconnected, retired, or not a
    * runtime-backed session. Display evidence only. */
   runtimeMode?: "headed" | "headless";
-  /** v23 A-056: interactive Monitor door into a headed agent's live terminal.
+  /** A-056: interactive Monitor door into a headed agent's live terminal.
    * Present ONLY for headed agents that support attach; omitted for headless. */
   terminalDoor?: {
     label: string;
     disabledReason?: string | null;
-    /** "agent" (default): the headed agent's live terminal. "shell" (T-910 story 3):
+    /** "agent" (default): the headed agent's live terminal. "shell" (story 3):
      * the session's own Shell tab, opened or jumped to. Only the mark differs. */
     kind?: "agent" | "shell";
     /** `trusted`: the operator's own click or key (isTrusted), for doors that start a
-     * session Shell only on operator input (T-975). */
+     * session Shell only on operator input. */
     onOpen(input?: { trusted: boolean }): void;
   };
-  /** v23 A-049: direct Compact action inside the Context ring popover that
+  /** A-049: direct Compact action inside the Context ring popover that
    * preserves the composer draft and attachments. */
   compactAction?: {
     label?: string;
     disabledReason?: string | null;
     run(): Promise<void> | void;
   };
-  /** v23 A-050: direct Open Brief action inside the Context ring popover.
-   * T-969: also the pane's own Brief control beside the ring. The session
+  /** A-050: direct Open Brief action inside the Context ring popover.
+   * also the pane's own Brief control beside the ring. The session
    * owner opens THIS session's Brief in the window's rail (beside the pane
    * when the pane is itself in the rail), whatever the pane's placement. */
   inspectBrief?: () => void;
-  /** T-969: why this session's Brief cannot open from its pane (for example
+  /** why this session's Brief cannot open from its pane (for example
    * a peer lane whose Brief lives on its own machine). Drawn as a disabled
    * Brief control; ignored when inspectBrief is supplied. */
   inspectBriefUnavailableReason?: string;
-  /** T-969: this pane's own project scope. The picker lists Lens projects and
+  /** this pane's own project scope. The picker lists Lens projects and
    * the session owner records the choice for ITS session only. */
   projectScope?: ChatProjectScopeAction;
-  /** v23 A-171: quiet channel scope description rendered under a channel composer. */
+  /** A-171: quiet channel scope description rendered under a channel composer. */
   channelFooter?: {
     name: string;
     description?: string | null;
@@ -649,10 +649,15 @@ export type ChatComposerContract = {
    * "submit" delegates to submit regardless of the displayed activity bit.
    * This is a UI action policy, not proof of native delivery capability. */
   defaultSubmitMode?: "submit" | "steer";
+  /** the rule (Lens never holds a send): while the phone link reconnects,
+   * an ordinary submit still goes out at once and the transport queues it in
+   * order behind any pending prompt (session prompts carry a clientMessageId
+   * end to end). Absent: a send made while reconnecting is held as a draft. */
+  queuesWhileReconnecting?: boolean;
   /** Mid-turn injection: redirect the backend WHILE a turn runs, without
    * waiting for the boundary (submit while inFlight = queue). Optional and
    * per-backend — absent means the backend can't steer and the UI must not
-   * offer it. (Owner 2026-07-11: hooks/steer are Lens-core generics.) */
+   * offer it. (hooks/steer are Lens-core generics.) */
   steer?(input: ChatInput): Promise<void> | void;
   /** Retry a proved failed outgoing row in place; the source owns its exact identity and admission. */
   retryOutgoing?(rowId: string): Promise<void> | void;
@@ -675,7 +680,7 @@ export type ChatLifecycleContract = {
   status: ChatSessionStatus;
   ready: boolean;
   inFlight: boolean;
-  /** True when the agent still has live background work/subagents (T-1184) even if the
+  /** True when the agent still has live background work/subagents even if the
    * foreground turn has stopped. */
   backgroundWorkActive?: boolean;
   bootError: string | null;
@@ -749,6 +754,8 @@ export type ChatProfileAddOnCapability = {
     title: string;
     readOnly: boolean;
     catalogWarning?: string;
+    /** Safe inline feedback for a failed or uncertain pick in this lane. */
+    selectionError?: string;
     /** Why the model list is read-only. Model writability is separate from
      * option writability: a read-only model can still carry writable
      * `modelOptions`, which the picker then offers on their own. */
@@ -827,6 +834,8 @@ export type ChatQueueAddOnCapability = {
   removeQueuedMessage?(id: string): Promise<void> | void;
   /** Client queue: explicit recovery of a held (failed) row. */
   retryQueuedMessage?(id: string): Promise<void> | void;
+  /** Runtime queue: discard a `discardable` failed row at its source. */
+  discardQueuedMessage?(id: string): Promise<void> | void;
   sendQueuedMessages?(ids?: string[]): Promise<void> | void;
   cancelQueuedMessage?(
     id: string,
@@ -850,7 +859,7 @@ export type ChatQueueAddOnCapability = {
   sendQueuedNow?(): Promise<void> | void;
   /** Why Send queued now is unavailable on this lane. */
   sendNowDisabledReason?: string;
-  /** Live TUI tray + Nexus overflow summary synced from Nexus (T-1120). */
+  /** Live TUI tray + Nexus overflow summary synced from Nexus. */
   nativeQueueSummary?: {
     trayCount: number;
     trayMessageCount: number;

@@ -10,7 +10,7 @@ import {
   setRailShellNarrowForTests,
 } from "./railShell";
 
-// The saved preference is the layout store's left-rail chrome (T-639 Step 5);
+// The saved preference is the layout store's left-rail chrome (Step 5);
 // a sink stands in for it. Narrow and peek never reach it.
 let saved: { mode: string; domain: string } | null = null;
 function persisted() {

@@ -1,9 +1,9 @@
-// Agent sections shared by the Nexus profile (profile-v7) and the Agent
-// Brief (agent-brief-v7): the avatar picker, the account switch, the Skills
+// Agent sections shared by the Nexus profile (profile design) and the Agent
+// Brief (agent-brief design): the avatar picker, the account switch, the Skills
 // and tools library, read-only Access and the next-start notice. One copy;
 // both pages render these. Grants write the `agent:<id>` launch-config scope
 // and load on the agent's next boot (D-115). Access is read-only (D-119a).
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
   ArrowUpRight,
@@ -29,6 +29,13 @@ import { avatarForMember, type NexusAvatar, type NexusSnapshot } from "../store"
 import { harnessKind, isRemoteMember, memberIdentity, type NexusMember } from "../model";
 import { Identicon } from "../identicon";
 import { ACCOUNTS_CHANGED, createNexusManagerClient, type AccountView } from "../nexusManagerApi";
+import {
+  getAgentGrantsWarmCache,
+  invalidateAgentGrantsCache,
+  setAgentGrantsWarmEntry,
+  subscribeAgentGrantsInvalidation,
+  WARM_UI_CACHE_TTL_MS,
+} from "../warmUiCache";
 import { sameHarness, signInHostFromUi } from "../accountSignIn";
 import { AccountSignInDialog } from "./AccountSignIn";
 import {
@@ -42,11 +49,8 @@ import {
   readAccessSummary,
   readAgentLibrary,
   serverPatch,
-  serverResetPatch,
   skillPatch,
   skillUsers,
-  toolPatch,
-  toolResetPatch,
   type AccessSummary,
   type AgentLibrary,
   type LibrarySkillSource,
@@ -56,7 +60,12 @@ import {
 import {
   createMcpGrantsClient,
   explainEffectiveAccess,
+  formatBlockedByReason,
+  isEffectiveGrantLocked,
   overrideEffectForTarget,
+  subscribeMcpHubChanged,
+  type AgentToolRequirementsResponse,
+  type McpGrantControlState,
   type McpGrantEffectiveResponse,
 } from "../mcpGrantsApi";
 import { findExactRuntimeForMember } from "./CompactingStrip";
@@ -183,18 +192,24 @@ const KIND_LABEL: Record<ServerView["kind"], string> = { nexus: "Nexus", hub: "H
 const SHOWN = 5;
 
 type Write = (patch: RoleAgentConfigSetScopeInput) => void;
+type HubGrantWrite = (target: string, next: McpGrantControlState) => void;
+type HubToolsReset = (provider: string, tools: readonly string[]) => void;
 
 function SkillRow({
   skill,
   servers,
   readOnly,
+  hubReadOnly,
   write,
+  onHubGrant,
   agentId,
 }: {
   skill: SkillView;
   servers: readonly ServerView[];
   readOnly: boolean;
+  hubReadOnly: boolean;
   write: Write;
+  onHubGrant?: HubGrantWrite;
   agentId: string;
 }) {
   const on = new Set(servers.filter((s) => s.on).map((s) => s.name));
@@ -234,20 +249,39 @@ function SkillRow({
           ))}
         </div>
       ) : null}
-      {skill.missing.map((n) => (
-        <div key={n.server} className="nx-ap-warning" data-testid={`nexus-skill-warning-${skill.name}-${n.server}`}>
-          <Plug size={13} aria-hidden="true" />
-          <span>
-            Needs {n.server}
-            {n.write ? "" : ", not set up"}
-          </span>
-          {n.write && !readOnly ? (
-            <button type="button" onClick={() => write(n.write!)}>
-              Turn on
-            </button>
-          ) : null}
-        </div>
-      ))}
+      {skill.missing.map((n) => {
+        const hubBlocked = n.hubGrantTarget ? n.canGrantForAgent === false : false;
+        const blockedHint = n.hubGrantTarget ? formatBlockedByReason(n.blockedBy, !hubBlocked) : null;
+        return (
+          <div key={n.server} className="nx-ap-warning" data-testid={`nexus-skill-warning-${skill.name}-${n.server}`}>
+            <Plug size={13} aria-hidden="true" />
+            <span>
+              Needs {n.server}
+              {n.hubGrantTarget
+                ? blockedHint
+                  ? ` (${blockedHint})`
+                  : ""
+                : n.write
+                  ? ""
+                  : ", not set up"}
+            </span>
+            {n.hubGrantTarget && onHubGrant && !hubReadOnly ? (
+              <button
+                type="button"
+                disabled={hubBlocked}
+                title={blockedHint ?? undefined}
+                onClick={() => onHubGrant(n.hubGrantTarget!, "allow")}
+              >
+                Turn on
+              </button>
+            ) : n.write && !readOnly ? (
+              <button type="button" onClick={() => write(n.write!)}>
+                Turn on
+              </button>
+            ) : null}
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -256,7 +290,10 @@ function ServerRow({
   server,
   skills,
   readOnly,
+  hubReadOnly,
   write,
+  onHubGrant,
+  onResetHubTools,
   agentId,
   open,
   onToggleOpen,
@@ -264,12 +301,18 @@ function ServerRow({
   server: ServerView;
   skills: readonly SkillView[];
   readOnly: boolean;
+  hubReadOnly: boolean;
   write: Write;
+  onHubGrant?: HubGrantWrite;
+  onResetHubTools?: HubToolsReset;
   agentId: string;
   open: boolean;
   onToggleOpen: () => void;
 }) {
   const users = skillUsers(server.name, skills);
+  const reqLabels = server.requiredBy
+    .filter((src) => !(src.kind === "skill" && users.includes(src.label)))
+    .map((src) => `${src.kind}: ${src.label}`);
   // Only Hub servers enforce per-tool grants (nexus-mcp-hub); custom stdio/http servers are server-level only.
   const hubTools = server.kind === "hub" || server.kind === "nexus";
   const count = server.tools.length
@@ -277,26 +320,47 @@ function ServerRow({
       ? `${server.tools.length - server.offTools.size} of ${server.tools.length} tools`
       : `${server.tools.length} tools`
     : server.summary;
-  const meta = [count, users.length ? `Used by ${users.join(", ")}` : null].filter(Boolean).join(" · ");
-  const canOpen = server.on && server.tools.length > 0;
+  const hubLocked = server.kind === "hub" && isEffectiveGrantLocked(server);
+  const blockedHint =
+    server.kind === "hub" ? formatBlockedByReason(server.blockedBy, server.globalEnabled) : null;
+  const meta = [
+    count,
+    blockedHint,
+    users.length ? `Used by ${users.join(", ")}` : null,
+    reqLabels.length ? `Required by ${reqLabels.join(", ")}` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const canOpen = (server.on || server.kind === "hub") && server.tools.length > 0;
   const shown = open && canOpen;
-  const perTool = server.kind === "hub" && !readOnly;
+  const perTool = server.kind === "hub" && !hubReadOnly && Boolean(onHubGrant);
+  const switchDisabled =
+    server.locked ||
+    (server.kind === "hub" ? hubReadOnly || !onHubGrant || hubLocked : readOnly);
+  const switchTitle = server.locked
+    ? "Always on"
+    : blockedHint ?? undefined;
   return (
-    <div className="nx-ap-entry" data-on={server.on} data-testid={`nexus-mcp-${server.name}`}>
+    <div
+      className="nx-ap-entry"
+      data-on={server.on}
+      data-hub-locked={hubLocked || undefined}
+      data-testid={`nexus-mcp-${server.name}`}
+    >
       <div className="nx-ap-mainrow">
         <div className="nx-ap-item">
           <b>{server.name}</b>
-          {server.locked ? <Lock size={12} aria-hidden="true" /> : null}
+          {server.locked || hubLocked ? <Lock size={12} aria-hidden="true" /> : null}
           <span className="nx-ap-source">{KIND_LABEL[server.kind]}</span>
         </div>
         <div className="nx-ap-row-actions">
-          {server.kind === "hub" && server.hasAgentOverride && !readOnly ? (
+          {server.kind === "hub" && server.hasAgentOverride && !hubReadOnly && onHubGrant ? (
             <button
               type="button"
               className="nx-ap-reset"
               aria-label={`Reset ${server.name} to default`}
               title="Clear explicit agent override and fall back to default policy"
-              onClick={() => write(serverResetPatch(agentId, server))}
+              onClick={() => onHubGrant(server.name, "default")}
             >
               Reset to default
             </button>
@@ -304,9 +368,16 @@ function ServerRow({
           <Switch
             checked={server.on}
             label={`${server.on ? "Revoke" : "Grant"} ${server.name}`}
-            disabled={server.locked || readOnly}
-            title={server.locked ? "Always on" : undefined}
-            onChange={(next) => write(serverPatch(agentId, server, next))}
+            disabled={switchDisabled}
+            title={switchTitle}
+            onChange={(next) => {
+              if (server.kind === "hub") {
+                onHubGrant?.(server.name, next ? "allow" : "deny");
+              } else {
+                const patch = serverPatch(agentId, server, next);
+                if (patch) write(patch);
+              }
+            }}
           />
         </div>
       </div>
@@ -327,18 +398,33 @@ function ServerRow({
       {shown ? (
         <>
           <div className="nx-ap-tags nx-ap-tools">
-            {server.tools.map(({ name: t, description }) => {
+            {server.tools.map((tool) => {
+              const t = tool.name;
               const allowed = !server.offTools.has(t);
-              const hint = hubTools ? [description, allowed ? "Allowed" : "Denied"].filter(Boolean).join(" · ") : description;
-              const icon = allowed ? <Check size={13} aria-hidden="true" /> : <Minus size={13} aria-hidden="true" />;
+              const toolLocked = server.kind === "hub" && isEffectiveGrantLocked(tool);
+              const toolBlockedHint =
+                server.kind === "hub" ? formatBlockedByReason(tool.blockedBy, tool.globalEnabled) : null;
+              const hint = hubTools
+                ? [tool.description, toolBlockedHint ?? (allowed ? "Allowed" : "Denied")]
+                    .filter(Boolean)
+                    .join(" · ")
+                : tool.description;
+              const icon = toolLocked ? (
+                <Lock size={12} aria-hidden="true" />
+              ) : allowed ? (
+                <Check size={13} aria-hidden="true" />
+              ) : (
+                <Minus size={13} aria-hidden="true" />
+              );
               return perTool ? (
                 <button
                   key={t}
                   type="button"
                   className="nx-ap-tag"
                   aria-pressed={allowed}
+                  disabled={toolLocked}
                   title={hint}
-                  onClick={() => write(toolPatch(agentId, server.name, t, !allowed))}
+                  onClick={() => onHubGrant?.(`${server.name}/${t}`, allowed ? "deny" : "allow")}
                 >
                   {icon}
                   {t}
@@ -350,13 +436,13 @@ function ServerRow({
               );
             })}
           </div>
-          {perTool && server.overriddenTools.size > 0 ? (
+          {perTool && server.overriddenTools.size > 0 && onResetHubTools ? (
             <div className="nx-ap-tool-reset-row">
               <button
                 type="button"
                 className="nx-ap-reset"
                 aria-label={`Reset tool overrides for ${server.name}`}
-                onClick={() => write(toolResetPatch(agentId, server.name, [...server.overriddenTools]))}
+                onClick={() => onResetHubTools(server.name, [...server.overriddenTools])}
               >
                 Reset {server.overriddenTools.size} tool {server.overriddenTools.size === 1 ? "override" : "overrides"} to default
               </button>
@@ -470,6 +556,14 @@ function InlineEffectiveCheck({
     setSelectedTool("");
     void loadEffective();
   }, [loadEffective]);
+
+  useEffect(() => {
+    if (!agentId || offline) return;
+    return subscribeMcpHubChanged((detail) => {
+      if (detail.agentId && detail.agentId !== agentId) return;
+      void loadEffective();
+    });
+  }, [agentId, offline, loadEffective]);
 
   const providers = effective?.providers ?? [];
   const activeProvider =
@@ -621,8 +715,13 @@ function InlineEffectiveCheck({
 export function SkillsAndTools({
   library,
   config,
+  hubEffective,
+  toolRequirements,
   readOnly,
+  hubReadOnly,
   write,
+  onHubGrant,
+  onResetHubTools,
   agentId,
   ui,
   agentName,
@@ -632,8 +731,13 @@ export function SkillsAndTools({
 }: {
   library: AgentLibrary | null;
   config: RoleAgentConfigReadResult | null;
+  hubEffective?: McpGrantEffectiveResponse | null;
+  toolRequirements?: AgentToolRequirementsResponse | null;
   readOnly: boolean;
+  hubReadOnly?: boolean;
   write: Write;
+  onHubGrant?: HubGrantWrite;
+  onResetHubTools?: HubToolsReset;
   agentId: string;
   ui?: NexusUi;
   agentName?: string;
@@ -652,7 +756,8 @@ export function SkillsAndTools({
         <p className="nx-ap-caption">Loading the library…</p>
       </section>
     );
-  const view = grantsView(library, config, agentId);
+  const view = grantsView(library, config, agentId, hubEffective, toolRequirements);
+  const effectiveHubReadOnly = Boolean(hubReadOnly ?? (readOnly || offline));
   const q = filter.trim().toLowerCase();
   const keep = (name: string, on: boolean) => (!q || name.toLowerCase().includes(q)) && (!grantedOnly || on);
   const skills = view.skills.filter((s) => keep(s.name, s.on));
@@ -744,7 +849,16 @@ export function SkillsAndTools({
             onToggle={() => setExpanded(toggle(expanded, "skills"))}
           >
             {(expanded.has("skills") ? skills : skills.slice(0, SHOWN)).map((s) => (
-              <SkillRow key={s.name} skill={s} servers={view.servers} readOnly={readOnly} write={write} agentId={agentId} />
+              <SkillRow
+                key={s.name}
+                skill={s}
+                servers={view.servers}
+                readOnly={readOnly}
+                hubReadOnly={effectiveHubReadOnly}
+                write={write}
+                onHubGrant={onHubGrant}
+                agentId={agentId}
+              />
             ))}
             {!skills.length ? none : null}
           </LibrarySection>
@@ -763,7 +877,10 @@ export function SkillsAndTools({
                 server={s}
                 skills={view.skills}
                 readOnly={readOnly}
+                hubReadOnly={effectiveHubReadOnly}
                 write={write}
+                onHubGrant={onHubGrant}
+                onResetHubTools={onResetHubTools}
                 agentId={agentId}
                 open={openSet.has(s.name)}
                 onToggleOpen={() => setOpenSet(toggle(openSet, s.name))}
@@ -798,7 +915,7 @@ export function Access({
 }: {
   snapshot: NexusSnapshot;
   member: NexusMember;
-  /** The brief marks Permissions read-only too (agent-brief-v7); the profile does not. */
+  /** The brief marks Permissions read-only too (agent-brief design); the profile does not. */
   permissionsBadge?: boolean;
   /** Rows the page puts above the permission mode, such as the brief's permission requests. */
   leading?: ReactNode;
@@ -1084,7 +1201,7 @@ export function AgentFace({
     ? avatarForMember(m, snapshot.avatars)
     : { kind: "identicon", identity, seed: identity };
   const remote = m ? isRemoteMember(m) : true;
-  // T-1645: a driver that reports the Gateway's avatar capability is asked
+  // a driver that reports the Gateway's avatar capability is asked
   // up front; an older driver falls back to learning it from the first write.
   const avatarSupported = driver?.supportsAgentAvatar ? driver.supportsAgentAvatar(gatewayUrl) : true;
   const needsNewer =
@@ -1155,37 +1272,117 @@ export function AgentFace({
 export type AgentGrants = Readonly<{
   library: AgentLibrary | null;
   config: RoleAgentConfigReadResult | null;
+  hubEffective: McpGrantEffectiveResponse | null;
+  toolRequirements: AgentToolRequirementsResponse | null;
   readOnly: boolean;
+  hubReadOnly: boolean;
   write: Write;
+  hubGrant: HubGrantWrite;
+  resetHubTools: HubToolsReset;
   nextBoot: boolean;
   markNextBoot: () => void;
   /** Granted skills and MCP servers, or null while the library loads. */
   granted: Readonly<{ skills: number; servers: number }> | null;
 }>;
 
-/** The agent's library and its grants on the agent:<id> scope (agent_config_set_scope). */
+/** The agent's library, config scopes (skills/custom MCP), and live MCP Hub grants. */
 export function useAgentGrants(
   ui: NexusUi,
   member: NexusMember | null,
   runtimeCwd: string | null,
 ): AgentGrants {
   const driver = useRoleAgentDriver();
-  const [config, setConfig] = useState<RoleAgentConfigReadResult | null>(null);
-  const [library, setLibrary] = useState<AgentLibrary | null>(null);
-  const [nextBoot, setNextBoot] = useState(false);
-  const [busy, setBusy] = useState(false);
   const harness = harnessKind(member?.agent);
   const agentId = member?.agentId ?? "";
+  const subscribeStore = useCallback(
+    (listener: () => void) =>
+      typeof ui.store?.subscribe === "function" ? ui.store.subscribe(listener) : () => {},
+    [ui],
+  );
+  const readSourceEpoch = useCallback(
+    () => ui.store?.getSnapshot?.().sourceEpoch,
+    [ui],
+  );
+  const readGatewayUrl = useCallback(
+    () => ui.store?.getSnapshot?.().status?.gatewayUrl ?? null,
+    [ui],
+  );
+  const readSourceGeneration = useCallback(
+    () => ui.store?.getSnapshot?.().status?.sourceGeneration ?? null,
+    [ui],
+  );
+  const readOffline = useCallback(() => {
+    const snap = ui.store?.getSnapshot?.();
+    return Boolean(snap?.gatewayOffline) || snap?.status?.connected === false;
+  }, [ui]);
+  const sourceEpoch = useSyncExternalStore(subscribeStore, readSourceEpoch, readSourceEpoch);
+  const gatewayUrl = useSyncExternalStore(subscribeStore, readGatewayUrl, readGatewayUrl);
+  const sourceGeneration = useSyncExternalStore(subscribeStore, readSourceGeneration, readSourceGeneration);
+  const offline = useSyncExternalStore(subscribeStore, readOffline, readOffline);
+  const mcpClient = useMemo(
+    () =>
+      createMcpGrantsClient(ui.ctx.backend, {
+        expectedGatewayUrl: gatewayUrl ?? undefined,
+        expectedSourceGeneration: sourceGeneration ?? undefined,
+      }),
+    [ui, gatewayUrl, sourceGeneration],
+  );
+  const [invalidationTick, setInvalidationTick] = useState(0);
+  const [hubTick, setHubTick] = useState(0);
+  const onInvalidatedRef = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    const listener = () => setInvalidationTick((n) => n + 1);
+    onInvalidatedRef.current = listener;
+    const off = subscribeAgentGrantsInvalidation(ui, listener);
+    return () => {
+      if (onInvalidatedRef.current === listener) onInvalidatedRef.current = null;
+      off();
+    };
+  }, [ui]);
+  useEffect(() => {
+    if (!agentId) return;
+    return subscribeMcpHubChanged((detail) => {
+      if (detail.agentId && detail.agentId !== agentId) return;
+      setHubTick((n) => n + 1);
+    });
+  }, [agentId]);
+  const cacheKey = member ? `${harness}\u0000${agentId}\u0000${runtimeCwd ?? ""}` : "";
+  const cachedInitial =
+    cacheKey
+      ? (() => {
+          const entry = getAgentGrantsWarmCache(ui).get(cacheKey);
+          return entry && entry.sourceEpoch === sourceEpoch && entry.driver === driver
+            ? entry
+            : null;
+        })()
+      : null;
+  const [config, setConfig] = useState<RoleAgentConfigReadResult | null>(
+    (cachedInitial?.config as RoleAgentConfigReadResult | null) ?? null,
+  );
+  const [library, setLibrary] = useState<AgentLibrary | null>(
+    (cachedInitial?.library as AgentLibrary | null) ?? null,
+  );
+  const [hubEffective, setHubEffective] = useState<McpGrantEffectiveResponse | null>(
+    (cachedInitial?.hubEffective as McpGrantEffectiveResponse | null) ?? null,
+  );
+  const [toolRequirements, setToolRequirements] = useState<AgentToolRequirementsResponse | null>(
+    (cachedInitial?.toolRequirements as AgentToolRequirementsResponse | null) ?? null,
+  );
+  const [nextBoot, setNextBoot] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [hubBusy, setHubBusy] = useState(false);
 
   // Only the newest read for this mounted agent may land; a slow earlier
   // read (or one from before a remount) is dropped.
   const request = useRef(0);
+  const hubRequest = useRef(0);
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
       request.current += 1;
+      hubRequest.current += 1;
     };
   }, []);
 
@@ -1201,47 +1398,223 @@ export function useAgentGrants(
     return next;
   }, [driver, harness, agentId]);
 
+  const hasBackend = Boolean(ui.ctx?.backend);
+  const isRemote = member ? isRemoteMember(member) : false;
+  const reloadHub = useCallback(async () => {
+    const id = ++hubRequest.current;
+    if (!agentId || offline || !hasBackend || isRemote) {
+      if (mounted.current && id === hubRequest.current) {
+        setHubEffective(null);
+        setToolRequirements(null);
+      }
+      return { effective: null as McpGrantEffectiveResponse | null, reqs: null as AgentToolRequirementsResponse | null };
+    }
+    const [effRes, reqRes] = await Promise.allSettled([
+      mcpClient.effective(agentId),
+      mcpClient.toolRequirements({ agentId, harness, cwd: runtimeCwd }),
+    ]);
+    if (!mounted.current || id !== hubRequest.current) return undefined;
+    const nextEff =
+      effRes.status === "fulfilled" && effRes.value && Array.isArray(effRes.value.providers)
+        ? effRes.value
+        : null;
+    const nextReqs =
+      reqRes.status === "fulfilled" && reqRes.value && Array.isArray(reqRes.value.requirements)
+        ? reqRes.value
+        : null;
+    setHubEffective(nextEff);
+    setToolRequirements(nextReqs);
+    return { effective: nextEff, reqs: nextReqs };
+  }, [agentId, offline, hasBackend, isRemote, mcpClient, harness, runtimeCwd]);
+
   useEffect(() => {
     let live = true;
-    setLibrary(null);
-    if (!member) return;
-    void reload().then((cfg) => {
+    if (!member) {
+      setConfig(null);
+      setLibrary(null);
+      setHubEffective(null);
+      setToolRequirements(null);
+      return;
+    }
+    const cached = getAgentGrantsWarmCache(ui).get(cacheKey);
+    const hasMatchingCache =
+      cached !== undefined && cached.sourceEpoch === sourceEpoch && cached.driver === driver;
+    if (hasMatchingCache) {
+      setConfig(cached.config as RoleAgentConfigReadResult | null);
+      setLibrary(cached.library as AgentLibrary | null);
+      if (cached.hubEffective !== undefined) {
+        setHubEffective(cached.hubEffective as McpGrantEffectiveResponse | null);
+      }
+      if (cached.toolRequirements !== undefined) {
+        setToolRequirements(cached.toolRequirements as AgentToolRequirementsResponse | null);
+      }
+      if (Date.now() - cached.cachedAtMs < WARM_UI_CACHE_TTL_MS && hubTick === 0) {
+        return;
+      }
+    } else {
+      setLibrary(null);
+    }
+    void Promise.all([reload(), reloadHub()]).then(([cfg, hub]) => {
       if (!live || cfg === undefined) return;
       const args = { harness, cwd: runtimeCwd, agentId };
       // A failed library read falls back to what the driver can still list.
       return readAgentLibrary(driver, args, cfg)
         .catch(() => readAgentLibrary(driver?.listSkills ? { listSkills: () => driver.listSkills!() } : null, args, cfg))
         .then((lib) => {
-          if (live) setLibrary(lib);
+          if (!live) return;
+          setLibrary(lib);
+          if (lib !== null) {
+            setAgentGrantsWarmEntry(ui, cacheKey, {
+              sourceEpoch,
+              driver,
+              agentId,
+              config: cfg,
+              library: lib,
+              hubEffective: hub?.effective ?? hubEffective,
+              toolRequirements: hub?.reqs ?? toolRequirements,
+              cachedAtMs: Date.now(),
+            });
+          }
         });
     });
     return () => {
       live = false;
     };
-  }, [driver, reload, harness, runtimeCwd, agentId, Boolean(member)]);
+  }, [ui, cacheKey, sourceEpoch, driver, reload, reloadHub, harness, runtimeCwd, agentId, Boolean(member), invalidationTick, hubTick]);
 
   const readOnly = busy || !member || isRemoteMember(member) || !driver?.setAgentConfigScope || !agentId;
+  const hubReadOnly = hubBusy || !member || isRemoteMember(member) || offline || !agentId;
   const write: Write = (patch) => {
     if (!driver?.setAgentConfigScope) return;
     setBusy(true);
     void driver
       .setAgentConfigScope(patch)
       .then(() => {
+        // Agent-scoped writes invalidate every cwd variant for this agentId;
+        // shared scopes (global/project/role) invalidate all cached agents.
+        const scopeText = typeof patch.scope === "string" ? patch.scope : "";
+        const skipListener = onInvalidatedRef.current;
+        if (scopeText.startsWith("agent:") && agentId) {
+          invalidateAgentGrantsCache(ui, agentId, { skipListener });
+        } else {
+          invalidateAgentGrantsCache(ui, undefined, { skipListener });
+        }
         if (!mounted.current) return;
         setNextBoot(true);
-        return reload();
+        return Promise.all([reload(), reloadHub()]).then(([nextCfg, nextHub]) => {
+          if (!mounted.current || nextCfg === undefined || !cacheKey) return;
+          if (library) {
+            setAgentGrantsWarmEntry(ui, cacheKey, {
+              sourceEpoch,
+              driver,
+              agentId,
+              config: nextCfg,
+              library,
+              hubEffective: nextHub?.effective ?? hubEffective,
+              toolRequirements: nextHub?.reqs ?? toolRequirements,
+              cachedAtMs: Date.now(),
+            });
+          }
+        });
       })
       .catch((error) => ui.ctx.fail("nexus.agent_config_set_scope", error))
       .finally(() => {
         if (mounted.current) setBusy(false);
       });
   };
+  const hubGrant: HubGrantWrite = (target, next) => {
+    if (!agentId || !target || hubReadOnly) return;
+    setHubBusy(true);
+    const expectedRevision = hubEffective?.revision;
+    const call =
+      next === "allow"
+        ? mcpClient.grant({ agent: agentId, target, expectedRevision })
+        : next === "deny"
+          ? mcpClient.revoke({ agent: agentId, target, expectedRevision })
+          : mcpClient.reset({ agent: agentId, target, expectedRevision });
+    void call
+      .then(async () => {
+        const nextHub = await reloadHub();
+        if (!mounted.current || !cacheKey || !library) return;
+        setAgentGrantsWarmEntry(ui, cacheKey, {
+          sourceEpoch,
+          driver,
+          agentId,
+          config,
+          library,
+          hubEffective: nextHub?.effective ?? hubEffective,
+          toolRequirements: nextHub?.reqs ?? toolRequirements,
+          cachedAtMs: Date.now(),
+        });
+      })
+      .catch((error) => {
+        ui.ctx.fail(
+          next === "allow"
+            ? "nexus.mcp_grants_grant"
+            : next === "deny"
+              ? "nexus.mcp_grants_revoke"
+              : "nexus.mcp_grants_reset",
+          error,
+        );
+        void reloadHub();
+      })
+      .finally(() => {
+        if (mounted.current) setHubBusy(false);
+      });
+  };
+  const resetHubTools: HubToolsReset = (provider, tools) => {
+    if (!agentId || !provider || !tools.length || hubReadOnly) return;
+    setHubBusy(true);
+    void (async () => {
+      let revision = hubEffective?.revision;
+      for (const tool of tools) {
+        const res = await mcpClient.reset({
+          agent: agentId,
+          target: `${provider}/${tool}`,
+          expectedRevision: revision,
+        });
+        if (typeof res?.revision === "number") revision = res.revision;
+      }
+      const nextHub = await reloadHub();
+      if (!mounted.current || !cacheKey || !library) return;
+      setAgentGrantsWarmEntry(ui, cacheKey, {
+        sourceEpoch,
+        driver,
+        agentId,
+        config,
+        library,
+        hubEffective: nextHub?.effective ?? hubEffective,
+        toolRequirements: nextHub?.reqs ?? toolRequirements,
+        cachedAtMs: Date.now(),
+      });
+    })()
+      .catch((error) => {
+        ui.ctx.fail("nexus.mcp_grants_reset", error);
+        void reloadHub();
+      })
+      .finally(() => {
+        if (mounted.current) setHubBusy(false);
+      });
+  };
   const granted = useMemo(() => {
     if (!library) return null;
-    const v = grantsView(library, config, agentId);
+    const v = grantsView(library, config, agentId, hubEffective, toolRequirements);
     return { skills: v.skills.filter((s) => s.on).length, servers: v.servers.filter((s) => s.on).length };
-  }, [library, config, agentId]);
-  return { library, config, readOnly, write, nextBoot, markNextBoot: () => setNextBoot(true), granted };
+  }, [library, config, agentId, hubEffective, toolRequirements]);
+  return {
+    library,
+    config,
+    hubEffective,
+    toolRequirements,
+    readOnly,
+    hubReadOnly,
+    write,
+    hubGrant,
+    resetHubTools,
+    nextBoot,
+    markNextBoot: () => setNextBoot(true),
+    granted,
+  };
 }
 
 /** "Changes apply when <name> next starts", with Restart while the Gateway is reachable. */

@@ -10,6 +10,17 @@ import { egregoreSessionIdFromTargetBinding } from "@/ui/workbench/protocol/chat
 import type { SurfaceInstance } from "@/ui/workbench/protocol/tiling";
 
 let nextDraftId = 0;
+let nextQueuedId = 0;
+
+/** A send made while the chat could not take it yet (the phone reconnecting
+ *  behind a read-only offline view). The box is already clear; it goes out
+ *  once, in order, through the normal send path when the chat is back. */
+export type QueuedSend = {
+  readonly id: string;
+  readonly text: string;
+  readonly attachments: readonly ComposerImageAttachment[];
+  readonly voiceContext?: ChatInput["voiceContext"];
+};
 
 /** A pane owns this volatile draft across temporary composer unmounts. */
 export class ComposerDraft {
@@ -20,6 +31,9 @@ export class ComposerDraft {
   /** The send attempt this draft has in flight, if any. */
   attemptId: string | null = null;
   private attemptCount = 0;
+  /** Sends from this draft still waiting for their acknowledgement. Lens
+   *  never holds a send, so several can be out at once. */
+  private sendsOut = 0;
   private listeners = new Set<() => void>();
   private retired = false;
   voiceContext?: ChatInput["voiceContext"];
@@ -28,11 +42,16 @@ export class ComposerDraft {
     attachments: [] as ComposerImageAttachment[],
     textRevision: 0,
     submitting: false,
-    /** T-969: an attachment error belongs to the draft (session) it was raised for. */
+    /** an attachment error belongs to the draft (session) it was raised for. */
     attachmentError: null as string | null,
-    /** T-1810: Send was pressed while the phone was reconnecting; the draft
-     *  goes out once, through the normal send path, when the chat is back. */
+    /** the rule: sends made while the phone was reconnecting,
+     *  oldest first. Each goes out once, in order, when the chat is back. */
+    queued: [] as readonly QueuedSend[],
+    /** True while anything is queued. */
     held: false,
+    /** A composer is sending the queue now; no other may start a second
+     *  flush. Subscribers hear it clear, so a remounted composer resumes. */
+    flushing: false,
   };
 
   getSnapshot = () => this.state;
@@ -72,20 +91,87 @@ export class ComposerDraft {
     this.update({ attachmentError });
   }
 
-  setHeld(held: boolean) {
-    if (this.state.held === held) return;
-    this.update({ held });
+  private setQueued(queued: readonly QueuedSend[]) {
+    this.update({ queued, held: queued.length > 0 });
+  }
+
+  setFlushing(flushing: boolean) {
+    if (this.state.flushing === flushing) return;
+    this.update({ flushing });
+  }
+
+  /** Queue a send behind any already queued. */
+  enqueue(send: Omit<QueuedSend, "id">): QueuedSend {
+    const queued: QueuedSend = { ...send, id: `queued-${++nextQueuedId}` };
+    if (this.retired) {
+      queued.attachments.forEach(revokeAttachmentPreview);
+      return queued;
+    }
+    this.setQueued([...this.state.queued, queued]);
+    return queued;
+  }
+
+  /** Take the oldest queued send to send it; it leaves the queue first, so it
+   *  can never go out twice. */
+  takeQueued(): QueuedSend | undefined {
+    const [first, ...rest] = this.state.queued;
+    if (first) this.setQueued(rest);
+    return first;
+  }
+
+  /** Put a send that could not leave back at the head of the queue. */
+  requeue(send: QueuedSend) {
+    if (this.retired) return;
+    this.setQueued([send, ...this.state.queued.filter(item => item.id !== send.id)]);
+  }
+
+  /** Cancel a queued send: its text and attachments come back to the box. */
+  cancelQueued(id: string) {
+    const send = this.state.queued.find(item => item.id === id);
+    if (!send) return;
+    this.setQueued(this.state.queued.filter(item => item !== send));
+    const current = this.state.text;
+    this.setText(!send.text.trim() ? current : current.trim() ? `${send.text}\n\n${current}` : send.text);
+    this.restoreAttachments(send.attachments);
   }
 
   setSubmitting(submitting: boolean) {
     if (!submitting) this.attemptId = null;
+    this.sendsOut = submitting ? Math.max(1, this.sendsOut) : 0;
     this.update({ submitting });
+  }
+
+  /** One send from this draft settled; the draft is busy while any other is out. */
+  endAttempt(attemptId: string | undefined) {
+    this.sendsOut = Math.max(0, this.sendsOut - 1);
+    if (attemptId && this.attemptId === attemptId) this.attemptId = null;
+    if (this.sendsOut === 0) this.attemptId = null;
+    this.update({ submitting: this.sendsOut > 0 });
+  }
+
+  /** Take attachments out of the draft at Send without releasing them: the
+   *  send owns them until it settles. */
+  takeAttachments(ids: readonly string[]): ComposerImageAttachment[] {
+    const taken = this.state.attachments.filter(item => ids.includes(item.id));
+    if (taken.length) this.update({ attachments: this.state.attachments.filter(item => !taken.includes(item)) });
+    return taken;
+  }
+
+  /** A failed send gives its attachments back, ahead of any added since. */
+  restoreAttachments(items: readonly ComposerImageAttachment[]) {
+    if (!items.length) return;
+    if (this.retired) {
+      items.forEach(revokeAttachmentPreview);
+      return;
+    }
+    this.update({ attachments: [...items, ...this.state.attachments] });
   }
 
   /** Start a send attempt: mark this draft as sending and return the exact
    *  witness (host/draft/attempt) the send carries to the session mint. */
   beginAttempt(): string {
     this.attemptId = `${this.ownerId || "host"}/${this.id}/${++this.attemptCount}`;
+    this.sendsOut += 1;
     this.update({ submitting: true });
     return this.attemptId;
   }
@@ -93,14 +179,16 @@ export class ComposerDraft {
   dispose() {
     this.voiceContext = undefined;
     this.retired = true;
+    this.sendsOut = 0;
     this.state.attachments.forEach(revokeAttachmentPreview);
-    this.state = { text: "", attachments: [], textRevision: this.state.textRevision + 1, submitting: false, attachmentError: null, held: false };
+    for (const send of this.state.queued) send.attachments.forEach(revokeAttachmentPreview);
+    this.state = { text: "", attachments: [], textRevision: this.state.textRevision + 1, submitting: false, attachmentError: null, queued: [], held: false, flushing: false };
     this.listeners.clear();
   }
 }
 
 /**
- * T-910 story 2 (a tab owns its chat): the ONE per-chat draft registry, for
+ * story 2 (a tab owns its chat): the ONE per-chat draft registry, for
  * every chat composer in Lens (native sessions and plugin chats alike).
  *
  * A registry is scoped to an owner object (a plugin's UI instance, or the
@@ -242,7 +330,7 @@ function draftKeysOf(registry: ComposerDraftRegistry<NativeSeat, ComposerDraft>,
 let windowCarrierInstalled = false;
 
 /**
- * T-1806 (T-910 story 4): a native chat tab moving to another OS window takes its draft. The
+ * (story 4): a native chat tab moving to another OS window takes its draft. The
  * session-keyed draft text travels; the destination retains it under the same key (the
  * chat's composer there picks it up), and the source lets go of its copy. Images stay
  * behind: their previews belong to this window's renderer.

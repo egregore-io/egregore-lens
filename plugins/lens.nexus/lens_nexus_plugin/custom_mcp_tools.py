@@ -1,4 +1,4 @@
-"""Bounded, read-only MCP `tools/list` discovery for agent-local custom MCP servers (T-1646).
+"""Bounded, read-only MCP `tools/list` discovery for agent-local custom MCP servers.
 
 Probes configured `stdio` and `http` custom MCP servers locally (never on remote Gateways),
 caches results by spec fingerprint with short TTLs, enforces strict timeouts/size/tool caps,

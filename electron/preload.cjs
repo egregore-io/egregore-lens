@@ -2,6 +2,16 @@ const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
 ipcRenderer.setMaxListeners(100);
 
+const lensEventHandlers = new Map();
+ipcRenderer.on("lens:event", (_ipcEvent, message) => {
+  if (!message || typeof message.event !== "string") return;
+  const handlers = lensEventHandlers.get(message.event);
+  if (!handlers || handlers.size === 0) return;
+  for (const entry of [...handlers]) {
+    entry.fn(message.payload);
+  }
+});
+
 contextBridge.exposeInMainWorld("lensElectron", {
   draftUnsafe(key, unsafe) {
     ipcRenderer.send("lens:draft-unsafe", key, unsafe);
@@ -49,11 +59,19 @@ contextBridge.exposeInMainWorld("lensElectron", {
     return response;
   },
   on(event, handler) {
-    const wrapped = (_ipcEvent, message) => {
-      if (message.event === event) handler(message.payload);
+    let handlers = lensEventHandlers.get(event);
+    if (!handlers) {
+      handlers = new Set();
+      lensEventHandlers.set(event, handlers);
+    }
+    const entry = { fn: handler };
+    handlers.add(entry);
+    return () => {
+      const current = lensEventHandlers.get(event);
+      if (!current) return;
+      current.delete(entry);
+      if (current.size === 0) lensEventHandlers.delete(event);
     };
-    ipcRenderer.on("lens:event", wrapped);
-    return () => ipcRenderer.removeListener("lens:event", wrapped);
   },
   openExternal(url) {
     return ipcRenderer.invoke("lens:open-external", url);
@@ -64,7 +82,7 @@ contextBridge.exposeInMainWorld("lensElectron", {
   windowCommand(command) {
     return ipcRenderer.invoke("lens:window-command", command);
   },
-  // T-1806: pop-outs are real OS windows; tabs move between them as data. Every channel
+  // pop-outs are real OS windows; tabs move between them as data. Every channel
   // below is answered only for a registered Lens window's main frame and validated in
   // electron/nativePaneWindow.cjs.
   moveTabsToWindow(payload) {

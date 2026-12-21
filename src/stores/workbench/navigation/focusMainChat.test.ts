@@ -1,5 +1,5 @@
 /**
- * Reducer-level tests for focusMainChat (T-910: pages are tabs; the chat is
+ * Reducer-level tests for focusMainChat (pages are tabs; the chat is
  * focused where it lives or opened as a tab, never moved or duplicated).
  *
  * These tests use the REAL layoutReducer (not mocked ports) so that the
@@ -63,7 +63,7 @@ function makeRealLayoutPort(initialState: WorkbenchLayoutState): LayoutPort & {
       state = result.state;
       return result.surfaceId;
     },
-    // T-910 r2: the real port's work-area open (placement table, main replaces).
+    // the real port's work-area open (placement table, main replaces).
     openTab(input, options) {
       const result = openTab(state, input, ids, options);
       state = result.state;
@@ -116,7 +116,7 @@ function makeLayoutWithPageInMain(): WorkbenchLayoutState {
   const base = createDefaultLayout(ids);
   // Open a non-exclusive page surface into main (mirrors openAppPage doing
   // panes.openContributionPane which calls replaceRegionSurface under the hood;
-  // T-910 r2: the page replaces main's one thing).
+  // the page replaces main's one thing).
   const result = replaceRegionSurface(
     base,
     "main",
@@ -148,9 +148,9 @@ function activeMainSurface(state: WorkbenchLayoutState) {
 // ---------------------------------------------------------------------------
 
 describe("focusMainChatForLayout page-eviction guard", () => {
-  // T-910 (replaces "evicts the page, leaving only chat"): a page is a tab
+  // (replaces "evicts the page, leaving only chat"): a page is a tab
   // now; going to the chat focuses the chat's tab and keeps the page's.
-  // T-910 r2 (Owner: "by default tabs don't show on main"): a page opened in
+  // (Operator: "by default tabs don't show on main"): a page opened in
   // main replaced the root chat; navigating to a session then shows the chat
   // in the page's place (was: focused a chat tab kept beside the page).
   it("navigating to a session when main holds a non-exclusive page shows the chat in its place", () => {
@@ -232,10 +232,10 @@ describe("focusMainChatForLayout page-eviction guard", () => {
    * The session realize path (enterView "session") calls focusMainChat regardless
    * of whether it's a forward nav or a Back into a session entry.
    */
-  // T-910 (replaces "Back/Forward into a session from a page evicts the
+  // (replaces "Back/Forward into a session from a page evicts the
   // page"): same path, same new behaviour; with a session id, its chat tab is
   // opened beside the page.
-  // T-910 r2: main shows its one thing; the session's chat replaces the page
+  // main shows its one thing; the session's chat replaces the page
   // (was: opened as a tab beside it).
   it("Back/Forward into a session from a page shows the session's chat in its place (same code path)", () => {
     const state = makeLayoutWithPageInMain();
@@ -253,7 +253,7 @@ describe("focusMainChatForLayout page-eviction guard", () => {
     ).toHaveLength(1);
   });
 
-  // T-910 (replaces "moves existing right or floating session chat to
+  // (replaces "moves existing right or floating session chat to
   // main"): one instance per thing; an open chat is focused where it lives.
   it("attaches egregore.session chatBinding and focuses an existing right or floating session chat where it is, without duplicating", () => {
     const ids = createIdFactory();

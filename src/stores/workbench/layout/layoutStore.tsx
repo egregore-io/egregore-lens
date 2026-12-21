@@ -296,7 +296,7 @@ const LayoutPortContext = createContext<LayoutPort | null>(null);
 
 function hydrateInitialLayout(windowId: string = MAIN_WINDOW_ID): WorkbenchLayoutState {
   if (isPopoutWindowId(windowId)) {
-    // T-1806: a pop-out reads only its own saved layout (never the main window's). A
+    // a pop-out reads only its own saved layout (never the main window's). A
     // layout its storage lost comes back from Lens main's mirror after boot.
     if (typeof window === "undefined") return createPopoutLayout(layoutIds);
     try {
@@ -358,13 +358,13 @@ export function LayoutStoreProvider({
   /** Seed a throwaway layout without reading or writing persisted layout storage. */
   ephemeral?: boolean;
   initialLayout?: WorkbenchLayoutState;
-  /** T-1806: the OS window this layout belongs to (each window has its own). */
+  /** the OS window this layout belongs to (each window has its own). */
   windowId?: string;
 }) {
   const engine = useWorkbenchEngine();
   const popout = isPopoutWindowId(windowId);
   const surfaceStateKey = windowSurfaceStateStorageKey(windowId);
-  // T-1806: a pop-out's layout is its own: it neither restores nor saves the per-session
+  // a pop-out's layout is its own: it neither restores nor saves the per-session
   // rail state, nor drives the main window's rail shell or new-chat clean slate.
   const sessionScoped = !ephemeral && !popout;
   const {
@@ -396,14 +396,14 @@ export function LayoutStoreProvider({
     return layout;
   });
   const persistTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // T-1806: a pop-out that is closing stops saving: its tabs now live in another window.
+  // a pop-out that is closing stops saving: its tabs now live in another window.
   const persistenceSuspended = useRef(false);
   // Freshest state for command callbacks that must return a value synchronously
   // (open/split) without re-creating the callback on every state change.
   const stateRef = useRef(state);
   stateRef.current = state;
 
-  // Debounced, one-way persistence into the v2 key. Drag-resize floods state;
+  // Debounced, one-way persistence into the revision 2 key. Drag-resize floods state;
   // the debounce coalesces those into a single low-frequency write.
   useEffect(() => {
     // Ephemeral providers (detached windows) must never write the shared key.
@@ -412,8 +412,8 @@ export function LayoutStoreProvider({
     const persist = () => {
       if (persistenceSuspended.current) return;
       try {
-        // T-1806: each OS window saves under its own key; this session's copy wins
-        // over a failed write (the T-1724 pattern), and a pop-out mirrors to Lens main.
+        // each OS window saves under its own key; this session's copy wins
+        // over a failed write (the pattern), and a pop-out mirrors to Lens main.
         writeWindowLayout(windowId, serializeLayout(stateRef.current));
         window.localStorage.setItem(
           surfaceStateKey,
@@ -577,7 +577,7 @@ export function LayoutStoreProvider({
     [commit],
   );
 
-  // T-1806 (T-910 story 4): one instance per thing across OS windows. An open of
+  // (story 4): one instance per thing across OS windows. An open of
   // something this window does not hold, but another window does, brings that window
   // forward with the tab focused instead of opening a second copy here.
   const jumpToOtherWindow = useCallback(
@@ -606,7 +606,7 @@ export function LayoutStoreProvider({
         layoutIds,
       );
       commitSync(result.state);
-      // In the work area this is a tab open (T-910): an open that found the
+      // In the work area this is a tab open: an open that found the
       // thing already open is a jump to its tab.
       if (
         regionId === "main" &&
@@ -623,13 +623,13 @@ export function LayoutStoreProvider({
 
   const openTab = useCallback(
     (input: SurfaceOpenInput, requested?: OpenTabOptions) => {
-      // T-910 r2: inside "Open as tab in main" the same open tabs in.
+      // inside "Open as tab in main" the same open tabs in.
       const options: OpenTabOptions = {
         ...requested,
         // Phone Back focuses a live tab, never reconstructs a disposed pane.
         ...(deliberateMainTabActive() || (typeof document !== "undefined" && document.documentElement.hasAttribute("data-lens-phone"))
           ? { asTab: true } : {}),
-        // T-910 railfix r3: a rail default floats when the view keeps Right closed.
+        // railfix r3: a rail default floats when the view keeps Right closed.
         rightRailLockedClosed: getActiveViewSlotLocks().right?.mode === "locked-closed",
       };
       uiDebug("layout", `openTab kind=${input.kind} target=${options?.target ?? "default"}${options?.asTab ? " as-tab" : ""}`);
@@ -648,7 +648,7 @@ export function LayoutStoreProvider({
     [commitSync, jumpToOtherWindow],
   );
 
-  // T-1806 (T-910 story 4): tabs arriving from another OS window (same surface ids) and
+  // (story 4): tabs arriving from another OS window (same surface ids) and
   // tabs that have left for one.
   const adoptTabs = useCallback(
     (inputs: SurfaceOpenInput[]) => {
@@ -715,7 +715,7 @@ export function LayoutStoreProvider({
     (surfaceId: string, target: TabDropTarget) => {
       uiDebug("layout", `moveTab ${surfaceId} -> ${target.kind}:${target.leafId}`);
       const before = stateRef.current;
-      // T-910 r2.3: dropped onto a pane that already holds the same thing,
+      // dropped onto a pane that already holds the same thing,
       // the pane's own tab is focused and flashes; the duplicate closes.
       const moved = before.surfaces[surfaceId];
       const twin = target.kind === "tab" && moved ? sameThingInLeaf(before, target.leafId, moved) : null;
@@ -727,7 +727,7 @@ export function LayoutStoreProvider({
     [commitSync],
   );
 
-  // T-910 r2: "Open as tab in main" of a thing already open elsewhere: the
+  // "Open as tab in main" of a thing already open elsewhere: the
   // open focused it where it lives; move it into main's pane as a tab.
   useEffect(
     () =>

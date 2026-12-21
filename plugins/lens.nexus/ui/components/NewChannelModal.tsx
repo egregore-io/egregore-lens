@@ -1,5 +1,5 @@
 // New-channel modal — built on the Lens ModalDialog primitive, portaled to
-// document.body (escapes the rail DOM) and centered. DS-aligned (beatrice):
+// document.body (escapes the rail DOM) and centered. DS-aligned (reviewer):
 // Obsidian Void, monochrome chrome, hairline borders not shadows, white
 // primary CTA with black text, member pills as restrained monochrome chips
 // with mono harness marks + status dots. No cardy SaaS styling, no brand hue.
@@ -139,7 +139,7 @@ function cleanStatusMessage(text: string): string {
  * Normalizes channel-creation and channel-rename errors into user-facing copy,
  * never leaking raw Electron/Tauri IPC wrappers ("Error invoking remote method… 502…")
  * or Gateway JSON envelopes, and placing ONLY verified channel-name conflicts
- * directly on the name field (T-640). Generic conflicts (e.g. `code: "conflict"`,
+ * directly on the name field. Generic conflicts (e.g. `code: "conflict"`,
  * expectedThreadId mismatch, duplicate member selection) stay on the form error
  * with their actual explanation intact.
  */
@@ -463,7 +463,7 @@ export function NewChannelModal({
                 <span className="nx-field-count">{selected.size} selected</span>
               ) : null}
             </span>
-            {/* A button that opens search — not an always-on field (Owner). */}
+            {/* A button that opens search — not an always-on field (Operator). */}
             <button
               type="button"
               className="nx-search-btn"

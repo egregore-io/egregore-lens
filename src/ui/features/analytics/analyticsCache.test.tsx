@@ -97,10 +97,10 @@ describe("Analytics SWR cache", () => {
     const api2 = makeMockApi({ summary: () => pending.promise });
     markPersistentAnalyticsApi(api2);
 
-    const r2 = render(<AnalyticsChecker api={api2} onSource={vi.fn()} />);
+    const secondResult = render(<AnalyticsChecker api={api2} onSource={vi.fn()} />);
     expect(within(screen.getByTestId("an-metric-tokens")).getByText(formatTokens(first.totals.totalTokens))).toBeTruthy();
     expect(screen.getByTestId("an-updating-badge")).toBeTruthy();
-    r2.unmount();
+    secondResult.unmount();
 
     // Corrupt localStorage payload recovers cleanly without throwing.
     window.localStorage.setItem(ANALYTICS_CACHE_STORAGE_KEY, "{broken json");

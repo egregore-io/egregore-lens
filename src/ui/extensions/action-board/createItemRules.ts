@@ -8,7 +8,7 @@ export function titleProblem(text: string) {
   if (text.length > 80) return "Keep the title to 80 characters.";
   if (/\b(?:[a-z]{1,8}-\d+|[\da-f]{8}-[\da-f-]{27})\b|#\d+/i.test(text)) return "Put IDs in links, not the title.";
   if (/(?:^|\s)(?:[a-z]:|~|\.{1,2})?[\\/]\S|\S+[\\/]\S+/i.test(text)) return "Put paths in links, not the title.";
-  if (/\b(?:backlog|to do|in progress|paused|blocked|in review|fixing|ready for (?:earl|pm)|done|cancelled)\b/i.test(text))
+  if (/\b(?:backlog|to do|in progress|paused|blocked|in review|fixing|needs oversight|ready for pm|done|cancelled)\b/i.test(text))
     return "Leave status words out of the title.";
   return "";
 }

@@ -63,7 +63,7 @@ class ActionItemProjectMismatchError(RuntimeError):
         )
 
 _ACTION_PRIORITIES = {"urgent", "high", "medium", "low", "none"}
-# One record for every kind of work (ruling 2, Owner 2026-12-02).
+# One record for every kind of work (ruling 2).
 ITEM_KINDS = ("epic", "story", "ticket")
 GROUP_TITLE_MAX = 300
 GROUP_ITEMS_MAX = 200
@@ -97,7 +97,7 @@ def _write_transaction() -> Iterator[sqlite3.Connection]:
         raise
     finally:
         conn.close()
-    # T-1170 B3: changes staged on lens.action-board/items committed with the data.
+    # B3: changes staged on lens.action-board/items committed with the data.
     board_lane.committed()
 
 
@@ -187,7 +187,7 @@ def _normalize_action_item_dict(raw: dict[str, Any]) -> dict[str, Any]:
     item["repo"] = str(item.get("repo") or "")
     raw_metadata = item.get("metadata")
     if isinstance(raw_metadata, dict) and "jira" in raw_metadata:
-        # Output-only Jira sync projection (T-1733); never stored in action_items.metadata.
+        # Output-only Jira sync projection; never stored in action_items.metadata.
         raw_metadata = {k: v for k, v in raw_metadata.items() if k != "jira"}
     item["metadata"] = _flat_primitive_metadata(raw_metadata)
     item["owner"] = str(item.get("owner") or "unassigned")
@@ -228,7 +228,7 @@ def _normalize_action_item_dict(raw: dict[str, Any]) -> dict[str, Any]:
     item["statusChangedAt"] = changed
     # The display alias lives only in the ref_number column, never in item_json.
     item.pop("ref", None)
-    # T-1335 (D-112a): non-destructive archive metadata; canonicalItemRef is output-only.
+    # (D-112a): non-destructive archive metadata; canonicalItemRef is output-only.
     item.pop("canonicalItemRef", None)
     archived_at = item.get("archivedAt")
     item["archivedAt"] = (
@@ -655,7 +655,7 @@ def _action_items_list_sync(*, include_archived: bool = False) -> ActionItemsLis
             head_seq = 0
     if needs_project_id_repair:
         try:
-            # T-1879 r3: run repair OUTSIDE BEGIN IMMEDIATE (bounded candidate scans
+            # run repair OUTSIDE BEGIN IMMEDIATE (bounded candidate scans
             # outside lock, short revalidated write batches + board_lane events), while
             # keeping the original snapshot head_seq watermark so concurrent inserts
             # between the snapshot read and repair are never skipped by subscribers.
@@ -715,7 +715,7 @@ async def action_item_create_impl(
     if raw_assignee_id and not is_durable_agent_id(raw_assignee_id):
         live_snapshot = await fetch_live_nexus_agents(app_handle)
 
-    # T-1335 (D-111a): run the pre-create semantic + lexical duplicate gate off the
+    # (D-111a): run the pre-create semantic + lexical duplicate gate off the
     # asyncio event loop and outside the SQLite write lock so embedding/FTS never
     # blocks concurrent reads/writes or stalls the event loop.
     resolution = body.dedupe_resolution
@@ -791,7 +791,7 @@ async def action_item_create_impl(
         if conn.execute("SELECT 1 FROM action_items WHERE id = ?", (item["id"],)).fetchone() is not None:
             raise RuntimeError(f"action item already exists: {item['id']}; change it with an update")
 
-        # T-1335 (D-111a): apply explicit dedupe resolution inside the write transaction.
+        # (D-111a): apply explicit dedupe resolution inside the write transaction.
         dedupe_distinct_reason: str | None = None
         dedupe_link_target: str | None = None
         dedupe_link_kind: str = "relates_to"
@@ -1221,7 +1221,7 @@ async def action_item_label_impl(
     body: ActionItemLabelArgs,
     app_handle: "AppHandle",
 ) -> ActionItem:
-    """Add or remove a single label on a ticket with impact:* validation (T-1745)."""
+    """Add or remove a single label on a ticket with impact:* validation."""
     from lens.domains.projects.action_item_labels import apply_label_change
     from lens.domains.projects.action_item_updates import batch_update_summaries
 
@@ -1287,7 +1287,7 @@ async def action_item_label_impl(
 def _delete_task_threads(conn: Any, task_id: str, delete_threads: bool) -> int:
     """Prove, inside the delete transaction, what the task's comment threads are.
 
-    A v2 comment store takes the normal path (refuse, or delete the threads
+    A revision 2 comment store takes the normal path (refuse, or delete the threads
     with ``delete_threads``). Otherwise "no threads" is never inferred: the
     ``comment_threads`` table must be absent, or individually recognised as
     exact, before its count is trusted; anything else refuses the deletion.

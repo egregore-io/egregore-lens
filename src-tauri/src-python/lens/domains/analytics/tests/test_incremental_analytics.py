@@ -1,4 +1,4 @@
-"""Regression tests for T-1790 incremental daily analytics rollups & active PACT delta caching."""
+"""Regression tests for incremental daily analytics rollups & active PACT delta caching."""
 
 from __future__ import annotations
 
@@ -179,18 +179,18 @@ def test_pact_active_wal_delta_cursor_resumes_without_full_rescan_and_recovers_o
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """T-1790: Active PACT WAL appends use `seq > last_seq` delta reads (both RAM & disk)
+    """Active PACT WAL appends use `seq > last_seq` delta reads (both RAM & disk)
     instead of rescanning the DB, and DB rotation/recreate recovers cleanly."""
     pact_db = tmp_path / "pact" / "memory.sqlite"
     cache_db = tmp_path / "analytics-cache.sqlite3"
-    now_ms = 1_797_510_000_000  # 2026-12-17
+    now_ms = 1_797_510_000_000  #
     t1 = now_ms - 120_000
     t2 = now_ms - 30_000
 
     _create_pact_db(
         pact_db,
-        records=[("n-1", "s-1", "vector", t1, "T-1790", "proj-lens")],
-        episodes=[("ep-1", "vector", t1 - 5_000, t1 + 5_000, 1, json.dumps({"ticket_refs": ["T-1790"], "project": "proj-lens"}))],
+        records=[("n-1", "s-1", "validator", t1, "T-1790", "proj-lens")],
+        episodes=[("ep-1", "validator", t1 - 5_000, t1 + 5_000, 1, json.dumps({"ticket_refs": ["T-1790"], "project": "proj-lens"}))],
     )
 
     sources._PACT_DB_CACHE.clear()
@@ -209,7 +209,7 @@ def test_pact_active_wal_delta_cursor_resumes_without_full_rescan_and_recovers_o
     conn.execute("PRAGMA journal_mode = WAL")
     conn.execute(
         "INSERT INTO memory_records (node_id, day_utc, session_id, who_name, timestamp_ms, ticket_refs, project, model) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        ("n-2", _day(t2), "s-1", "vector", t2, "T-1791", "proj-lens", "claude-sonnet-4-6"),
+        ("n-2", _day(t2), "s-1", "validator", t2, "T-1791", "proj-lens", "claude-sonnet-4-6"),
     )
     conn.execute(
         "UPDATE memory_episodes SET ended_at_ms = ?, turn_count = 2 WHERE episode_id = 'ep-1'",
@@ -256,8 +256,8 @@ def test_pact_active_wal_delta_cursor_resumes_without_full_rescan_and_recovers_o
         Path(str(pact_db) + suf).unlink(missing_ok=True)
     _create_pact_db(
         pact_db,
-        records=[("n-fresh", "s-2", "vector", now_ms - 5_000, "T-1792", "proj-lens")],
-        episodes=[("ep-fresh", "vector", now_ms - 10_000, now_ms - 1_000, 1, json.dumps({"ticket_refs": ["T-1792"]}))],
+        records=[("n-fresh", "s-2", "validator", now_ms - 5_000, "T-1792", "proj-lens")],
+        episodes=[("ep-fresh", "validator", now_ms - 10_000, now_ms - 1_000, 1, json.dumps({"ticket_refs": ["T-1792"]}))],
     )
     eps3, turns3, _ = sources.read_pact_activity(
         since_ms=now_ms - 86_400_000,
@@ -275,7 +275,7 @@ def test_pact_capped_read_deterministically_keeps_newest_turns(tmp_path: Path) -
     pact_db = tmp_path / "pact" / "memory.sqlite"
     now_ms = 1_797_510_000_000
     records = [
-        (f"n-{i}", "s-1", "vector", now_ms - (20 - i) * 60_000, f"T-{1700 + i}", "proj-lens")
+        (f"n-{i}", "s-1", "validator", now_ms - (20 - i) * 60_000, f"T-{1700 + i}", "proj-lens")
         for i in range(10)
     ]
     _create_pact_db(pact_db, records=records, episodes=[])
@@ -305,11 +305,11 @@ def test_incremental_daily_rollups_match_raw_and_skip_historical_scans(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """T-1790: Multi-day proxy + Codex direct-harness totals match raw-only computation,
+    """Multi-day proxy + Codex direct-harness totals match raw-only computation,
     include weekly budgets and 7d sparklines, skip historical raw scans on warm refresh,
     and fold only the newly completed day on UTC midnight rollover."""
     day_ms = 86_400_000
-    now_ms = 1_797_510_000_000  # 2026-12-17 ~12:20Z
+    now_ms = 1_797_510_000_000  # ~12:20Z
 
     logs_db = tmp_path / "logs.db"
     gw_db = tmp_path / "gateway.db"
@@ -343,26 +343,26 @@ def test_incremental_daily_rollups_match_raw_and_skip_historical_scans(
     proxy_rows = [
         (
             now_ms - 20 * day_ms,
-            "a_vector",
-            "s_vector_1",
+            "a_validator",
+            "s_validator_1",
             {"provider": "anthropic", "harness": "claude", "model": "claude-sonnet-4-6", "status": 200, "latency_ms": 500, "input_tokens": 1_000, "output_tokens": 500},
         ),
         (
             now_ms - 4 * day_ms,
-            "a_vector",
-            "s_vector_2",
+            "a_validator",
+            "s_validator_2",
             {"provider": "anthropic", "harness": "claude", "model": "claude-sonnet-4-6", "status": 200, "latency_ms": 600, "input_tokens": 2_000, "output_tokens": 1_000},
         ),
         (
             now_ms - 2 * day_ms,
-            "a_orbit",
-            "s_orbit_1",
+            "a_maintainer",
+            "s_maintainer_1",
             {"provider": "anthropic", "harness": "claude", "model": "claude-sonnet-4-6", "status": 500, "latency_ms": 400, "input_tokens": 500, "output_tokens": 200},
         ),
         (
             now_ms - 3_600_000,
-            "a_vector",
-            "s_vector_3",
+            "a_validator",
+            "s_validator_3",
             {"provider": "anthropic", "harness": "claude", "model": "claude-sonnet-4-6", "status": 200, "latency_ms": 700, "input_tokens": 3_000, "output_tokens": 1_000},
         ),
     ]
@@ -371,8 +371,8 @@ def test_incremental_daily_rollups_match_raw_and_skip_historical_scans(
     # Codex direct-harness events on day -15, day -3 (historical) + today (raw tail).
     tid_old = "019f0000-0000-7000-8000-000000000010"
     tid_cur = "019f0000-0000-7000-8000-000000000011"
-    _seed_gateway_db(gw_db, thread_id=tid_old, agent_id="a_kernel", session_id="s_kernel_1", agent_name="kernel", now_ms=now_ms)
-    _seed_gateway_db(gw_db, thread_id=tid_cur, agent_id="a_kernel", session_id="s_kernel_2", agent_name="kernel", now_ms=now_ms)
+    _seed_gateway_db(gw_db, thread_id=tid_old, agent_id="a_engineer", session_id="s_engineer_1", agent_name="engineer", now_ms=now_ms)
+    _seed_gateway_db(gw_db, thread_id=tid_cur, agent_id="a_engineer", session_id="s_engineer_2", agent_name="engineer", now_ms=now_ms)
 
     _write_rollout(
         codex_home,
@@ -457,7 +457,7 @@ def test_incremental_daily_rollups_match_raw_and_skip_historical_scans(
 
     # Agent-scoped incremental query matches raw too.
     builder_raw = engine.compute_agent_usage(
-        agent_id="a_kernel",
+        agent_id="a_engineer",
         window="30d",
         timezone="UTC",
         now_ms=now_ms,
@@ -472,7 +472,7 @@ def test_incremental_daily_rollups_match_raw_and_skip_historical_scans(
         nexus_db_path=missing_nexus,
     )
     builder_inc = engine.compute_agent_usage(
-        agent_id="a_kernel",
+        agent_id="a_engineer",
         window="30d",
         timezone="UTC",
         now_ms=now_ms,
@@ -502,7 +502,7 @@ def test_incremental_daily_rollups_match_raw_and_skip_historical_scans(
     os.utime(cur_rollout, (now_ms / 1000.0, now_ms / 1000.0))
 
     tid_brand_new = "019f0000-0000-7000-8000-000000000012"
-    _seed_gateway_db(gw_db, thread_id=tid_brand_new, agent_id="a_kernel", session_id="s_kernel_3", agent_name="kernel", now_ms=now_ms)
+    _seed_gateway_db(gw_db, thread_id=tid_brand_new, agent_id="a_engineer", session_id="s_engineer_3", agent_name="engineer", now_ms=now_ms)
     _write_rollout(
         codex_home,
         "2026/12/17",
@@ -569,7 +569,7 @@ def test_incremental_daily_rollups_match_raw_and_skip_historical_scans(
     assert next_90d.totals.requests == 9
     assert len(seen_harness_rollup_reads) == 1
     sync_lo, sync_hi = seen_harness_rollup_reads[0]
-    # Rolled incrementally from previous before_day (2026-12-16) up to new before_day (2026-12-18) — NOT 95 days!
+    # Rolled incrementally from previous before_day up to new before_day — NOT 95 days!
     assert sync_lo == raw_tail_start_ms
     assert sync_hi == rollups.utc_day_start_ms(rollups.utc_day_str(later_now_ms - day_ms)) - 1
 
@@ -590,7 +590,7 @@ def test_cold_boot_partial_rollup_cap_fails_closed_no_undercount(
     rows = [
         (
             now_ms - d * day_ms,
-            "a_vector",
+            "a_validator",
             f"s_{i}",
             {"provider": "anthropic", "harness": "claude", "model": "claude-sonnet-4-6", "status": 200, "latency_ms": 200, "input_tokens": 100, "output_tokens": 50},
         )
@@ -659,15 +659,15 @@ def test_harness_rollup_dedupe_survives_over_50k_proxy_cap(
     proxy_rows = [
         (
             old_ts,
-            "a_kernel",
-            "s_kernel_proxy",
+            "a_engineer",
+            "s_engineer_proxy",
             {"provider": "openai", "harness": "codex", "model": "gpt-5.4", "status": 200, "latency_ms": 300, "input_tokens": 1_000, "output_tokens": 200, "cache_read_tokens": 0},
         ),
     ] + [
         (
             now_ms - (6 - i) * 3_600_000,
-            "a_vector",
-            f"s_vector_{i}",
+            "a_validator",
+            f"s_validator_{i}",
             {"provider": "anthropic", "harness": "claude", "model": "claude-sonnet-4-6", "status": 200, "latency_ms": 200, "input_tokens": 100, "output_tokens": 50},
         )
         for i in range(6)
@@ -676,8 +676,8 @@ def test_harness_rollup_dedupe_survives_over_50k_proxy_cap(
 
     tid_proxy = "019f0000-0000-7000-8000-000000000021"
     tid_direct = "019f0000-0000-7000-8000-000000000022"
-    _seed_gateway_db(gw_db, thread_id=tid_proxy, agent_id="a_kernel", session_id="s_kernel_proxy", agent_name="kernel", now_ms=now_ms)
-    _seed_gateway_db(gw_db, thread_id=tid_direct, agent_id="a_orbit", session_id="s_orbit_direct", agent_name="orbit", now_ms=now_ms)
+    _seed_gateway_db(gw_db, thread_id=tid_proxy, agent_id="a_engineer", session_id="s_engineer_proxy", agent_name="engineer", now_ms=now_ms)
+    _seed_gateway_db(gw_db, thread_id=tid_direct, agent_id="a_maintainer", session_id="s_maintainer_direct", agent_name="maintainer", now_ms=now_ms)
 
     # Matching proxy-routed rollout (MUST be deduped against old_ts proxy row, NOT double-counted)
     _write_rollout(
@@ -730,7 +730,7 @@ def test_harness_rollup_dedupe_survives_over_50k_proxy_cap(
     h_rows = conn.execute("SELECT agent_id, requests, input_tokens, output_tokens FROM daily_harness_rollups").fetchall()
     conn.close()
     assert len(h_rows) == 1
-    assert h_rows[0] == ("a_orbit", 1, 3_000, 500)
+    assert h_rows[0] == ("a_maintainer", 1, 3_000, 500)
     assert res.sources.harness_usage_available is True
 
 
@@ -752,24 +752,24 @@ def test_mid_list_pact_turn_insertion_invalidates_attribution(tmp_path: Path) ->
     cfg = AnalyticsConfig()
 
     e1 = sources.RawUsageEvent(
-        id="nexus-usage:1", ts_ms=now_ms - 600_000, agent_id="a_vector", session_id="s_1",
+        id="nexus-usage:1", ts_ms=now_ms - 600_000, agent_id="a_validator", session_id="s_1",
         provider="anthropic", harness="claude", account_ref=None, model="claude-sonnet-4-6",
         status=200, latency_ms=100, input_tokens=100, output_tokens=50, cache_read_tokens=0, cache_creation_tokens=0,
     )
     e2 = sources.RawUsageEvent(
-        id="nexus-usage:2", ts_ms=now_ms - 10_000, agent_id="a_vector", session_id="s_2",
+        id="nexus-usage:2", ts_ms=now_ms - 10_000, agent_id="a_validator", session_id="s_2",
         provider="anthropic", harness="claude", account_ref=None, model="claude-sonnet-4-6",
         status=200, latency_ms=100, input_tokens=100, output_tokens=50, cache_read_tokens=0, cache_creation_tokens=0,
     )
 
     t_early = sources.PactTurnStamp("s_other", "other", now_ms - 900_000, ["T-1000"], "p1", None)
-    t_late = sources.PactTurnStamp("s_2", "vector", now_ms - 10_000, ["T-2000"], "p1", None)
+    t_late = sources.PactTurnStamp("s_2", "validator", now_ms - 10_000, ["T-2000"], "p1", None)
     att1 = engine._attribute_events([e1, e2], [], [t_early, t_late], board, cfg)
     assert att1[0].ticket_ref is None
     assert att1[1].ticket_ref == "T-2000"
 
     # Another agent's PACT DB flushes a mid-list turn at ts = now_ms - 600_000 (< t_late.timestamp_ms)!
-    t_mid = sources.PactTurnStamp("s_1", "vector", now_ms - 600_000, ["T-9999"], "p1", None)
+    t_mid = sources.PactTurnStamp("s_1", "validator", now_ms - 600_000, ["T-9999"], "p1", None)
     att2 = engine._attribute_events([e1, e2], [], [t_early, t_mid, t_late], board, cfg)
     assert att2[0].ticket_ref == "T-9999"
     assert att2[0].attribution_source == "pact_episode"
@@ -800,10 +800,10 @@ def test_open_board_interval_advances_without_stale_attr_cache(tmp_path: Path) -
     conn.execute("INSERT INTO projects VALUES ('p1', 'Lens')")
     conn.execute(
         "INSERT INTO action_items VALUES ('item-1', 8888, 'Open ticket', 'p1', 'in_progress', ?, ?, NULL)",
-        (json.dumps({"id": "a_vector"}), t0),
+        (json.dumps({"id": "a_validator"}), t0),
     )
     conn.execute(
-        "INSERT INTO action_item_updates VALUES ('u1', 'item-1', 'started', 'started', 'a_vector', ?)",
+        "INSERT INTO action_item_updates VALUES ('u1', 'item-1', 'started', 'started', 'a_validator', ?)",
         (t0,),
     )
     conn.commit()
@@ -814,12 +814,12 @@ def test_open_board_interval_advances_without_stale_attr_cache(tmp_path: Path) -
     cfg = AnalyticsConfig()
 
     e1 = sources.RawUsageEvent(
-        id="nexus-usage:1", ts_ms=t1, agent_id="a_vector", session_id="s_1",
+        id="nexus-usage:1", ts_ms=t1, agent_id="a_validator", session_id="s_1",
         provider="anthropic", harness="claude", account_ref=None, model="claude-sonnet-4-6",
         status=200, latency_ms=100, input_tokens=100, output_tokens=50, cache_read_tokens=0, cache_creation_tokens=0,
     )
     e2 = sources.RawUsageEvent(
-        id="nexus-usage:2", ts_ms=t2, agent_id="a_vector", session_id="s_1",
+        id="nexus-usage:2", ts_ms=t2, agent_id="a_validator", session_id="s_1",
         provider="anthropic", harness="claude", account_ref=None, model="claude-sonnet-4-6",
         status=200, latency_ms=100, input_tokens=100, output_tokens=50, cache_read_tokens=0, cache_creation_tokens=0,
     )
@@ -855,7 +855,7 @@ def test_proxy_log_cache_truncated_entry_does_not_blank_older_slice(
         [
             (
                 now_ms - d * day_ms,
-                "a_vector",
+                "a_validator",
                 f"s_{d}",
                 {"provider": "anthropic", "harness": "claude", "model": "claude-sonnet-4-6", "status": 200, "latency_ms": 100, "input_tokens": 100, "output_tokens": 50},
             )

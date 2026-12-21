@@ -68,7 +68,7 @@ export function watchPhoneRailVisibility(pane: HTMLElement, notify: (visible: bo
     // update immediately without forcing layout when covered; when uncovered
     // and previously drawn, reuse lastDrawn and re-verify geometry on the next
     // rAF so chat-switch mutations never trigger synchronous mid-click
-    // getClientRects() reflows (T-1909).
+    // getClientRects reflows.
     let hasImmediate = false;
     for (const record of records) {
       if (record.type === "attributes") {

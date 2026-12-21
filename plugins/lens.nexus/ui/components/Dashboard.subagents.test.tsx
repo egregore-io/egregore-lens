@@ -40,18 +40,18 @@ describe("Nexus Dashboard agent activity", () => {
       threads: [],
       members: [
         {
-          agentId: "a_alpha",
-          name: "Alpha",
-          sessionId: "s_alpha",
+          agentId: "a_sender",
+          name: "Sender",
+          sessionId: "s_sender",
           agent: "claude",
           role: "lead",
           presence: "online",
           currentWork: null,
         },
         {
-          agentId: "a_bravo",
-          name: "Bravo",
-          sessionId: "s_bravo",
+          agentId: "a_implementer",
+          name: "Implementer",
+          sessionId: "s_implementer",
           agent: "codex",
           role: null,
           presence: "busy",
@@ -61,8 +61,8 @@ describe("Nexus Dashboard agent activity", () => {
       // Live gateway runtime rows omit `name` and match by agentId/runtimeId.
       runtimes: [
         {
-          agentId: "a_alpha",
-          runtimeId: "s_alpha",
+          agentId: "a_sender",
+          runtimeId: "s_sender",
           active: true,
           presence: "online",
           harness: "claude",
@@ -79,8 +79,8 @@ describe("Nexus Dashboard agent activity", () => {
           ],
         },
         {
-          agentId: "a_bravo",
-          runtimeId: "s_bravo",
+          agentId: "a_implementer",
+          runtimeId: "s_implementer",
           active: true,
           presence: "busy",
           harness: "codex",
@@ -138,14 +138,14 @@ describe("Nexus Dashboard agent activity", () => {
     ).toBeTruthy();
     // Selecting a task shows its exact parent and opens that parent's brief.
     fireEvent.click(within(tasks).getByRole("button", { name: /Run suite/ }));
-    expect(ui.openAgentBrief).toHaveBeenLastCalledWith("Bravo", {
-      agentId: "a_bravo",
-      sessionId: "s_bravo",
+    expect(ui.openAgentBrief).toHaveBeenLastCalledWith("Implementer", {
+      agentId: "a_implementer",
+      sessionId: "s_implementer",
     });
     fireEvent.click(screen.getByRole("button", { name: /Open conversation/ }));
-    expect(ui.openAgentSession).toHaveBeenLastCalledWith("Bravo", {
-      agentId: "a_bravo",
-      sessionId: "s_bravo",
+    expect(ui.openAgentSession).toHaveBeenLastCalledWith("Implementer", {
+      agentId: "a_implementer",
+      sessionId: "s_implementer",
     });
   });
 
@@ -179,7 +179,7 @@ describe("Nexus Dashboard agent activity", () => {
               name: "branch-hygiene",
               kind: "reminder",
               command: "Check stale branches",
-              target: "triage",
+              target: "coordinator",
               delivery: "quiet",
               schedule: "hourly",
               enabled: true,
@@ -210,12 +210,12 @@ describe("Nexus Dashboard agent activity", () => {
         agentLifecycleAuthorized: true,
         gatewayUrl: "http://127.0.0.1:8788",
       },
-      threads: [{ name: "general", threadId: "t_gen", members: ["Alpha"], lastAt: Date.now() }],
+      threads: [{ name: "general", threadId: "t_gen", members: ["Sender"], lastAt: Date.now() }],
       members: [
         {
-          agentId: "a_alpha",
-          name: "Alpha",
-          sessionId: "s_alpha",
+          agentId: "a_sender",
+          name: "Sender",
+          sessionId: "s_sender",
           agent: "claude",
           role: "lead",
           presence: "online",
@@ -224,8 +224,8 @@ describe("Nexus Dashboard agent activity", () => {
       ],
       runtimes: [
         {
-          agentId: "a_alpha",
-          runtimeId: "s_alpha",
+          agentId: "a_sender",
+          runtimeId: "s_sender",
           active: true,
           presence: "online",
           harness: "claude",
@@ -255,7 +255,7 @@ describe("Nexus Dashboard agent activity", () => {
 
     expect(screen.getByRole("heading", { name: "Nexus" })).toBeTruthy();
     expect(screen.getByTestId("gateway-settings").textContent).toBe("Connected · 127.0.0.1:8788");
-    // v5 home lists jobs with schedule and kind; enable/disable lives on Jobs.
+    // home lists jobs with schedule and kind; enable/disable lives on Jobs.
     const job = await screen.findByRole("button", { name: /branch-hygiene/ });
     expect(job.textContent).toContain("Every hour");
     expect(job.textContent).toContain("Reminder");
@@ -269,7 +269,7 @@ describe("Nexus Dashboard agent activity", () => {
     fireEvent.click(screen.getByRole("button", { name: /^Settings/ }));
     expect(ui.ctx.nav.openSurface).toHaveBeenCalledWith("nexus", { view: "settings", section: "memory" }, { title: "Nexus" });
 
-    // Render Nexus Settings → Memory & restarts: truthful "No reading", exact one-line note, and confirmed T-795 Restart now
+    // Render Nexus Settings → Memory & restarts: truthful "No reading", exact one-line note, and confirmed Restart now
     rerender(<Dashboard params={{ view: "settings", section: "memory" }} active updateParams={updateParams} />);
     expect(screen.getByRole("heading", { level: 1, name: "Memory & restarts" })).toBeTruthy();
     expect(screen.getByText("Memory in use is not available yet")).toBeTruthy();
@@ -283,7 +283,7 @@ describe("Nexus Dashboard agent activity", () => {
     expect(runAgentLifecycleAction).toHaveBeenCalledWith(snapshot.members[0], "restart");
 
     // Clicking an agent name opens its Agent memory page.
-    fireEvent.click(screen.getByRole("button", { name: "Alpha" }));
+    fireEvent.click(screen.getByRole("button", { name: "Sender" }));
     expect(ui.ctx.nav.openSurface).toHaveBeenCalledWith(
       "nexus",
       expect.objectContaining({ view: "agent-memory", agentId: expect.any(String) }),
@@ -301,7 +301,7 @@ describe("Nexus Dashboard agent activity", () => {
     expect(screen.getByTestId("nexus-settings-gateway")).toBeTruthy();
   });
 
-  // RCA (T-1522): the census counted every Gateway thread while the rail and
+  // RCA: the census counted every Gateway thread while the rail and
   // recent conversations hide locally archived ones, so Channels read 4 with
   // three channels on screen after an archive.
   it("counts only unarchived channels in the census and opens the first of them", () => {

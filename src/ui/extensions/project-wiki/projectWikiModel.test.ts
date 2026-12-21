@@ -164,15 +164,15 @@ describe("Nerve Center sections (C-033 to C-038)", () => {
   });
 
   it("names the owner, else the author header shown the same way, never a guess", () => {
-    expect(nerveDocOwner(doc({ owner: "triage", header: { author: "Plank" } }))).toBe("triage");
-    expect(nerveDocOwner(doc({ owner: " ", header: { author: "Plank" } }))).toBe("Plank");
+    expect(nerveDocOwner(doc({ owner: "triage", header: { author: "Planner" } }))).toBe("triage");
+    expect(nerveDocOwner(doc({ owner: " ", header: { author: "Planner" } }))).toBe("Planner");
     expect(nerveDocOwner(doc({}))).toBeNull();
   });
 
   it("takes the backend's page owner when it gives one: the file owner, the author while never set, nobody once cleared", () => {
-    expect(nerveDocOwner(doc({ owner: "triage", header: { author: "Plank" }, page_owner: "quartz", page_owner_source: "record" }))).toBe("quartz");
-    expect(nerveDocOwner(doc({ header: { author: "Plank" }, page_owner: "Plank", page_owner_source: "page_author" }))).toBe("Plank");
-    expect(nerveDocOwner(doc({ owner: "triage", header: { author: "Plank" }, page_owner: null, page_owner_source: "none" }))).toBeNull();
+    expect(nerveDocOwner(doc({ owner: "triage", header: { author: "Planner" }, page_owner: "scribe", page_owner_source: "record" }))).toBe("scribe");
+    expect(nerveDocOwner(doc({ header: { author: "Planner" }, page_owner: "Planner", page_owner_source: "page_author" }))).toBe("Planner");
+    expect(nerveDocOwner(doc({ owner: "triage", header: { author: "Planner" }, page_owner: null, page_owner_source: "none" }))).toBeNull();
   });
 
   it("keeps every seeded section, even empty, and adds a project's own after them", () => {
@@ -196,25 +196,25 @@ describe("Nerve Center sections (C-033 to C-038)", () => {
 
   it("excludes report generators and distinguishes the writer from the file owner", () => {
     const report = doc({ owner: "impeccable", metadata: { source: "impeccable" }, contributors: ["Impeccable"] });
-    const plan = doc({ last_author: "nel", contributors: ["Nel", "Bravo", "Unknown", "triage"], page_owner: "triage", page_owner_source: "record" });
+    const plan = doc({ last_author: "nel", contributors: ["Nel", "Bot", "Unknown", "triage"], page_owner: "triage", page_owner_source: "record" });
     expect(nerveByline(report)).toBeNull();
     expect(nerveDocOwner(report)).toBeNull();
     expect(nerveByline(plan)).toBe("nel");
-    expect(nerveContributors([report, plan])).toEqual(["nel", "Bravo", "triage"]);
+    expect(nerveContributors([report, plan])).toEqual(["nel", "Bot", "triage"]);
   });
 
   it("says who writes here from owners and authors, most recent first (past writers wait for history)", () => {
     const names = nerveContributors([
       doc({ path: "/1", owner: "triage", updated_at: 1 }),
-      doc({ path: "/2", owner: "Plank", updated_at: 3 }),
+      doc({ path: "/2", owner: "Planner", updated_at: 3 }),
       doc({ path: "/3", header: { author: "TRIAGE" }, updated_at: 2 }),
       doc({ path: "/4", updated_at: 4 }),
     ]);
-    expect(names).toEqual(["Plank", "TRIAGE"]);
+    expect(names).toEqual(["Planner", "TRIAGE"]);
     expect(nerveContributorsLine([])).toBe("");
-    expect(nerveContributorsLine(["Plank"])).toBe("Plank writes here");
-    expect(nerveContributorsLine(["Plank", "triage"])).toBe("Plank and triage write here");
-    expect(nerveContributorsLine(["Plank", "triage", "Bravo", "nel"])).toBe("Plank, triage and 2 others write here");
+    expect(nerveContributorsLine(["Planner"])).toBe("Planner writes here");
+    expect(nerveContributorsLine(["Planner", "triage"])).toBe("Planner and triage write here");
+    expect(nerveContributorsLine(["Planner", "triage", "Bot", "nel"])).toBe("Planner, triage and 2 others write here");
   });
 });
 

@@ -8,14 +8,14 @@ const chatPlane = createChatPlaneContract();
 function makeRow(overrides: Partial<NexusConversationRow>): NexusConversationRow {
   return {
     key: "row-1",
-    author: "Owner",
+    author: "Supervisor",
     authorKind: "human",
     mine: true,
     presence: null,
     currentWork: null,
     body: "",
     when: 1765200000000,
-    sessionId: "s_prism",
+    sessionId: "s_auditor",
     tool: null,
     ...overrides,
   };
@@ -25,8 +25,8 @@ function projectSessionRows(rows: NexusConversationRow[]) {
   return buildNexusChatContract({
     chatPlane,
     mode: "session",
-    target: "prism",
-    operatorName: "Owner",
+    target: "auditor",
+    operatorName: "Supervisor",
     rows,
     inFlight: false,
     onSubmit: async () => {},
@@ -37,8 +37,8 @@ describe("injected Nexus system/transport content never renders as an operator b
   it("renders a truncated <nexus-batch>/<nexus> wrapper as a compact system/agent row with its real sender, not an operator bubble", () => {
     const truncated =
       '<pasted_content id="7be1">\n' +
-      '<nexus-batch dms="1" thread="0" total="1" receiver="s_prism">\n' +
-      '  <nexus from="BEACON" kind="agent" scope="dm" id="m_2270" target="dm:s_prism">ready for restart. All work committed';
+      '<nexus-batch dms="1" thread="0" total="1" receiver="s_auditor">\n' +
+      '  <nexus from="NOTIFIER" kind="agent" scope="dm" id="m_2270" target="dm:s_auditor">ready for restart. All work committed';
     const rows = projectSessionRows([makeRow({ key: "trunc-1", body: truncated })]);
 
     expect(rows).toHaveLength(1);
@@ -47,14 +47,14 @@ describe("injected Nexus system/transport content never renders as an operator b
     if (row.kind !== "message") throw new Error("expected message row");
     expect(row.role).toBe("system");
     expect(row.renderKind).toBe("nexus_system_notice");
-    expect(row.metadata?.systemNoticeSender).toBe("BEACON");
+    expect(row.metadata?.systemNoticeSender).toBe("NOTIFIER");
     expect(row.metadata?.systemNoticeKind).toBe("agent");
   });
 
   it.each([
-    ["stuck-watch", "[stuck-watch] Agent prism idle for 15m", "stuck-watch"],
+    ["stuck-watch", "[stuck-watch] Agent auditor idle for 15m", "stuck-watch"],
     ["pm-notice", "pm-notice: T-1205 waiting on review", "pm-notice"],
-    ["review-check-reminder", "[review-check-reminder] Check Bravo's queue", "review-check-reminder"],
+    ["review-check-reminder", "[review-check-reminder] Check Checker's queue", "review-check-reminder"],
     ["build-queue", "[build-queue] job bq-1234 finished (rc=0)", "build-queue"],
     ["Script OK", "Script OK", "system"],
     ["Script OK with detail", "[Script OK] health check passed", "system"],
@@ -72,11 +72,11 @@ describe("injected Nexus system/transport content never renders as an operator b
 
   it("renders an injected system notice trailing a canonical nexus-batch as a system row, not an operator bubble", () => {
     const body = [
-      '<nexus-batch dms="1" thread="0" total="1" receiver="s_prism">',
-      '  <nexus from="triage" kind="agent" scope="dm" id="m_1">ping</nexus>',
+      '<nexus-batch dms="1" thread="0" total="1" receiver="s_auditor">',
+      '  <nexus from="planner" kind="agent" scope="dm" id="m_1">ping</nexus>',
       "</nexus-batch>",
       "",
-      "[stuck-watch] Agent prism idle for 15m",
+      "[stuck-watch] Agent auditor idle for 15m",
     ].join("\n");
     const rows = projectSessionRows([makeRow({ key: "mixed-sys", body })]);
 
@@ -91,12 +91,12 @@ describe("injected Nexus system/transport content never renders as an operator b
 
   it("keeps the operator's own typed text as a normal user bubble (even when mentioning system names or tags in prose)", () => {
     const cases = [
-      "check if stuck-watch fired on prism",
+      "check if stuck-watch fired on auditor",
       "<nexus-batch> wrappers are showing up as something sent by me",
       "did pm-notice run?",
     ];
     for (const [idx, body] of cases.entries()) {
-      const rows = projectSessionRows([makeRow({ key: `owner-${idx}`, body })]);
+      const rows = projectSessionRows([makeRow({ key: `supervisor-${idx}`, body })]);
       expect(rows).toHaveLength(1);
       const row = rows[0]!;
       expect(row.kind).toBe("message");
@@ -112,7 +112,7 @@ describe("injected Nexus system/transport content never renders as an operator b
     const rows = projectSessionRows([
       makeRow({
         key: "operator-typed-build-queue",
-        clientMessageId: "lens:nexus:prism:typed-1",
+        clientMessageId: "lens:nexus:auditor:typed-1",
         body,
       }),
     ]);
@@ -128,7 +128,7 @@ describe("injected Nexus system/transport content never renders as an operator b
     const rows = projectSessionRows([
       makeRow({
         key: "agent-1",
-        author: "prism",
+        author: "auditor",
         authorKind: "claude",
         mine: false,
         body: "pm-notice: I checked the timer and it is green.",

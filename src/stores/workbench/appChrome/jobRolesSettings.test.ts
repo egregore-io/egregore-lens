@@ -399,7 +399,7 @@ describe("jobRolesSettings", () => {
     addJobRole({ label: "Audit Lead", icon: "shield-check", color: "purple" });
     updateJobRole("pm", { label: "Staff PM" });
     deleteJobRole("assistant");
-    // Simulate upgraded profile where project was visited pre-T-1769 without roles.json on disk.
+    // Simulate upgraded profile where project was visited pre-without roles.json on disk.
     window.localStorage.setItem(PROJECT_ROLES_MIGRATED_KEY, JSON.stringify(["proj-upgraded"]));
 
     const disk = new Map<string, ProjectRolesPersistenceDoc>();

@@ -1,12 +1,12 @@
-"""Lens Nexus plugin hierarchical agent launch-config store and resolver (T-1103 + T-1610).
+"""Lens Nexus plugin hierarchical agent launch-config store and resolver.
 
-The Nexus plugin owns the v2 cascade matching Owner's layering order (later wins):
+The Nexus plugin owns the revision 2 cascade matching Operator's layering order (later wins):
 `defaults -> role:<id> -> project:<pid>/role:<rid> -> [legacy group:<gid>] -> agent:<aid> -> project:<pid> -> project:<pid>/agent:<aid>`,
 stored privately inside `host.storage` (`storage.json`, `0700` dir, `0600` atomic file)
 without ever mutating global user harness configs (`~/.claude`, `~/.codex`, `~/.gemini`,
 `~/.config/opencode`) or shared git repositories.
 
-At launch or resume, the plugin resolves one bounded `launchConfig` v1 payload matching Nexus's
+At launch or resume, the plugin resolves one bounded `launchConfig` revision 1 payload matching Nexus's
 `nexus_contracts::LaunchConfig` and hands it over to the daemon broker.
 """
 
@@ -28,12 +28,12 @@ from lens_nexus_plugin.agent_skills import parse_skill_metadata
 
 # Key under the plugin's existing `host.storage` KV store (`storage.json`, locked + atomic 0600).
 AGENT_CONFIG_STORAGE_KEY = "agentConfig"
-AGENT_CONFIG_LEGACY_BACKUP_KEY = "agentConfigV1Backup"
+AGENT_CONFIG_LEGACY_BACKUP_KEY = "agentConfigLegacyBackup"
 
-# Stored document schema version (v2: Role -> Agent -> Project layering + multi-project members).
+# Stored document schema version (revision 2: Role -> Agent -> Project layering + multi-project members).
 AGENT_CONFIG_SCHEMA_VERSION = 2
 
-# Wire `LaunchConfig` contract version handed to Nexus (remains v1; Nexus is unopinionated).
+# Wire `LaunchConfig` contract version handed to Nexus (remains revision 1; Nexus is unopinionated).
 LAUNCH_CONFIG_VERSION = 1
 MAX_LAUNCH_SETTINGS_BYTES = 64 * 1024
 MAX_LAUNCH_MCP_SERVERS = 32
@@ -55,8 +55,8 @@ SUPPORTED_HARNESSES = ("claude", "agy", "codex", "opencode", "hermes")
 LOCKED_MCP_SERVERS = frozenset({"nexus-bus", "nexus_bus"})
 LOCKED_SKILLS = frozenset({"nexus-bus"})
 
-# Agent-safe defaults shipped by the plugin so Owner's global ~/.claude/settings.json
-# never needs agent-specific workarounds (T-1099).
+# Agent-safe defaults shipped by the plugin so Operator's global ~/.claude/settings.json
+# never needs agent-specific workarounds.
 SHIPPED_HARNESS_DEFAULTS: dict[str, dict[str, Any]] = {
     "claude": {"promptSuggestionEnabled": False},
 }
@@ -73,7 +73,7 @@ _SCOPE_ID_RE = re.compile(r"^[^\s/\\\x00-\x1f\x7f-\x9f]{1,128}$")
 
 
 class ProjectMemberRoleConflict(ValueError):
-    """Optimistic concurrency mismatch on a per-project member role write (T-1770)."""
+    """Optimistic concurrency mismatch on a per-project member role write."""
 
 
 def _normalized_server_key(name: str) -> str:
@@ -314,7 +314,7 @@ def _scope_layer_is_empty(layer: dict[str, Any] | None) -> bool:
 
 def summarize_mcp_server_spec(spec: dict[str, Any]) -> tuple[str, str]:
     """Return `(type, muted_summary)` for a custom MCP server spec without exposing secrets,
-    env vars, headers, args, userinfo, paths, or query parameters (T-1612)."""
+    env vars, headers, args, userinfo, paths, or query parameters."""
     server_type = "http" if spec.get("type") == "http" or "url" in spec else "stdio"
     if server_type == "http":
         raw_url = spec.get("url")
@@ -342,7 +342,7 @@ def evaluate_skill_warnings(
     known_custom_mcp_servers: Iterable[str] | None = None,
     agent_id: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Compute non-blocking skill tool requirement warnings (D-120a, T-1612).
+    """Compute non-blocking skill tool requirement warnings (D-120a).
 
     Inspects every effectively enabled skill's `allowed-tools` / `requiredMcpServers` and flags
     any required MCP server that is not currently enabled, returning a structured one-click
@@ -486,12 +486,9 @@ def evaluate_skill_warnings(
                         "server": target_id,
                         "kind": "hub_provider",
                         "reason": reason,
-                        "action": {
-                            "scope": action_scope,
-                            "field": "hubGrants",
-                            "target": target_id,
-                            "value": "allow",
-                        },
+                        # Hub grants are owned exclusively by Nexus MCP Hub
+                        # (`nexus.mcp_grants_*`), never written to agentConfig scopes.
+                        "action": None,
                     }
                 )
             elif srv_lower in known_custom_map:
@@ -529,7 +526,7 @@ def evaluate_skill_warnings(
 
 
 def _read_disk_json(path: Path) -> dict[str, Any] | None:
-    """Read one bounded JSON object from disk without following symlinks (T-1611)."""
+    """Read one bounded JSON object from disk without following symlinks."""
     try:
         if path.is_symlink() or not path.is_file():
             return None
@@ -719,8 +716,8 @@ def compile_standing_instructions(
     scope_addenda: list[tuple[str, str]] | None = None,
 ) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
     """Compile standing instructions directly from single-copy `.md` files on disk (D-115)
-    plus optional per-scope/per-agent/per-member addenda (`D-116`, `T-1610`), matching Nexus
-    `LaunchConfig.instructions` v1."""
+    plus optional per-scope/per-agent/per-member addenda (`D-116`, ``), matching Nexus
+    `LaunchConfig.instructions` revision 1."""
     clean_project = project_id.strip() if isinstance(project_id, str) and project_id.strip() else None
     clean_role = role_id.strip().lower() if isinstance(role_id, str) and role_id.strip() else None
 
@@ -997,7 +994,7 @@ def _normalize_account_harness(value: Any) -> str | None:
 
 
 def project_member_account_metadata(raw_account: Any) -> dict[str, Any] | None:
-    """Project a strict non-secret metadata summary from one Nexus account object (T-1644).
+    """Project a strict non-secret metadata summary from one Nexus account object.
 
     Never copies credentials, tokens, cookies, env vars, manifests, or arbitrary keys.
     """
@@ -1030,7 +1027,7 @@ def select_member_account(
     agent_id: str | None,
     harness: str | None = None,
 ) -> dict[str, Any] | None:
-    """Select and project the attached account metadata for `(agent_id, harness)` (T-1644).
+    """Select and project the attached account metadata for `(agent_id, harness)`.
 
     Matches strictly by durable `attachedIdentities[].agentId` (never mutable names and
     never unattached host-default accounts). When `harness` is provided, requires a
@@ -1108,11 +1105,11 @@ def migrate_legacy_agent_config(
     *,
     now_ms: int | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Pure, idempotent schema v1 -> v2 migrator (T-1610, D-122a).
+    """Pure, idempotent schema revision 1 -> revision 2 migrator (D-122a).
 
     - Preserves all existing scopes, groups, and role/project assignments.
-    - Populates `projectMembers` and `agentDefaultProject` from v1 `agentProjects` / `agentRoles`.
-    - Audits every `(project:<pid>, agent:<aid>)` conflict where v1 let `agent:<aid>` beat
+    - Populates `projectMembers` and `agentDefaultProject` from revision 1 `agentProjects` / `agentRoles`.
+    - Audits every `(project:<pid>, agent:<aid>)` conflict where revision 1 let `agent:<aid>` beat
       `project:<pid>` and copies the winning `agent:<aid>` value into `project:<pid>/agent:<aid>`
       so no live agent silently changes behavior when precedence flips to Role -> Agent -> Project.
     - Returns `(v2_doc, report)`.
@@ -1131,7 +1128,7 @@ def migrate_legacy_agent_config(
 
     if not _needs_legacy_migration(raw):
         doc = _normalize_document(raw)
-        existing_meta = doc.get("migrations", {}).get("v1ToV2")
+        existing_meta = doc.get("migrations", {}).get("legacyUpgrade")
         return doc, {
             "migrated": False,
             "fromVersion": doc["version"],
@@ -1157,7 +1154,7 @@ def migrate_legacy_agent_config(
     if isinstance(raw.get("migrations"), dict):
         doc["migrations"] = copy.deepcopy(raw["migrations"])
 
-    # Populate multi-project membership and default project maps from v1 flat maps.
+    # Populate multi-project membership and default project maps from revision 1 flat maps.
     project_members = _normalize_project_members(raw.get("projectMembers"))
     default_projects: dict[str, str] = {}
     if isinstance(raw.get("agentDefaultProject"), dict):
@@ -1181,7 +1178,7 @@ def migrate_legacy_agent_config(
     doc["projectMembers"] = project_members
     doc["agentDefaultProject"] = default_projects
 
-    # Audit v1 conflicts: any key where v1 post-project layers (role / group / agent) beat
+    # Audit revision 1 conflicts: any key where revision 1 post-project layers (role / group / agent) beat
     # project:<pid> is preserved into project:<pid>/agent:<aid> (D-122a) so no existing agent
     # silently changes behavior when precedence flips to Role -> Agent -> Project.
     scopes = doc["scopes"]
@@ -1211,7 +1208,7 @@ def migrate_legacy_agent_config(
         default_pid = default_projects.get(aid)
         if default_pid and default_pid not in assigned_projects:
             assigned_projects.append(default_pid)
-        # If the agent had explicit project assignment(s), audit those; otherwise (legacy v1
+        # If the agent had explicit project assignment(s), audit those; otherwise (legacy revision 1
         # store before agentProjects existed), audit against every stored project:<pid> scope.
         target_projects = assigned_projects if assigned_projects else project_scope_ids
         for pid in sorted(target_projects):
@@ -1225,7 +1222,7 @@ def migrate_legacy_agent_config(
         if not isinstance(proj_layer, dict):
             continue
 
-        # Build the combined v1 post-project overlay for (pid, aid): role -> group(s) -> agent.
+        # Build the combined revision 1 post-project overlay for (pid, aid): role -> group(s) -> agent.
         legacy_post_scopes: list[str] = []
         member_entry = project_members.get(pid, {}).get(aid)
         raw_role = member_entry.get("roleId") if isinstance(member_entry, dict) else doc["agentRoles"].get(aid)
@@ -1363,7 +1360,7 @@ def migrate_legacy_agent_config(
         "conflictsPreserved": conflicts_preserved,
         "backupKey": backup_key,
     }
-    doc["migrations"]["v1ToV2"] = migration_meta
+    doc["migrations"]["legacyUpgrade"] = migration_meta
     return doc, {
         "migrated": True,
         **migration_meta,
@@ -1423,7 +1420,7 @@ def _item_provenance_state(
     pre_project_active: bool,
     pre_agent_active: bool,
 ) -> tuple[str, bool]:
-    """Compute UI provenance state and `reEnabledHere` flag matching Project Team v2 semantics."""
+    """Compute UI provenance state and `reEnabledHere` flag matching Project Team revision 2 semantics."""
     final_is_proj = _is_project_override_scope(final_source)
     if final_is_proj:
         if final_active:
@@ -1446,7 +1443,7 @@ def _item_provenance_state(
 
 
 class AgentConfigStore:
-    """Plugin-owned hierarchical agent configuration store (schema v2, T-1610):
+    """Plugin-owned hierarchical agent configuration store (schema revision 2):
     `defaults -> role:<rid> -> project:<pid>/role:<rid> -> [legacy group:<gid>] -> agent:<aid> -> project:<pid> -> project:<pid>/agent:<aid>`,
     persisted under `host.storage` key `"agentConfig"` (reusing `_Storage`'s lock and atomic 0600 writes)."""
 
@@ -1457,13 +1454,13 @@ class AgentConfigStore:
         self._fallback_lock = threading.RLock()
 
     def migrate_if_needed(self) -> dict[str, Any]:
-        """Idempotently migrate a stored v1 `agentConfig` to v2, writing `agentConfigV1Backup` first."""
+        """Idempotently migrate a stored revision 1 `agentConfig` to revision 2, writing `agentConfigLegacyBackup` first."""
         raw = self._storage.get(AGENT_CONFIG_STORAGE_KEY)
         if not _needs_legacy_migration(raw):
             _, report = migrate_legacy_agent_config(raw)
             return report
 
-        # Write immutable v1 backup BEFORE mutating `agentConfig` so HostStorage.update()
+        # Write immutable revision 1 backup BEFORE mutating `agentConfig` so HostStorage.update
         # reads a storage snapshot that already includes the backup key.
         if _has_stored_legacy_data(raw) and self._storage.get(AGENT_CONFIG_LEGACY_BACKUP_KEY) is None:
             self._storage.set(AGENT_CONFIG_LEGACY_BACKUP_KEY, copy.deepcopy(raw))
@@ -1498,7 +1495,7 @@ class AgentConfigStore:
         return _normalize_document(raw)
 
     def _mutate(self, mutator: Callable[[dict[str, Any]], Any]) -> Any:
-        # Ensure any stored v1 snapshot is backed up and migrated before applying mutations.
+        # Ensure any stored revision 1 snapshot is backed up and migrated before applying mutations.
         raw_before = self._storage.get(AGENT_CONFIG_STORAGE_KEY)
         if _needs_legacy_migration(raw_before):
             self.migrate_if_needed()
@@ -1520,7 +1517,7 @@ class AgentConfigStore:
         return result_box[0]
 
     def snapshot(self) -> dict[str, Any]:
-        """Return a copy of the stored v2 hierarchy document."""
+        """Return a copy of the stored revision 2 hierarchy document."""
         return self._load()
 
     def set_multi_group_mode(self, enabled: bool) -> dict[str, Any]:
@@ -1616,7 +1613,7 @@ class AgentConfigStore:
         Preserves three-state semantics (absent / explicit roleId=None / assigned) across read,
         write, and optimistic concurrency checks (`expected_member_present` + `expected_role_id`),
         preserves `joinedAt` across edits, and never overwrites global `agentRoles` unless
-        `set_default_project=True` (T-1770).
+        `set_default_project=True`.
         """
         clean_project = _validate_scope_segment(project_id.strip() if isinstance(project_id, str) else "", "project id")
         clean_agent = _validate_scope_segment(agent_id.strip() if isinstance(agent_id, str) else "", "agentId")
@@ -1870,23 +1867,9 @@ class AgentConfigStore:
                     )
 
             if hub_grants is not None:
-                if not isinstance(hub_grants, dict):
-                    raise ValueError("hub_grants must be an object")
-                layer_grants = layer.setdefault("hubGrants", {})
-                for raw_target, effect in hub_grants.items():
-                    target = _validate_hub_grant_target(raw_target)
-                    if effect is None:
-                        layer_grants.pop(target, None)
-                        continue
-                    if effect not in ("allow", "deny"):
-                        raise ValueError(
-                            f"hubGrants.{target} effect must be 'allow', 'deny', or null"
-                        )
-                    layer_grants[target] = effect
-                if len(layer_grants) > MAX_LAUNCH_HUB_GRANTS:
-                    raise ValueError(
-                        f"launchConfig.hubGrants exceeds limit of {MAX_LAUNCH_HUB_GRANTS}"
-                    )
+                raise ValueError(
+                    "hubGrants are owned by Nexus MCP Hub; use nexus.mcp_grants_* instead"
+                )
 
             if skills is not None:
                 if not isinstance(skills, dict):
@@ -2006,7 +1989,7 @@ class AgentConfigStore:
         group_ids: list[str] | None = None,
         agent_id: str | None = None,
     ) -> list[str]:
-        """Build Owner's v2 resolution chain (later wins):
+        """Build Operator's revision 2 resolution chain (later wins):
         defaults -> role -> project/role -> [legacy groups] -> agent -> project -> project/agent."""
         eff_project, eff_role = self._effective_context(
             doc, project=project, role=role, agent_id=agent_id
@@ -2066,7 +2049,7 @@ class AgentConfigStore:
         known_hub_providers: Iterable[str] | None = None,
         member_account: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Resolve both the wire `launchConfig` v1 payload and rich per-item cascade provenance."""
+        """Resolve both the wire `launchConfig` revision 1 payload and rich per-item cascade provenance."""
         doc = self._load()
         eff_project, eff_role = self._effective_context(
             doc, project=project, role=role, agent_id=agent_id
@@ -2081,7 +2064,7 @@ class AgentConfigStore:
             doc, project=eff_project, role=eff_role, group_ids=group_ids, agent_id=agent_id
         )
         # Ensure `project:<pid>/role:<rid>` enters the cascade right after `role:<rid>`
-        # when populated via durable `projects/<pid>/roles.json` (D-117a, T-1611).
+        # when populated via durable `projects/<pid>/roles.json` (D-117a).
         if eff_project and eff_role:
             proj_role_key = f"project:{eff_project}/role:{eff_role}"
             if proj_role_key in durable_role_scopes and proj_role_key not in chain:
@@ -2431,24 +2414,19 @@ class AgentConfigStore:
             raise ValueError(
                 f"launchConfig.mcpServers exceeds limit of {MAX_LAUNCH_MCP_SERVERS}"
             )
-        if len(resolved_grants) > MAX_LAUNCH_HUB_GRANTS:
-            raise ValueError(
-                f"launchConfig.hubGrants exceeds limit of {MAX_LAUNCH_HUB_GRANTS}"
-            )
         if len(resolved_skills) > MAX_LAUNCH_SKILLS:
             raise ValueError(
                 f"launchConfig.skills exceeds limit of {MAX_LAUNCH_SKILLS}"
             )
 
+        # Nexus MCP Hub is the sole grant authority; never emit hubGrants in launchConfig.
         launch_config: dict[str, Any] | None = None
-        if settings_val or resolved_mcp or resolved_grants or resolved_skills or resolved_instructions:
+        if settings_val or resolved_mcp or resolved_skills or resolved_instructions:
             launch_config = {"version": LAUNCH_CONFIG_VERSION}
             if settings_val:
                 launch_config["settings"] = settings_val
             if resolved_mcp:
                 launch_config["mcpServers"] = resolved_mcp
-            if resolved_grants:
-                launch_config["hubGrants"] = resolved_grants
             if resolved_skills:
                 launch_config["skills"] = resolved_skills
             if resolved_instructions:
@@ -2748,7 +2726,7 @@ class AgentConfigStore:
         agent_id: str | None = None,
         data_home: Path | None = None,
     ) -> dict[str, Any] | None:
-        """Resolve one bounded wire `launchConfig` v1 dict, or `None` when empty."""
+        """Resolve one bounded wire `launchConfig` revision 1 dict, or `None` when empty."""
         return self.resolve_effective_view(
             harness=harness,
             project=project,
@@ -2757,3 +2735,222 @@ class AgentConfigStore:
             agent_id=agent_id,
             data_home=data_home,
         )["launchConfig"]
+
+    def compute_agent_tool_requirements(
+        self,
+        *,
+        agent_id: str,
+        project_id: str | None = None,
+        harness: str | None = None,
+        role: str | None = None,
+        discovered_skills: list[dict[str, Any]] | None = None,
+        data_home: Path | None = None,
+    ) -> dict[str, Any]:
+        """Compute strictly read-only MCP tool/provider requirements for one agent
+        derived from its effective roles and enabled skills.
+
+        Never writes state and never enforces grants; Nexus MCP Hub is the sole
+        grant authority.
+        """
+        clean_agent = agent_id.strip()
+        if not clean_agent:
+            raise ValueError("agentId must be a non-empty string")
+        doc = self._load()
+        effective_data_home = data_home if data_home is not None else self._data_home
+        effective = self.resolve_effective_view(
+            harness=harness or "claude",
+            project=project_id,
+            role=role,
+            agent_id=clean_agent,
+            discovered_skills=discovered_skills,
+            data_home=effective_data_home,
+        )
+        eff_project = effective.get("projectId")
+        eff_role = effective.get("roleId")
+
+        # target -> {"providerId": str, "toolId": str | None, "sources": {(kind, id): label}}
+        req_map: dict[str, dict[str, Any]] = {}
+
+        def _add_requirement(
+            raw_target: str,
+            *,
+            source_kind: str,
+            source_id: str,
+            source_label: str,
+        ) -> None:
+            cleaned = str(raw_target or "").strip()
+            if not cleaned or cleaned == "*":
+                return
+            provider_id = ""
+            tool_id: str | None = None
+            if "/" in cleaned:
+                left, right = cleaned.split("/", 1)
+                provider_id = left.strip()
+                right_clean = right.strip()
+                tool_id = right_clean if right_clean and right_clean != "*" else None
+            elif "__" in cleaned:
+                left, right = cleaned.split("__", 1)
+                provider_id = left.strip()
+                right_clean = right.strip()
+                tool_id = right_clean if right_clean and right_clean != "*" else None
+            else:
+                provider_id = cleaned
+            if not provider_id or provider_id == "*":
+                return
+            if provider_id.lower() in LOCKED_MCP_SERVERS:
+                return
+            target = f"{provider_id}/{tool_id}" if tool_id else provider_id
+            entry = req_map.get(target)
+            if entry is None:
+                entry = {
+                    "target": target,
+                    "providerId": provider_id,
+                    "toolId": tool_id,
+                    "sources": {},
+                }
+                req_map[target] = entry
+            entry["sources"].setdefault((source_kind, source_id), source_label)
+
+        def _ingest_role_hints(
+            raw_grants: Any,
+            *,
+            role_id: str,
+            role_label: str,
+        ) -> None:
+            if not isinstance(raw_grants, dict):
+                return
+            for raw_target, effect in raw_grants.items():
+                if not isinstance(raw_target, str):
+                    continue
+                if effect == "allow":
+                    _add_requirement(
+                        raw_target,
+                        source_kind="role",
+                        source_id=role_id,
+                        source_label=role_label,
+                    )
+
+        # 1. Role tool requirements (read-only from durable role definitions & legacy role scopes).
+        if isinstance(eff_role, str) and eff_role.strip():
+            rid = eff_role.strip()
+            role_label = rid
+            global_role_bundle: dict[str, Any] | None = None
+            project_role_bundle: dict[str, Any] | None = None
+            if effective_data_home is not None:
+                home = Path(effective_data_home)
+                if not home.is_symlink():
+                    global_doc = _read_disk_json(home / GLOBAL_ROLE_DEFAULTS_FILENAME)
+                    if isinstance(global_doc, dict) and isinstance(global_doc.get("roles"), dict):
+                        cand = global_doc["roles"].get(rid)
+                        if isinstance(cand, dict):
+                            global_role_bundle = cand
+                    if isinstance(eff_project, str) and eff_project.strip() and _SAFE_PROJECT_ID_RE.fullmatch(eff_project.strip()):
+                        proj_doc = _read_disk_json(
+                            home / "projects" / eff_project.strip() / PROJECT_ROLES_FILENAME
+                        )
+                        if isinstance(proj_doc, dict):
+                            if isinstance(proj_doc.get("roles"), dict):
+                                cand = proj_doc["roles"].get(rid)
+                                if isinstance(cand, dict):
+                                    project_role_bundle = cand
+                            if isinstance(proj_doc.get("customRoles"), list):
+                                for item in proj_doc["customRoles"]:
+                                    if isinstance(item, dict) and item.get("id") == rid:
+                                        lbl = item.get("label")
+                                        if isinstance(lbl, str) and lbl.strip():
+                                            role_label = lbl.strip()
+                                            break
+            if global_role_bundle is not None:
+                _ingest_role_hints(
+                    global_role_bundle.get("hubGrants"),
+                    role_id=rid,
+                    role_label=role_label,
+                )
+            if project_role_bundle is not None:
+                _ingest_role_hints(
+                    project_role_bundle.get("hubGrants"),
+                    role_id=rid,
+                    role_label=role_label,
+                )
+            scopes = doc.get("scopes") or {}
+            role_scope = scopes.get(f"role:{rid}")
+            if isinstance(role_scope, dict):
+                _ingest_role_hints(
+                    role_scope.get("hubGrants"),
+                    role_id=rid,
+                    role_label=role_label,
+                )
+            if isinstance(eff_project, str) and eff_project.strip():
+                proj_role_scope = scopes.get(f"project:{eff_project.strip()}/role:{rid}")
+                if isinstance(proj_role_scope, dict):
+                    _ingest_role_hints(
+                        proj_role_scope.get("hubGrants"),
+                        role_id=rid,
+                        role_label=role_label,
+                    )
+
+        # 2. Enabled skills' tool requirements (`requiredMcpServers` + `mcp__<provider>__<tool>` in `allowedTools`).
+        skill_meta_by_key: dict[str, dict[str, Any]] = {}
+        library_meta = self.collect_library_items(
+            project=eff_project if isinstance(eff_project, str) else None,
+            data_home=effective_data_home,
+            doc=doc,
+        )
+        for item in library_meta.get("scopeSkills") or []:
+            if isinstance(item, dict) and isinstance(item.get("name"), str):
+                skill_meta_by_key[item["name"].strip().lower()] = item
+        for item in discovered_skills or []:
+            if isinstance(item, dict) and isinstance(item.get("name"), str):
+                key = item["name"].strip().lower()
+                if key:
+                    skill_meta_by_key[key] = item
+
+        for raw_skill in effective.get("effectiveSkillNames") or []:
+            if not isinstance(raw_skill, str) or not raw_skill.strip():
+                continue
+            skill_name = raw_skill.strip()
+            meta = skill_meta_by_key.get(skill_name.lower())
+            if not isinstance(meta, dict):
+                continue
+            for srv in meta.get("requiredMcpServers") or []:
+                if isinstance(srv, str) and srv.strip():
+                    _add_requirement(
+                        srv.strip(),
+                        source_kind="skill",
+                        source_id=skill_name,
+                        source_label=skill_name,
+                    )
+            for tool_entry in meta.get("allowedTools") or []:
+                if not isinstance(tool_entry, str):
+                    continue
+                m = re.match(r"^mcp__([A-Za-z0-9._-]+)__([A-Za-z0-9._*-]+)$", tool_entry.strip())
+                if m:
+                    prov, tool = m.group(1), m.group(2)
+                    target = f"{prov}/{tool}" if tool and tool != "*" else prov
+                    _add_requirement(
+                        target,
+                        source_kind="skill",
+                        source_id=skill_name,
+                        source_label=skill_name,
+                    )
+
+        requirements: list[dict[str, Any]] = []
+        for target in sorted(req_map):
+            entry = req_map[target]
+            sources = [
+                {"kind": kind, "id": sid, "label": label}
+                for (kind, sid), label in sorted(entry["sources"].items())
+            ]
+            req_obj: dict[str, Any] = {
+                "target": entry["target"],
+                "providerId": entry["providerId"],
+                "sources": sources,
+            }
+            if entry["toolId"] is not None:
+                req_obj["toolId"] = entry["toolId"]
+            requirements.append(req_obj)
+
+        return {
+            "agentId": clean_agent,
+            "requirements": requirements,
+        }

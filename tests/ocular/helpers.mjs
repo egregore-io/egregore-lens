@@ -14,7 +14,7 @@ const DEFAULT_WEBUI_URL = "http://localhost:4100";
 export const READINESS_SHA_RE = /^[0-9a-f]{64}$/;
 
 export function parseOcularEnv(env = process.env) {
-  // Lab contract (Prism): in-container runner uses LENS_CDP_URL=http://127.0.0.1:9222;
+  // Lab contract (Maintainer): in-container runner uses LENS_CDP_URL=http://127.0.0.1:9222;
   // host-side diagnostic access is http://127.0.0.1:4553 (container socat
   // 0.0.0.0:9223 -> 127.0.0.1:9222). LENS_CDP_URL wins over the legacy var.
   const cdpUrl = env.LENS_CDP_URL || env.OCULAR_CDP_URL || DEFAULT_CDP_URL;
@@ -28,7 +28,7 @@ export function parseOcularEnv(env = process.env) {
   if (!/^http:\/\//.test(webuiUrl)) {
     throw new Error(`OCULAR_WEBUI_URL must be an http:// URL (got ${webuiUrl}); the runner negotiates ws itself`);
   }
-  // Evidence scoping (Prism's lab contract): inside the container lab
+  // Evidence scoping (Maintainer's lab contract): inside the container lab
   // (OCULAR_LAB=1) evidence MUST be run-scoped under NEXUS_LAB_ROOT so the
   // runner never writes artifacts into the worktree. Outside the lab the
   // historical default/override behaviour is unchanged.
@@ -122,7 +122,7 @@ export function filterConsoleMessages(messages) {
 // ---------------------------------------------------------------------------
 // Case catalog: 16 ocular cases (O1-O18, no pseudocases — the canonical
 // validator rejects them; the O3a/O4a mechanism gates are folded into O3/O4
-// per Prism m_59531f46); 9 are release blockers (O1-O5, O7, O11-O13).
+// per Maintainer m_59531f46); 9 are release blockers (O1-O5, O7, O11-O13).
 // Stages gate ordering: boot -> composer -> queue -> recovery -> pactbin.
 // ---------------------------------------------------------------------------
 export const CASES = [
@@ -146,18 +146,18 @@ export const CASES = [
     humanPath: "Type and Enter toward an offline agent; watch the Queued state persist honestly" },
   { id: "O10", stage: "recovery", blocking: false, title: "Renderer reload mid-session rehydrates transcript from pact stream",
     humanPath: "Reload the window via CDP Page.reload (user-equivalent Ctrl+R) and watch the transcript repaint" },
-  // Case mapping per Prism's corrected lab contract (2026-07, m_d8cfcf33):
+  // Case mapping per Maintainer's corrected lab contract (2026-07, m_d8cfcf33):
   // O11=Gateway restart/reconnect, O12=daemon restart + PACTBIN2 transcript
   // rehydration (NOT gateway), O13=truncated, O14=bitflip, O15=invalid caller
   // credential, O16=session-load-failure surface. PACTBIN1 full-open compat is
   // covered by the pactree-fs suites and is no longer an ocular case.
   { id: "O11", stage: "recovery", blocking: true, wsEvidence: true, title: "Gateway restart/reconnect: live subscription resumes without refresh or duplicate rows",
     humanPath: "Keep the window open across an externally induced gateway restart; watch rows continue exactly once" },
-  // Prism (m_a918aef3): wsEvidence required — daemon restart must prove the
+  // Maintainer (m_a918aef3): wsEvidence required — daemon restart must prove the
   // agent-session/event subscriptions reconnect, not pass via REST-only hydration.
   { id: "O12", stage: "recovery", blocking: true, wsEvidence: true, title: "Daemon restart + PACTBIN2 rehydration: transcript repaints from the pact store and WS subscriptions reconnect, without reload",
     humanPath: "Keep the window open across an externally induced daemon stop/start; watch status degrade, recover, the transcript rehydrate from PACTBIN2, and live rows resume over the reconnected subscription" },
-  // Prism (m_a918aef3): session-load/damage error surfaces live HERE, not O16 —
+  // Maintainer (m_a918aef3): session-load/damage error surfaces live HERE, not O16 —
   // a broken pact behind a session click must render the typed affordance,
   // never a silent blank transcript.
   { id: "O13", stage: "pactbin", blocking: true, fixture: "pactbin2-truncated", title: "Truncated PACTBIN2 fixture: session load surfaces the typed truncated-envelope affordance (no crash, no silent blank transcript)",
@@ -166,11 +166,11 @@ export const CASES = [
     humanPath: "Click the bit-flipped-fixture session in the list; expect Corrupt diagnostics where the transcript would be" },
   { id: "O15", stage: "recovery", blocking: false, title: "Invalid caller credential: unregistered/truncated client key rejected with a typed error affordance (-32001), never a silent failure",
     humanPath: "With a wedged/unregistered credential, act in the UI and watch the rendered error affordance instead of silence" },
-  // Prism (m_a918aef3): numbering contract is stable — O16 is daemon down →
+  // Maintainer (m_a918aef3): numbering contract is stable — O16 is daemon down →
   // offline affordance → daemon up recovery, without a Lens reload.
   { id: "O16", stage: "recovery", blocking: false, title: "Daemon down surfaces offline affordance; daemon up recovers live updates without Lens reload",
     humanPath: "Stop the daemon and watch the offline affordance appear; start it again and watch live updates resume without reloading the window" },
-  // Real live-agent cases (Owner acceptance, 2026-07): release oculars must
+  // Real live-agent cases (Operator acceptance, 2026-07): release oculars must
   // exercise one real Codex and one real Claude session in the isolated lab.
   // Synthetic fixtures/responders do not count as release evidence.
   { id: "O17", stage: "live-agent", blocking: true, liveAgent: "codex", title: "Real Codex session: roster appearance, DM/thread posts both directions, progressive stream, queued input/steer, restart/reconnect, exactly-once visible delivery",
@@ -180,7 +180,7 @@ export const CASES = [
 ];
 
 // ---------------------------------------------------------------------------
-// WebUI companion gate (Prism, 2026-07 m_31ca12ba): compact direct-browser
+// WebUI companion gate (Maintainer, 2026-07 m_31ca12ba): compact direct-browser
 // human paths alongside Lens. Visible UI input/output only; network/DOM/WS
 // captures are evidence, never the driver. Separate array so the Lens blocker
 // count stays authoritative.
@@ -245,7 +245,7 @@ export const SELECTORS = {
 };
 
 // ---------------------------------------------------------------------------
-// Lab lifecycle contract (Prism, 2026-07). Container-only typed hooks exposed
+// Lab lifecycle contract (Maintainer, 2026-07). Container-only typed hooks exposed
 // through the single owner script:
 //   lab-process restart|stop|start gateway|daemon
 //   lab-fixture install pactbin2-truncated|pactbin2-bitflip --session <id>
@@ -278,11 +278,11 @@ export function labFixtureArgs(kind, sessionId) {
 
 // Which lab hook (if any) a case depends on; the runner refuses to run these
 // cases outside the container lab instead of permanently SKIPping them.
-// Mapping corrected per Prism (m_d8cfcf33): O11→gateway restart, O12→daemon
+// Mapping corrected per Maintainer (m_d8cfcf33): O11→gateway restart, O12→daemon
 // restart (+PACTBIN2 rehydration); O16 needs only a broken-pact fixture click.
-// O15 (root-bracketed credential wedge, Prism m_7bf41e92): the credential hook
+// O15 (root-bracketed credential wedge, Maintainer m_7bf41e92): the credential hook
 // is intentionally root-only and its receipt is 0600, so this runner NEVER
-// execs it. Two-phase seam (Prism m_59531f46): root publishes a REDACTED
+// execs it. Two-phase seam (Maintainer m_59531f46): root publishes a REDACTED
 // PHASE-1 attestation at <labRoot>/lab/credential-attestation.wedged.json
 // (pre+wedge receipts, cycle, unique marker) BEFORE the case runs; O15
 // consumes it and captures the newly painted correlated rejection; root then
@@ -441,7 +441,7 @@ export function parseAgentsManifest(text, kind) {
   let doc;
   try { doc = JSON.parse(text); } catch { throw new Error("lab agents.json is not valid JSON"); }
   // Canonical lab-agent writes .agents as an OBJECT keyed codex/claude/
-  // offline (Prism m_162d9702); legacy array form stays accepted.
+  // offline (Maintainer m_162d9702); legacy array form stays accepted.
   const raw = Array.isArray(doc) ? doc : doc?.agents;
   const entries = Array.isArray(raw)
     ? raw
@@ -475,11 +475,11 @@ export function webuiDependencyFor(caseId) {
 }
 
 // ---------------------------------------------------------------------------
-// Deterministic fixture manifest (Prism, m_d8cfcf33): lab-fixture owns atomic
+// Deterministic fixture manifest (Maintainer, m_d8cfcf33): lab-fixture owns atomic
 // creation of <labRoot>/lab/fixtures.json. No globbing — the runner resolves
 // seeded sessions only through this file.
 // Schema: {"version":1,"sessions":{"pactbin2-truncated":{"sessionId","title","pactPath"}, ...}}
-// Bravo (read-only review): the location is DERIVED from the validated
+// Reviewer (read-only review): the location is DERIVED from the validated
 // NEXUS_LAB_ROOT (no /tmp hardcode) and read with no-follow semantics so a
 // symlinked lab/ or fixtures.json cannot smuggle bytes from outside the root.
 // ---------------------------------------------------------------------------
@@ -522,13 +522,13 @@ export function parseFixtureManifest(text, expected = {}) {
   if (typeof doc.sessions !== "object" || doc.sessions === null) {
     throw new Error("fixtures.json missing sessions map");
   }
-  // Run/candidate binding (Prism, thread:lens-live-blockers): a manifest that
+  // Run/candidate binding (Maintainer, thread:lens-live-blockers): a manifest that
   // does not carry the identity of the burn that produced it is stale by
   // definition — same-version leftovers must fail here, before O13/O14 resolve.
   if (typeof doc.runId !== "string" || !doc.runId.length) {
     throw new Error("fixtures.json missing runId — stale pre-binding manifest, re-run lab-fixture");
   }
-  // Readiness-ledger binding (Prism): the approved producer publishes
+  // Readiness-ledger binding (Maintainer): the approved producer publishes
   // candidate.readinessSha256; a manifest carrying only legacy candidate.sha256
   // predates the readiness contract and is stale by definition.
   if (typeof doc.candidate?.readinessSha256 !== "string" || !doc.candidate.readinessSha256.length) {
@@ -543,7 +543,7 @@ export function parseFixtureManifest(text, expected = {}) {
   return doc;
 }
 
-// Deterministic run-bound fixture install id (Prism, m_5117745c): O13/O14 must
+// Deterministic run-bound fixture install id (Maintainer, m_5117745c): O13/O14 must
 // EXECUTE `lab-fixture install <kind> --session <id>` inside OCULAR_LAB before
 // resolving the manifest — a fresh packed lab has no fixtures.json until then.
 // The id is pure(kind, runId) so reruns of the same burn are idempotent and
@@ -557,7 +557,7 @@ export function fixtureSessionIdFor(kind, runId) {
   if (typeof runId !== "string" || !runId.length) {
     throw new Error("fixtureSessionIdFor requires a non-empty runId");
   }
-  // Bounded digest (Bravo): the producer's SAFE_ID contract caps ids at 128
+  // Bounded digest (Reviewer): the producer's SAFE_ID contract caps ids at 128
   // chars — digesting the runId keeps any valid runId within bounds and makes
   // unsafe runId bytes irrelevant by construction, while staying pure(kind,
   // runId) so reruns of the same burn are idempotent.
@@ -582,7 +582,7 @@ export function resolveFixtureSession(manifest, kind) {
   return entry;
 }
 
-// Pure release gate (Prism's audit blocker 4): in --release mode ANY non-PASS
+// Pure release gate (Maintainer's audit blocker 4): in --release mode ANY non-PASS
 // case (FAIL, REFUSED, SKIP, ...) fails the run; outside release mode the
 // historical blocking-FAIL-only gate is preserved.
 export function releaseVerdict(results, { release = false } = {}) {
@@ -593,7 +593,7 @@ export function releaseVerdict(results, { release = false } = {}) {
 }
 
 // ---------------------------------------------------------------------------
-// Run-bound primary PACTBIN2 source (Prism m_2dce9627): O1 establishes ONE
+// Run-bound primary PACTBIN2 source (Maintainer m_2dce9627): O1 establishes ONE
 // primary session through visible UI input; exactly one NEW lab-owned
 // sessions/<id>/pact/session.pact relative to the pre-action snapshot binds
 // the path/session for O1-O12/O15-O18. No latest-file/glob fallback, no
@@ -615,7 +615,7 @@ export function sessionsRootFor(labRoot) {
 
 // Map<sessionId, absolute pact path> for every sessions/<id>/pact/session.pact
 // that exists RIGHT NOW. Exact fixed layout only — never a glob. Hardened
-// (Prism m_a5fb8cc1): ids are sorted and safe-id constrained, and every
+// (Maintainer m_a5fb8cc1): ids are sorted and safe-id constrained, and every
 // ancestry component is lstat'd — a symlink or non-regular entry anywhere in
 // sessions/<id>/pact/session.pact throws, so evidence can never bind to
 // bytes outside LENS_DATA_HOME through a surprise link.
@@ -654,7 +654,7 @@ export function snapshotSessionPacts(sessionsRoot, fsi = fs) {
 }
 
 // Point containment check shared by the O1 primary binding and the O13/O14
-// fixture source (Prism m_6a1ad52f): a manifest/binding may only authorize the
+// fixture source (Maintainer m_6a1ad52f): a manifest/binding may only authorize the
 // exact sessions/<safe-id>/pact/session.pact path, reached with no-follow
 // ancestry, as a regular single-link file. The candidate-bound manifest
 // alone must never authorize an arbitrary absolute path.
@@ -705,7 +705,7 @@ export function redactSecrets(text) {
   return out;
 }
 
-// Daemon/gateway/Lens log evidence for the case window (Prism m_43782682):
+// Daemon/gateway/Lens log evidence for the case window (Maintainer m_43782682):
 // exactly {daemon, gateway, lens}, each a bounded REDACTED tail with its
 // path; absent logs recorded as absent, never fabricated.
 export function collectLabLogs(labRoot, fsi = fs) {

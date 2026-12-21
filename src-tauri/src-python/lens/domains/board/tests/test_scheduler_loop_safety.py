@@ -1,4 +1,4 @@
-"""Regression tests for T-1463: board scheduler host-loop routing, HTTP pool loop safety, and ScopedAuth isolation."""
+"""Regression tests for board scheduler host-loop routing, HTTP pool loop safety, and ScopedAuth isolation."""
 
 from __future__ import annotations
 

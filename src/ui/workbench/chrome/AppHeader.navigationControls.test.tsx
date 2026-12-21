@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-599: Top-left navigation pill (sidebar toggle + Back + Forward) stays
+// Top-left navigation pill (sidebar toggle + Back + Forward) stays
 // visible and unclipped across expanded left rail, collapsed 46px icon spine,
 // and closed left rail.
 import { readFileSync } from "node:fs";
@@ -127,7 +127,7 @@ describe("AppHeader top-left navigation controls across rail modes", () => {
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
     expect(current().navigation.canGoForward).toBe(true);
 
-    // 3. Clicking rail-toggle collapses to spine while keeping left region open (T-613)
+    // 3. Clicking rail-toggle collapses to spine while keeping left region open
     expect(getRailShellState().mode).toBe("expanded");
     fireEvent.click(screen.getByTestId("rail-toggle"));
     expect(getRailShellState().mode).toBe("spine");

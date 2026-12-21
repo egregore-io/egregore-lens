@@ -1,4 +1,4 @@
-// The Action Board list, redrawn (Owner approved 2026-11-25; mock-ups in
+// The Action Board list, redrawn (Operator approved; mock-ups in
 // ~/Downloads/temp/action-board-list-mockups): everything a row or group
 // shows, derived from the store's real data only. No mark is made up:
 // "held" and "passed" have no stored field and are not drawn; "blocked" is
@@ -116,7 +116,7 @@ export function isStale(item: ActionItem, now: number, needsYou: boolean): boole
   return false;
 }
 
-// Blocked: in the waiting column, or held by an unfinished `blocked_by` link (T-269).
+// Blocked: in the waiting column, or held by an unfinished `blocked_by` link.
 export const isBlocked = (item: ActionItem) => itemKind(item) === "waiting" || item.blocked === true;
 
 /** The description's "Now:" line (the board's four-part shape), clean, or null. */
@@ -130,7 +130,7 @@ export function nowLine(item: Pick<ActionItem, "description">): string | null {
   return null;
 }
 
-// A leading date stamp the update repeats ("2026-11-25 18:22 PHT — ", "2026-11-25: ").
+// A leading date stamp the update repeats ("18:22 PHT — ", "").
 const DATE_STAMP = /^\d{4}-\d{2}-\d{2}(?:[ T]\d{1,2}:\d{2}(?::\d{2})?)?(?:\s*[A-Z]{2,5})?\s*(?:[—–:-]\s*)?/;
 
 // Markdown links and absolute paths (web addresses included) kept for
@@ -232,7 +232,7 @@ export function statusGroups(items: readonly ActionItem[], ctx: ListContext, inc
 }
 
 /**
- * One group per stored owner id. `nameOf` (T-981 r2.1, the owner resolver) gives the group's
+ * One group per stored owner id. `nameOf` (the owner resolver) gives the group's
  * label and its order; without it the id is the label.
  */
 export function assigneeGroups(items: readonly ActionItem[], nameOf?: (item: ActionItem) => string): ListGroup[] {

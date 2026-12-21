@@ -192,7 +192,7 @@ export interface RailVendorMeter {
 }
 
 /** Roll up enabled accounts into one compact monochrome rail meter per vendor,
- * with the tightest active account governing (v27 B-069). */
+ * with the tightest active account governing (B-069). */
 export function buildRailVendorMeters(
   usage: UsageData,
   now = Math.floor(Date.now() / 1000),

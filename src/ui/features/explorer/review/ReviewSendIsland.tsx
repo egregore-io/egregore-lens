@@ -28,13 +28,13 @@ export interface ReviewSendIslandProps {
 
 /**
  * The Send island's state, shared by every review surface (ReviewLayer, PDF): the sending phase
- * and the last send's report. T-981 (Owner 12-10): no camera and no Retry; a send shows what
+ * and the last send's report. no camera and no Retry; a send shows what
  * Nexus answered for each recipient.
  */
 export function useReviewSendIsland() {
   const [phase, setPhase] = useState<ReviewSendPhase>({ kind: "ready" });
   const timer = useRef<number | undefined>(undefined);
-  // Timber r1.1 #3 / r1.2: the send that owns the island now. The island belongs to the file under
+  // Sender r1.1 #3 / r1.2: the send that owns the island now. The island belongs to the file under
   // review, identified by its path. `begin` hands out a ticket, and only the latest ticket may
   // complete the island. `reset` (a different path) retires every earlier ticket, so an old
   // file's send never touches the new file's island.
@@ -99,7 +99,7 @@ function SendReport({ report }: { report: ReviewSendReport }) {
 }
 
 /**
- * T-1035 slice 1: the ONE Send control on a review page (Mockups, Files HTML, PDF). It holds the
+ * slice 1: the ONE Send control on a review page (Mockups, Files HTML, PDF). It holds the
  * primary action and the recipient mention chips, and shows only while notes wait (or to say
  * what the last send did).
  */

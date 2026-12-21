@@ -1,5 +1,5 @@
 // Generic sub-view bridge for extension surfaces (C-005; design agreed with
-// vector, 2026-12-02). A surface whose own view state should join Back/Forward
+// worker). A surface whose own view state should join Back/Forward
 // (the Control Center's tab and Nerve Center page) registers an adapter keyed
 // by its exact surface INSTANCE id (a tiled split can mount two instances of
 // one contribution; derivation reads the main surface's own adapter):

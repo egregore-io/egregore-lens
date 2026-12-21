@@ -208,7 +208,7 @@ export type ProjectNexusUi = {
     members?: string[],
     options?: { expectedGatewayUrl?: string | null; open?: boolean },
   ): Promise<void>;
-  /** Delete a channel on the connected Gateway (T-614 project rail channel deletion). */
+  /** Delete a channel on the connected Gateway (project rail channel deletion). */
   deleteThread?(
     name: string,
     options?: {
@@ -303,7 +303,7 @@ export type ProjectNexusLinkEntry = {
 
 const UNRESOLVED_COPY = "Unresolved source — relink required";
 
-/** The connected Gateway, so a row's hover peek reads its agent or channel there (Owner: every chip peeks). */
+/** The connected Gateway, so a row's hover peek reads its agent or channel there (Operator: every chip peeks). */
 const RowPeekScope = createContext<ReferenceScope | null>(null);
 
 function isNexusLinkKind(kind: string): boolean {
@@ -562,7 +562,7 @@ function activeFleetCompaction(
   );
 }
 
-/** The member's T-1615 avatar for the Fleet row, when the roster has one. */
+/** The member's avatar for the Fleet row, when the roster has one. */
 function fleetAvatar(member: NexusMember, snapshot: NexusSnapshot): Pick<ProjectFleetLinkRow, "avatar"> {
   if (!snapshot.avatars.has(memberIdentity(member))) return {};
   const avatar = avatarForMember(member, snapshot.avatars);
@@ -653,7 +653,7 @@ export function projectNexusFleetRows(
         };
       }
       if (isSignInRequiredPresence(member.presence)) {
-        // T-198: the host's ProjectFleetLinkState is a closed enum it validates
+        // the host's ProjectFleetLinkState is a closed enum it validates
         // (online | offline | unavailable | unresolved). Sign-in required has no
         // value of its own, so the row takes the closest one, "unavailable"
         // (never "offline"), and carries the shared label as its detail (no
@@ -1912,7 +1912,7 @@ function ProjectNexusLinksView({
     [ui],
   );
 
-  // T-910 r2.1: the same open as a deliberate tab beside main's one thing.
+  // the same open as a deliberate tab beside main's one thing.
   const handleOpenAgentAsTabInMain = useCallback(
     (member: NexusMember, gateway: string | null) => {
       const target = resolveCurrentAgentOpenAuthority({
@@ -2044,7 +2044,7 @@ function ProjectNexusLinksView({
   const barHost = useProjectLinkPickerHost();
   const [search, setSearch] = useState("");
   const jobRoles = useJobRoles();
-  // T-1632: one 7d read for the team list; rows show dailyTokens and active time.
+  // one 7d read for the team list; rows show dailyTokens and active time.
   const teamUsage = useProjectTeamUsage(agentLaunch ? projectId : null);
   const railAgents = [...agents.filter(isManager), ...agents.filter(entry => !isManager(entry))];
   const manager = agents.find(isManager);
@@ -2075,7 +2075,7 @@ function ProjectNexusLinksView({
         </div>
       ) : picker && <HeaderAction>{picker}</HeaderAction>}
       {snapshot.gatewayOffline && <span className="nx-project-hub-status" role="status">Offline</span>}
-      {/* v27: the fleet (agents) first, then the project's channels. */}
+      {/* the fleet (agents) first, then the project's channels. */}
       <section className="nx-project-section" aria-label="Linked agents">
         {agentLaunch && <label className="nx-project-find">
           <Search size={16} aria-hidden="true" />
@@ -2279,7 +2279,7 @@ function ProjectNexusLinksView({
     </RowPeekScope.Provider>
   );
 }
-/** T-198: the team dot's state, from the shared presence mapping. */
+/** the team dot's state, from the shared presence mapping. */
 function presenceDotState(presence: string): string {
   if (isLivePresence(presence)) return "online";
   if (isSignInRequiredPresence(presence)) return "sign-in";
@@ -2342,7 +2342,7 @@ const NOOP_PROJECT_LIFECYCLE_SUB = () => () => {};
 
 type LinkedAgentRowProps = LinkRowProps & {
   projectRole?: string;
-  /** 7d usage on this project (T-1632), team page only. */
+  /** 7d usage on this project, team page only. */
   usage?: TeamAgentUsage | null;
   onThreads?: (name: string) => void;
   snapshotStatus: NexusSnapshot["status"];
@@ -3087,7 +3087,7 @@ function pickerChoices(
   ];
 }
 
-/** With the host's sessions the chooser also links an agent session (v27). */
+/** With the host's sessions the chooser also links an agent session. */
 function pickerLabel(host: ProjectLinkPickerHost | null) {
   return host ? "Link an agent, channel or session" : "Link an agent or channel";
 }
@@ -3220,7 +3220,7 @@ function ProjectNexusLinkPicker(props: PickerProps) {
         {reason && <span id={reasonId} className="nx-project-sr">{reason}</span>}
       </span>
       {open && (
-        // Beside the +, its top level with the button's (T-201): "end" put
+        // Beside the +, its top level with the button's: "end" put
         // its bottom there, and a chooser taller than the room above was then
         // pushed to the window's top padding, far from the button.
         <PopoverContent side="right" align="start" collisionPadding={PICKER_PADDING} className="nx-project-picker"

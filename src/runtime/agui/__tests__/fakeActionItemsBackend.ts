@@ -30,6 +30,8 @@ import type {
 } from "../../implementations/tauriDomains";
 import { createFakeCommentsStore } from "./fakeCommentsStore";
 import { builtInColumns } from "@/stores/actionColumns/actionColumns";
+import { isPersonAssignee } from "@/stores/actionables/actionables";
+import { needsOversight } from "../../types/boardStatus";
 
 /** As lens/domains/projects/action_decisions.py (C43). */
 const DECISION_BOUNDS = {
@@ -188,6 +190,7 @@ export function domainActionItemsRuntime(): LensActionItemsRuntime {
     reopenDecision: domain.reopenActionDecision,
     withdrawDecision: domain.withdrawActionDecision,
     listDecisionEvents: domain.listActionDecisionEvents,
+    getNeedsBadgeCount: domain.getProjectsNeedsBadgeCount,
   };
 }
 
@@ -310,9 +313,65 @@ export function createFakeActionItemsBackend() {
     return JSON.parse(JSON.stringify(value)) as T;
   }
 
+  let lastBadgeCounts: [number, number, number] | null = null;
+  let badgeRevision = 0;
+
+  function computeBadgeCounts(): [number, number, number] {
+    const activeProjects = new Set<string>();
+    for (const [id, meta] of projectMeta.entries()) {
+      if (meta.status !== "archived") activeProjects.add(id);
+    }
+    let openDecisions = 0;
+    for (const decision of decisions.values()) {
+      if (decision.state === "open" && decision.project_id && activeProjects.has(decision.project_id)) {
+        openDecisions += 1;
+      }
+    }
+    let waitingTickets = 0;
+    for (const item of table.values()) {
+      const scope = item.egregoreProjectId ?? "";
+      if (scope && !activeProjects.has(scope)) continue;
+      const scopeCols = columns.get(scope) ?? builtInColumns(scope);
+      const col = scopeCols.columns.find((c) => c.id === item.status)
+        ?? scopeCols.columns.find((c) => c.id === scopeCols.fallback_id);
+      const kind = col?.kind ?? "not_started";
+      if (kind === "done" || kind === "dropped" || item.status === "ready_for_pm") continue;
+      if (needsOversight(item.status) || isPersonAssignee(item.assignee?.id)) {
+        waitingTickets += 1;
+      }
+    }
+    return [openDecisions + waitingTickets, openDecisions, waitingTickets];
+  }
+
+  function maybeEmitNeedsBadge() {
+    const next = computeBadgeCounts();
+    if (
+      lastBadgeCounts &&
+      lastBadgeCounts[0] === next[0] &&
+      lastBadgeCounts[1] === next[1] &&
+      lastBadgeCounts[2] === next[2]
+    ) {
+      return;
+    }
+    lastBadgeCounts = next;
+    badgeRevision += 1;
+    const payload = {
+      id: "projects",
+      count: next[0],
+      decisions: next[1],
+      tickets: next[2],
+      revision: badgeRevision,
+    };
+    const frame = `data: ${JSON.stringify({ type: "CUSTOM", name: "projects_needs_badge_changed", value: payload })}\n\n`;
+    for (const handler of channels.get("agui") ?? []) handler(frame);
+  }
+
   function emitFrame(name: string, value: Record<string, unknown>) {
     const frame = `data: ${JSON.stringify({ type: "CUSTOM", name, value })}\n\n`;
     for (const handler of channels.get("agui") ?? []) handler(frame);
+    if (name === "action_items_changed" || name === "projects_changed") {
+      maybeEmitNeedsBadge();
+    }
   }
 
 
@@ -1099,6 +1158,24 @@ export function createFakeActionItemsBackend() {
         if (task) return clone({ ...none, ref, kind: "task", task });
         return fail(command, `reference not found: ${ref}`);
       }
+      case "projects.needs_badge_count": {
+        const next = computeBadgeCounts();
+        if (
+          !lastBadgeCounts ||
+          lastBadgeCounts[0] !== next[0] ||
+          lastBadgeCounts[1] !== next[1] ||
+          lastBadgeCounts[2] !== next[2]
+        ) {
+          lastBadgeCounts = next;
+          badgeRevision += 1;
+        }
+        return {
+          count: next[0],
+          decisions: next[1],
+          tickets: next[2],
+          revision: badgeRevision,
+        };
+      }
       case "projects.action_item_associations_list": {
         const itemId = String(args.item_id ?? "");
         return {
@@ -1242,6 +1319,8 @@ export function createFakeActionItemsBackend() {
       state.heldDecisionReads = [];
       state.holdDecisionWrites = false;
       state.heldDecisionWrites = [];
+      lastBadgeCounts = null;
+      badgeRevision = 0;
       comments.reset();
     },
   };

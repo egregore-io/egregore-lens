@@ -408,7 +408,7 @@ describe("ProjectIntegrationBento runtime link door and open seat", () => {
   );
 
   it("opens a selected runtime link row at once, and never moves the dashboard", () => {
-    const own = runtimeLink("nexus-agent", "a_alpha");
+    const own = runtimeLink("nexus-agent", "a_ace");
     const onSelect = vi.fn();
     const onNavigate = vi.fn();
     const results: Array<ReturnType<ProjectIntegrationContribution["open"]>> = [
@@ -420,7 +420,7 @@ describe("ProjectIntegrationBento runtime link door and open seat", () => {
     const open = vi.fn(() => results.shift() ?? null);
     const Render = ({ onSelect: select }: { onSelect(id: string): void }) => (
       <button type="button" onClick={() => select(own.id)}>
-        ada
+        ace
       </button>
     );
     renderBento(
@@ -429,7 +429,7 @@ describe("ProjectIntegrationBento runtime link door and open seat", () => {
     );
 
     for (let click = 0; click < 4; click += 1) {
-      fireEvent.click(screen.getByRole("button", { name: "alpha" }));
+      fireEvent.click(screen.getByRole("button", { name: "ace" }));
     }
 
     expect(onSelect).toHaveBeenCalledTimes(4);

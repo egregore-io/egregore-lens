@@ -1,6 +1,6 @@
-// One-click File Owner chip + popover picker (T-660, matching file-ownership-v1.html).
+// One-click File Owner chip + popover picker (matching file-ownership-v1.html).
 //
-// Shows the file's synthetic comment-routing owner (agent, Owner, or Unassigned)
+// Shows the file's synthetic comment-routing owner (agent, Operator, or Unassigned)
 // in the file viewer header and lets the user change it with one click. Persists
 // exclusively in Lens SQLite (plus read-only legacy .mockup-owner fallback) and
 // never mutates any file on disk.
@@ -116,10 +116,10 @@ export function FileOwnerMenuContent({
           role="menuitemradio"
           aria-checked={owner?.kind === "human"}
           className="lens-file-owner-option"
-          onClick={() => onChoose(HUMAN_OWNER_DEFAULT)}
+          onClick={() => onChoose(owner?.kind === "human" ? owner : HUMAN_OWNER_DEFAULT)}
         >
           <span className="lens-file-owner-dot" data-state="human" aria-hidden="true" />
-          <span className="lens-file-owner-option-name">Earl</span>
+          <span className="lens-file-owner-option-name">{owner?.kind === "human" ? display : HUMAN_OWNER_DEFAULT.label}</span>
           <span className="lens-file-owner-option-role">Human · local owner</span>
           {owner?.kind === "human" ? (
             <Check className="lens-file-owner-check" aria-hidden="true" />
@@ -168,7 +168,7 @@ export type FileOwnerChipProps = {
   ownership: CommentFileOwnershipView | null;
   targets: readonly CommentDeliveryTarget[];
   pmLinkId: string | null;
-  /** Unsent comment drafts wait on this file: an unassigned chip turns amber (v23 B-200). */
+  /** Unsent comment drafts wait on this file: an unassigned chip turns amber (B-200). */
   hasDrafts?: boolean;
   allowHandleOnly?: boolean;
   autoPickReason?: string | null;
@@ -203,7 +203,7 @@ export function FileOwnerChip({
       ? resolveOwnerTarget(owner, targets, { allowHandleOnly })
       : null;
   const ownerMissing = owner?.kind === "agent" && resolvedTarget === null;
-  // v23 B-200: Neutral chip at rest (assigned or unassigned with no drafts);
+  // B-200: Neutral chip at rest (assigned or unassigned with no drafts);
   // amber warning only when unassigned/missing AND drafts are waiting.
   const tone =
     !owner || ownerMissing

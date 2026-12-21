@@ -91,7 +91,7 @@ describe("LogsDockSurface unified defaults and trace gating", () => {
       indexed_lines: 1,
     });
     mockFacets.mockResolvedValue({
-      agents: ["kernel", "vector"],
+      agents: ["keeper", "verifier"],
       components: ["gateway", "lens.nexus.chat"],
       events: ["chat.lane.frozen", "daemon.boot.ready"],
       levels: ["INFO", "ERROR"],
@@ -107,7 +107,7 @@ describe("LogsDockSurface unified defaults and trace gating", () => {
       lines: [
         {
           id: "nexus:1",
-          agent_id: "vector",
+          agent_id: "verifier",
           component: "gateway",
           content_hash: "c-1",
           event: "daemon.boot.ready",

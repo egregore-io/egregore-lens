@@ -8,13 +8,21 @@
   --rail-caption-font: 500 .8125rem/1.4 var(--lens-font-ui);
   --rail-row-font: 500 var(--lens-text-xs)/1.4 var(--lens-font-ui);
   --rail-radius: 11px;
+  /* Tide corner radii. */
+  --rail-radius-entry: 8px;
+  --rail-radius-control: 8px;
+  --rail-radius-tile: 9px;
+  --rail-radius-avatar: 7px;
+  --rail-radius-dock: 24px;
+  --rail-radius-dock-tab: 22px;
+  --rail-radius-pill: 18px;
 }
 .lens-rail-merged .lens-dock-tab:focus:not(:focus-visible) {
   outline: none;
   box-shadow: none;
 }
 .lens-rail-merged .lens-dock-tab:focus-visible {
-  outline: 2px solid var(--lens-text-secondary);
+  outline: 2px solid var(--lens-ws-pressed);
   outline-offset: -2px;
 }
 @media (pointer: coarse) {
@@ -78,7 +86,5 @@
   }
   & .lens-rail-nav { overflow: auto; }
 }
-.lens-rail-merged .lens-ws-body .lens-ws-section { margin-bottom: 16px; }
 .lens-rail-merged .lens-ws-body .lens-ws-tab { min-height: var(--rail-row); font: var(--rail-row-font); }
 .lens-rail-merged .lens-ws-body .lens-ws-tab[aria-current] { background: var(--rail-selection); }
-.lens-rail-merged .lens-ws-body .lens-ws-bar button { font: var(--rail-caption-font); color: var(--rail-caption); }

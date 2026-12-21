@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createNexusTerminalProvider,
+  readAttachedTerminalScreenSnapshot,
   type NexusTerminalDeps,
 } from "./terminalProvider";
 
@@ -28,9 +29,9 @@ describe("createNexusTerminalProvider", () => {
 
     const conn = await provider.connect({
       providerId: "lens.plugins.nexus.terminal",
-      endpointId: "agent:harbor",
+      endpointId: "agent:integrator",
     });
-    expect(invoke).toHaveBeenCalledWith("terminal_attach", { name: "harbor" });
+    expect(invoke).toHaveBeenCalledWith("terminal_attach", { name: "integrator" });
     expect(conn.replayStrategy).toBeUndefined();
     expect(events.on).toHaveBeenCalledWith("terminal", expect.any(Function));
 
@@ -72,7 +73,7 @@ describe("createNexusTerminalProvider", () => {
 
     const conn = await provider.connect({
       providerId: "lens.plugins.nexus.terminal",
-      endpointId: "agent:harbor",
+      endpointId: "agent:integrator",
     });
 
     await expect(conn.resize(120, 32)).rejects.toThrow("ipc boom");
@@ -90,16 +91,41 @@ describe("createNexusTerminalProvider", () => {
     const invoke = vi.fn(async () => ({ attachId: "bound" }));
     const provider = createNexusTerminalProvider({ backend: { invoke }, events: { on: vi.fn() } } as unknown as NexusTerminalDeps);
     const connection = await provider.connect({
-      providerId: "lens.plugins.nexus.terminal", endpointId: 'session:["http://gw","a_harbor","s_harbor"]', title: "old name",
+      providerId: "lens.plugins.nexus.terminal", endpointId: 'session:["http://gw","a_integrator","s_integrator"]', title: "old name",
     });
     expect(connection.replayStrategy).toBe("fresh-connection");
     expect(invoke).toHaveBeenCalledWith("terminal_attach", {
-      expectedGatewayUrl: "http://gw", agentId: "a_harbor", sessionId: "s_harbor",
+      expectedGatewayUrl: "http://gw", agentId: "a_integrator", sessionId: "s_integrator",
     });
     await expect(provider.connect({
-      providerId: "lens.plugins.nexus.terminal", endpointId: 'session:["http://gw","a_harbor"]',
+      providerId: "lens.plugins.nexus.terminal", endpointId: 'session:["http://gw","a_integrator"]',
     })).rejects.toThrow();
     expect(invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores a replaced terminal exit and clears the current snapshot on close after exit", async () => {
+    const handlers: Array<(event: unknown) => void> = [];
+    const invoke = vi.fn(async () => ({ attachId: String(handlers.length) }));
+    const provider = createNexusTerminalProvider({
+      backend: { invoke },
+      events: { on: (_stream, receive) => { handlers.push(receive); return vi.fn(); } },
+    } as NexusTerminalDeps);
+    const endpoint = {
+      providerId: "lens.plugins.nexus.terminal",
+      endpointId: 'session:["http://127.0.0.1:8795","a_local","s_replaced","laptop"]',
+    };
+    const snapshot = () => readAttachedTerminalScreenSnapshot("s_replaced");
+    const old = await provider.connect(endpoint);
+    const current = await provider.connect(endpoint);
+    handlers[0]!({ attachId: "1", seq: 1, kind: "exit" });
+    await old.close();
+    expect(snapshot()).toMatchObject({ attachId: "2", exited: false });
+    handlers[1]!({ attachId: "2", seq: 1, kind: "exit" });
+    expect(snapshot()).toMatchObject({ attachId: "2", exited: true });
+    await current.close();
+    await current.close();
+    expect(snapshot()).toEqual({ attached: false });
+    expect(invoke).not.toHaveBeenCalledWith("terminal_detach", expect.anything());
   });
 
   it("remote terminal exit is visible and stops accepting input for that attachment", async () => {
@@ -150,7 +176,7 @@ describe("createNexusTerminalProvider", () => {
     } as NexusTerminalDeps);
     const conn = await provider.connect({
       providerId: "lens.plugins.nexus.terminal",
-      endpointId: "agent:harbor",
+      endpointId: "agent:integrator",
     });
 
     const sizes: Array<{ cols: number; rows: number }> = [];
@@ -181,8 +207,8 @@ describe("createNexusTerminalProvider", () => {
     vi.useFakeTimers();
     const invoke = vi
       .fn()
-      .mockRejectedValueOnce(new Error("harbor has no live terminal"))
-      .mockRejectedValueOnce(new Error("harbor has no live terminal"))
+      .mockRejectedValueOnce(new Error("integrator has no live terminal"))
+      .mockRejectedValueOnce(new Error("integrator has no live terminal"))
       .mockResolvedValueOnce({ attachId: "a1" });
     const events = { on: vi.fn(() => vi.fn()) };
     const provider = createNexusTerminalProvider({
@@ -192,7 +218,7 @@ describe("createNexusTerminalProvider", () => {
 
     const connecting = provider.connect({
       providerId: "lens.plugins.nexus.terminal",
-      endpointId: "harbor",
+      endpointId: "integrator",
     });
 
     await vi.advanceTimersByTimeAsync(250);
@@ -200,10 +226,10 @@ describe("createNexusTerminalProvider", () => {
     await expect(connecting).resolves.toBeTruthy();
     expect(invoke).toHaveBeenCalledTimes(3);
     expect(invoke).toHaveBeenNthCalledWith(1, "terminal_attach", {
-      name: "harbor",
+      name: "integrator",
     });
     expect(invoke).toHaveBeenNthCalledWith(3, "terminal_attach", {
-      name: "harbor",
+      name: "integrator",
     });
   });
   it("arms exactly one reader after listeners, keeps size before snapshot, and ignores retired output", async () => {
@@ -237,7 +263,7 @@ describe("createNexusTerminalProvider", () => {
     vi.useFakeTimers();
     const invoke = vi
       .fn()
-      .mockRejectedValueOnce(new Error("triage's terminal socket is not accepting connections (daemon may be restarting)"))
+      .mockRejectedValueOnce(new Error("planner's terminal socket is not accepting connections (daemon may be restarting)"))
       .mockResolvedValueOnce({ attachId: "a-recovered" });
     const provider = createNexusTerminalProvider({
       backend: { invoke },
@@ -246,7 +272,7 @@ describe("createNexusTerminalProvider", () => {
 
     const connecting = provider.connect({
       providerId: "lens.plugins.nexus.terminal",
-      endpointId: "agent:triage",
+      endpointId: "agent:planner",
     });
     await vi.advanceTimersByTimeAsync(250);
     await expect(connecting).resolves.toBeTruthy();
@@ -259,7 +285,7 @@ describe("createNexusTerminalProvider", () => {
     } as NexusTerminalDeps);
     const hungPromise = hungProvider.connect({
       providerId: "lens.plugins.nexus.terminal",
-      endpointId: "agent:triage",
+      endpointId: "agent:planner",
     });
     const assertion = expect(hungPromise).rejects.toThrow(/timed out/i);
     await vi.advanceTimersByTimeAsync(6_500);
@@ -284,7 +310,7 @@ describe("createNexusTerminalProvider", () => {
 
     const connecting = provider.connect({
       providerId: "lens.plugins.nexus.terminal",
-      endpointId: "agent:triage",
+      endpointId: "agent:planner",
     });
     const timedOut = expect(connecting).rejects.toThrow(/timed out/i);
     await vi.advanceTimersByTimeAsync(6_500);
@@ -312,7 +338,7 @@ describe("createNexusTerminalProvider", () => {
 
     const conn = await provider.connect({
       providerId: "lens.plugins.nexus.terminal",
-      endpointId: "agent:triage",
+      endpointId: "agent:planner",
     });
     const errors: string[] = [];
     conn.onError?.((msg) => errors.push(msg));
@@ -337,7 +363,7 @@ describe("createNexusTerminalProvider", () => {
 
     const conn = await provider.connect({
       providerId: "lens.plugins.nexus.terminal",
-      endpointId: "agent:rover",
+      endpointId: "agent:scout",
     });
     const outputs: Uint8Array[] = [];
     conn.onOutput((d) => outputs.push(d as Uint8Array));

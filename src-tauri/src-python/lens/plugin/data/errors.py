@@ -1,4 +1,4 @@
-"""Typed exceptions for the Lens Plugin Data Layer (T-1133 / T-1326 / C24)."""
+"""Typed exceptions for the Lens Plugin Data Layer (C24)."""
 
 from __future__ import annotations
 

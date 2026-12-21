@@ -119,7 +119,7 @@ class VoiceCommands:
         return body
 
     async def voice_model_set_enabled(self, body: SetEnabled) -> Models:
-        """Turn one stored voice model on or off by name (T-1532)."""
+        """Turn one stored voice model on or off by name."""
         current = await self.voice_models()
         found = False
         models = []
@@ -138,7 +138,7 @@ class VoiceCommands:
         enabled = [m for m in matching if m.enabled]
         if not enabled:
             raise PluginCommandError(err_no_model(kind))
-        # No resolver until T-908. Never use a reference as a bearer or
+        # No resolver until. Never use a reference as a bearer or
         # fall back to anonymous service or a disabled model.
         model = next((m for m in enabled if not m.keyRef), None)
         if model is None:

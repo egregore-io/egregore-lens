@@ -55,7 +55,7 @@ describe("Action Board project integration", () => {
   it("reads the reviewed install window back from the persisted board cache", async () => {
     const start = "2099-01-02T18:00";
     const item = action({ id: "install", title: "Install recorder", egregoreProjectId: "p", status: "todo",
-      description: "**Now:** Install the recorder.", scheduledStart: start, assignee: { type: "user", id: "owner" } });
+      description: "**Now:** Install the recorder.", scheduledStart: start, assignee: { type: "user", id: "operator" } });
     const metadata = installWindowReviewMetadata(item, "deferred");
     const update = vi.fn().mockResolvedValue({ ...item, metadata, updatedAt: 22001 });
     installLensRuntime(createTestRuntime({ actionItems: { update } as never }));
@@ -89,7 +89,7 @@ describe("Action Board project integration", () => {
       action({ id: "a2", title: "Build UI", status: "in_progress" }),
       action({ id: "a3", title: "Unblock CI", status: "blocked" }),
       action({ id: "a4", title: "Ship docs", status: "done" }),
-      action({ id: "a5", title: "Review it", status: "in_review", assignee: { type: "user", id: "owner" } }),
+      action({ id: "a5", title: "Review it", status: "in_review", assignee: { type: "user", id: "operator" } }),
     ];
     render(
       <ActionBoardProjectIntegrationView items={items} mode="expanded" projectId="project-7"

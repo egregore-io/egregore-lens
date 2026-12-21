@@ -58,8 +58,8 @@ describe("viewRefKey terminal identity is endpoint-only", () => {
       terminalBinding: {
         endpoint: {
           providerId: "lens.plugins.nexus.terminal",
-          endpointId: "agent:harbor",
-          title: "harbor",
+          endpointId: "agent:helper",
+          title: "helper",
           writable: true,
         },
       },
@@ -71,7 +71,7 @@ describe("viewRefKey terminal identity is endpoint-only", () => {
       terminalBinding: {
         endpoint: {
           providerId: "lens.plugins.nexus.terminal",
-          endpointId: "agent:harbor",
+          endpointId: "agent:helper",
           title: "DIFFERENT",
           writable: false,
           metadata: { anything: 1 },
@@ -86,7 +86,7 @@ describe("viewRefKey terminal identity is endpoint-only", () => {
       viewRefEquals(base, {
         kind: "terminal",
         terminalBinding: {
-          endpoint: { providerId: "lens.plugins.other.terminal", endpointId: "agent:harbor" },
+          endpoint: { providerId: "lens.plugins.other.terminal", endpointId: "agent:helper" },
         },
       }),
     ).toBe(false);

@@ -44,7 +44,7 @@ function pane(over: Partial<ComparePane> = {}): ComparePane {
 function props(over: Partial<MockupCompareViewProps> = {}): MockupCompareViewProps {
   return {
     left: pane({ label: "v1", url: "https://lens-mockups.invalid/t1/a.html" }),
-    right: pane({ label: "v2", caption: "Operator", url: "https://lens-mockups.invalid/t2/a.html" }),
+    right: pane({ label: "v2", caption: "Director", url: "https://lens-mockups.invalid/t2/a.html" }),
     zoom: 1,
     onExit: vi.fn(),
     ...over,

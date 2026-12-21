@@ -42,7 +42,7 @@ function fakeCtx() {
             threads: [
               {
                 name: "core-leads",
-                members: ["owner", "harbor"],
+                members: ["principal", "integrator"],
                 lastAt: 1000,
               },
             ],

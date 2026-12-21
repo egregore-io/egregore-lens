@@ -1,4 +1,4 @@
-"""Per-harness policy submodules (Owner 2026-07-11: harnesses sometimes need
+"""Per-harness policy submodules (harnesses sometimes need
 managing differently — one submodule each, mirroring the daemon's
 crates/harness/{claude,codex,...} layout).
 

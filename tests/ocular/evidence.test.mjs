@@ -1,4 +1,4 @@
-// Canonical E2/G1 evidence-bundle contract (Prism's lab finding, 2026-07-19):
+// Canonical E2/G1 evidence-bundle contract (Maintainer's lab finding):
 // meta.json + screenshot.jpeg alone must never count as candidate evidence.
 import { describe, it, expect } from "vitest";
 import {
@@ -67,7 +67,7 @@ describe("buildManifest", () => {
   });
 });
 
-// ---- run-scoped candidate evidence (Prism's audit blocker 3, m_e79a06e8) ----
+// ---- run-scoped candidate evidence (Maintainer's audit blocker 3, m_e79a06e8) ----
 import { identityBound } from "./evidence.mjs";
 
 describe("identity binding fails closed", () => {
@@ -124,7 +124,7 @@ describe("identity binding fails closed", () => {
   });
 });
 
-// ---- canonical ocular-evidence/2 case producer (Prism m_7fca9eff/m_8eb06886) ----
+// ---- canonical ocular-evidence/2 case producer (Maintainer m_7fca9eff/m_8eb06886) ----
 import {
   buildCaseManifest, caseArtifactNames,
   OCULAR_ARTIFACT_NAMES, WEBUI_ARTIFACT_NAMES, MECHANISM_CASES, CASE_SCHEMA,

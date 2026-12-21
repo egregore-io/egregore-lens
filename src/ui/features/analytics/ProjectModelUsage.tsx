@@ -10,7 +10,7 @@ import { openAnalytics } from "./analyticsLink";
 const AGENT_BAR_COLORS = [SERIES_COLORS[0], SERIES_COLORS[2], SERIES_COLORS[3], SERIES_COLORS[1]];
 
 /**
- * Project Statistics · Model usage · Nexus Proxy (T-1632): requests, tokens,
+ * Project Statistics · Model usage · Nexus Proxy: requests, tokens,
  * estimated cost and active time attributed to this project over the
  * statistics period, from `analytics.summary({projectId})`. Usage with no
  * project link stays out of these totals.

@@ -1,4 +1,4 @@
-"""Unit & integration tests for Lens unified proxy & ticket analytics (T-1631)."""
+"""Unit & integration tests for Lens unified proxy & ticket analytics."""
 
 from __future__ import annotations
 
@@ -162,33 +162,33 @@ def _create_board_db(path: Path, now_ms: int) -> None:
     conn.execute("INSERT INTO projects VALUES ('proj_nexus', 'Nexus')")
     conn.execute("INSERT INTO projects VALUES ('proj_lens', 'Lens')")
     conn.execute(
-        "INSERT INTO project_runtime_links VALUES ('lnk_1', 'proj_nexus', 'nexus_agent', 'agt_kernel', 'builder', ?)",
-        (json.dumps({"label": "kernel", "jobRole": "builder"}),),
+        "INSERT INTO project_runtime_links VALUES ('lnk_1', 'proj_nexus', 'nexus_agent', 'agt_engineer', 'builder', ?)",
+        (json.dumps({"label": "engineer", "jobRole": "builder"}),),
     )
     conn.execute(
-        "INSERT INTO project_runtime_links VALUES ('lnk_2', 'proj_nexus', 'nexus_agent', 'agt_runner', 'reviewer', ?)",
-        (json.dumps({"label": "runner", "jobRole": "reviewer"}),),
+        "INSERT INTO project_runtime_links VALUES ('lnk_2', 'proj_nexus', 'nexus_agent', 'agt_reviewer', 'reviewer', ?)",
+        (json.dumps({"label": "reviewer", "jobRole": "reviewer"}),),
     )
     conn.execute(
         "INSERT INTO action_items VALUES ('item_1626', 1626, 'Proxy analytics', 'proj_nexus', 'done', ?, ?, ?, '{}')",
-        (json.dumps({"id": "agt_kernel"}), now_ms - 10_000_000, now_ms - 100_000),
+        (json.dumps({"id": "agt_engineer"}), now_ms - 10_000_000, now_ms - 100_000),
     )
     conn.execute(
         "INSERT INTO action_items VALUES ('item_1609', 1609, 'Role-free launch', 'proj_lens', 'in_progress', ?, ?, NULL, '{}')",
-        (json.dumps({"id": "agt_kernel"}), now_ms - 4_000_000),
+        (json.dumps({"id": "agt_engineer"}), now_ms - 4_000_000),
     )
-    # T-1626 lifecycle: started -> in_review -> held by runner -> in_progress -> in_review -> passed by runner -> done
+    # lifecycle: started -> in_review -> held by maintainer -> in_progress -> in_review -> passed by maintainer -> done
     conn.executemany(
         "INSERT INTO action_item_updates VALUES (?, ?, ?, ?, ?, ?)",
         [
-            ("u1", "item_1626", "status_change", "Todo → In Progress", "kernel", now_ms - 9_000_000),
-            ("u2", "item_1626", "status_change", "In Progress → In Review", "kernel", now_ms - 2_000_000),
-            ("u3", "item_1626", "held", "HOLD r1", "runner", now_ms - 1_500_000),
-            ("u4", "item_1626", "status_change", "In Review → In Progress", "kernel", now_ms - 1_200_000),
-            ("u5", "item_1626", "status_change", "In Progress → In Review", "kernel", now_ms - 800_000),
-            ("u6", "item_1626", "passed", "PASS r2", "runner", now_ms - 400_000),
-            ("u7", "item_1626", "status_change", "In Review → Done", "kernel", now_ms - 100_000),
-            ("u8", "item_1609", "status_change", "Todo → In Progress", "kernel", now_ms - 3_500_000),
+            ("u1", "item_1626", "status_change", "Todo → In Progress", "engineer", now_ms - 9_000_000),
+            ("u2", "item_1626", "status_change", "In Progress → In Review", "engineer", now_ms - 2_000_000),
+            ("u3", "item_1626", "held", "HOLD r1", "reviewer", now_ms - 1_500_000),
+            ("u4", "item_1626", "status_change", "In Review → In Progress", "engineer", now_ms - 1_200_000),
+            ("u5", "item_1626", "status_change", "In Progress → In Review", "engineer", now_ms - 800_000),
+            ("u6", "item_1626", "passed", "PASS r2", "reviewer", now_ms - 400_000),
+            ("u7", "item_1626", "status_change", "In Review → Done", "engineer", now_ms - 100_000),
+            ("u8", "item_1609", "status_change", "Todo → In Progress", "engineer", now_ms - 3_500_000),
         ],
     )
     conn.commit()
@@ -299,15 +299,15 @@ def test_full_analytics_attribution_review_rounds_budgets_and_request_log(tmp_pa
 
     _create_board_db(board_db, now_ms)
 
-    # PACT episode explicitly anchors session s_kernel_1 to T-1626 during first build burst
+    # PACT episode explicitly anchors session s_reviewer_1 to during first build burst
     _create_pact_db(
         pact_db,
         records=[
-            ("n1", "s_kernel_1", now_ms - 8_800_000, "kernel", "claude", "claude-sonnet-4-5", "Nexus", "T-1626", "SECRET_PROMPT_1"),
-            ("n2", "s_kernel_1", now_ms - 8_740_000, "kernel", "claude", "claude-sonnet-4-5", "Nexus", "T-1626", "SECRET_PROMPT_2"),
+            ("n1", "s_engineer_1", now_ms - 8_800_000, "engineer", "claude", "claude-sonnet-4-5", "Nexus", "T-1626", "SECRET_PROMPT_1"),
+            ("n2", "s_engineer_1", now_ms - 8_740_000, "engineer", "claude", "claude-sonnet-4-5", "Nexus", "T-1626", "SECRET_PROMPT_2"),
         ],
         episodes=[
-            ("ep_1626_build", "agt_kernel", now_ms - 8_850_000, now_ms - 8_700_000, 2, json.dumps({"ticket_refs": ["T-1626"], "project": "Nexus"})),
+            ("ep_1626_build", "agt_engineer", now_ms - 8_850_000, now_ms - 8_700_000, 2, json.dumps({"ticket_refs": ["T-1626"], "project": "Nexus"})),
         ],
         ep_nodes=[
             ("ep_1626_build", "rec_1", "n1"),
@@ -318,12 +318,12 @@ def test_full_analytics_attribution_review_rounds_budgets_and_request_log(tmp_pa
     _create_logs_db(
         logs_db,
         [
-            # 1) PACT-attributed build call by kernel on T-1626 (numeric tokens)
+            # 1) PACT-attributed build call by reviewer on the first ticket (numeric tokens)
             (
                 now_ms - 8_780_000,
                 "proxy.usage.observed",
-                "agt_kernel",
-                "s_kernel_1",
+                "agt_engineer",
+                "s_engineer_1",
                 2500,
                 json.dumps(
                     {
@@ -340,12 +340,12 @@ def test_full_analytics_attribution_review_rounds_budgets_and_request_log(tmp_pa
                     }
                 ),
             ),
-            # 2) Reviewer call by runner during review round 1 (Board review window + legacy Some() string format!)
+            # 2) Reviewer call by maintainer during review round 1 (Board review window + legacy Some string format!)
             (
                 now_ms - 1_600_000,
                 "proxy.usage.observed",
-                "agt_runner",
-                "s_runner_1",
+                "agt_reviewer",
+                "s_reviewer_1",
                 None,
                 json.dumps(
                     {
@@ -362,12 +362,12 @@ def test_full_analytics_attribution_review_rounds_budgets_and_request_log(tmp_pa
                     }
                 ),
             ),
-            # 3) Board-interval attributed call by kernel on T-1609 (no PACT episode) + HTTP 429 error
+            # 3) Board-interval attributed call by reviewer on the other ticket (no PACT episode) + HTTP 429 error
             (
                 now_ms - 3_400_000,
                 "proxy.usage.observed",
-                "agt_kernel",
-                "s_kernel_2",
+                "agt_engineer",
+                "s_engineer_2",
                 1200,
                 json.dumps(
                     {
@@ -387,8 +387,8 @@ def test_full_analytics_attribution_review_rounds_budgets_and_request_log(tmp_pa
             (
                 now_ms - 50_000,
                 "proxy.usage.observed",
-                "agt_runner",
-                "s_runner_idle",
+                "agt_reviewer",
+                "s_reviewer_idle",
                 900,
                 json.dumps(
                     {
@@ -412,19 +412,19 @@ def test_full_analytics_attribution_review_rounds_budgets_and_request_log(tmp_pa
         AnalyticsConfig(
             budgets=[
                 BudgetRule(
-                    id="b-kernel-day",
-                    label="Kernel daily cap",
+                    id="b-engineer-day",
+                    label="Engineer daily cap",
                     scopeKind="agent",
-                    scopeId="agt_kernel",
+                    scopeId="agt_engineer",
                     period="daily",
                     limitUsd=0.50,
                     warnAtPct=80.0,
                 ),
                 BudgetRule(
-                    id="b-runner-day",
-                    label="Runner daily cap",
+                    id="b-reviewer-day",
+                    label="Reviewer daily cap",
                     scopeKind="agent",
-                    scopeId="agt_runner",
+                    scopeId="agt_reviewer",
                     period="daily",
                     limitUsd=0.45,
                     warnAtPct=80.0,
@@ -468,8 +468,8 @@ def test_full_analytics_attribution_review_rounds_budgets_and_request_log(tmp_pa
     assert unpriced_row.price_source == "unpriced"
     assert unpriced_row.totals.cost_usd is None
 
-    assert {a.agent_name for a in summary.by_agent} == {"kernel", "runner"}
-    builder_row = next(a for a in summary.by_agent if a.agent_name == "kernel")
+    assert {a.agent_name for a in summary.by_agent} == {"engineer", "reviewer"}
+    builder_row = next(a for a in summary.by_agent if a.agent_name == "engineer")
     assert len(builder_row.daily_tokens) == 7
     assert len(builder_row.daily_active_time_ms) == 7
     assert sum(builder_row.daily_tokens) == builder_row.totals.total_tokens
@@ -489,11 +489,11 @@ def test_full_analytics_attribution_review_rounds_budgets_and_request_log(tmp_pa
 
     # Budgets & alerts triggered
     by_budget = {b.id: b for b in summary.budgets}
-    assert by_budget["b-kernel-day"].status == "exceeded"
-    assert by_budget["b-runner-day"].status == "warning"
+    assert by_budget["b-engineer-day"].status == "exceeded"
+    assert by_budget["b-reviewer-day"].status == "warning"
     assert len(summary.alerts) == 2
 
-    # Ticket detail query for T-1626
+    # Ticket detail query for the first ticket
     ticket_res = compute_ticket_usage(
         ticket_ref="T-1626",
         now_ms=now_ms,
@@ -507,13 +507,13 @@ def test_full_analytics_attribution_review_rounds_budgets_and_request_log(tmp_pa
     assert ticket_res.held_rounds == 1
     assert ticket_res.passed_rounds == 1
     assert len(ticket_res.agents) == 2
-    assert {a.agent_name for a in ticket_res.agents} == {"kernel", "runner"}
+    assert {a.agent_name for a in ticket_res.agents} == {"engineer", "reviewer"}
     assert ticket_res.totals.total_tokens == 270_000
     assert ticket_res.totals.active_time_ms == 60_000  # PACT 60s turn span, NOT 9_000_000ms wall-clock!
 
-    # Agent query resolves by display name ("kernel") too
+    # Agent query resolves by display name ("reviewer") too
     agent_res = compute_agent_usage(
-        agent_name="kernel",
+        agent_name="engineer",
         window="7d",
         now_ms=now_ms,
         logs_db_path=logs_db,
@@ -521,7 +521,7 @@ def test_full_analytics_attribution_review_rounds_budgets_and_request_log(tmp_pa
         board_db_path=board_db,
         config_path=cfg_path,
     )
-    assert agent_res.agent_id == "agt_kernel"
+    assert agent_res.agent_id == "agt_engineer"
     assert agent_res.role == "builder"
     assert agent_res.totals.requests == 2
     assert agent_res.day_totals.requests == 2
@@ -574,7 +574,7 @@ def test_analytics_service_async_commands_and_missing_dbs(tmp_path: Path) -> Non
         assert summary.sources.pact_index_available is False
         assert summary.sources.board_db_available is False
 
-        agent = await svc.agent_usage(AnalyticsAgentUsageArgs(agentName="kernel"))
+        agent = await svc.agent_usage(AnalyticsAgentUsageArgs(agentName="engineer"))
         assert agent.totals.requests == 0
 
         ticket = await svc.ticket_usage(AnalyticsTicketUsageArgs(ticketRef="T-9999"))
@@ -610,7 +610,7 @@ def test_analytics_service_async_commands_and_missing_dbs(tmp_path: Path) -> Non
 
 
 def test_nested_pact_multi_db_empty_board_owner_and_window_session_isolation(tmp_path: Path) -> None:
-    """Regressions for T-1631 r2:
+    """Regressions for r2:
     1) Nested pact-memory-index/<agent>/<recording>/<space>/memory.sqlite layout + symlink refusal.
     2) board_items.owner = '' falls back to action_items.assignee_json via NULLIF.
     3) Empty session sets never leak fleet-wide PACT turns into idle agents or empty slices.
@@ -624,23 +624,23 @@ def test_nested_pact_multi_db_empty_board_owner_and_window_session_isolation(tmp
     cfg_path = tmp_path / "analytics-config.json"
 
     # 1) Nested multi-DB PACT layout across two agents + one symlinked DB that must be skipped
-    db_builder = pact_root / "agt_kernel" / "rec_a" / "space_v1" / "memory.sqlite"
-    db_reviewer = pact_root / "agt_runner" / "rec_b" / "space_v1" / "memory.sqlite"
+    db_builder = pact_root / "agt_engineer" / "rec_a" / "space_v1" / "memory.sqlite"
+    db_reviewer = pact_root / "agt_reviewer" / "rec_b" / "space_v1" / "memory.sqlite"
     db_builder.parent.mkdir(parents=True)
     db_reviewer.parent.mkdir(parents=True)
 
-    # Older-than-24h (3 days ago) PACT turns for kernel (must NOT inflate 24h activeTimeMs!)
+    # Older-than-24h (3 days ago) PACT turns for reviewer (must NOT inflate 24h activeTimeMs!)
     three_days_ago = now_ms - 3 * 86_400_000
     _create_pact_db(
         db_builder,
         records=[
-            ("k_old_1", "s_kernel_old", three_days_ago, "kernel", "claude", "claude-sonnet-4-5", "Nexus", "T-2001", "SECRET"),
-            ("k_old_2", "s_kernel_old", three_days_ago + 180_000, "kernel", "claude", "claude-sonnet-4-5", "Nexus", "T-2001", "SECRET"),
-            ("k_now_1", "s_kernel_now", now_ms - 120_000, "kernel", "claude", "claude-sonnet-4-5", "Nexus", "T-2001", "SECRET"),
-            ("k_now_2", "s_kernel_now", now_ms - 90_000, "kernel", "claude", "claude-sonnet-4-5", "Nexus", "T-2001", "SECRET"),
+            ("k_old_1", "s_engineer_old", three_days_ago, "engineer", "claude", "claude-sonnet-4-5", "Nexus", "T-2001", "SECRET"),
+            ("k_old_2", "s_engineer_old", three_days_ago + 180_000, "engineer", "claude", "claude-sonnet-4-5", "Nexus", "T-2001", "SECRET"),
+            ("k_now_1", "s_engineer_now", now_ms - 120_000, "engineer", "claude", "claude-sonnet-4-5", "Nexus", "T-2001", "SECRET"),
+            ("k_now_2", "s_engineer_now", now_ms - 90_000, "engineer", "claude", "claude-sonnet-4-5", "Nexus", "T-2001", "SECRET"),
         ],
         episodes=[
-            ("ep_k_now", "agt_kernel", now_ms - 130_000, now_ms - 80_000, 2, json.dumps({"ticket_refs": ["T-2001"], "project": "Nexus"})),
+            ("ep_k_now", "agt_engineer", now_ms - 130_000, now_ms - 80_000, 2, json.dumps({"ticket_refs": ["T-2001"], "project": "Nexus"})),
         ],
         ep_nodes=[
             ("ep_k_now", "rec_a", "k_now_1"),
@@ -650,8 +650,8 @@ def test_nested_pact_multi_db_empty_board_owner_and_window_session_isolation(tmp
     _create_pact_db(
         db_reviewer,
         records=[
-            ("r_1", "s_runner_active", now_ms - 300_000, "runner", "codex", "gpt-5.4", "Nexus", "T-2002", "SECRET"),
-            ("r_2", "s_runner_active", now_ms - 60_000, "runner", "codex", "gpt-5.4", "Nexus", "T-2002", "SECRET"),
+            ("r_1", "s_reviewer_active", now_ms - 300_000, "reviewer", "codex", "gpt-5.4", "Nexus", "T-2002", "SECRET"),
+            ("r_2", "s_reviewer_active", now_ms - 60_000, "reviewer", "codex", "gpt-5.4", "Nexus", "T-2002", "SECRET"),
         ],
         episodes=[],
         ep_nodes=[],
@@ -687,12 +687,12 @@ def test_nested_pact_multi_db_empty_board_owner_and_window_session_isolation(tmp
     )
     conn.execute("INSERT INTO projects VALUES ('proj_nexus', 'Nexus')")
     conn.execute(
-        "INSERT INTO project_runtime_links VALUES ('l1', 'proj_nexus', 'nexus_agent', 'agt_kernel', 'builder', ?)",
-        (json.dumps({"label": "kernel"}),),
+        "INSERT INTO project_runtime_links VALUES ('l1', 'proj_nexus', 'nexus_agent', 'agt_engineer', 'builder', ?)",
+        (json.dumps({"label": "engineer"}),),
     )
     conn.execute(
         "INSERT INTO action_items VALUES ('item_2001', 2001, 'Nested PACT test', 'proj_nexus', 'in_progress', ?, ?, NULL, '{}')",
-        (json.dumps({"id": "agt_kernel"}), now_ms - 600_000),
+        (json.dumps({"id": "agt_engineer"}), now_ms - 600_000),
     )
     # board_items has empty string owner/status/project_id (DEFAULT '') — must fall back to action_items!
     conn.execute(
@@ -702,31 +702,31 @@ def test_nested_pact_multi_db_empty_board_owner_and_window_session_isolation(tmp
     conn.executemany(
         "INSERT INTO action_item_updates VALUES (?, ?, ?, ?, ?, ?)",
         [
-            ("u1", "item_2001", "started", "Started", "kernel", now_ms - 500_000),
-            ("u2", "item_2001", "sent_to_review", "Review ready", "kernel", now_ms - 300_000),
-            ("u3", "item_2001", "held", "Fix edge case", "runner", now_ms - 200_000),
+            ("u1", "item_2001", "started", "Started", "engineer", now_ms - 500_000),
+            ("u2", "item_2001", "sent_to_review", "Review ready", "engineer", now_ms - 300_000),
+            ("u3", "item_2001", "held", "Fix edge case", "reviewer", now_ms - 200_000),
         ],
     )
     conn.commit()
     conn.close()
 
-    # Logs: one recent event for kernel (after held!), plus one 3-day-old event for kernel
+    # Logs: one recent event for reviewer (after held!), plus one 3-day-old event for reviewer
     _create_logs_db(
         logs_db,
         [
             (
                 three_days_ago + 10_000,
                 "proxy.usage.observed",
-                "agt_kernel",
-                "s_kernel_old",
+                "agt_engineer",
+                "s_engineer_old",
                 2000,
                 json.dumps({"model": "claude-sonnet-4-5", "status": 200, "input_tokens": 1000, "output_tokens": 200}),
             ),
             (
                 now_ms - 100_000,
                 "proxy.usage.observed",
-                "agt_kernel",
-                "s_kernel_now",
+                "agt_engineer",
+                "s_engineer_now",
                 1500,
                 json.dumps({"model": "claude-sonnet-4-5", "status": 200, "input_tokens": 2000, "output_tokens": 500}),
             ),
@@ -744,7 +744,7 @@ def test_nested_pact_multi_db_empty_board_owner_and_window_session_isolation(tmp
     )
     assert summary_24h.sources.pact_index_available is True
     assert summary_24h.totals.requests == 1
-    assert summary_24h.totals.active_time_ms == 30_000  # only k_now_1..k_now_2 (30s), not 3-day-old or runner!
+    assert summary_24h.totals.active_time_ms == 30_000  # only k_now_1..k_now_2 (30s), not 3-day-old or maintainer!
     assert summary_24h.by_ticket[0].ticket_ref == "T-2001"
     assert summary_24h.by_ticket[0].held_rounds == 1
     assert summary_24h.by_episode[0].episode_id == "ep_k_now"
@@ -790,7 +790,7 @@ def test_nested_pact_multi_db_empty_board_owner_and_window_session_isolation(tmp
 
 
 def test_90d_window_weekly_buckets_durable_rollups_and_pruned_logs(tmp_path: Path) -> None:
-    """T-1662: 90d emits 13 weekly buckets, survives logs.db pruning via 95d daily rollups,
+    """90d emits 13 weekly buckets, survives logs.db pruning via 95d daily rollups,
     avoids double-counting raw vs rolled-up days, applies dynamic pricing overrides, and prunes >95d."""
     from lens.domains.analytics.rollups import read_daily_rollups, sync_daily_rollups
     from lens.domains.analytics.sources import read_proxy_usage_events
@@ -810,7 +810,7 @@ def test_90d_window_weekly_buckets_durable_rollups_and_pruned_logs(tmp_path: Pat
             (
                 now_ms - 100 * day_ms,
                 "proxy.usage.observed",
-                "agt_kernel",
+                "agt_engineer",
                 "s_expired",
                 1200,
                 json.dumps({"model": "claude-sonnet-4-5", "provider": "anthropic", "harness": "claude", "status": 200, "input_tokens": 9999, "output_tokens": 999}),
@@ -818,7 +818,7 @@ def test_90d_window_weekly_buckets_durable_rollups_and_pruned_logs(tmp_path: Pat
             (
                 now_ms - 75 * day_ms,
                 "proxy.usage.observed",
-                "agt_kernel",
+                "agt_engineer",
                 "s_old_75",
                 2500,
                 json.dumps({"model": "claude-sonnet-4-5", "provider": "anthropic", "harness": "claude", "status": 200, "input_tokens": 4000, "output_tokens": 1000}),
@@ -826,7 +826,7 @@ def test_90d_window_weekly_buckets_durable_rollups_and_pruned_logs(tmp_path: Pat
             (
                 now_ms - 45 * day_ms,
                 "proxy.usage.observed",
-                "agt_orbit",
+                "agt_maintainer",
                 "s_old_45",
                 3000,
                 json.dumps({"model": "gpt-5.4", "provider": "openai", "harness": "codex", "status": 500, "input_tokens": 2000, "output_tokens": 500}),
@@ -834,7 +834,7 @@ def test_90d_window_weekly_buckets_durable_rollups_and_pruned_logs(tmp_path: Pat
             (
                 now_ms - 2 * day_ms,
                 "proxy.usage.observed",
-                "agt_kernel",
+                "agt_engineer",
                 "s_recent",
                 1800,
                 json.dumps({"model": "claude-sonnet-4-5", "provider": "anthropic", "harness": "claude", "status": 200, "input_tokens": 6000, "output_tokens": 1500}),
@@ -893,7 +893,7 @@ def test_90d_window_weekly_buckets_durable_rollups_and_pruned_logs(tmp_path: Pat
 
     # Agent-scoped 90d query also preserves pruned historical rollups without leaking other agents
     builder_90d = compute_agent_usage(
-        agent_id="agt_kernel",
+        agent_id="agt_engineer",
         window="90d",
         timezone="UTC",
         now_ms=now_ms,
@@ -920,7 +920,7 @@ def test_90d_window_weekly_buckets_durable_rollups_and_pruned_logs(tmp_path: Pat
     )
     save_analytics_config(custom_cfg, cfg_path)
     repriced = compute_agent_usage(
-        agent_id="agt_kernel",
+        agent_id="agt_engineer",
         window="90d",
         timezone="UTC",
         now_ms=now_ms,
@@ -938,7 +938,7 @@ def test_90d_window_weekly_buckets_durable_rollups_and_pruned_logs(tmp_path: Pat
     _create_logs_db(
         cap_logs,
         [
-            (now_ms - (10 - i) * day_ms, "proxy.usage.observed", "agt_kernel", f"s_{i}", 500, json.dumps({"model": "gpt-5.4", "status": 200, "input_tokens": 100, "output_tokens": 50}))
+            (now_ms - (10 - i) * day_ms, "proxy.usage.observed", "agt_engineer", f"s_{i}", 500, json.dumps({"model": "gpt-5.4", "status": 200, "input_tokens": 100, "output_tokens": 50}))
             for i in range(10)
         ],
     )

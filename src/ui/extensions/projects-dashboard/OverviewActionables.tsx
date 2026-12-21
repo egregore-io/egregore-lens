@@ -4,7 +4,7 @@ import { ProjectThemeScope } from "./ProjectThemeScope";
 // decisions, its ticket comment threads), the block at the very top of the
 // Action Board widget, and where a row opens: a ticket in the overlay, a
 // decision as its answer card in the single centralized OverlayHost modal
-// (T-639 Step 6: no local createPortal), a question at its comment (the ticket
+// (Step 6: no local createPortal), a question at its comment (the ticket
 // opened at that thread).
 import { useEffect, useId, useMemo, useState, useSyncExternalStore } from "react";
 import { DialogFrame } from "@/ui/design/patterns";
@@ -208,7 +208,7 @@ export function OverviewActionablesBlock({ actionables, decisions, onOpenActionB
     } else if (target.kind === "discussion") {
       onOpenActionBoardTab(target.taskId, target.threadId);
     }
-    // terminal: T-118, not built (nothing lists one yet).
+    // terminal: not built (nothing lists one yet).
   };
 
   return (

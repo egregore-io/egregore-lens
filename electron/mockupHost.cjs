@@ -5,7 +5,7 @@ const {
   isAllowedMockupRequest,
 } = require("./mockupHostCore.cjs");
 
-// T-332: binds the Mock-ups host to its own in-memory session. Call after app ready and before any
+// binds the Mock-ups host to its own in-memory session. Call after app ready and before any
 // mock-up <webview> attaches, so the partition is created here with these settings.
 function installMockupHost(electronSession, options = {}) {
   const host = createMockupHost(options);

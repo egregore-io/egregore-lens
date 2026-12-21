@@ -1,4 +1,4 @@
-// Finished delegated tasks for Agent activity (T-1523): the recently finished
+// Finished delegated tasks for Agent activity: the recently finished
 // tasks of each parent session, from GET /api/v1/sessions/:id/subagents
 // through the plugin command session_subagents. null means no session gave a
 // real reading (refused, older Gateway, offline), so the page keeps its

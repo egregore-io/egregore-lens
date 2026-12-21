@@ -10,7 +10,7 @@ import { BOARD_ROWS, openJiraRouting, takePendingJiraConnection } from "../setti
 import "./jira.css";
 
 /**
- * T-1768 (v9): Settings > Action Board > Jira. Board-level connections only:
+ * Settings > Action Board > Jira. Board-level connections only:
  * site, account, token and health, each with the projects that use it ("Used
  * by" opens that project's routing). Routing itself lives on the project's
  * Jira routing page.
@@ -80,7 +80,7 @@ function Shell({ back, crumb, children }: { back(): void; crumb: string; childre
   </div>;
 }
 
-/** Health, in the v9 badge's words. */
+/** Health, in the badge's words. */
 export function connectionHealth(c: JiraConnectionView): { tone: "good" | "warn"; label: string } {
   if (c.tokenRejected) return { tone: "warn", label: "Token rejected" };
   if (c.lastError) return { tone: "warn", label: "Retrying" };

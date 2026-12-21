@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-1747: the project's own mock-ups folder is a built-in root of the Mock-ups pane.
+// the project's own mock-ups folder is a built-in root of the Mock-ups pane.
 import { renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FileTreeNode } from "@/lib/types";

@@ -143,7 +143,7 @@ async def test_mcp_run_does_not_eagerly_construct_services(monkeypatch):
 def test_mcp_idle_and_readonly_tools_never_import_egregore_or_full_runtime(tmp_path):
     """Verify in a fresh isolated Python process that importing/starting lens.mcp.server
     and running logs.* or explicit-session read tools never imports egregore or
-    lens.runtime.app (T-610)."""
+    lens.runtime.app."""
     import json
     import os
     import subprocess
@@ -199,7 +199,7 @@ print(json.dumps(asyncio.run(main())))
 
 
 def test_mcp_inherited_nexus_env_lists_action_board_tools_lazily(tmp_path):
-    """T-781 R6 + T-610: a real Nexus-launched stdio child inherits NEXUS_* env,
+    """+ a real Nexus-launched stdio child inherits NEXUS_* env,
     advertises Action Board tools cold, and still never imports egregore or
     lens.runtime.app during tools/list."""
     import json
@@ -274,7 +274,7 @@ def test_mcp_ensure_command_service_falls_back_to_full_services_for_live_or_unsc
 
 
 def test_mcp_cold_turn_status_declares_lens_roots_before_importing_egregore(tmp_path):
-    """T-610 R2 (Bravo P1): a cold lens_turn_status must call _ensure_services()
+    """(Reviewer P1): a cold lens_turn_status must call _ensure_services
     BEFORE importing egregore so $XDG_STATE_HOME/egregore/logs/egregore-debug.log
     is never truncated."""
     import json

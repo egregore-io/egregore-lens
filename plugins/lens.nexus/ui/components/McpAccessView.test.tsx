@@ -9,6 +9,7 @@ import type {
   McpGrantEntry,
 } from "../mcpGrantsApi";
 import { McpAccessView } from "./McpAccessView";
+import { notifyMcpHubChanged } from "../mcpGrantsApi";
 
 const GW = "http://127.0.0.1:4197";
 
@@ -18,9 +19,9 @@ afterEach(() => {
 
 const members = [
   {
-    agentId: "a_vector",
-    name: "vector",
-    sessionId: "s_vector",
+    agentId: "a_checker",
+    name: "checker",
+    sessionId: "s_checker",
     agent: "claude",
     role: null,
     kind: "agent",
@@ -28,9 +29,9 @@ const members = [
     currentWork: null,
   },
   {
-    agentId: "a_runner",
-    name: "runner",
-    sessionId: "s_runner",
+    agentId: "a_tester",
+    name: "tester",
+    sessionId: "s_tester",
     agent: "codex",
     role: null,
     kind: "agent",
@@ -38,9 +39,9 @@ const members = [
     currentWork: null,
   },
   {
-    agentId: "h_owner",
-    name: "owner",
-    sessionId: "s_owner",
+    agentId: "h_principal",
+    name: "principal",
+    sessionId: "s_principal",
     agent: "human",
     role: "admin",
     kind: "human",
@@ -70,12 +71,12 @@ function createLiveHubMock() {
   let revision = 5;
   let grants: McpGrantEntry[] = [
     {
-      agentId: "a_vector",
-      agentName: "vector",
+      agentId: "a_checker",
+      agentName: "checker",
       target: "playwright/browser_click",
       effect: "deny",
       updatedAt: 1797600000,
-      updatedBy: "operator:Lens:owner",
+      updatedBy: "operator:Lens:principal",
       note: "Read-only browser inspection",
     },
   ];
@@ -83,10 +84,10 @@ function createLiveHubMock() {
     {
       revision: 5,
       at: 1797600000,
-      actor: "operator:Lens:owner",
+      actor: "operator:Lens:principal",
       op: "revoke",
-      agentId: "a_vector",
-      agentName: "vector",
+      agentId: "a_checker",
+      agentName: "checker",
       target: "playwright/browser_click",
       effect: "deny",
       note: "Read-only browser inspection",
@@ -105,7 +106,7 @@ function createLiveHubMock() {
     return {
       revision,
       agentId,
-      agentName: agentId === "a_vector" ? "vector" : "runner",
+      agentName: agentId === "a_checker" ? "checker" : "tester",
       origin: "local",
       defaultPolicy: "allow_local",
       overrides: agentOverrides,
@@ -172,11 +173,11 @@ function createLiveHubMock() {
       grants = grants.filter((g) => !(g.agentId === agentId && g.target === target));
       const entry: McpGrantEntry = {
         agentId,
-        agentName: agentId === "a_vector" ? "vector" : "runner",
+        agentName: agentId === "a_checker" ? "checker" : "tester",
         target,
         effect,
         updatedAt: 1797600100 + revision,
-        updatedBy: "operator:Lens:owner",
+        updatedBy: "operator:Lens:principal",
       };
       grants.push(entry);
       audit.unshift({
@@ -203,14 +204,14 @@ function createLiveHubMock() {
       audit.unshift({
         revision,
         at: 1797600200 + revision,
-        actor: "operator:Lens:owner",
+        actor: "operator:Lens:principal",
         op: "reset",
         agentId,
-        agentName: agentId === "a_vector" ? "vector" : "runner",
+        agentName: agentId === "a_checker" ? "checker" : "tester",
         target,
         removedCount,
       });
-      return { revision, agentId, agentName: agentId === "a_vector" ? "vector" : "runner", removedCount };
+      return { revision, agentId, agentName: agentId === "a_checker" ? "checker" : "tester", removedCount };
     }
     return {};
   });
@@ -227,13 +228,13 @@ describe("McpAccessView", () => {
   it("answers 'Can X call Y?' from Nexus effective report and resets overrides back to default", async () => {
     const { invoke, ui } = createLiveHubMock();
     render(
-      <McpAccessView ui={ui} snapshot={snapshot} initialAgentId="a_vector" onBack={vi.fn()} />,
+      <McpAccessView ui={ui} snapshot={snapshot} initialAgentId="a_checker" onBack={vi.fn()} />,
     );
 
     const checkCard = await screen.findByTestId("nexus-mcp-can-call");
     await waitFor(() =>
       expect(within(checkCard).getByTestId("nexus-mcp-can-call-result").textContent).toContain(
-        "Yes — vector can access Playwright",
+        "Yes — checker can access Playwright",
       ),
     );
 
@@ -242,7 +243,7 @@ describe("McpAccessView", () => {
       target: { value: "browser_click" },
     });
     expect(within(checkCard).getByTestId("nexus-mcp-can-call-result").textContent).toContain(
-      "No — vector cannot call playwright/browser_click",
+      "No — checker cannot call playwright/browser_click",
     );
     expect(within(checkCard).getByTestId("nexus-mcp-can-call-result").textContent).toContain(
       "Explicit deny override",
@@ -254,7 +255,7 @@ describe("McpAccessView", () => {
       expect(invoke).toHaveBeenCalledWith(
         "mcp_grants_reset",
         expect.objectContaining({
-          agent: "a_vector",
+          agent: "a_checker",
           target: "playwright/browser_click",
           expectedRevision: 5,
           expectedGatewayUrl: GW,
@@ -264,7 +265,7 @@ describe("McpAccessView", () => {
     );
     await waitFor(() =>
       expect(within(checkCard).getByTestId("nexus-mcp-can-call-result").textContent).toContain(
-        "Yes — vector can call playwright/browser_click",
+        "Yes — checker can call playwright/browser_click",
       ),
     );
   });
@@ -272,7 +273,7 @@ describe("McpAccessView", () => {
   it("supports Reset all to default in By agent view", async () => {
     const { invoke, ui } = createLiveHubMock();
     render(
-      <McpAccessView ui={ui} snapshot={snapshot} initialAgentId="a_vector" onBack={vi.fn()} />,
+      <McpAccessView ui={ui} snapshot={snapshot} initialAgentId="a_checker" onBack={vi.fn()} />,
     );
 
     const resetAll = await screen.findByTestId("nexus-mcp-reset-all");
@@ -283,7 +284,7 @@ describe("McpAccessView", () => {
       expect(invoke).toHaveBeenCalledWith(
         "mcp_grants_reset",
         expect.objectContaining({
-          agent: "a_vector",
+          agent: "a_checker",
           expectedRevision: 5,
         }),
       ),
@@ -294,35 +295,35 @@ describe("McpAccessView", () => {
   it("switches to By tool view, compares agents on one tool, and updates one agent inline", async () => {
     const { invoke, ui } = createLiveHubMock();
     render(
-      <McpAccessView ui={ui} snapshot={snapshot} initialAgentId="a_vector" onBack={vi.fn()} />,
+      <McpAccessView ui={ui} snapshot={snapshot} initialAgentId="a_checker" onBack={vi.fn()} />,
     );
 
     fireEvent.click(await screen.findByRole("button", { name: "By tool" }));
     const panel = await screen.findByTestId("nexus-mcp-by-tool");
 
-    await waitFor(() => expect(within(panel).getByTestId("nexus-mcp-bytool-agent-a_vector")).toBeTruthy());
+    await waitFor(() => expect(within(panel).getByTestId("nexus-mcp-bytool-agent-a_checker")).toBeTruthy());
     fireEvent.change(within(panel).getByLabelText("MCP tool for By tool view"), {
       target: { value: "browser_click" },
     });
 
-    const deniedAgentRow = within(panel).getByTestId("nexus-mcp-bytool-agent-a_vector");
-    const allowedAgentRow = within(panel).getByTestId("nexus-mcp-bytool-agent-a_runner");
+    const deniedAgentRow = within(panel).getByTestId("nexus-mcp-bytool-agent-a_checker");
+    const allowedAgentRow = within(panel).getByTestId("nexus-mcp-bytool-agent-a_tester");
     expect(deniedAgentRow.textContent).toContain("Denied");
     expect(allowedAgentRow.textContent).toContain("Allowed");
 
-    // Revoke runner on playwright/browser_click right in By tool view
+    // Revoke maintainer on playwright/browser_click right in By tool view
     fireEvent.click(within(allowedAgentRow).getByRole("button", { name: "Deny" }));
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith(
         "mcp_grants_revoke",
         expect.objectContaining({
-          agent: "a_runner",
+          agent: "a_tester",
           target: "playwright/browser_click",
           expectedRevision: 5,
         }),
       ),
     );
-    await waitFor(() => expect(within(panel).getByTestId("nexus-mcp-bytool-agent-a_runner").textContent).toContain("Denied"));
+    await waitFor(() => expect(within(panel).getByTestId("nexus-mcp-bytool-agent-a_tester").textContent).toContain("Denied"));
   });
 
   it("loads and filters Access history from Nexus mcp_grants_audit", async () => {
@@ -334,7 +335,7 @@ describe("McpAccessView", () => {
     const history = await screen.findByTestId("nexus-mcp-history");
     const entry = await within(history).findByTestId("nexus-mcp-audit-5");
     expect(entry.textContent).toContain("Denied");
-    expect(entry.textContent).toContain("vector");
+    expect(entry.textContent).toContain("checker");
     expect(entry.textContent).toContain("playwright/browser_click");
     expect(entry.textContent).toContain("Read-only browser inspection");
 
@@ -360,7 +361,7 @@ describe("McpAccessView", () => {
     const { invoke, ui } = createLiveHubMock();
     const baseImpl = invoke.getMockImplementation()!;
     let failOnce = true;
-    invoke.mockImplementation(async (verb: string, args: Record<string, unknown> = {}) => {
+    (invoke as unknown as ReturnType<typeof vi.fn>).mockImplementation(async (verb: string, args: Record<string, unknown> = {}) => {
       if (verb === "mcp_grants_revoke" && failOnce) {
         failOnce = false;
         throw new Error("nexus gateway 409 on /api/v1/mcp/grants/revoke: revision conflict");
@@ -368,7 +369,7 @@ describe("McpAccessView", () => {
       return baseImpl(verb, args);
     });
 
-    render(<McpAccessView ui={ui} snapshot={snapshot} initialAgentId="a_vector" onBack={vi.fn()} />);
+    render(<McpAccessView ui={ui} snapshot={snapshot} initialAgentId="a_checker" onBack={vi.fn()} />);
     const providerCard = await screen.findByTestId("nexus-mcp-provider-playwright");
     fireEvent.click(within(providerCard).getByRole("button", { name: "Deny" }));
 
@@ -383,32 +384,134 @@ describe("McpAccessView", () => {
 
   it("uses the latest global currentRevision across agents instead of a stale per-agent cached revision", async () => {
     const { invoke, ui } = createLiveHubMock();
-    render(<McpAccessView ui={ui} snapshot={snapshot} initialAgentId="a_vector" onBack={vi.fn()} />);
+    render(<McpAccessView ui={ui} snapshot={snapshot} initialAgentId="a_checker" onBack={vi.fn()} />);
 
-    // Wait for vector's initial effective report at revision 5.
+    // Wait for worker's initial effective report at revision 5.
     await screen.findByTestId("nexus-mcp-provider-playwright");
 
-    // Switch to runner and mutate runner (advancing Nexus global revision 5 -> 6).
-    fireEvent.change(screen.getByLabelText("Select agent"), { target: { value: "a_runner" } });
+    // Switch to maintainer and mutate maintainer (advancing Nexus global revision 5 -> 6).
+    fireEvent.change(screen.getByLabelText("Select agent"), { target: { value: "a_tester" } });
     const secondAgentProvider = await screen.findByTestId("nexus-mcp-provider-playwright");
     fireEvent.click(within(secondAgentProvider).getByRole("button", { name: "Deny" }));
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith(
         "mcp_grants_revoke",
-        expect.objectContaining({ agent: "a_runner", target: "playwright", expectedRevision: 5 }),
+        expect.objectContaining({ agent: "a_tester", target: "playwright", expectedRevision: 5 }),
       ),
     );
 
-    // Switch back to vector (whose cached effective report was revision 5 before reload) and mutate.
+    // Switch back to worker (whose cached effective report was revision 5 before reload) and mutate.
     // Expected revision must be 6 (from currentRevision), never stale 5.
-    fireEvent.change(screen.getByLabelText("Select agent"), { target: { value: "a_vector" } });
+    fireEvent.change(screen.getByLabelText("Select agent"), { target: { value: "a_checker" } });
     const firstAgentProvider = await screen.findByTestId("nexus-mcp-provider-playwright");
     fireEvent.click(within(firstAgentProvider).getByRole("button", { name: "Deny" }));
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith(
         "mcp_grants_revoke",
-        expect.objectContaining({ agent: "a_vector", target: "playwright", expectedRevision: 6 }),
+        expect.objectContaining({ agent: "a_checker", target: "playwright", expectedRevision: 6 }),
       ),
+    );
+  });
+
+  it("renders Global switches via mcp_grants_global, mutates via mcp_grants_set_global, locks blocked Allow controls, and refreshes on mcp_hub.changed", async () => {
+    const { invoke, ui } = createLiveHubMock();
+    const baseImpl = invoke.getMockImplementation()!;
+    let globalPlaywrightEnabled = true;
+    let globalClickEnabled = true;
+    let globalRev = 9;
+    (invoke as unknown as ReturnType<typeof vi.fn>).mockImplementation(async (verb: string, args: Record<string, unknown> = {}) => {
+      if (verb === "mcp_grants_global") {
+        return {
+          revision: globalRev,
+          defaultPolicy: "deny_all",
+          migrationVersion: 1,
+          enforceDenyAll: true,
+          disabledProviders: globalPlaywrightEnabled ? [] : ["playwright"],
+          disabledTools: globalClickEnabled ? [] : ["playwright/browser_click"],
+          providers: [
+            {
+              providerId: "playwright",
+              displayName: "Playwright",
+              online: true,
+              enabled: globalPlaywrightEnabled,
+              source: "plugin",
+              pluginDisplayName: "Playwright Plugin",
+              tools: [
+                {
+                  toolId: "browser_click",
+                  wireName: "playwright__browser_click",
+                  enabled: globalClickEnabled,
+                },
+              ],
+            },
+          ],
+        };
+      }
+      if (verb === "mcp_grants_set_global") {
+        globalRev += 1;
+        if (args.target === "playwright") globalPlaywrightEnabled = Boolean(args.enabled);
+        if (args.target === "playwright/browser_click") globalClickEnabled = Boolean(args.enabled);
+        return {
+          revision: globalRev,
+          target: args.target,
+          enabled: Boolean(args.enabled),
+          changed: true,
+          notifiedSessions: 2,
+        };
+      }
+      if (verb === "mcp_grants_effective") {
+        const res = (await baseImpl(verb, args)) as Record<string, unknown>;
+        const providers = (res.providers as Array<Record<string, unknown>>).map((p) => ({
+          ...p,
+          globalEnabled: globalPlaywrightEnabled,
+          blockedBy: globalPlaywrightEnabled ? null : "global_provider",
+          canGrantForAgent: globalPlaywrightEnabled,
+          tools: (p.tools as Array<Record<string, unknown>>).map((t) => ({
+            ...t,
+            globalEnabled: globalPlaywrightEnabled && globalClickEnabled,
+            blockedBy: !globalPlaywrightEnabled
+              ? "global_provider"
+              : !globalClickEnabled
+                ? "global_tool"
+                : null,
+            canGrantForAgent: globalPlaywrightEnabled && globalClickEnabled,
+          })),
+        }));
+        return { ...res, providers };
+      }
+      return baseImpl(verb, args);
+    });
+
+    render(<McpAccessView ui={ui} snapshot={snapshot} initialAgentId="a_checker" initialTab="global" onBack={vi.fn()} />);
+    const globalCard = await screen.findByTestId("nexus-mcp-global-provider-playwright");
+    expect(globalCard.textContent).toContain("Playwright Plugin");
+
+    // Disable playwright globally via mcp_grants_set_global
+    fireEvent.click(within(globalCard).getByRole("button", { name: "Disabled" }));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith(
+        "mcp_grants_set_global",
+        expect.objectContaining({
+          target: "playwright",
+          enabled: false,
+          expectedRevision: 9,
+        }),
+      ),
+    );
+    await waitFor(() => expect(globalCard.textContent).toContain("Disabled globally"));
+
+    // Switch to By agent: Allow button is locked because globalEnabled=false / canGrantForAgent=false.
+    fireEvent.click(screen.getByRole("button", { name: "By agent" }));
+    const providerCard = await screen.findByTestId("nexus-mcp-provider-playwright");
+    const allowBtn = within(providerCard).getByRole("button", { name: "Allow" }) as HTMLButtonElement;
+    expect(allowBtn.disabled).toBe(true);
+    expect(providerCard.textContent).toContain("Disabled globally in MCP Hub");
+
+    // Push mcp_hub.changed re-enabling playwright globally -> Allow unlocks with zero polling!
+    globalPlaywrightEnabled = true;
+    notifyMcpHubChanged({ scope: "global", revision: 11, op: "grants.set_global" });
+    await waitFor(() =>
+      expect((within(screen.getByTestId("nexus-mcp-provider-playwright")).getByRole("button", { name: "Allow" }) as HTMLButtonElement).disabled).toBe(false),
     );
   });
 });

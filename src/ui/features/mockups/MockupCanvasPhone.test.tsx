@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-1772: the phone frame learns Note / Edit text, and its picks go through the desktop's pick path.
+// the phone frame learns Note / Edit text, and its picks go through the desktop's pick path.
 import { cleanup, render } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ReviewAnchor } from "@/ui/features/explorer/review/reviewTypes";

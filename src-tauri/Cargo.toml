@@ -2,7 +2,7 @@
 name = "egregore-lens"
 version = "0.1.0"
 description = "Egregore Lens — desktop chat client (pytauri)"
-authors = ["Operator Dennison Tan"]
+authors = ["Lens maintainers"]
 edition = "2021"
 
 [lib]

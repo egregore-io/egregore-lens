@@ -5,7 +5,7 @@ type ProjectScope = NonNullable<
 >;
 
 /**
- * T-969: a pane owns its session's project, so the choice must bind to the
+ * a pane owns its session's project, so the choice must bind to the
  * exact Gateway, session id and a stable Lens project id. Nexus has no safe
  * place for that yet:
  * - agent metadata (`metadata.lens.project`) is shared by every session of

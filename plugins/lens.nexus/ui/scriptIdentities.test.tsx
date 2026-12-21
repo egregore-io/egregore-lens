@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-1661 scripts-v6: script system identities on the existing Nexus > Jobs rows and job page.
+// scripts design: script system identities on the existing Nexus > Jobs rows and job page.
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LoopsPage } from "./LoopsPage";
@@ -16,7 +16,7 @@ const MIN = 60_000;
 
 const digest: LoopRow = {
   id: "0123456789abcdef0123456789abcdef", name: "Nightly digest", kind: "script", command: "python3 /home/e/bin/nightly_digest.py",
-  target: "agent:triage", delivery: "quiet", schedule: "Daily at 00:00", project: "lens", owner_kind: "agent", owner_id: "triage",
+  target: "agent:planner", delivery: "quiet", schedule: "Daily at 00:00", project: "lens", owner_kind: "agent", owner_id: "planner",
   scheduler: "systemd", unit: "lens-nexus-loop-1.timer", origin: "managed", enabled: true, made_by: "You",
   result: "success", last_run: null, next_run: null, attention: null, changed_at: null, allowed_actors: [],
 };
@@ -26,7 +26,7 @@ const found = (name: string): LoopCandidate => ({
 });
 
 const identity = (name: string, extra: Partial<SystemIdentity> = {}): SystemIdentity => ({
-  agentId: `a_${name}`, name, owner: "Owner", state: "active",
+  agentId: `a_${name}`, name, owner: "Supervisor", state: "active",
   fingerprint: { path: `/home/e/bin/${name}.py`, sha256: "9c2e41d7aa55" }, lastSeenAt: NOW - 2 * MIN, createdAt: NOW - 20 * 86_400_000,
   activity: [{ event: "created", at: NOW - 20 * 86_400_000 }], ...extra,
 });
@@ -90,7 +90,7 @@ describe("script identities: Jobs page", () => {
     expect(within(row).getByText("Revoked")).toBeTruthy();
     const panel = foundPanel();
     expect(panel.getByText("stuck-watch · System")).toBeTruthy();
-    expect(panel.getAllByText("Owned by Owner · Seen 2 min").length).toBeGreaterThan(0);
+    expect(panel.getAllByText("Owned by Supervisor · Seen 2 min").length).toBeGreaterThan(0);
     expect(panel.getByText("Changed")).toBeTruthy();
     expect(panel.getByText("/home/e/bin/orphan.py")).toBeTruthy();
     expect(panel.getByRole("button", { name: "Revoke pm-notice" })).toBeTruthy();

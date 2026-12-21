@@ -20,7 +20,7 @@ async function writeImageAttachmentTemp(input, { baseDir, allowedRoot }) {
   const extension = imageExtensionForAttachmentWrite(input?.mimeType);
   const bytes = bytesToBuffer(input?.bytes);
   if (bytes.length === 0) throw new Error("Image attachment is empty.");
-  // T-1893 r2: Verify containment and reject symlinks BEFORE any mkdir or chmod.
+  // Verify containment and reject symlinks BEFORE any mkdir or chmod.
   const safeBaseDir = await ensureWriteBaseInAllowedRoot(baseDir, allowedRoot);
   const stem = safeFileStem(input?.name);
   const filePath = path.join(safeBaseDir, `${stem}-${crypto.randomUUID()}.${extension}`);

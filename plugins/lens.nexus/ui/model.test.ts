@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   agentActivityLine,
+  agentMembers,
   filterAndSortMembers,
   groupUnlinkedThreads,
   harnessKind,
@@ -50,7 +51,7 @@ describe("runtimeCapabilities", () => {
       runtimeCapabilities({ transport: "acp", harness: "claude" }),
     ).not.toContain("attach");
   });
-  it("codex is ALWAYS attachable — its terminal is a hosted `nexus attach", () => {
+  it("codex is ALWAYS attachable — its terminal is a hosted `nexus attach`", () => {
     expect(
       runtimeCapabilities({ transport: "codex-appserver", harness: "codex" }),
     ).toContain("attach");
@@ -77,7 +78,7 @@ describe("visibleMembers", () => {
     const members = [
       {
         agentId: "a",
-        name: "liv",
+        name: "lookout",
         sessionId: "s",
         agent: "claude",
         role: null,
@@ -86,7 +87,7 @@ describe("visibleMembers", () => {
       },
       {
         agentId: "b",
-        name: "atlas",
+        name: "surveyor",
         sessionId: "e",
         agent: "egregore",
         role: null,
@@ -94,7 +95,7 @@ describe("visibleMembers", () => {
         currentWork: null,
       },
     ];
-    expect(visibleMembers(members).map((m) => m.name)).toEqual(["liv"]);
+    expect(visibleMembers(members).map((m) => m.name)).toEqual(["lookout"]);
   });
 });
 
@@ -102,7 +103,7 @@ describe("filterAndSortMembers", () => {
   const members = [
     {
       agentId: "a",
-      name: "warden",
+      name: "publisher",
       sessionId: "s1",
       agent: "codex",
       role: null,
@@ -111,7 +112,7 @@ describe("filterAndSortMembers", () => {
     },
     {
       agentId: "b",
-      name: "harbor",
+      name: "integrator",
       sessionId: "s2",
       agent: "claude",
       role: null,
@@ -120,7 +121,7 @@ describe("filterAndSortMembers", () => {
     },
     {
       agentId: "c",
-      name: "dean",
+      name: "dealer",
       sessionId: "s3",
       agent: "opencode",
       role: null,
@@ -129,7 +130,7 @@ describe("filterAndSortMembers", () => {
     },
     {
       agentId: "d",
-      name: "atlas",
+      name: "surveyor",
       sessionId: "s4",
       agent: "egregore",
       role: null,
@@ -138,7 +139,7 @@ describe("filterAndSortMembers", () => {
     },
     {
       agentId: "e",
-      name: "bianca",
+      name: "attendant",
       sessionId: "s5",
       agent: "codex",
       role: null,
@@ -147,7 +148,7 @@ describe("filterAndSortMembers", () => {
     },
     {
       agentId: "f",
-      name: "mona",
+      name: "messenger",
       sessionId: "s6",
       agent: "codex",
       role: null,
@@ -156,6 +157,21 @@ describe("filterAndSortMembers", () => {
     },
   ];
 
+  it("keeps people in the roster and requires exact runtime evidence for ambiguous agents", () => {
+    const peer = { ...members[0], agent: "other", remote: true, node: "peer" };
+    const roster = [
+      peer,
+      { ...members[1], kind: "local.human" },
+      { ...members[2], agentId: "h_person" },
+      { ...members[4], tier: "system" },
+      { ...members[5], tier: "admin", agent: "custom" },
+    ];
+    const runtime = { agentId: "a", runtimeId: "s1", presence: "online", harness: "codex" };
+    expect(visibleMembers(roster)).toEqual(roster);
+    expect(agentMembers(roster, [runtime])).toEqual([roster[4]]);
+    expect(agentMembers(roster, [{ ...runtime, remote: true, node: "peer" }])).toEqual([peer, roster[4]]);
+  });
+
   it("applies harness and presence filters over visible agents only", () => {
     expect(
       filterAndSortMembers(members, {
@@ -163,7 +179,7 @@ describe("filterAndSortMembers", () => {
         presence: "online",
         sort: "az",
       }).map((member) => member.name),
-    ).toEqual(["mona", "warden"]);
+    ).toEqual(["messenger", "publisher"]);
   });
 
   it("sorts live rail rows in both directions", () => {
@@ -173,14 +189,14 @@ describe("filterAndSortMembers", () => {
         presence: "all",
         sort: "az",
       }).map((member) => member.name),
-    ).toEqual(["bianca", "dean", "harbor", "mona", "warden"]);
+    ).toEqual(["attendant", "dealer", "integrator", "messenger", "publisher"]);
     expect(
       filterAndSortMembers(members, {
         harness: "all",
         presence: "all",
         sort: "za",
       }).map((member) => member.name),
-    ).toEqual(["warden", "mona", "harbor", "dean", "bianca"]);
+    ).toEqual(["publisher", "messenger", "integrator", "dealer", "attendant"]);
   });
 });
 
@@ -189,7 +205,7 @@ describe("agentActivityLine", () => {
     expect(
       agentActivityLine({
         agentId: "a",
-        name: "warden",
+        name: "publisher",
         sessionId: "s1",
         agent: "codex",
         role: null,
@@ -203,7 +219,7 @@ describe("agentActivityLine", () => {
     expect(
       agentActivityLine({
         agentId: "a",
-        name: "warden",
+        name: "publisher",
         sessionId: "s1",
         agent: "codex",
         role: null,

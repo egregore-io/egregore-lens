@@ -7,7 +7,7 @@
 import { requestPaneActivation } from "@/ui/workbench/routing/paneActivation";
 
 /**
- * Nexus Analytics shows model and agent usage only (T-1776). Usage by ticket,
+ * Nexus Analytics shows model and agent usage only. Usage by ticket,
  * role, episode and review round is Projects analytics: see `projectWorkLink`.
  */
 export type AnalyticsTab = "overview" | "spend" | "budgets" | "requests";

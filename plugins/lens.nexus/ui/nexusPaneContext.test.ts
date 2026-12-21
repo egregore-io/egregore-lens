@@ -11,7 +11,7 @@ describe("nexusPaneContextFromParams (params → context, no globals)", () => {
     });
   });
   it("dm → lens.plugins.nexus.dm subject", () => {
-    expect(nexusPaneContextFromParams({ mode: "dm", target: "harbor" })?.subject.kind).toBe(
+    expect(nexusPaneContextFromParams({ mode: "dm", target: "integrator" })?.subject.kind).toBe(
       "lens.plugins.nexus.dm",
     );
   });
@@ -24,36 +24,36 @@ describe("nexusPaneContextFromParams (params → context, no globals)", () => {
     expect(
       nexusPaneContextFromParams({
         mode: "session",
-        target: "kernel",
+        target: "estimator",
         agentId: "a_s_1234",
       }),
     ).toEqual({
       subject: {
         kind: "lens.plugins.nexus.agent",
         id: "a_s_1234",
-        label: "kernel",
+        label: "estimator",
       },
       purpose: "lens.auxiliary",
     });
     expect(
       nexusPaneContextFromParams({
         mode: "session",
-        target: "BuildboxCodex@remote-builder",
+        target: "BuildboxCodex@buildbox-1",
         agentId: "a_af48001a",
-        node: " remote-builder ",
+        node: " Buildbox-1 ",
       }),
     ).toEqual({
       subject: {
         kind: "lens.plugins.nexus.agent",
-        id: "a_af48001a@remote-builder",
-        label: "BuildboxCodex@remote-builder",
+        id: "a_af48001a@buildbox-1",
+        label: "BuildboxCodex@buildbox-1",
       },
       purpose: "lens.auxiliary",
     });
     expect(
       nexusPaneContextFromParams({
         mode: "session",
-        target: "Vertex@agent-box",
+        target: "Announcer@agent-box",
         agentId: "a_s_78fd6f5b@agent-box",
         node: "agent-box",
       })?.subject.id,

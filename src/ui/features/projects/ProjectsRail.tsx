@@ -165,12 +165,12 @@ export function resolveRailExitAction(
   return () => layout.closeSurface(activeMainSurface.id);
 }
 
-// v27 merged left rail (Iteration 5, B-007..B-070):
+// merged left rail (Iteration 5, B-007..B-070):
 //   - Expanded: ONE merged column (project switcher + search + collapse header,
 //     primary destinations matching the spine, contextual middle bands OR default
 //     Nexus Agents -> Channels -> folded Agent sessions -> Workspace doors, sticky footer
 //     with generic footer plugin seat + Settings). No second spine bar beside it!
-//   - Collapsed: 48px icon spine with pinned Editor and v27's other controls.
+// - Collapsed: 48px icon spine with pinned Editor and 's other controls.
 
 export function ProjectsRail({
   railContract,
@@ -233,7 +233,7 @@ export function ProjectsRail({
   const chatActive =
     (egregoreChatEnabled && activeMainSurface?.kind === "chat") ||
     nexusConversationActive;
-  // One Files pane (T-1019 files-v5a): the center shortcut is active whenever
+  // One Files pane (files-v5a): the center shortcut is active whenever
   // that pane is the main surface, whichever sub-tab it shows.
   const editorActive = activeMainSurface?.kind === "files";
   const rightStashed = useNarrowRightRailStashed();
@@ -456,6 +456,7 @@ export function ProjectsRail({
   const renderPeekDomain = (
     domain: typeof shell.domain,
     workspaceSection?: string,
+    workspaceActive?: Record<string, string>,
   ) => {
     if (domain === "agents") {
       return (
@@ -515,7 +516,7 @@ export function ProjectsRail({
                             kind: "extension",
                             extensionId: extension.id,
                             surfaceId: contribution.surfaceId,
-                            params: { workspaceSection },
+                            params: { workspaceSection, ...workspaceActive },
                           } as WorkbenchPane)
                         : (null as never)
                     }
@@ -988,9 +989,15 @@ export function ProjectsRail({
             finish={finishNarrowNav}
             compact={
               inlineRailSections.some((e) => e.extension.id === "lens.nexus")
-                ? (section) => renderPeekDomain("ext:lens.nexus", section)
+                ? (section, active) =>
+                    renderPeekDomain("ext:lens.nexus", section, active)
                 : undefined
             }
+            projects={{
+              items: rail.projects,
+              activeId: activeProject?.id ?? null,
+              open: (projectId) => openProjectsCenter(projectId),
+            }}
             launcher={
               <>
                 <nav
@@ -1141,7 +1148,6 @@ export function ProjectsRail({
             }
             bottomAction={
               !leftDrawer && (
-                <div className="lens-rl-foot-row">
                   <button
                     type="button"
                     className="lens-rl-row lens-rl-nav-row"
@@ -1161,7 +1167,6 @@ export function ProjectsRail({
                       Ctrl+,
                     </kbd>
                   </button>
-                </div>
               )
             }
             footer={

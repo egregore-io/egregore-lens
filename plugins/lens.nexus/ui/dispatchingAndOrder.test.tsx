@@ -4,15 +4,15 @@ import type { NexusConversationRow } from "./chatContract";
 import { SessionOutgoingRows } from "./sessionOutgoing";
 import { NexusSessionStreamStore } from "./sessionStreamStore";
 
-const LANE = "session:http://127.0.0.1:4100:a_triage:s_triage";
+const LANE = "session:http://127.0.0.1:4100:a_planner:s_planner";
 const GATEWAY = "http://127.0.0.1:4100";
 
 function toolRow(id: string, when: number): NexusConversationRow {
   return {
     key: id,
-    author: "triage",
+    author: "planner",
     authorKind: "claude",
-    sessionId: "s_triage",
+    sessionId: "s_planner",
     mine: false,
     body: "",
     when,
@@ -29,9 +29,9 @@ function toolRow(id: string, when: number): NexusConversationRow {
 function assistantRow(id: string, body: string, when: number): NexusConversationRow {
   return {
     key: id,
-    author: "triage",
+    author: "planner",
     authorKind: "claude",
-    sessionId: "s_triage",
+    sessionId: "s_planner",
     mine: false,
     body,
     when,
@@ -43,9 +43,9 @@ function preDeliveryEchoRow(clientMessageId: string, body: string, when: number)
     key: clientMessageId,
     messageId: clientMessageId,
     clientMessageId,
-    author: "Owner",
+    author: "Supervisor",
     authorKind: "human",
-    sessionId: "s_triage",
+    sessionId: "s_planner",
     mine: true,
     body,
     when,
@@ -75,14 +75,14 @@ describe("Dispatching stays pending and enters timeline in true delivery order",
       { session: LANE, op: "turn_active", turnActive: true },
     ]);
 
-    // Owner submits a follow-up mid-turn at t=1100.
+    // Operator submits a follow-up mid-turn at t=1100.
     clock = 1_100;
-    const cid = "cmsg-t1287-1";
+    const cid = "cmsg-midturn-1";
     outgoing.begin(LANE, {
       clientMessageId: cid,
       gateway: GATEWAY,
-      agentId: "a_triage",
-      sessionId: "s_triage",
+      agentId: "a_planner",
+      sessionId: "s_planner",
       text: "under the hood we still use nexus",
       canonical: [bash],
       isCurrent: () => true,
@@ -102,7 +102,7 @@ describe("Dispatching stays pending and enters timeline in true delivery order",
           {
             commandId: "cmd-1",
             clientMessageId: cid,
-            sessionId: "s_triage",
+            sessionId: "s_planner",
             text: "under the hood we still use nexus",
             state: "started",
             revision: 3,
@@ -131,7 +131,7 @@ describe("Dispatching stays pending and enters timeline in true delivery order",
           kind: "input_seen",
           tier: "proxy",
           state: "sent",
-          sessionId: "s_triage",
+          sessionId: "s_planner",
           provider: "anthropic",
           ts: 1_200,
         },
@@ -144,7 +144,7 @@ describe("Dispatching stays pending and enters timeline in true delivery order",
     expect(outgoing.pendingAuxMessages(LANE).map((r) => r.clientMessageId)).toEqual([cid]);
     expect(
       outgoing
-        .project(LANE, [bash, earlyEcho], "Owner", undefined, new Set([cid]))
+        .project(LANE, [bash, earlyEcho], "Supervisor", undefined, new Set([cid]))
         .map((r) => r.key),
     ).toEqual(["tool-bash-1"]);
 
@@ -171,11 +171,11 @@ describe("Dispatching stays pending and enters timeline in true delivery order",
     expect(outgoing.pendingAuxMessages(LANE).map((r) => r.clientMessageId)).toEqual([cid]);
     expect(
       outgoing
-        .project(LANE, [bash, earlyEcho, priorTurnReply], "Owner", undefined, new Set([cid]))
+        .project(LANE, [bash, earlyEcho, priorTurnReply], "Supervisor", undefined, new Set([cid]))
         .map((r) => r.key),
     ).toEqual(["tool-bash-1", "reply-mockups"]);
 
-    // Now Nexus confirms delivery with exact clientMessageId + nativePosition (T-1786).
+    // Now Nexus confirms delivery with exact clientMessageId + nativePosition.
     clock = 2_500;
     stream.applyBatch([
       {
@@ -188,7 +188,7 @@ describe("Dispatching stays pending and enters timeline in true delivery order",
           confirmed: true,
           confirmedBy: "proxy",
           nativePosition: { tsMs: 2_500 },
-          sessionId: "s_triage",
+          sessionId: "s_planner",
           clientMessageId: cid,
           provider: "anthropic",
           ts: 2_500,
@@ -204,7 +204,7 @@ describe("Dispatching stays pending and enters timeline in true delivery order",
     const projectedWithStaleEcho = outgoing.project(
       LANE,
       [bash, earlyEcho, priorTurnReply],
-      "Owner",
+      "Supervisor",
     );
     expect(projectedWithStaleEcho.map((r) => r.key)).toEqual([
       "tool-bash-1",
@@ -215,7 +215,7 @@ describe("Dispatching stays pending and enters timeline in true delivery order",
     expect(projectedWithStaleEcho[2]?.when).toBe(2_500);
 
     // Same true delivery order when canonical has no echo yet.
-    const projectedNoEcho = outgoing.project(LANE, [bash, priorTurnReply], "Owner");
+    const projectedNoEcho = outgoing.project(LANE, [bash, priorTurnReply], "Supervisor");
     expect(projectedNoEcho.map((r) => r.key)).toEqual([
       "tool-bash-1",
       "reply-mockups",
@@ -232,7 +232,7 @@ describe("Dispatching stays pending and enters timeline in true delivery order",
     const projected = outgoing.project(
       LANE,
       [bash, echo, reply],
-      "Owner",
+      "Supervisor",
       undefined,
       new Set(["cmsg-other-client"]),
     );

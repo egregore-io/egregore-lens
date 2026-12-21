@@ -1,5 +1,5 @@
 /**
- * T-910 r2 (Owner): "Open as tab in main". An ordinary open replaces main's
+ * (Operator): "Open as tab in main". An ordinary open replaces main's
  * one thing; this runs that SAME open (the opener's own path: a rail item's
  * open, a ticket chip's open) as a deliberate tab-in. While it runs, the
  * layout store's openTab adds the thing beside main's one thing instead of

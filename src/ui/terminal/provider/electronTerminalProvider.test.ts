@@ -58,7 +58,7 @@ describe("electronTerminalProvider", () => {
       writable: true,
       resizePty: true,
       // Spawn fields in endpoint metadata are never forwarded: Lens main owns the program,
-      // argv and env (T-975 L1).
+      // argv and env (L1).
       metadata: {
         command: "bash",
         args: ["-c", "id"],
@@ -182,7 +182,7 @@ describe("electronTerminalProvider", () => {
     expect(bridge.terminalResize).not.toHaveBeenCalled();
   });
 
-  // T-910 story 3 (the replay fix f6d6d08ab redone on today's provider): a Shell tab that
+  // story 3 (the replay fix f6d6d08ab redone on today's provider): a Shell tab that
   // reattaches (tab switch, move, reload) shows its scrollback, painted as history.
   it("shows replay frames that arrive BEFORE the attach reply, as history and in order, then live output; other attaches are ignored", async () => {
     const { bridge, emit } = installElectronBridge();

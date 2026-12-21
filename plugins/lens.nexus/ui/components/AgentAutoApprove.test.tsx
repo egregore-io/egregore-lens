@@ -2,12 +2,13 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { PluginContext } from "../plugin-api";
+import { invalidateAutoApproveCache, WARM_UI_CACHE_TTL_MS } from "../warmUiCache";
 import { AgentAutoApprove } from "./AgentAutoApprove";
 
 afterEach(cleanup);
 
 it("loads the agent's saved preference from Gateway and sends both changes to the captured lane", async () => {
-  const scope = { gatewayUrl: "http://127.0.0.1:2", agentId: "kernel", sessionId: "s_fixture" };
+  const scope = { gatewayUrl: "http://127.0.0.1:2", agentId: "estimator", sessionId: "s_fixture" };
   const invoke = vi.fn()
     .mockResolvedValueOnce({ enabled: false, revision: 0 })
     .mockResolvedValueOnce({ enabled: true, revision: 0 })
@@ -28,7 +29,7 @@ it("loads the agent's saved preference from Gateway and sends both changes to th
 });
 
 it("reflects a backend authority reset without remounting the lane", async () => {
-  const scope = { gatewayUrl: "http://127.0.0.1:2", agentId: "kernel", sessionId: "s_fixture" };
+  const scope = { gatewayUrl: "http://127.0.0.1:2", agentId: "estimator", sessionId: "s_fixture" };
   const invoke = vi.fn().mockResolvedValueOnce({ enabled: true, revision: 0 })
     .mockResolvedValueOnce({ enabled: false, revision: 1 });
   let receive: (event: unknown) => void = () => {};
@@ -47,7 +48,7 @@ it("reflects a backend authority reset without remounting the lane", async () =>
 });
 
 it("ignores a pre-reset toggle reply and uses the new authority revision on a fresh click", async () => {
-  const scope = { gatewayUrl: "http://127.0.0.1:2", agentId: "kernel", sessionId: "s_fixture" };
+  const scope = { gatewayUrl: "http://127.0.0.1:2", agentId: "estimator", sessionId: "s_fixture" };
   let finishOldWrite!: (state: { enabled: boolean; revision: number }) => void;
   const oldWrite = new Promise<{ enabled: boolean; revision: number }>((resolve) => {
     finishOldWrite = resolve;
@@ -83,7 +84,7 @@ it("ignores a pre-reset toggle reply and uses the new authority revision on a fr
 it("renders as a settings control (never an .nx-banner) and is absent from Conversation chat banners", async () => {
   const fs = await import("node:fs");
   const path = await import("node:path");
-  const scope = { gatewayUrl: "http://127.0.0.1:2", agentId: "kernel", sessionId: "s_fixture" };
+  const scope = { gatewayUrl: "http://127.0.0.1:2", agentId: "estimator", sessionId: "s_fixture" };
   const invoke = vi.fn().mockResolvedValue({ enabled: false, revision: 0 });
   const ctx = { backend: { invoke } } as unknown as PluginContext;
   const { container } = render(<AgentAutoApprove scope={scope} ctx={ctx} />);
@@ -105,8 +106,8 @@ it("renders as a settings control (never an .nx-banner) and is absent from Conve
   expect(chatSurfaceSource).toContain("<Composer allowMentions={false}");
 });
 
-// T-1669: the tab card's auto-approve row states.
-const AUTO_APPROVE_SCOPE = { gatewayUrl: "http://127.0.0.1:2", agentId: "triage", sessionId: "s_fixture" };
+// the tab card's auto-approve row states.
+const AUTO_APPROVE_SCOPE = { gatewayUrl: "http://127.0.0.1:2", agentId: "coordinator", sessionId: "s_fixture" };
 
 it("the supported state shows the switch with a visible label beside it", async () => {
   const invoke = vi.fn().mockResolvedValue({ enabled: true, revision: 0 });
@@ -150,4 +151,62 @@ it("a 403 names the refusal", async () => {
   const error = await screen.findByRole("status");
   expect(error.textContent).toBe("Gateway refused access to the auto-approve setting");
   expect(error.getAttribute("data-issue")).toBe("forbidden");
+});
+
+it("reuses cached auto-approve setting on return switch without re-fetching until reset", async () => {
+  const scope = { gatewayUrl: "http://127.0.0.1:2", agentId: "estimator", sessionId: "s_cache" };
+  const invoke = vi.fn()
+    .mockResolvedValueOnce({ enabled: true, revision: 3 })
+    .mockResolvedValueOnce({ enabled: false, revision: 4 });
+  const listeners = new Set<(event: unknown) => void>();
+  const ctx = {
+    backend: { invoke },
+    events: {
+      on: (_stream: string, listener: (event: unknown) => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    },
+  } as unknown as PluginContext;
+
+  const first = render(<AgentAutoApprove scope={scope} ctx={ctx} />);
+  expect((await screen.findByRole<HTMLInputElement>("switch")).checked).toBe(true);
+  expect(invoke).toHaveBeenCalledTimes(1);
+  first.unmount();
+
+  // Remounting the same scope uses the warm cache with 0 RPCs.
+  const second = render(<AgentAutoApprove scope={scope} ctx={ctx} />);
+  expect(screen.getByRole<HTMLInputElement>("switch").checked).toBe(true);
+  expect(invoke).toHaveBeenCalledTimes(1);
+  second.unmount();
+
+  // An auto-approve-reset event while unmounted invalidates the cache so the next mount re-reads.
+  act(() => {
+    for (const listener of listeners) listener({ kind: "auto-approve-reset", revision: 4 });
+  });
+  const third = render(<AgentAutoApprove scope={scope} ctx={ctx} />);
+  expect((await screen.findByRole<HTMLInputElement>("switch")).checked).toBe(false);
+  expect(invoke).toHaveBeenCalledTimes(2);
+  third.unmount();
+
+  // External Gateway permissions/agent-metadata push invalidates the cache immediately.
+  invoke.mockResolvedValueOnce({ enabled: true, revision: 5 });
+  act(() => {
+    invalidateAutoApproveCache(ctx);
+  });
+  const fourth = render(<AgentAutoApprove scope={scope} ctx={ctx} />);
+  expect((await screen.findByRole<HTMLInputElement>("switch")).checked).toBe(true);
+  expect(invoke).toHaveBeenCalledTimes(3);
+  fourth.unmount();
+
+  // After WARM_UI_CACHE_TTL_MS expires, remount paints cached immediately and revalidates in background.
+  const nowSpy = vi.spyOn(Date, "now").mockReturnValue(Date.now() + WARM_UI_CACHE_TTL_MS + 100);
+  try {
+    invoke.mockResolvedValueOnce({ enabled: false, revision: 6 });
+    render(<AgentAutoApprove scope={scope} ctx={ctx} />);
+    expect((await screen.findByRole<HTMLInputElement>("switch")).checked).toBe(false);
+    expect(invoke).toHaveBeenCalledTimes(4);
+  } finally {
+    nowSpy.mockRestore();
+  }
 });

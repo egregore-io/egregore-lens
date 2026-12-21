@@ -1,5 +1,5 @@
-// T-1773: the "Unsaved: N changes" bar and its list, Discard (asks first), the Saved bar, and the
-// bodies of the Save and Send sheets (edit-element-v1 sections 3 to 6, phone section 7).
+// the "Unsaved: N changes" bar and its list, Discard (asks first), the Saved bar, and the
+// bodies of the Save and Send sheets (edit-element design sections 3 to 6, phone section 7).
 import { useState } from "react";
 import { Check, ChevronDown, ChevronUp, Columns2, Redo2, Send, Undo2, X } from "lucide-react";
 import type { EditDraft, EditOp } from "./elementEditModel";

@@ -8,8 +8,8 @@ from lens_nexus_plugin.bridge_models import NexusMember, NexusRuntime
 def test_bridge_models_parse_subagents_and_normalize_timestamps() -> None:
     runtime = NexusRuntime.model_validate(
         {
-            "runtimeId": "r_alpha",
-            "agentId": "a_alpha",
+            "runtimeId": "r_analyst",
+            "agentId": "a_analyst",
             "presence": "online",
             "harness": "claude",
             "subagents": [
@@ -56,9 +56,9 @@ def test_bridge_models_parse_subagents_and_normalize_timestamps() -> None:
 
     member = NexusMember.model_validate(
         {
-            "agentId": "a_alpha",
-            "name": "Alpha",
-            "sessionId": "s_alpha",
+            "agentId": "a_analyst",
+            "name": "Analyst",
+            "sessionId": "s_analyst",
             "presence": "online",
             "subagents": [
                 {
@@ -105,7 +105,7 @@ def test_portable_models_and_runtime_snapshot_preserve_subagents_safely() -> Non
     portable_member = Member.model_validate(
         {
             "agentId": "a_1",
-            "name": "Bravo",
+            "name": "Clerk",
             "sessionId": "s_1",
             "presence": "online",
             "subagents": "malformed-not-a-list",

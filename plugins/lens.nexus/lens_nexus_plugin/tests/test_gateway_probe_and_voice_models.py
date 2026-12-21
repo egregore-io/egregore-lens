@@ -37,7 +37,7 @@ async def test_gateway_probe_ok_degraded_and_errors():
     def ok_handler(request: httpx.Request) -> httpx.Response:
         assert request.url == httpx.URL("http://127.0.0.1:4100/api/v1/health")
         assert "authorization" not in {k.lower() for k in request.headers.keys()}
-        return httpx.Response(200, json={"status": "ok", "name": "pop-os"})
+        return httpx.Response(200, json={"status": "ok", "name": "workstation"})
 
     cmds = GatewayProbeCommands(transport=httpx.MockTransport(ok_handler))
     res = await cmds.gateway_probe(GatewayProbeRequest(url="http://127.0.0.1:4100/"))
@@ -45,7 +45,7 @@ async def test_gateway_probe_ok_degraded_and_errors():
     assert dumped["reachable"] is True
     assert dumped["status"] == "ok"
     assert isinstance(dumped["latencyMs"], int) and dumped["latencyMs"] >= 0
-    assert dumped["name"] == "pop-os"
+    assert dumped["name"] == "workstation"
     assert dumped["error"] is None
     assert dumped["checkedAt"].endswith("Z")
 

@@ -30,11 +30,11 @@ it("shows an agy edit in Agents waiting and routes exact-lane approvals through 
   const invoke = vi.fn(async (verb: string, args?: Record<string, unknown>) => {
     switch (verb) {
       case "status": return { configured: true, connected: true, writeAuthenticated: true, gatewayUrl, recordingMode: "gateway" };
-      case "members": return { members: [{ name: "triage", ...authority, agent: "agy", presence: "busy" }] };
+      case "members": return { members: [{ name: "coordinator", ...authority, agent: "agy", presence: "busy" }] };
       case "threads": return { threads: [] };
       case "session_transcript": return { events: [] };
       case "observe_tail": return { turnActive: false, events: [] };
-      case "queue_snapshot": return { ...authority, target: "triage", commands: [], seq: 0, revision: 0 };
+      case "queue_snapshot": return { ...authority, target: "coordinator", commands: [], seq: 0, revision: 0 };
       case "hook_request_reply": return {
         requestId: args?.requestId, state: "settled", resolvedBy: "lens", settledAtMs: Date.now(),
       };
@@ -65,7 +65,7 @@ it("shows an agy edit in Agents waiting and routes exact-lane approvals through 
     return <WaitingAgentGroup requests={requests} />;
   }
   const lane = (agent: typeof authority) =>
-    <Conversation params={{ mode: "session", target: "triage", ...agent, gatewayUrl }} active updateParams={() => {}} />;
+    <Conversation params={{ mode: "session", target: "coordinator", ...agent, gatewayUrl }} active updateParams={() => {}} />;
   const view = render(lane(authority));
   const waitingView = render(<AgentsWaiting />);
   const watches = () => invoke.mock.calls.filter(([verb]) => verb === "hook_requests_watch");
@@ -121,7 +121,7 @@ it("shows an agy edit in Agents waiting and routes exact-lane approvals through 
 
   const approval = await screen.findByRole("button", { name: "Allow just once" });
   const approvalBar = within(approval.closest(".lens-composer-auxbar")! as HTMLElement);
-  expect(approvalBar.getByText("triage · agy")).toBeTruthy();
+  expect(approvalBar.getByText("coordinator · agy")).toBeTruthy();
   expect(approvalBar.getByText("Run Bash")).toBeTruthy();
   expect(approvalBar.getAllByText(/echo preview/).length).toBeGreaterThan(0);
   // Raw arguments stay in the collapsed disclosure, outside the inline preview.

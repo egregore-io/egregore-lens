@@ -1,4 +1,4 @@
-"""Lens Plugin Data Layer public surface (C24 / T-1133 / T-1326).
+"""Lens Plugin Data Layer public surface (C24).
 
 Plugins and Lens domains import base datatypes, structured filters, and the
 typed ``DataLayer`` / ``PluginDataAPI`` from this package. SQLite connections,

@@ -119,7 +119,7 @@ describe("Ideas", () => {
     expect(created.args.item).toMatchObject({ title: "Agents react with an emoji", idea: true, egregoreProjectId: "p1" });
   });
 
-  // Bravo's source hold (32dd21dd, P1): a refused save never erases the jot;
+  // Reviewer's source hold (32dd21dd, P1): a refused save never erases the jot;
   // newer typing in the field is kept apart from it.
   it("keeps a jot whose save failed, apart from newer typing, and retries it", async () => {
     renderTab();
@@ -165,7 +165,7 @@ describe("Ideas", () => {
     expect(tab().getByRole("button", { name: "Retry Keep this unsaved idea" })).toBeTruthy();
   });
 
-  // Bravo's source hold (32dd21dd, P2): from Track Overview, the Ideas door opens Ideas.
+  // Reviewer's source hold (32dd21dd, P2): from Track Overview, the Ideas door opens Ideas.
   it("opens Ideas from Track Overview", async () => {
     backend.seedTrack({ project_id: "p1", name: "Design" });
     renderTab();
@@ -178,7 +178,7 @@ describe("Ideas", () => {
     expect(tab().getByText("Pin a hover card")).toBeTruthy();
   });
 
-  // Bravo's source hold (47565543, P2): on the global board filtered to a
+  // Reviewer's source hold (47565543, P2): on the global board filtered to a
   // project, Track Overview gives way to Ideas from the header's Ideas door.
   it("opens Ideas from Track Overview on the global board filtered to a project", async () => {
     backend.seedTrack({ project_id: "p1", name: "Design" });
@@ -207,7 +207,7 @@ describe("Ideas", () => {
     expect(tab().getByText("Pin a hover card")).toBeTruthy();
   });
 
-  // Gate 2 (Plank, fix 5): in Ideas the only way in is the jot box.
+  // Gate 2 (Visitor, fix 5): in Ideas the only way in is the jot box.
   it("shows no New action and no New ticket in Ideas, only the jot box", async () => {
     renderTab();
     await waitFor(() => expect(tab().getByRole("button", { name: "New action" })).toBeTruthy());
@@ -215,7 +215,7 @@ describe("Ideas", () => {
     fireEvent.click(tab().getByRole("button", { name: /Ideas/ }));
     expect(tab().getByRole("textbox", { name: "New idea" })).toBeTruthy();
     expect(tab().queryByRole("button", { name: "New action" })).toBeNull();
-    // Nor the toolbar's New ticket (coordinator's ruling on Bravo's question).
+    // Nor the toolbar's New ticket (coordinator's ruling on Reviewer's question).
     expect(tab().queryByRole("button", { name: "New ticket" })).toBeNull();
     fireEvent.click(tab().getByRole("button", { name: "List" }));
     expect(tab().getByRole("button", { name: "New action" })).toBeTruthy();

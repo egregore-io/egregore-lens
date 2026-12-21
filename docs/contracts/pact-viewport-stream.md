@@ -229,7 +229,7 @@ flag even after same-lane authentication rotation, but a superseded request may
 neither mutate the new generation nor clear a successor's loading flag.
 
 **Stuck live stream: the lane follows its saved history (stopgap, 2026-11-25).**
-A Nexus fault (with nimbus) can leave a session's live observe stream stuck: the
+A Nexus fault (with peer) can leave a session's live observe stream stuck: the
 Gateway replays only the session's user inputs and closes with 1013
 `session.bp` before any agent output, and every resume lands in the same
 prefix. The saved history still holds the agent's records. Then:
@@ -482,7 +482,7 @@ batches through the existing native writer, retaining process isolation, bounded
 handoff queues, writer exclusion, native validation, and post-commit cursor
 handling. A real disposable file above 8 MiB passes append/reopen/replay-dedup
 tests. This does not promise history-independent native memory or time: opening
-the existing Bravo ledger still exceeds the bounded diagnostic CPU budget.
+the existing Reviewer ledger still exceeds the bounded diagnostic CPU budget.
 Workers are created lazily per recording session so a slow native open cannot
 hold up another session's queue/commit. Admission is serialized with shutdown;
 all worker shutdown budgets begin concurrently. Queue bounds are per session,
@@ -500,7 +500,7 @@ Logs identify the failed session/batch, not entire transcript payloads.
 
 Recovery must reopen durable state in a fresh recorder, never rebase a poisoned
 head or overwrite the file. Disposable small-file failure/reopen tests verify
-this boundary. Recovery of the existing 51 MB Bravo history is not certified:
+this boundary. Recovery of the existing 51 MB Reviewer history is not certified:
 a September 13 copy-only native-open probe exited 137 before reaching an
 append under a 4 GiB / 90 CPU-second / 120 wall-second diagnostic budget;
 the termination cause was not established and the original file was unchanged.
@@ -730,6 +730,17 @@ queue implements this boundary.
 
 Candidate and activation evidence: `../superpowers/plans/2026-09-18-nexus-recording-restart.md`.
 One-time notice follow-up: `../superpowers/plans/2026-09-18-history-gap-notice-once.md`.
+
+## Queued prompts inside a display item
+
+Keep a queued prompt after the reply it interrupted when consecutive live
+blocks have the same session, author, turn and positive time and carry a
+producer ID followed by its next numbered suffix. Preserve both live keys.
+On reload a prompt can fall between two consecutive parts of one item in a
+single recording revision. Join those parts only when they immediately flank
+the prompt, their item ID and positive producer creation time match, and
+turn and occurrence evidence agree. Never cross an unread gap. Keep every
+source record and the relative order of distinct items.
 
 ## Producer-identity saved/live merge (December 2)
 

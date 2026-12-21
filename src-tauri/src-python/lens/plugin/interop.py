@@ -166,7 +166,7 @@ class InteropBroker:
         self.store.reconcile(plugin_ids)
 
     def grant_bundled_manifest_defaults(self, bundled_ids: set[str]) -> None:
-        """Auto-grant manifest-declared interop between bundled plugins (T-1845).
+        """Auto-grant manifest-declared interop between bundled plugins.
 
         Re-derived from installed manifests on every startup/upgrade so bundled
         first-party plugins (e.g. lens.video -> lens.nexus) work immediately

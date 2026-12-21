@@ -1,4 +1,4 @@
-// T-1718: UI text across Design Runs, Slides editor controls, File Review,
+// UI text across Design Runs, Slides editor controls, File Review,
 // Team, Usage, peeks, and Phone Agent Switcher follows Lens Appearance UI size
 // (14, 17, 24) while preserving document canvas scale and phone form minimums.
 import test from 'node:test';
@@ -57,7 +57,7 @@ const FIXTURE = `
     <div class="lens-discussion-reply"><input value="reply"></div>
     <div class="lens-agent-switcher">
       <div class="lens-agent-switcher-search"><input value="search"></div>
-      <div class="lens-agent-switcher-name">vector</div>
+      <div class="lens-agent-switcher-name">verifier</div>
       <div class="lens-agent-switcher-line">online</div>
     </div>
   </div>

@@ -1,4 +1,4 @@
-// The Nexus dashboard (v5 home): hero, census, agents, conversations,
+// The Nexus dashboard (home): hero, census, agents, conversations,
 // featured question, jobs, activity and doorways; plus the view router.
 import { useEffect, useState } from "react";
 import {
@@ -35,6 +35,7 @@ import {
   isRemoteMember,
   machineSubagentsFromSnapshot,
   remoteNodeOf,
+  agentMembers,
   visibleMembers,
   type NexusMember,
   type RunningSubagentItem,
@@ -133,7 +134,7 @@ export function makeDashboard(ui: NexusUi) {
     // [x]/Escape as first boot. Keyed off BACKEND write-auth readiness
     // (status.writeAuthenticated), never the renderer identity echo — the
     // gateway's member list can show this human while this backend still has
-    // no minted pair for it (Owner's candidate repro, thread m_dce1533b).
+    // no minted pair for it (Operator's candidate repro, thread m_dce1533b).
     const [signInOpen, setSignInOpen] = useState(false);
     // "Keep reading" leaves the signed-out page for this visit.
     const [keepReading, setKeepReading] = useState(false);
@@ -157,7 +158,8 @@ export function makeDashboard(ui: NexusUi) {
 
     const view = typeof params.view === "string" ? params.view : "dashboard";
     const members = visibleMembers(snapshot.members);
-    const online = members.filter((m) => isLivePresence(m.presence)).length;
+    const agents = agentMembers(snapshot.members, snapshot.runtimes);
+    const online = agents.filter((m) => isLivePresence(m.presence)).length;
     const sessions = sessionRows(snapshot).length;
     const machineSubagents = machineSubagentsFromSnapshot(snapshot);
     const archived = ui.archivedThreadNames?.();
@@ -326,7 +328,7 @@ export function makeDashboard(ui: NexusUi) {
           }}
         />
       ) : null;
-    const agentCount = members.filter((m) => !isHumanMember(m)).length;
+    const agentCount = agents.length;
     const state = homeState({
       // Unreachable with nothing saved. With saved data (gatewayOffline) the
       // dashboard stays, showing that data and the offline mark.
@@ -396,7 +398,7 @@ export function makeDashboard(ui: NexusUi) {
         <DashboardNavigation
           gatewayOffline={Boolean(snapshot.gatewayOffline)}
           ui={ui}
-          members={members}
+          members={agents}
           online={online}
           sessions={sessions}
           channels={liveThreads.length}

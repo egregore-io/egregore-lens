@@ -211,9 +211,9 @@ describe("Iteration 3 header centered seat and floating Shell (A-020..A-031, B-1
     expect(screen.queryByTestId("centered-pair")).toBeNull();
   });
 
-  // Retired (T-970): the Shell opener no longer opens the old Shell view (a
+  // Retired: the Shell opener no longer opens the old Shell view (a
   // static prompt with no PTY). It opens the real local terminal; covered by
-  // src/ui/terminal/localShell.t970.test.tsx.
+  // src/ui/terminal/localShell.test.tsx.
 
   it("renders floating Shell with cwd header, Clear, Dock to right rail, honest Run button, and footer copy", () => {
     render(
@@ -224,7 +224,7 @@ describe("Iteration 3 header centered seat and floating Shell (A-020..A-031, B-1
         policy={() => ({ placement: "overlay", title: "Shell", handlers: {} })}
       >
         <ShellSurface
-          pane={{ id: "float-shell", kind: "shell", title: "Shell", params: { cwd: "/home/developer/Projects/egregore-lens" } } as never}
+          pane={{ id: "float-shell", kind: "shell", title: "Shell", params: { cwd: "/home/operator/Projects/egregore-lens" } } as never}
         />
       </SurfaceFrame>,
     );
@@ -259,7 +259,7 @@ describe("Iteration 3 composer controls and channel footer (A-032..A-054, A-171)
         workingDirectory: {
           status: "reported",
           project: "Egregore",
-          path: "/home/developer/Projects/egregore-lens",
+          path: "/home/operator/Projects/egregore-lens",
           branch: "feat/lens-redesign-i3",
         },
       },
@@ -328,7 +328,7 @@ describe("Iteration 3 composer controls and channel footer (A-032..A-054, A-171)
     expect(footer.textContent).toContain("feat/lens-redesign-i3");
   });
 
-  // Retired (T-969 / T-910 story 2): the A-055 compact rail composer is gone;
+  // Retired (story 2): the A-055 compact rail composer is gone;
   // every chat composer is the full composer wherever it sits, covered by
   // src/ui/features/chat/composer/sessionHostComposer.test.tsx.
 

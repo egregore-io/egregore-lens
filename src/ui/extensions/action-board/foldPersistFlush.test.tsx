@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// A fold choice survives a quick quit (hand check 2026-11-25: Done opened,
+// A fold choice survives a quick quit (hand check Done opened,
 // Lens restarted about 3 s later, Done was folded again). The renderer's
 // localStorage write is synchronous, but the browser commits it to disk
 // later; a fold or unfold therefore asks the desktop shell to flush storage

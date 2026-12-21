@@ -80,7 +80,7 @@ describe("TerminalPane", () => {
     expect(terminal.getAttribute("data-lens-session-id")).toBe(sessionId);
   });
 
-  // T-910 story 3: a session's Shell is a tab in the work area's bottom split (it was the
+  // story 3: a session's Shell is a tab in the work area's bottom split (it was the
   // bottom drawer). The pane renders only its shown tab, as TiledRegion does.
   function mountOperatorDrawer() {
     installLensRuntime(createTestRuntime());
@@ -394,13 +394,13 @@ describe("TerminalPane", () => {
     slot: "main",
     chrome: "main",
     kind: "terminal",
-    title: "harbor terminal",
+    title: "helper terminal",
     active: true,
     terminalBinding: {
       endpoint: {
         providerId: "lens.plugins.nexus.terminal",
-        endpointId: "agent:harbor",
-        title: "harbor",
+        endpointId: "agent:helper",
+        title: "helper",
         writable: true,
       },
     },
@@ -598,7 +598,7 @@ describe("TerminalPane", () => {
           terminalBinding: {
             endpoint: {
               ...pane.terminalBinding.endpoint,
-              title: "renamed harbor",
+              title: "renamed helper",
               metadata: { rebuilt: true },
             },
           },
@@ -1617,7 +1617,7 @@ describe("TerminalPane", () => {
     const host = view.container.querySelector<HTMLElement>(".terminal-pane-host")!;
     const [sentCols, sentRows] = resize.mock.calls[0] as [number, number];
     expect(host.dataset.viewerState).toBe("active");
-    // T-589: while remoteSized is active, flushPendingPtyResize must NOT prematurely resize
+    // while remoteSized is active, flushPendingPtyResize must NOT prematurely resize
     // the engine to (sentCols, sentRows) before the daemon echoes onSize(sentCols, sentRows).
     expect(terminalMockState.engines[0]?.resize).toHaveBeenLastCalledWith(120, 40);
 

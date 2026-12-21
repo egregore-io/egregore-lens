@@ -175,7 +175,7 @@ export interface PdfMarkFloatingCardProps {
   sendPhase?: PdfAiSendPhase;
   sendError?: string | null;
   busy?: boolean;
-  /** T-1035 slice 1: Save stores the note or reply and never sends it; the Send island sends. */
+  /** slice 1: Save stores the note or reply and never sends it; the Send island sends. */
   onCreateMark: (
     anchor: ReviewAnchor,
     body: string,
@@ -243,7 +243,7 @@ function PdfBesideMarkCardBody({
   const bodyScrollRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<MentionFieldElement | null>(null);
 
-  // T-981: the file owner's chip trails in the field while the text names nobody.
+  // the file owner's chip trails in the field while the text names nobody.
   const ownerLabel = targets.find((target) => target.linkId === selectedLinkId)?.label ?? null;
   const mentionControl = useMemo(
     () => withMentionOwner(buildReviewMentionControl(targets), ownerLabel),
@@ -268,7 +268,7 @@ function PdfBesideMarkCardBody({
   }, [mark?.thread.id, draftAnchor?.page, draftAnchor?.x, draftAnchor?.y]);
 
   void onSelectLinkId;
-  // T-1035 slice 1: Save never sends, so "Saves first" before a send no longer applies here.
+  // slice 1: Save never sends, so "Saves first" before a send no longer applies here.
   void dirty;
   void fileOwnerMode;
   void storedRecipientMode;
@@ -311,8 +311,8 @@ function PdfBesideMarkCardBody({
     const trimmed = body.trim();
     if (!trimmed || isBusy) return;
     try {
-      // T-981: a note or reply that names nobody is led by the owner's mention (the chip the
-      // box shows); T-981 r2 (C40 / C47 N1): a saved reply too, as a new note.
+      // a note or reply that names nobody is led by the owner's mention (the chip the
+      // box shows); (C40 / C47 N1): a saved reply too, as a new note.
       const owner = targets.find((target) => target.linkId === selectedLinkId) ?? null;
       if (draftAnchor) {
         await onCreateMark(draftAnchor, withOwnerLead(trimmed, owner));

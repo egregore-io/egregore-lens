@@ -25,9 +25,9 @@ describe("Directory reader cover", () => {
   });
 
   it("uses the recorded writer over a stale owner and preserves the UTC day of a written date", () => {
-    render(<DirectoryCover doc={{ ...doc, date: "2026-12-14", owner: "reporter", last_author: "vector" }}
+    render(<DirectoryCover doc={{ ...doc, date: "2026-12-14", owner: "reporter", last_author: "verifier" }}
       section="reports" frontmatter={parsePage("").page.frontmatter} onOpenTicket={vi.fn()} />);
-    expect(screen.getByText("vector")).toBeTruthy();
+    expect(screen.getByText("verifier")).toBeTruthy();
     expect(screen.queryByText("reporter")).toBeNull();
     expect(screen.getByText("14 Dec 2026")).toBeTruthy();
   });

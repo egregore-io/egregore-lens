@@ -1,4 +1,4 @@
-"""Bounded Linux allocator trim and lightweight RSS inspection helpers (T-662).
+"""Bounded Linux allocator trim and lightweight RSS inspection helpers.
 
 On Linux/glibc, freeing multi-megabyte Python/Rust/JSON buffers inside background
 threads (``BoardScheduler``, PACT reads, MCP tool invocations) leaves released

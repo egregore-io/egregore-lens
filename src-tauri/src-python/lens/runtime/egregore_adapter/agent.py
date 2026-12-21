@@ -1,6 +1,6 @@
 """``LensAgent`` — the composition root over a direct ``egregore.Agent``.
 
-Phase 6a structure decision (Owner): **composition, not mixins.** The wrapper owns
+Phase 6a structure decision (Operator): **composition, not mixins.** The wrapper owns
 the cohesive instance state — ``self._agent`` (the egregore agent) + ``self.runtime``
 (the shared-state dict: provider / scaffolds / instructions / auxiliaries / counters)
 — and delegates concerns to **sub-objects**, each its own module, each reaching the

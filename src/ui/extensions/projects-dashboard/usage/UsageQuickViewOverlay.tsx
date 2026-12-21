@@ -178,7 +178,7 @@ function QuickViewReading({ account, usage, now }: { account: UsageAccount; usag
   );
 }
 
-/** Account states and allowance readings in the left-rail quick view (v27 B-070). */
+/** Account states and allowance readings in the left-rail quick view (B-070). */
 export function UsageQuickViewModal({
   close,
 }: OverlayRenderProps<"usage-quick-view">) {

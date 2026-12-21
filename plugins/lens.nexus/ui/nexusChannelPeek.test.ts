@@ -18,20 +18,20 @@ async function fixture() {
     connected: true,
     writeAuthenticated: true,
     gatewayUrl: GATEWAY,
-    localOperatorName: "owner",
+    localOperatorName: "principal",
   };
-  let threadList = [{ name: "Nexus", members: ["owner", "triage"], lastAt: 10 }];
+  let threadList = [{ name: "Nexus", members: ["principal", "coordinator"], lastAt: 10 }];
   const historyRows = vi.fn<() => Promise<unknown>>().mockResolvedValue({
     entries: [
-      { from: "Operator", when: 1000, body: "there should be no detach key though", summary: null },
-      { from: "triage", when: 2000, body: "Noted: no detach key.", summary: null },
+      { from: "Principal One", when: 1000, body: "there should be no detach key though", summary: null },
+      { from: "coordinator", when: 2000, body: "Noted: no detach key.", summary: null },
     ],
   });
   const send = vi.fn(async () => undefined);
   const invoke = vi.fn(async (verb: string) => {
     if (verb === "status") return status;
     if (verb === "threads") return { threads: threadList };
-    if (verb === "members") return { members: [{ name: "bravo", agentId: "b", kind: "agent", agent: "codex" }] };
+    if (verb === "members") return { members: [{ name: "implementer", agentId: "b", kind: "agent", agent: "codex" }] };
     if (verb === "thread_history") return historyRows();
     throw new Error(`unexpected verb ${verb}`);
   });
@@ -83,14 +83,14 @@ describe("nexusChannelPeek", () => {
     const unsubscribe = session.subscribe(() => undefined);
     await flushMicrotasks();
     const loaded = session.getSnapshot()!;
-    expect(loaded.mentions?.candidates.map(candidate => candidate.label)).toEqual(["bravo"]);
+    expect(loaded.mentions?.candidates.map(candidate => candidate.label)).toEqual(["implementer"]);
     send.mockRejectedValueOnce(new Error("refused"));
-    await expect(loaded.send!("@bravo")).rejects.toThrow("refused");
+    await expect(loaded.send!("@implementer")).rejects.toThrow("refused");
     expect(send).toHaveBeenCalledTimes(1);
-    await loaded.send!("@bravo");
-    expect(send).toHaveBeenNthCalledWith(2, "thread", "Nexus", "@bravo", { gatewayUrl: GATEWAY });
-    expect(send).toHaveBeenNthCalledWith(3, "dm", "bravo", "@bravo", {
-      dmRecipient: { target: "bravo", agentId: "b", node: null, gatewayUrl: GATEWAY },
+    await loaded.send!("@implementer");
+    expect(send).toHaveBeenNthCalledWith(2, "thread", "Nexus", "@implementer", { gatewayUrl: GATEWAY });
+    expect(send).toHaveBeenNthCalledWith(3, "dm", "implementer", "@implementer", {
+      dmRecipient: { target: "implementer", agentId: "b", node: null, gatewayUrl: GATEWAY },
     });
     unsubscribe();
   });
@@ -119,8 +119,8 @@ describe("nexusChannelPeek", () => {
 
     historyRows.mockResolvedValueOnce({
       entries: [
-        { from: "triage", when: 2000, body: "Noted: no detach key.", summary: null },
-        { from: "Operator", when: 3000, body: "Looks great", summary: null },
+        { from: "coordinator", when: 2000, body: "Noted: no detach key.", summary: null },
+        { from: "Principal One", when: 3000, body: "Looks great", summary: null },
       ],
     });
     await loaded!.send!("  Looks great  ");
@@ -135,9 +135,9 @@ describe("nexusChannelPeek", () => {
     // Expanding requests up to 8 messages.
     historyRows.mockResolvedValueOnce({
       entries: [
-        { from: "Operator", when: 1000, body: "one", summary: null },
-        { from: "triage", when: 2000, body: "two", summary: null },
-        { from: "Operator", when: 3000, body: "three", summary: null },
+        { from: "Principal One", when: 1000, body: "one", summary: null },
+        { from: "coordinator", when: 2000, body: "two", summary: null },
+        { from: "Principal One", when: 3000, body: "three", summary: null },
       ],
     });
     session!.setExpanded!(true);
@@ -162,7 +162,7 @@ describe("nexusChannelPeek", () => {
     unsub();
 
     historyRows.mockResolvedValueOnce({
-      entries: [{ from: "triage", when: 1, body: "   ", summary: null }],
+      entries: [{ from: "coordinator", when: 1, body: "   ", summary: null }],
     });
     const session2 = channel.openChannelPeekSession!("Nexus", entry, SCOPE)!;
     const unsub2 = session2.subscribe(() => undefined);
@@ -193,7 +193,7 @@ describe("nexusChannelPeek", () => {
     } else if (change === "channel removed") {
       await update({}, []);
     } else if (change === "operator switched") {
-      await update({ localOperatorName: "alpha" });
+      await update({ localOperatorName: "sender" });
     } else {
       await update({ gatewayUrl: "http://gateway-b" });
       await update({ gatewayUrl: GATEWAY });
@@ -217,8 +217,8 @@ describe("nexusChannelPeek", () => {
     await flushMicrotasks();
 
     publishLane([
-      { from: "triage", when: 2000, body: "Noted: no detach key." },
-      { from: "nimbus", when: 4000, body: "Live reply in channel" },
+      { from: "coordinator", when: 2000, body: "Noted: no detach key." },
+      { from: "maintainer", when: 4000, body: "Live reply in channel" },
     ]);
     expect(session.getSnapshot()!.messages.map((m) => m.text)).toEqual([
       "Noted: no detach key.",
@@ -254,8 +254,8 @@ describe("nexusChannelPeek", () => {
     );
     historyRows.mockResolvedValueOnce({
       entries: [
-        { from: "triage", when: 2000, body: "Noted: no detach key.", summary: null },
-        { from: "prism", when: 5000, body: "Cold channel live update", summary: null },
+        { from: "coordinator", when: 2000, body: "Noted: no detach key.", summary: null },
+        { from: "inspector", when: 5000, body: "Cold channel live update", summary: null },
       ],
     });
 
@@ -267,8 +267,8 @@ describe("nexusChannelPeek", () => {
 
     resolveFirst({
       entries: [
-        { from: "triage", when: 2000, body: "Noted: no detach key.", summary: null },
-        { from: "prism", when: 4500, body: "Intermediate message", summary: null },
+        { from: "coordinator", when: 2000, body: "Noted: no detach key.", summary: null },
+        { from: "inspector", when: 4500, body: "Intermediate message", summary: null },
       ],
     });
     await flushMicrotasks();
@@ -295,13 +295,13 @@ describe("nexusChannelPeek", () => {
 
   it("filters raw nexus.agent-hook/v1 envelopes and preserves full Markdown body when expanded", async () => {
     const { channel, entry, historyRows } = await fixture();
-    const longBody = `Updated **T-621** for @prism:\n\n\`\`\`ts\n${"const x = 1;\n".repeat(60)}\`\`\``;
+    const longBody = `Updated **T-621** for @inspector:\n\n\`\`\`ts\n${"const x = 1;\n".repeat(60)}\`\`\``;
     const rawToolEvidence =
       'Saved evidence · tool_call · agent hook observation\n{"protocol":"nexus.agent-hook/v1","document":{"kind":"tool_call","data":{"tool":"run_command"}}}';
     historyRows.mockResolvedValueOnce({
       entries: [
-        { from: "rover", when: 1000, body: rawToolEvidence, summary: null },
-        { from: "prism", when: 2000, body: longBody, summary: "short summary" },
+        { from: "reviewer", when: 1000, body: rawToolEvidence, summary: null },
+        { from: "inspector", when: 2000, body: longBody, summary: "short summary" },
       ],
     });
     const session = channel.openChannelPeekSession!("Nexus", entry, SCOPE)!;
@@ -314,8 +314,8 @@ describe("nexusChannelPeek", () => {
     // Expanded mode prefers full rich body (above 600 chars) over summary and still filters hook JSON.
     historyRows.mockResolvedValueOnce({
       entries: [
-        { from: "rover", when: 1000, body: rawToolEvidence, summary: null },
-        { from: "prism", when: 2000, body: longBody, summary: "short summary" },
+        { from: "reviewer", when: 1000, body: rawToolEvidence, summary: null },
+        { from: "inspector", when: 2000, body: longBody, summary: "short summary" },
       ],
     });
     session.setExpanded?.(true);
@@ -337,7 +337,7 @@ describe("nexusChannelPeek", () => {
       () => new Promise((resolve) => { resolveHistory = resolve; }),
     );
     publishLane([
-      { from: "triage", when: 5000, body: "Warm lane message" },
+      { from: "coordinator", when: 5000, body: "Warm lane message" },
     ]);
     const warmSession = channel.openChannelPeekSession!("Nexus", entry, SCOPE)!;
     const unsubWarm = warmSession.subscribe(() => undefined);
@@ -347,8 +347,8 @@ describe("nexusChannelPeek", () => {
     // Background thread_history refreshes seamlessly.
     resolveHistory({
       entries: [
-        { from: "triage", when: 5000, body: "Warm lane message", summary: null },
-        { from: "vector", when: 6000, body: "Fresh gateway message", summary: null },
+        { from: "coordinator", when: 5000, body: "Warm lane message", summary: null },
+        { from: "checker", when: 6000, body: "Fresh gateway message", summary: null },
       ],
     });
     await flushMicrotasks();
@@ -372,14 +372,14 @@ describe("nexusChannelPeek", () => {
       "Fresh gateway message",
     ]);
     resolveSecond({
-      entries: [{ from: "vector", when: 7000, body: "Newest message", summary: null }],
+      entries: [{ from: "checker", when: 7000, body: "Newest message", summary: null }],
     });
     await flushMicrotasks();
     expect(secondSession.getSnapshot()!.messages.map((m) => m.text)).toEqual(["Newest message"]);
     unsubSecond();
 
     // 3. Switching operator (sourceEpoch changes) NEVER serves cached messages from the previous epoch.
-    await update({ localOperatorName: "alpha" });
+    await update({ localOperatorName: "sender" });
     const nextOperatorEntry = channel.index(SCOPE)!.get("Nexus")!;
     historyRows.mockImplementationOnce(() => new Promise(() => undefined));
     const nextOperatorSession = channel.openChannelPeekSession!("Nexus", nextOperatorEntry, SCOPE)!;

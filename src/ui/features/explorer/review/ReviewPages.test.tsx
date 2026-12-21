@@ -412,7 +412,7 @@ it("tracks the mark and clamps at the pane edge while scrolling when auto-positi
     number: 1,
     version: 1,
     anchor: { page: 1, x: 0.2, y: 0.5, width: 0.2, height: 0.1 },
-    entries: [{ author: "Owner", body: "Scroll track", time: "now" }],
+    entries: [{ author: "Host", body: "Scroll track", time: "now" }],
     resolved: false,
     state: "unsent" as const,
   };
@@ -496,7 +496,7 @@ function makeCard(overrides?: {
         number: overrides?.number ?? 1,
         version: 1,
         anchor,
-        entries: [{ author: "Owner", body: "Check spacing", time: "now" }],
+        entries: [{ author: "Host", body: "Check spacing", time: "now" }],
         resolved: false,
         state: "unsent",
       }}
@@ -523,7 +523,7 @@ it("places the card beside the mark without overlapping and drags/persists per f
     number: 1,
     version: 1,
     anchor: { page: 1, x: 0.2, y: 0.25, width: 0.25, height: 0.1 },
-    entries: [{ author: "Owner", body: "Note one", time: "now" }],
+    entries: [{ author: "Host", body: "Note one", time: "now" }],
     resolved: false,
     state: "unsent" as const,
   };
@@ -689,7 +689,7 @@ it("clears transform and capture cleanly on pointercancel, lostpointercapture, a
     number: 1,
     version: 1,
     anchor,
-    entries: [{ author: "Owner", body: "Cancel test", time: "now" }],
+    entries: [{ author: "Host", body: "Cancel test", time: "now" }],
     resolved: false,
     state: "unsent" as const,
   };
@@ -806,7 +806,7 @@ it("uses the unified floating card slot across PDF, Image, HTML, and detached mi
     number: 1,
     version: 1,
     anchor: { page: 1, x: 0.2, y: 0.2, width: 0.2, height: 0.1 },
-    entries: [{ author: "Owner", body: "PDF note", time: "now" }],
+    entries: [{ author: "Host", body: "PDF note", time: "now" }],
     resolved: false,
     state: "unsent" as const,
   };
@@ -815,7 +815,7 @@ it("uses the unified floating card slot across PDF, Image, HTML, and detached mi
     id: "n-missing",
     number: 2,
     anchor: { page: 2, x: 0.2, y: 0.2, width: 0.2, height: 0.1 },
-    entries: [{ author: "Owner", body: "Missing page note", time: "now" }],
+    entries: [{ author: "Host", body: "Missing page note", time: "now" }],
   };
 
   let sheetTop = 24;
@@ -850,7 +850,7 @@ it("uses the unified floating card slot across PDF, Image, HTML, and detached mi
           fileName="report.pdf"
           kind="pdf"
           versions={[
-            { number: 1, author: "Owner" },
+            { number: 1, author: "Host" },
             { number: 2, author: "Triage" },
           ]}
           version={version}
@@ -981,7 +981,7 @@ it("clamps both position and rendered dimensions inside a narrow scroll pane whe
     number: 1,
     version: 1,
     anchor,
-    entries: [{ author: "Owner", body: "Narrow clamp", time: "now" }],
+    entries: [{ author: "Host", body: "Narrow clamp", time: "now" }],
     resolved: false,
     state: "unsent" as const,
   };
@@ -1038,7 +1038,7 @@ it("cancels an active drag cleanly when switching active notes on the same file"
     number: 1,
     version: 1,
     anchor,
-    entries: [{ author: "Owner", body: "First note", time: "now" }],
+    entries: [{ author: "Host", body: "First note", time: "now" }],
     resolved: false,
     state: "unsent" as const,
   };
@@ -1129,7 +1129,7 @@ it("maintains stable maxHeight across successive ResizeObserver notifications on
     number: 1,
     version: 1,
     anchor,
-    entries: [{ author: "Owner", body: "Short pane resize", time: "now" }],
+    entries: [{ author: "Host", body: "Short pane resize", time: "now" }],
     resolved: false,
     state: "unsent" as const,
   };
@@ -1249,7 +1249,7 @@ it.each([
       number: 1,
       version: 1,
       anchor: noteAnchor,
-      entries: [{ author: "Owner", body: "Auto cap stability", time: "now" }],
+      entries: [{ author: "Host", body: "Auto cap stability", time: "now" }],
       resolved: false,
       state: "unsent" as const,
     };
@@ -1344,7 +1344,7 @@ it.each([
   },
 );
 
-// T-1128 step 2: an HTML review screenshot shows each sent note's box and number. The host
+// step 2: an HTML review screenshot shows each sent note's box and number. The host
 // captures the sheet with data-review-snapshot-capturing set on its root; the marks stay.
 it("keeps each note's box on its element and its numbered pin while a screenshot is captured", async () => {
   const styles = readFileSync(resolve(__dirname, "./ReviewPages.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");

@@ -1,4 +1,4 @@
-"""T-1613 tests: honest read-only folder access and permissions summary per harness (D-119a)."""
+"""tests: honest read-only folder access and permissions summary per harness (D-119a)."""
 
 from __future__ import annotations
 
@@ -35,13 +35,13 @@ class _FakeHost:
 
 def test_build_agent_access_summary_honest_per_harness() -> None:
     claude = build_agent_access_summary(
-        agent_id="a_vector",
+        agent_id="a_auditor",
         harness="claude",
-        cwd="/home/owner/repo",
+        cwd="/home/overseer/repo",
         session_id="s_123",
         auto_approve=True,
         launch_settings={
-            "permissions": {"additionalDirectories": ["/home/owner/shared-docs"]},
+            "permissions": {"additionalDirectories": ["/home/overseer/shared-docs"]},
         },
     )
     assert claude["readOnly"] is True
@@ -51,9 +51,9 @@ def test_build_agent_access_summary_honest_per_harness() -> None:
         "workspace",
         "additional_dir",
     ]
-    assert claude["folders"][0]["path"] == "~/.nexus/agents/a_vector/sessions/s_123"
-    assert claude["folders"][1]["path"] == "/home/owner/repo"
-    assert claude["folders"][2]["path"] == "/home/owner/shared-docs"
+    assert claude["folders"][0]["path"] == "~/.nexus/agents/a_auditor/sessions/s_123"
+    assert claude["folders"][1]["path"] == "/home/overseer/repo"
+    assert claude["folders"][2]["path"] == "/home/overseer/shared-docs"
     assert claude["permissions"]["mode"] == "bypassPermissions"
     assert claude["permissions"]["network"] == "unrestricted"
     assert claude["permissions"]["autoApprove"] is True
@@ -74,9 +74,9 @@ def test_build_agent_access_summary_honest_per_harness() -> None:
     }
 
     codex = build_agent_access_summary(
-        agent_id="a_kernel",
+        agent_id="a_bystander",
         harness="codex",
-        cwd="/home/owner/repo",
+        cwd="/home/overseer/repo",
         auto_approve=False,
     )
     assert codex["permissions"]["mode"] == "danger-full-access"
@@ -86,9 +86,9 @@ def test_build_agent_access_summary_honest_per_harness() -> None:
     assert codex["capabilities"]["readOnlyFolders"] is False
 
     agy = build_agent_access_summary(
-        agent_id="a_orbit",
+        agent_id="a_designer",
         harness="agy",
-        cwd="/home/owner/repo",
+        cwd="/home/overseer/repo",
     )
     assert agy["permissions"]["mode"] == "sandboxed"
     assert agy["permissions"]["network"] == "sandboxed"
@@ -100,7 +100,7 @@ def test_build_agent_access_summary_honest_per_harness() -> None:
         summary = build_agent_access_summary(
             agent_id="a_other",
             harness=unreported_harness,
-            cwd="/home/owner/repo",
+            cwd="/home/overseer/repo",
         )
         assert summary["readOnly"] is True
         assert summary["permissions"]["mode"] == "harness_default"
@@ -139,7 +139,7 @@ def test_agent_access_summary_rpc_reads_live_runtime_and_fails_closed_on_gateway
                         {
                             "runtimeId": "s_old_stopped",
                             "harness": "claude",
-                            "cwd": "/home/owner/stale-old-cwd",
+                            "cwd": "/home/overseer/stale-old-cwd",
                             "active": False,
                             "stoppedAt": 1700000000000,
                             "presence": "offline",
@@ -147,7 +147,7 @@ def test_agent_access_summary_rpc_reads_live_runtime_and_fails_closed_on_gateway
                         {
                             "runtimeId": "s_live_99",
                             "harness": "claude",
-                            "cwd": "/home/owner/egregore-project",
+                            "cwd": "/home/overseer/egregore-project",
                             "active": True,
                             "stoppedAt": None,
                             "presence": "online",
@@ -166,8 +166,8 @@ def test_agent_access_summary_rpc_reads_live_runtime_and_fails_closed_on_gateway
         return _FakeNexus()
 
     def _mock_handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/api/v1/agents/a_vector/permissions/auto-approve":
-            return httpx.Response(200, json={"ok": True, "agentId": "a_vector", "autoApprovePermissions": True})
+        if request.url.path == "/api/v1/agents/a_auditor/permissions/auto-approve":
+            return httpx.Response(200, json={"ok": True, "agentId": "a_auditor", "autoApprovePermissions": True})
         return httpx.Response(404)
 
     async def _fake_client():
@@ -183,28 +183,28 @@ def test_agent_access_summary_rpc_reads_live_runtime_and_fails_closed_on_gateway
     res = asyncio.run(
         backend.agent_access_summary(
             NexusAgentAccessSummaryArgs(
-                agentId="a_vector",
+                agentId="a_auditor",
                 expectedGatewayUrl="http://127.0.0.1:7777",
             ),
             None,  # type: ignore[arg-type]
         )
     ).model_dump(by_alias=True)
 
-    assert res["agentId"] == "a_vector"
+    assert res["agentId"] == "a_auditor"
     assert res["harness"] == "claude"
     assert res["readOnly"] is True
     assert res["permissions"]["autoApprove"] is True
     assert res["capabilities"]["autoApproveToggle"] is True
     assert [f["path"] for f in res["folders"]] == [
-        "~/.nexus/agents/a_vector/sessions/s_live_99",
-        "/home/owner/egregore-project",
+        "~/.nexus/agents/a_auditor/sessions/s_live_99",
+        "/home/overseer/egregore-project",
     ]
 
     # Gateway mismatch fails closed: no live runtime cwd or auto-approve leaked
     mismatch = asyncio.run(
         backend.agent_access_summary(
             NexusAgentAccessSummaryArgs(
-                agentId="a_vector",
+                agentId="a_auditor",
                 harness="codex",
                 expectedGatewayUrl="https://remote.example.com:8443",
             ),

@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
-// Board split (a), the new feature paths on the real board (Bravo 2026-11-24):
+// Board split (a), the new feature paths on the real board:
 // a subtask, a column move (status write) and the assistant's enriched, batch
 // capture belong to the visit (one runtime installation) the person acted
 // on. Nothing started on A is sent to B; A's answers after the switch apply
-// nowhere; a refused write leaves no phantom and says why. Bravo's subtask
-// probe (bravoReviewBoard, 261faa28) is first, verbatim.
+// nowhere; a refused write leaves no phantom and says why. Reviewer's subtask
+// board review probe is first, verbatim.
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -434,7 +434,7 @@ describe("the assistant's enriched, batch capture belongs to its visit", () => {
   });
 });
 
-// Board successor 2 (Bravo 2026-11-24): a capture started at its submit on B
+// Board successor 2: a capture started at its submit on B
 // is a NEW text-only request: A's assistant session and its messages are
 // never carried into it.
 describe("a submit on B never carries A's assistant session", () => {

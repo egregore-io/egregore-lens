@@ -75,7 +75,7 @@ export type ColumnAdminState = {
 };
 
 /**
- * Column administration by intent (board feature successor, Bravo 2026-11-24):
+ * Column administration by intent (board feature successor):
  * a menu, a rename field, a delete confirmation or the add form carries the
  * intent taken when it was OPENED (visit, project scope, column, columns
  * authoritative). It shows only while that intent stands on the board shown

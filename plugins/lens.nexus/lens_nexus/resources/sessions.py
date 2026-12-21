@@ -100,6 +100,21 @@ class SessionsResource(Resource):
         for stream in tuple(self._streams):
             stream.invalidate()
 
+    def retire_for_auth_rotation(
+        self, *, new_bearer: str | None = None
+    ) -> tuple[SessionStream, ...]:
+        """Retire on same-authority bearer rotation while preserving in-flight streams."""
+        self._active = False
+        surviving: list[SessionStream] = []
+        for stream in tuple(self._streams):
+            stream.retire_when_settled(new_bearer=new_bearer)
+            if not stream.closed:
+                surviving.append(stream)
+        return tuple(surviving)
+
+    def active_streams(self) -> tuple[SessionStream, ...]:
+        return tuple(stream for stream in tuple(self._streams) if not stream.closed)
+
     def bind(
         self,
         *,
@@ -346,6 +361,7 @@ class BoundSession:
         client_message_id: str | None = None,
         model_selection: FrozenSessionModelSelection | None = None,
         metadata: dict[str, Any] | None = None,
+        retry: bool = False,
         timeout: float = 35.0,
     ) -> PromptOutcome:
         correlation = client_message_id or f"input_{uuid.uuid4().hex}"
@@ -353,6 +369,7 @@ class BoundSession:
             text,
             client_message_id=correlation,
             model_selection=model_selection,
+            retry=retry,
             **({"metadata": metadata} if metadata is not None else {}),
         )
         try:
@@ -512,7 +529,11 @@ class BoundSession:
         if (not isinstance(catalog, NativeConfigSessionModelCatalog)
                 or catalog.runtime_id != runtime_id or catalog.revision != revision
                 or catalog.availability != "available"):
-            raise NexusModelConfigureRefused("native model catalog is stale or unavailable")
+            raise NexusModelConfigureRefused(
+                "native model catalog is stale or unavailable",
+                catalog_changed=isinstance(catalog, NativeConfigSessionModelCatalog)
+                and catalog.runtime_id == runtime_id and catalog.revision != revision,
+            )
         if native_binding_id is not None and (
             catalog.backend != "headed" or not isinstance(catalog.model_switch, dict)
             or catalog.model_switch.get("bindingId") != native_binding_id
@@ -658,7 +679,11 @@ class BoundSession:
         if (not isinstance(catalog, NativeConfigSessionModelCatalog)
                 or catalog.runtime_id != runtime_id or catalog.revision != revision
                 or not options_available):
-            raise NexusModelConfigureRefused("native option catalog is stale or unavailable")
+            raise NexusModelConfigureRefused(
+                "native option catalog is stale or unavailable",
+                catalog_changed=isinstance(catalog, NativeConfigSessionModelCatalog)
+                and catalog.runtime_id == runtime_id and catalog.revision != revision,
+            )
         method = "session/set_config_option"
         if catalog.backend != "acp" or method not in catalog.methods:
             raise NexusModelConfigureRefused("native option setter is not offered")
@@ -873,8 +898,49 @@ class BoundSession:
     async def close(self) -> None:
         await self.stream.close()
 
-    @staticmethod
-    async def _wait(getter, key: str, timeout: float) -> dict[str, Any]:
+    async def _wait(self, getter, key: str, timeout: float) -> dict[str, Any]:
+        value = getter(key)
+        if value is not None:
+            return value
+        stream = getattr(self, "stream", None)
+        if stream is not None and hasattr(stream, "register_waiter"):
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + timeout
+            event = asyncio.Event()
+            stream.register_waiter(loop, event)
+            try:
+                while True:
+                    value = getter(key)
+                    if value is not None:
+                        return value
+                    if getattr(stream, "closed", False):
+                        raise NexusUpstreamError(
+                            f"Nexus session stream closed before {key} was acknowledged"
+                        )
+                    remaining = deadline - loop.time()
+                    if remaining <= 0:
+                        break
+                    event.clear()
+                    # Re-check after clear so a concurrent notify cannot be lost.
+                    value = getter(key)
+                    if value is not None:
+                        return value
+                    if getattr(stream, "closed", False):
+                        raise NexusUpstreamError(
+                            f"Nexus session stream closed before {key} was acknowledged"
+                        )
+                    try:
+                        await asyncio.wait_for(event.wait(), timeout=remaining)
+                    except asyncio.TimeoutError:
+                        break
+            finally:
+                stream.unregister_waiter(loop, event)
+            value = getter(key)
+            if value is not None:
+                return value
+            raise NexusUpstreamError(
+                f"Nexus session operation {key} was not acknowledged"
+            )
         deadline = asyncio.get_running_loop().time() + timeout
         while asyncio.get_running_loop().time() < deadline:
             value = getter(key)

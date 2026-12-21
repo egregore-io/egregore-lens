@@ -92,9 +92,9 @@ const NavigationContext = createContext<Navigation | null>(null);
  * Focus the follow-active main chat surface, opening it if absent.
  * Relocated verbatim from `focusMainChatForNav` in AppHeader.tsx.
  *
- * - T-910: pages are tabs. A non-exclusive page in main (Extensions, Agents,
+ * - pages are tabs. A non-exclusive page in main (Extensions, Agents,
  *   etc.) stays open as a tab; the chat is focused where it lives, or opened
- *   as a tab in the main pane. (Before T-910 the page was evicted so the
+ * as a tab in the main pane. (Before the page was evicted so the
  *   chat could take the single main view.)
  *
  * - Exclusive surfaces (full-region takeovers such as the coding-mode view)
@@ -114,7 +114,7 @@ function clearMaximizeIfCovering(
 }
 
 /**
- * One instance per thing (T-910): an open chat is focused where it lives (a
+ * One instance per thing: an open chat is focused where it lives (a
  * pane, the rail, a float) and its tab flashes; it is never moved or copied.
  */
 function focusSurfaceWhereItLives(
@@ -142,7 +142,7 @@ function focusSurfaceWhereItLives(
   notifySurfaceRevealed(surface.id);
 }
 
-/** Open a tab in the work area (T-910), or fall back to a main tab open. */
+/** Open a tab in the work area, or fall back to a main tab open. */
 function openWorkAreaTab(
   layout: ReturnType<typeof useLayoutPort>,
   input: SurfaceOpenInput,
@@ -160,7 +160,7 @@ export function focusMainChatForLayout(
     ? egregoreSessionChatBinding(cleanSessionId)
     : undefined;
   // Guard: an exclusive takeover in main owns its own exit — leave it.
-  // (T-910: a non-exclusive page is just another tab now; it is no longer
+  // (a non-exclusive page is just another tab now; it is no longer
   // evicted. The chat is focused or opened as a tab beside it.)
   const mainRegion = layout.state.regions.main;
   const activeSurfaceId = mainRegion?.activeSurfaceId;
@@ -363,7 +363,7 @@ function resolvesToFloatingExtensionSurface(
       : undefined;
   const mounted = findMountedExtensionSurface(state, ref, deterministicMainId);
   if (mounted?.placement === "floating") return true;
-  // T-910: an open surface outside main (the rail, the drawer) is focused
+  // an open surface outside main (the rail, the drawer) is focused
   // where it lives; main does not change, so history does not either.
   if (mounted?.placement === "tiled" && mounted.regionId !== "main") return true;
   if (!mounted && inputs[0]) {
@@ -380,7 +380,7 @@ function resolvesToFloatingExtensionSurface(
   return false;
 }
 
-/** A session already open outside main is focused there (T-910): main does
+/** A session already open outside main is focused there: main does
  * not change, so the visit is not recorded in main's history. */
 function resolvesToSessionOutsideMain(
   state: WorkbenchLayoutState,
@@ -503,7 +503,7 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
                 restoredToMain = true;
               }
             }
-            // One instance per thing (T-910): an open surface is focused
+            // One instance per thing: an open surface is focused
             // where it lives and its tab flashes; it is not moved into main.
             if (restoredToMain) {
               // Falls through to the refreshing open below, now in main.

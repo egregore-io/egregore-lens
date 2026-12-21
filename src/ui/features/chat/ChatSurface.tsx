@@ -43,7 +43,7 @@ export function ChatSurface({
   const allowStandaloneShell = !shellKey && !pane?.chatBinding;
   const frame = useSurfaceFrameKey();
   const shellCwd = useLocalShellCwd();
-  // T-910 story 3: the composer's terminal door opens (or jumps to) this
+  // story 3: the composer's terminal door opens (or jumps to) this
   // session's own Shell tab; a chat with no session yet opens the Main shell.
   const shellTitle = shellKey && layout ? sessionShellTitleFor(layout, frame) : MAIN_SHELL_TITLE;
   const shellOpen = Boolean(layout && (shellKey
@@ -62,7 +62,7 @@ export function ChatSurface({
       label: shellOpen ? `Go to ${shellTitle}` : `Open ${shellTitle}`,
       disabledReason: shellDisabledReason,
       onOpen: (input?: { trusted: boolean }) => {
-        // T-975: a session Shell starts only on the operator's own click or key.
+        // a session Shell starts only on the operator's own click or key.
         if (shellKey && frame) {
           if (input?.trusted) openChatOperatorShell(layout, frame, shellKey);
         }

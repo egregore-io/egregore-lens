@@ -486,7 +486,7 @@ describe("LensMessageView autoscroll", () => {
       expect(transform.mock.calls.length).toBeLessThan(manyRows.length);
       expect(renderedTurns.length).toBeGreaterThan(0);
       expect(renderedTurns.length).toBeLessThan(manyRows.length);
-      // T-1823: bottom-up initial render paints the newest 20 turns (d0..d-20)
+      // bottom-up initial render paints the newest 20 turns (d0..d-20)
       // first while leaving older off-screen turns unmounted until scroll-up.
       const renderedText = view.container.textContent ?? "";
       expect(renderedText).toContain("Turn 199");
@@ -575,7 +575,7 @@ describe("LensMessageView autoscroll", () => {
       for (const cb of rafCallbacks.splice(0)) cb(16);
       expect(loadBefore).not.toHaveBeenCalled();
 
-      // Hydrate 217 messages (matching Owner's live refresh scenario).
+      // Hydrate 217 messages (matching Operator's live refresh scenario).
       const hydrated: Array<ChatMessage & { kind: "message" }> = Array.from(
         { length: 217 },
         (_, index) => ({
@@ -804,5 +804,32 @@ describe("LensMessageView autoscroll", () => {
         delete (HTMLElement.prototype as { clientHeight?: number }).clientHeight;
       }
     }
+  });
+
+  it("stays pinned if content expansion shifts scrollTop downward before ResizeObserver runs", () => {
+    render(<LensMessageView viewModel={viewModel()} />);
+    const scroller = messagesElement();
+    const geometry = scrollGeometry(scroller, {
+      scrollHeight: 1309,
+      clientHeight: 818,
+      scrollTop: 491,
+    });
+    // Establish pinned non-zero baseline geometry.
+    fireEvent.scroll(scroller);
+    expect(document.querySelector("[data-lens-jump-to-latest]")).toBeNull();
+
+    // Simulate lazy Markdown hydration growing scrollHeight while shifting scrollTop down.
+    geometry.scrollHeight = 2068;
+    geometry.scrollTop = 870;
+    fireEvent.scroll(scroller);
+
+    expect(document.querySelector("[data-lens-jump-to-latest]")).toBeNull();
+    fireResize(scroller.firstElementChild!);
+    expect(geometry.scrollTop).toBe(2068);
+
+    // A genuine upward scroll still detaches immediately.
+    geometry.scrollTop = 1000;
+    fireEvent.scroll(scroller);
+    expect(document.querySelector("[data-lens-jump-to-latest]")).not.toBeNull();
   });
 });

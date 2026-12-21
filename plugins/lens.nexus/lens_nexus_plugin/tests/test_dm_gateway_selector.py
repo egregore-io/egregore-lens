@@ -23,7 +23,7 @@ from lens_nexus_plugin.backend import NexusBackend
 
 _A = "http://localhost:19999"
 _B = "http://localhost:20000"
-_HISTORY = {"entries": [{"messageId": "m_dm", "from": "triage", "when": 1, "body": "- one\n- two"}]}
+_HISTORY = {"entries": [{"messageId": "m_dm", "from": "translator", "when": 1, "body": "- one\n- two"}]}
 
 
 class _Host:
@@ -51,7 +51,7 @@ def _fenced_backend(monkeypatch, tmp_path, auth_kind="bearer"):
     backend._host.storage = SimpleNamespace(get=credentials.get, set=credentials.__setitem__)
     monkeypatch.delenv("LENS_NEXUS_BEARER", raising=False)
     monkeypatch.setattr(backend_module, "_legacy_config_path", lambda: tmp_path / "absent.json")
-    monkeypatch.setattr(backend_module, "_local_operator_display_name", lambda: "Operator")
+    monkeypatch.setattr(backend_module, "_local_operator_display_name", lambda: "Director One")
     state = {"gateway": _A}
 
     async def resolve_gateway():
@@ -89,11 +89,11 @@ def _assert_captured_auth(request, auth_kind):
 
 
 def _history(**selector):
-    return bridge_models_module.NexusDmHistoryArgs(name="triage", limit=200, **selector)
+    return bridge_models_module.NexusDmHistoryArgs(name="translator", limit=200, **selector)
 
 
 def _dm(**selector):
-    return bridge_models_module.NexusDmArgs(name="triage", message="> quoted\n\nanswer", **selector)
+    return bridge_models_module.NexusDmArgs(name="translator", message="> quoted\n\nanswer", **selector)
 
 
 def test_both_routes_are_typed_by_args_that_carry_the_selector():
@@ -133,12 +133,12 @@ def test_a_matching_gateway_reads_once_through_the_captured_source_and_records_t
     backend, _state, requests, readers = _fenced_backend(monkeypatch, tmp_path, auth_kind)
     result = _run(backend.dm_history(_history(expectedGatewayUrl=_A + "/"), object()))
     assert len(requests) == 1
-    assert str(requests[0].url).startswith(_A + "/api/v1/dms/triage/history")
+    assert str(requests[0].url).startswith(_A + "/api/v1/dms/translator/history")
     _assert_captured_auth(requests[0], auth_kind)
     assert result.model_dump(by_alias=True)["entries"][0]["messageId"] == "m_dm"
     # The DM topic is recorded for Gateway A alone, never the ambient list.
-    assert ("sys.dm.Operator", _A) in backend._source_topics
-    assert "sys.dm.Operator" not in backend._bus_topics
+    assert ("sys.dm.Director One", _A) in backend._source_topics
+    assert "sys.dm.Director One" not in backend._bus_topics
     assert len(readers) == 1 and readers[0][0] == _A
 
 
@@ -150,7 +150,7 @@ def test_a_matching_gateway_sends_once_through_the_captured_source(monkeypatch, 
     assert requests[0].method == "POST"
     assert str(requests[0].url) == _A + "/api/v1/messages"
     _assert_captured_auth(requests[0], auth_kind)
-    assert json.loads(requests[0].content) == {"to": {"verb": "dm", "name": "triage"}, "body": "> quoted\n\nanswer"}
+    assert json.loads(requests[0].content) == {"to": {"verb": "dm", "name": "translator"}, "body": "> quoted\n\nanswer"}
 
 
 def _assert_anonymous(request):
@@ -163,19 +163,19 @@ def _assert_anonymous(request):
 @pytest.mark.parametrize("auth_kind", ["bearer", "cookie"])
 def test_an_agent_viewpoint_read_sends_no_identity_header(monkeypatch, tmp_path, auth_kind):
     backend, _state, requests, _readers = _fenced_backend(monkeypatch, tmp_path, auth_kind)
-    _run(backend.dm_history(_history(me="harbor"), object()))
+    _run(backend.dm_history(_history(me="integrator"), object()))
     assert len(requests) == 1
-    assert requests[0].url.params["me"] == "harbor"
+    assert requests[0].url.params["me"] == "integrator"
     _assert_anonymous(requests[0])
 
 
 @pytest.mark.parametrize("auth_kind", ["bearer", "cookie"])
 def test_a_fenced_agent_viewpoint_read_succeeds_with_no_identity_header(monkeypatch, tmp_path, auth_kind):
     backend, _state, requests, _readers = _fenced_backend(monkeypatch, tmp_path, auth_kind)
-    result = _run(backend.dm_history(_history(me="harbor", expectedGatewayUrl=_A), object()))
+    result = _run(backend.dm_history(_history(me="integrator", expectedGatewayUrl=_A), object()))
     assert result.model_dump(by_alias=True)["entries"][0]["messageId"] == "m_dm"
     assert len(requests) == 1
-    assert str(requests[0].url).startswith(_A + "/api/v1/dms/triage/history")
+    assert str(requests[0].url).startswith(_A + "/api/v1/dms/translator/history")
     _assert_anonymous(requests[0])
 
 
@@ -184,7 +184,7 @@ def test_without_a_selector_both_routes_are_unchanged(monkeypatch, tmp_path):
     _run(backend.dm_history(_history(), object()))
     _run(backend.dm(_dm(), object()))
     assert [str(request.url).split("?")[0] for request in requests] == [
-        _A + "/api/v1/dms/triage/history", _A + "/api/v1/messages",
+        _A + "/api/v1/dms/translator/history", _A + "/api/v1/messages",
     ]
-    assert "sys.dm.Operator" in backend._bus_topics
+    assert "sys.dm.Director One" in backend._bus_topics
     assert backend._source_topics == ()

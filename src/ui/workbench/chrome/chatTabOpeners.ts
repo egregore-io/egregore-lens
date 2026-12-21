@@ -1,9 +1,9 @@
 /**
- * T-910 story 1: a chat is a tab in the work area, never a separate floating
+ * story 1: a chat is a tab in the work area, never a separate floating
  * window. A Fleet chat request (from the Projects page) and the last-chat
  * corner both open the chat through navigation, which opens it as a tab in
  * the main pane, or focuses and flashes its tab when it is already open.
- * (Before T-910 both opened FloatingChatWindow, outside the layout.)
+ * (Before both opened FloatingChatWindow, outside the layout.)
  */
 import { useCallback } from "react";
 import type { LayoutPort } from "@/ports";

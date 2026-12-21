@@ -5,7 +5,6 @@ Action Board consumes the designation through the comment delivery host.
 Owner: Projects (storage, verbs, the runtime-link delete integration).
 Providers declare which of their link kinds can be a project manager.
 Registry: [00-index.md](./00-index.md) (row C41)
-Plan: `internal/plans/2026-11-21-project-pm-agent-triage.md` (body and
 Amendment 1; Amendment 1 wins where they differ).
 
 A project can designate one of its runtime links ([C35](./project-runtime-link-port.md))

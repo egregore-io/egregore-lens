@@ -6,7 +6,7 @@
 // same way: one blockquote per quote whose first line is a compact
 // attribution, then a blank line, then the user's message.
 //
-//   > Quoting falcon in #nexus-dev, 2026-11-23 06:02 UTC, message m_4079e6ae:
+// > Quoting tester in #nexus-dev, 06:02 UTC, message m_4079e6ae:
 //   > the stall is a queue deadlock on same-second sends
 //
 //   can you check that?

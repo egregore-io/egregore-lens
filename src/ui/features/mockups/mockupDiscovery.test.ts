@@ -63,7 +63,7 @@ describe("collectMockupFilesFromTree", () => {
       ] },
       { name: "old-mockups", path: "/w/old-mockups", is_dir: true, children: [file("/w/old-mockups", "home-v1.html")] },
     ] };
-    // T-1743: a plain folder is listed once too, by its folder's (unwritten) manifest path.
+    // a plain folder is listed once too, by its folder's (unwritten) manifest path.
     expect(collectMockupFilesFromTree(root)).toEqual([`${run}/design-run.json`, "/w/old-mockups/design-run.json"]);
     // C47 R6 rollback: with the run reader off, its boards are ordinary mock-ups again.
     expect(collectMockupFilesFromTree(root, { runs: false })).toEqual([`${run}/revisions/c3/agents.html`, "/w/old-mockups/home-v1.html"]);
@@ -134,7 +134,7 @@ describe("collectMockupFilesFromTree", () => {
       "/work/repo/auth-mockups/login.htm",
       "/work/repo/custom/owned.html",
     ]);
-    // T-1743: with the Mock-ups design on, each folder is one entry (its pages open as its boards).
+    // with the Mock-ups design on, each folder is one entry (its pages open as its boards).
     expect(collectMockupFilesFromTree(root)).toEqual([
       "/work/repo/mockups/design-run.json",
       "/work/repo/auth-mockups/design-run.json",

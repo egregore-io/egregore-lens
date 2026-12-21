@@ -8,7 +8,7 @@ Phase 4 lands the **pure** CRUD: ``profile.list`` / ``profile.get`` (saved refs)
 ``profile.rename``. The runtime-coupled commands (``apply`` / ``save`` /
 ``save_current`` / ``snapshot`` / ``get_active`` / ``delete``) and the ``current:``
 virtual-ref path ride the execution-resolution seam and land in Phase 6 — see
-``internal/plans/bridge-to-runtime/cleanup-tracker.md``.
+`the design notes`.
 """
 
 from __future__ import annotations
@@ -181,7 +181,7 @@ class ProfileManager(CommandService):
             self._write_active_profile_id(profile_id)
 
         # Live session: push the dynamic fields into the running agent. Scaffolds are
-        # left as registered (Owner: scaffolds are registered, not live-mutated).
+        # left as registered (Operator: scaffolds are registered, not live-mutated).
         session_id = body.session_id
         agent = runtime_registry.agent_for(session_id) if session_id else None
         if agent is not None:

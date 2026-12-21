@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 //
-// T-969: the send queue is SESSION state. These controls drive the production
+// the send queue is SESSION state. These controls drive the production
 // turn actions and the production navigation (loadSessionAction / newChat,
 // with their real local reset and background hydration) over one session
 // queue store, the way SessionRuntimeProvider wires them, against a backend

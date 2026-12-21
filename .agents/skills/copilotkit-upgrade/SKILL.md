@@ -53,7 +53,7 @@ Key hooks and components to find and replace:
 
 ### 3. Map to v2 Equivalents
 
-Refer to `references/to-migration.md` for detailed before/after code examples.
+Refer to `references/v1-to-v2-migration.md` for detailed before/after code examples.
 
 ### 4. Update Package Dependencies
 

@@ -519,7 +519,7 @@ export function createFakeCommentsStore({
         return clone(recipient);
       }
       case "comments.entry_address": {
-        // T-981 (Owner 12-10): records who a comment went to and returns each message. No
+        // records who a comment went to and returns each message. No
         // admission, freeze, membership or link proof: the renderer resolved them at Send.
         const asked = (Array.isArray(args.recipients) ? args.recipients : []) as Array<{
           recipient: CommentThreadRecipient["recipient"];

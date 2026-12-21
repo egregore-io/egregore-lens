@@ -58,7 +58,7 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => ({
     bodies.set(id, body);
     const next: ProjectSkillFile = {
       project_id, name, path: `/p/${name}/SKILL.md`, exists: true, body,
-      versions: [{ id, seq, at: Date.now(), by: "owner", size: body.length }, ...(current?.versions ?? [])],
+      versions: [{ id, seq, at: Date.now(), by: "host", size: body.length }, ...(current?.versions ?? [])],
     };
     files.set(name, next);
     return next;
@@ -70,8 +70,8 @@ const GW = "http://127.0.0.1:7777";
 
 const AGENTS: RolesAgent[] = [
   { agentId: "a-triage", name: "triage", gatewayUrl: GW, jobRole: "pm", activity: "idle", online: true },
-  { agentId: "a-quartz", name: "quartz", gatewayUrl: GW, jobRole: "builder-ui", activity: "working", online: true },
-  { agentId: "a-plank", name: "Plank", gatewayUrl: null, jobRole: null, activity: null, online: true },
+  { agentId: "a-scribe", name: "scribe", gatewayUrl: GW, jobRole: "builder-ui", activity: "working", online: true },
+  { agentId: "a-planner", name: "Planner", gatewayUrl: null, jobRole: null, activity: null, online: true },
 ];
 
 function makeDriver(): RoleAgentDriver & { setJobRole: ReturnType<typeof vi.fn>; sendNote: ReturnType<typeof vi.fn> } {
@@ -91,7 +91,7 @@ function makeDriver(): RoleAgentDriver & { setJobRole: ReturnType<typeof vi.fn>;
 }
 
 function renderView(driver: RoleAgentDriver | null = makeDriver(), agents = AGENTS) {
-  return render(<RolesView projectId={P} projectName="Lens" agents={agents} driver={driver} by="Owner" />);
+  return render(<RolesView projectId={P} projectName="Lens" agents={agents} driver={driver} by="Host" />);
 }
 
 function nav() {
@@ -144,7 +144,7 @@ describe("Roles tab", () => {
     expect(editor.value).toMatch(/^---\nname: lens-projects/);
     fireEvent.change(editor, { target: { value: "first\nkeep\n" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    const updated = await screen.findByRole("button", { name: /updated .* by earl/ });
+    const updated = await screen.findByRole("button", { name: /updated .* by host/ });
     fireEvent.click(screen.getByRole("tab", { name: "Edit" }));
     fireEvent.change(screen.getByLabelText("Edit lens-projects/SKILL.md"), { target: { value: "second\nkeep\n" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -198,7 +198,7 @@ describe("Roles tab", () => {
     fireEvent.change(input, { target: { value: "Scribe" } });
     fireEvent.keyDown(input, { key: "Enter" });
     expect(readProjectJobRoles(P).map((r) => r.label)).toContain("Scribe");
-    // T-1769: creating a role in project P must not leak into project B or global defaults.
+    // creating a role in project P must not leak into project B or global defaults.
     expect(readProjectJobRoles("other-project").map((r) => r.label)).not.toContain("Scribe");
     expect(readJobRoles().map((r) => r.label)).not.toContain("Scribe");
     const scribe = readProjectJobRoles(P).find((r) => r.label === "Scribe")!;
@@ -279,9 +279,9 @@ describe("Roles tab", () => {
     );
     await waitFor(() => expect(within(coordinator).getByLabelText("triage jobs").textContent).toContain("recorder-disk-check · own"));
     expect(within(coordinator).getByLabelText("triage jobs").textContent).toContain("check-reviews");
-    const scribeAgent = screen.getByTestId("roles-agent-a-plank");
-    expect(within(scribeAgent).getByLabelText("Plank loads").textContent).toBe("lens-projects · nexus-bus · lens-commands");
-    expect(within(scribeAgent).getByRole("button", { name: "Role for Plank: No role" })).toBeTruthy();
+    const scribeAgent = screen.getByTestId("roles-agent-a-planner");
+    expect(within(scribeAgent).getByLabelText("Planner loads").textContent).toBe("lens-projects · nexus-bus · lens-commands");
+    expect(within(scribeAgent).getByRole("button", { name: "Role for Planner: No role" })).toBeTruthy();
   });
 
   it("switching a role confirms skills and jobs, sends one note, records the change (R-015 to R-017, R-023, R-025)", async () => {
@@ -325,16 +325,16 @@ describe("Roles tab", () => {
     expect(driver.sendNote).toHaveBeenCalledTimes(1);
     const recent = screen.getByLabelText("Recent role changes");
     expect(within(recent).getByText("triage: PM → Reviewer")).toBeTruthy();
-    expect(recent.textContent).toContain("by Owner");
+    expect(recent.textContent).toContain("by Host");
   });
 
   it("a working agent gets the note after its turn; without the Nexus plugin nothing can be switched", async () => {
     renderView(null);
     fireEvent.click(within(nav()).getByRole("button", { name: /^Agents/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Role for quartz: Builder UI" }));
+    fireEvent.click(screen.getByRole("button", { name: "Role for scribe: Builder UI" }));
     fireEvent.click(await screen.findByRole("menuitemradio", { name: /No role/ }));
     const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText("quartz is working. The note arrives after its current turn.")).toBeTruthy();
+    expect(within(dialog).getByText("scribe is working. The note arrives after its current turn.")).toBeTruthy();
     expect(within(dialog).getByTestId("roles-switch-note").textContent).toBe(
       "You no longer have a role. Load skills: lens-projects, nexus-bus, lens-commands",
     );
@@ -350,7 +350,7 @@ describe("Roles tab", () => {
     fireEvent.click(await screen.findByRole("menuitemradio", { name: /Reviewer/ }));
     fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Switch role" }));
     const status = await screen.findByRole("status");
-    expect(status.textContent).toMatch(/trisha is now Reviewer\. .*could not confirm the note .*It may have arrived/);
+    expect(status.textContent).toMatch(/triage is now Reviewer\. .*could not confirm the note .*It may have arrived/);
     expect(driver.setJobRole).toHaveBeenCalledTimes(1);
     expect(screen.getByLabelText("Recent role changes").textContent).toContain("note not confirmed");
   });
@@ -393,10 +393,10 @@ describe("Roles tab", () => {
   it("an agent whose project link names no Gateway cannot be switched", async () => {
     renderView();
     fireEvent.click(within(nav()).getByRole("button", { name: /^Agents/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Role for Plank: No role" }));
+    fireEvent.click(screen.getByRole("button", { name: "Role for Planner: No role" }));
     fireEvent.click(await screen.findByRole("menuitemradio", { name: /Reviewer/ }));
     const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText(/Pliny's project link names no Gateway/)).toBeTruthy();
+    expect(within(dialog).getByText(/Planner's project link names no Gateway/)).toBeTruthy();
     expect((within(dialog).getByRole("button", { name: "Switch role" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
@@ -414,12 +414,47 @@ describe("Roles tab", () => {
     expect(teamRulesFile.body).toBe("# Team Rules\nAlways run RCA first.\n");
   });
 
-  it("manages loose role MCP/Hub grants and per-agent overrides without leaving the role (D-116)", async () => {
+  it("shows read-only role tool requirements and routes per-agent grants to live MCP Hub while saving standing instructions addendum (D-116)", async () => {
     const scopes: Record<string, { hubGrants?: Record<string, "allow" | "deny">; instructions?: string }> = {
       "role:pm": { hubGrants: { memory: "allow" } },
     };
+    const liveOverrides: Array<{ agentId: string; target: string; effect: "allow" | "deny"; updatedAt: number; updatedBy: string }> = [
+      { agentId: "a-triage", target: "memory", effect: "allow", updatedAt: 1, updatedBy: "host" },
+    ];
+    const grantMcpAccess = vi.fn(async ({ agent, target }: { agent: string; target: string }) => {
+      liveOverrides.push({ agentId: agent, target, effect: "allow", updatedAt: 2, updatedBy: "host" });
+      return { revision: 2, changed: true };
+    });
+    const revokeMcpAccess = vi.fn(async () => ({ revision: 2, changed: true }));
+    const resetMcpAccess = vi.fn(async () => ({ revision: 2, removedCount: 1 }));
     const driver: RoleAgentDriver = {
       ...makeDriver(),
+      readMcpGrantsEffective: vi.fn(async (agentId: string) => ({
+        revision: 1,
+        agentId,
+        origin: "local",
+        defaultPolicy: "deny_all",
+        overrides: liveOverrides.filter((o) => o.agentId === agentId),
+        providers: [
+          {
+            providerId: "memory",
+            displayName: "Memory",
+            online: true,
+            allowed: true,
+            effect: "allow" as const,
+            reason: "Explicit allow",
+            matchedTarget: "memory",
+            isOverride: true,
+            globalEnabled: true,
+            blockedBy: null,
+            canGrantForAgent: true,
+            tools: [],
+          },
+        ],
+      })),
+      grantMcpAccess,
+      revokeMcpAccess,
+      resetMcpAccess,
       readAgentConfig: vi.fn(async ({ role, agentId }): Promise<RoleAgentConfigReadResult> => {
         const merged: Record<string, { source: string; effect: "allow" | "deny"; overridden: boolean }> = {};
         if (role && scopes[`role:${role}`]?.hubGrants) {
@@ -427,13 +462,8 @@ describe("Roles tab", () => {
             merged[k] = { source: `role:${role}`, effect: v, overridden: false };
           }
         }
-        if (agentId && scopes[`agent:${agentId}`]?.hubGrants) {
-          for (const [k, v] of Object.entries(scopes[`agent:${agentId}`].hubGrants ?? {})) {
-            merged[k] = { source: `agent:${agentId}`, effect: v, overridden: true };
-          }
-        }
         return {
-          version: 1,
+          version: 2,
           multiGroupMode: false,
           groups: {},
           agentGroups: {},
@@ -456,16 +486,10 @@ describe("Roles tab", () => {
           },
         };
       }),
-      setAgentConfigScope: vi.fn(async ({ scope, hubGrants, instructions, clearInstructions }) => {
+      setAgentConfigScope: vi.fn(async ({ scope, instructions, clearInstructions }) => {
         const cur = scopes[scope] ?? {};
-        const nextGrants = { ...(cur.hubGrants ?? {}) };
-        for (const [k, v] of Object.entries(hubGrants ?? {}) as Array<[string, "allow" | "deny" | null]>) {
-          if (v === null || v === undefined) delete nextGrants[k];
-          else nextGrants[k] = v;
-        }
         scopes[scope] = {
           ...cur,
-          hubGrants: nextGrants,
           ...(clearInstructions ? { instructions: undefined } : instructions !== undefined ? { instructions: instructions ?? undefined } : {}),
         };
         return { ok: true };
@@ -475,23 +499,36 @@ describe("Roles tab", () => {
     renderView(driver);
     fireEvent.click(within(nav()).getByRole("button", { name: /^PM/ }));
     expect(await screen.findByText(/Bundled loosely for convenience, not shackles/i)).toBeTruthy();
-    const roleGrants = await screen.findByRole("list", { name: "Default MCP & Hub tools grants" });
-    expect(within(roleGrants).getByText("memory")).toBeTruthy();
+    // Role layer displays read-only requirements only (no hubGrants write controls).
+    const roleReqs = await screen.findByRole("list", { name: "Default MCP & Hub tools requirements" });
+    expect(within(roleReqs).getByText("memory")).toBeTruthy();
+    expect(screen.queryByLabelText("MCP tool or provider for role:pm")).toBeNull();
 
-    fireEvent.change(screen.getByLabelText("MCP tool or provider for role:pm"), { target: { value: "playwright" } });
-    fireEvent.click(screen.getByRole("button", { name: /Add grant/i }));
-    await waitFor(() => expect(scopes["role:pm"]?.hubGrants?.playwright).toBe("allow"));
-
-    // Per-agent override on triage without leaving PM role.
+    // Per-agent overrides write grants directly to live MCP Hub and addendum to agentConfig.
     fireEvent.click(within(nav()).getByRole("button", { name: /^Agents/ }));
     fireEvent.click(screen.getByRole("button", { name: "Overrides for triage" }));
     const panel = await screen.findByTestId("roles-agent-overrides-a-triage");
-    expect((await within(panel).findAllByText(/inherited from role:pm/i)).length).toBe(2);
+    expect(await within(panel).findByText("memory")).toBeTruthy();
+    fireEvent.change(within(panel).getByLabelText("MCP tool or provider for agent:a-triage"), {
+      target: { value: "playwright" },
+    });
+    fireEvent.click(within(panel).getByRole("button", { name: /Add grant/i }));
+    await waitFor(() =>
+      expect(grantMcpAccess).toHaveBeenCalledWith({
+        agent: "a-triage",
+        target: "playwright",
+        expectedRevision: 1,
+      }),
+    );
+
     fireEvent.change(within(panel).getByLabelText("Standing instructions addendum for agent:a-triage"), {
       target: { value: "Extra PM checklist for triage." },
     });
     fireEvent.click(within(panel).getByRole("button", { name: "Save addendum" }));
     await waitFor(() => expect(scopes["agent:a-triage"]?.instructions).toBe("Extra PM checklist for triage."));
+    for (const [call] of (driver.setAgentConfigScope as ReturnType<typeof vi.fn>).mock.calls) {
+      expect(call.hubGrants).toBeUndefined();
+    }
   });
 
   it("hydrates authoritative agent_config.projectMembers on Roles mount so switching uses accurate expectedMemberPresent", async () => {
@@ -517,7 +554,7 @@ describe("Roles tab", () => {
     };
 
     renderView(driver);
-    // Open Agents tab: triage's fleet jobRole is "pm", but authoritative projectMembers says "reviewer" (present=true)
+    // Open Agents tab: manager's fleet jobRole is "pm", but authoritative projectMembers says "reviewer" (present=true)
     fireEvent.click(within(nav()).getByRole("button", { name: /^Agents/ }));
     const roleBtn = await screen.findByRole("button", { name: "Role for triage: Reviewer" });
     fireEvent.click(roleBtn);

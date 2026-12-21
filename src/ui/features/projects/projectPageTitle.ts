@@ -1,4 +1,4 @@
-// Cached Nerve Center page title resolution for project-page chips (T-1473).
+// Cached Nerve Center page title resolution for project-page chips.
 // Shares one lightweight listDocs(projectId, kind) call per (projectId, kind)
 // across every chip via referenceData's bounded, deduplicated cache.
 import { useCallback } from "react";

@@ -3,9 +3,6 @@
 Committed work and the architecture it implies. This is the roadmap, not
 a wishlist — items here are decisions, not requests.
 
-`wishlist.md` keeps speculative or one-off framework asks. When something
-moves from idea to commitment, it lives here.
-
 ---
 
 ## The framing: a workspace for the LLM

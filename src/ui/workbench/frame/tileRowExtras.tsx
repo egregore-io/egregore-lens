@@ -1,5 +1,5 @@
 /**
- * Row extras for work-area panes (T-910 story 1). The lone main pane used to
+ * Row extras for work-area panes (story 1). The lone main pane used to
  * seat its row in the app header, and only that seat got the surface's
  * contribution header controls and the chat's Brief button. Every pane now
  * draws its own row, so the shell provides those extras here and every pane

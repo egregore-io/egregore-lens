@@ -210,8 +210,8 @@ describe("context scope binding morph", () => {
     const terminalBinding = {
       endpoint: {
         providerId: "lens.plugins.nexus.terminal",
-        endpointId: "agent:harbor",
-        title: "harbor",
+        endpointId: "agent:helper",
+        title: "helper",
         writable: true,
       },
     } as const;
@@ -229,7 +229,7 @@ describe("context scope binding morph", () => {
       terminalBinding: {
         endpoint: {
           providerId: "lens.plugins.nexus.terminal",
-          endpointId: "agent:harbor",
+          endpointId: "agent:helper",
         },
       },
     });

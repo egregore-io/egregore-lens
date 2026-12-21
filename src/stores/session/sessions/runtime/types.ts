@@ -91,7 +91,7 @@ export interface WorkspaceActions {
     text: string,
     mode?: SendMode,
     attachments?: ChatMediaAttachment[],
-    /** T-969: the composer attempt this send came from (mint ownership). */
+    /** the composer attempt this send came from (mint ownership). */
     options?: { attemptId?: string },
   ) => Promise<void>;
   // Explicit power-user "send now": inject_message("now") routes through

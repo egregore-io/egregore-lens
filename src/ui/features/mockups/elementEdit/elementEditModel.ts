@@ -1,5 +1,5 @@
-// T-1773: edit an element on the fly in the Mock-ups design (edit-element-v1, every open question
-// at the mock-up's default, Operator 2026-12-17). Pure: the change set, undo/redo/revert, the plain
+// edit an element on the fly in the Mock-ups design (edit-element design, every open question
+// at the mock-up's default). Pure: the change set, undo/redo/revert, the plain
 // words each change is said in, and the per-board draft that survives the pane closing.
 // The page itself only previews changes (electron/mockupEditEngine.cjs); Lens writes the file.
 

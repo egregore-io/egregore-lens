@@ -1,4 +1,4 @@
-"""Kernel commands for the Lens event bus (T-1170): ``lanes.*``.
+"""Kernel commands for the Lens event bus: ``lanes.*``.
 
 The renderer subscribes per lane; frames arrive on ``lanes:<channelId>``:
 ``{"t": "event", "event": <envelope>}`` and ``{"t": "gap", "reason": ...}``.
@@ -50,7 +50,7 @@ class LanesService(CommandService):
 
     @register_command
     async def subscribe(self, body: SubscribeLaneArgs, app_handle: Any) -> dict[str, Any]:
-        # T-1876: If the lane belongs to a lazily loaded plugin, wait for that
+        # If the lane belongs to a lazily loaded plugin, wait for that
         # plugin's backend registration (including lanes.bind_store) off the
         # event loop before subscribing so a fast renderer never binds the lane
         # to the bus default store mid-load and never blocks the bridge loop.

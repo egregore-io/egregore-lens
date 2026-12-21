@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-// T-959: hovering an agent in a rail (the Nexus rail, the Projects rail's
-// Fleet rows) opens the DETAILS-ONLY peek (T-638): no transcript, no composer,
+// hovering an agent in a rail (the Nexus rail, the Projects rail's
+// Fleet rows) opens the DETAILS-ONLY peek: no transcript, no composer,
 // no session observer. An @mention chip in chat text still opens the chat peek.
 // Everywhere else an agent is named by the app (a channel message author, an
 // owner chip) there is no hover peek at all: a name tooltip, the same click.
@@ -34,9 +34,9 @@ const GATEWAY = "http://127.0.0.1:4100";
 const SETTLE_MS = 1200;
 
 const PEEKED_AGENT: NexusMember = {
-  name: "Bravo",
-  agentId: "a_bravo",
-  sessionId: "s_bravo",
+  name: "Checker",
+  agentId: "a_checker",
+  sessionId: "s_checker",
   agent: "codex",
   role: null,
   presence: "online",
@@ -73,7 +73,7 @@ function setup() {
     store,
     sessionStream,
     hookRequests,
-    identityName: () => "Owner",
+    identityName: () => "Supervisor",
     sessionLaneKey: (target, authority) =>
       authority ? `${GATEWAY}\n${authority.agentId}\n${authority.sessionId}` : target,
     sessionConversationRows: () => [],
@@ -159,7 +159,7 @@ async function settle() {
 function expectNoChatPeek(ctx: ReturnType<typeof setup>) {
   expect(document.querySelector(".lens-agent-peek")).toBeNull();
   expect(document.querySelector(".lens-peek")).toBeNull();
-  expect(screen.queryByRole("textbox", { name: "Message Bravo" })).toBeNull();
+  expect(screen.queryByRole("textbox", { name: "Message Checker" })).toBeNull();
   expect(screen.queryByRole("log")).toBeNull();
   expect(ctx.retainSessionObserver).not.toHaveBeenCalled();
   expect(ctx.bootstrapSession).not.toHaveBeenCalled();
@@ -176,11 +176,11 @@ describe("rail agent hover vs mention chip hover", () => {
       </ReferenceScope>,
     );
 
-    hover(screen.getByRole("button", { name: /^Bob/ }));
-    const details = await screen.findByRole("region", { name: "Bravo details" }, { timeout: 2000 });
-    expect(details.textContent).toContain("Bravo");
+    hover(screen.getByRole("button", { name: /^Checker/ }));
+    const details = await screen.findByRole("region", { name: "Checker details" }, { timeout: 2000 });
+    expect(details.textContent).toContain("Checker");
     await settle();
-    expect(screen.getByRole("region", { name: "Bravo details" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Checker details" })).toBeTruthy();
     expectNoChatPeek(ctx);
   });
 
@@ -188,15 +188,15 @@ describe("rail agent hover vs mention chip hover", () => {
     const ctx = setup();
     dispose = ctx.dispose;
     const link: ProjectIntegrationRuntimeLink = {
-      id: "link-bravo",
+      id: "link-checker",
       project_id: "proj-1",
       kind: NEXUS_AGENT_LINK_KIND,
       source: GATEWAY,
-      target_id: "a_bravo",
+      target_id: "a_checker",
       role: "member",
       created_at: 1,
       updated_at: 1,
-      metadata: { label: "Bravo" },
+      metadata: { label: "Checker" },
       provider_id: "lens.nexus",
       integration_id: "nexus",
     };
@@ -213,10 +213,10 @@ describe("rail agent hover vs mention chip hover", () => {
       </ReferenceScope>,
     );
 
-    hover(screen.getByRole("button", { name: /^Bob,/ }));
-    await screen.findByRole("region", { name: "Bravo details" }, { timeout: 2000 });
+    hover(screen.getByRole("button", { name: /^Checker,/ }));
+    await screen.findByRole("region", { name: "Checker details" }, { timeout: 2000 });
     await settle();
-    expect(screen.getByRole("region", { name: "Bravo details" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Checker details" })).toBeTruthy();
     expectNoChatPeek(ctx);
   });
 
@@ -225,20 +225,20 @@ describe("rail agent hover vs mention chip hover", () => {
     dispose = ctx.dispose;
     render(
       <ReferenceScope value={{ gateway: GATEWAY }}>
-        <ReferenceText text="Ping @Bravo" />
+        <ReferenceText text="Ping @Checker" />
       </ReferenceScope>,
     );
 
-    hover(screen.getByRole("button", { name: /@Bob/ }));
+    hover(screen.getByRole("button", { name: /@Checker/ }));
     const dialog = await screen.findByRole("dialog", {}, { timeout: 2000 });
     await waitFor(() => expect(dialog.querySelector(".lens-agent-peek")).toBeTruthy());
-    expect(await within(dialog).findByRole("textbox", { name: "Message Bravo" })).toBeTruthy();
-    expect(ctx.retainSessionObserver).toHaveBeenCalledWith("Bravo", "s_bravo", {
+    expect(await within(dialog).findByRole("textbox", { name: "Message Checker" })).toBeTruthy();
+    expect(ctx.retainSessionObserver).toHaveBeenCalledWith("Checker", "s_checker", {
       gatewayUrl: GATEWAY,
-      agentId: "a_bravo",
-      sessionId: "s_bravo",
+      agentId: "a_checker",
+      sessionId: "s_checker",
     });
-    expect(screen.queryByRole("region", { name: "Bravo details" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Checker details" })).toBeNull();
   });
 
   it("a channel message author shows no peek on hover, its name as the tooltip, and its click still opens the lane", async () => {
@@ -250,19 +250,19 @@ describe("rail agent hover vs mention chip hover", () => {
           content="deploying"
           role="assistant"
           metadata={{
-            author: { id: "s_bravo", name: "Bravo", kind: "agent", harness: "codex", presence: "online", sessionId: "s_bravo" },
+            author: { id: "s_checker", name: "Checker", kind: "agent", harness: "codex", presence: "online", sessionId: "s_checker" },
             nexus: { mode: "thread", target: "core-leads", messageId: "m_1" },
           }}
         />
       </ReferenceScope>,
     );
-    const author = screen.getByRole("button", { name: "Open Bravo’s lane" });
-    expect(author.getAttribute("title")).toBe("Bravo");
+    const author = screen.getByRole("button", { name: "Open Checker’s lane" });
+    expect(author.getAttribute("title")).toBe("Checker");
     hover(author);
     await settle();
     expectNoChatPeek(ctx);
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(screen.queryByRole("region", { name: "Bravo details" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Checker details" })).toBeNull();
     fireEvent.click(author);
     expect(ctx.openAgent).toHaveBeenCalledTimes(1);
   });
@@ -272,11 +272,11 @@ describe("rail agent hover vs mention chip hover", () => {
     dispose = ctx.dispose;
     render(
       <ReferenceScope value={{ gateway: GATEWAY }}>
-        <PersonChip name="Bravo" />
+        <PersonChip name="Checker" />
       </ReferenceScope>,
     );
-    const chip = screen.getByRole("button", { name: /Bob/ });
-    expect(chip.getAttribute("title")).toBe("Bravo");
+    const chip = screen.getByRole("button", { name: /Checker/ });
+    expect(chip.getAttribute("title")).toBe("Checker");
     hover(chip);
     await settle();
     expectNoChatPeek(ctx);
@@ -290,11 +290,11 @@ describe("rail agent hover vs mention chip hover", () => {
     dispose = ctx.dispose;
     render(
       <ReferenceScope value={{ gateway: GATEWAY }}>
-        <PersonChip name="Quinn" />
+        <PersonChip name="Questioner" />
       </ReferenceScope>,
     );
-    const chip = screen.getByText("Quinn").closest("[title]") as HTMLElement;
-    expect(chip.getAttribute("title")).toBe("Quinn");
+    const chip = screen.getByText("Questioner").closest("[title]") as HTMLElement;
+    expect(chip.getAttribute("title")).toBe("Questioner");
     hover(chip);
     await settle();
     expect(screen.queryByRole("dialog")).toBeNull();

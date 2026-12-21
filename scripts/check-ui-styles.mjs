@@ -41,7 +41,7 @@ const LITERAL_STYLE_PATTERNS = [
   },
 ];
 
-// Fixed-size px typography checks (T-1720 / T-1718): catches px font-size,
+// Fixed-size px typography checks: catches px font-size,
 // px font shorthands, Tailwind text-[Npx], and JSX inline fontSize: N / "Npx".
 // Excludes var(--token, Npx) fallbacks and phone anti-zoom max(Npx, ...rem).
 const FONT_SIZE_DECL_PATTERN = /(?<![a-zA-Z0-9-])font-size\s*:\s*([^;}\n]+)/g;
@@ -399,7 +399,7 @@ export function runStyleAudit(repoRoot = process.cwd(), options = {}) {
     }
   }
 
-  // 7. Missing token definition source check (T-1720):
+  // 7. Missing token definition source check:
   // Every registered token must resolve to an actual non-test CSS definition
   // or runtime writer, and every claimed foundationFiles entry must exist,
   // be non-test, and actually define that token.
@@ -456,7 +456,7 @@ export function runStyleAudit(repoRoot = process.cwd(), options = {}) {
   }
 
   // Also flag production consumers reading any registered token that lacks a
-  // real definition source (e.g. T-1717-style silent fallback bugs).
+  // real definition source (e.g. style silent fallback bugs).
   if (tokensMissingSource.size > 0) {
     for (const root of effectiveAuditRoots) {
       const fullRoot = join(repoRoot, root);

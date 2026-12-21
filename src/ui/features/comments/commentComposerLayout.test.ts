@@ -1,4 +1,4 @@
-// Board follow-up (live check 2026-11-24): in a narrow board card the
+// Board follow-up (live check): in a narrow board card the
 // discussion composer's "Send to pm-agent" wrapped to three lines and the
 // recipient control shrank to "p.". The row wraps instead: the Send button
 // keeps its label on one line and the recipient control moves to the next.

@@ -1,4 +1,4 @@
-// T-1561 5.3: Edit text, Undo and Redo in a design run. Every step is an ordinary review edit
+// 5.3: Edit text, Undo and Redo in a design run. Every step is an ordinary review edit
 // (comments.review_edit) on the board's file, so it becomes a new review version and the source
 // HTML is never rewritten. Undo saves the inverse edit; nothing is deleted from history.
 import type { ReviewAnchor, ReviewTextEdit } from "@/ui/features/explorer/review/reviewTypes";
@@ -11,7 +11,7 @@ export type TextChange = {
   /** The text before and after this step. */
   from: string;
   to: string;
-  /** Where the edit was made: undo and redo return the reviewer to it (V2 changeText). */
+  /** Where the edit was made: undo and redo return the reviewer to it (changeText). */
   at: DesignRunSelection;
 };
 

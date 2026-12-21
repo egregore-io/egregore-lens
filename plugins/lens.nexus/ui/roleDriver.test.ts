@@ -9,11 +9,11 @@ let snapshot: NexusSnapshot;
 function setSnapshot(gatewayUrl: string, jobRole: string | null = "pm") {
   snapshot = {
     status: { configured: true, connected: true, gatewayUrl },
-    members: [{ name: "triage", agentId: "a-triage", jobRole }],
+    members: [{ name: "planner", agentId: "a-planner", jobRole }],
   } as unknown as NexusSnapshot;
 }
 setSnapshot(GW);
-const targetAgent = { agentId: "a-triage", name: "x", gatewayUrl: GW };
+const targetAgent = { agentId: "a-planner", name: "x", gatewayUrl: GW };
 
 function makeUi(overrides: Partial<RoleDriverUi> = {}) {
   const invoke = vi.fn();
@@ -37,7 +37,7 @@ describe("Nexus role driver", () => {
     const { ui } = makeUi();
     await createNexusRoleDriver(ui).setJobRole(targetAgent, "reviewer", { expected: "pm" });
     expect(ui.store.refresh).toHaveBeenCalled();
-    expect(ui.setAgentJobRole).toHaveBeenCalledWith("a-triage", "reviewer", GW);
+    expect(ui.setAgentJobRole).toHaveBeenCalledWith("a-planner", "reviewer", GW);
   });
 
   it("refuses a write when the role changed elsewhere, or when Nexus is on another Gateway", async () => {
@@ -55,7 +55,7 @@ describe("Nexus role driver", () => {
     const { ui } = makeUi();
     expect(await createNexusRoleDriver(ui).sendNote(targetAgent, "You're now PM. Load skills: a", "k1")).toEqual({ status: "accepted" });
     expect(ui.sendAgentDm).toHaveBeenCalledExactlyOnceWith({
-      agentId: "a-triage", name: "triage", message: "You're now PM. Load skills: a", idempotencyKey: "k1", gatewayUrl: GW,
+      agentId: "a-planner", name: "planner", message: "You're now PM. Load skills: a", idempotencyKey: "k1", gatewayUrl: GW,
     });
   });
 
@@ -99,16 +99,16 @@ describe("Nexus role driver", () => {
       command === "session_skills"
         ? { harness: "claude", skills: [{ name: "run", description: "Run it", source: "user" }, { name: "crit", description: "Review", source: "plugin" }] }
         : { companion_ready: true, scheduler: "systemd", candidates: [], loops: [
-          { name: "disk-check", kind: "reminder", target: "triage", schedule: "weekly", command: "check" },
+          { name: "disk-check", kind: "reminder", target: "planner", schedule: "weekly", command: "check" },
           { name: "pr-opened", kind: "watcher", target: null, schedule: null, command: "when a PR opens" },
         ] });
     const driver = createNexusRoleDriver(ui);
     expect(await driver.listSkills!()).toEqual([{ name: "crit", description: "Review", source: "plugin" }, { name: "run", description: "Run it", source: "user" }]);
-    expect(await driver.listProjectJobs!("lens", ["triage"])).toEqual([
-      { name: "disk-check", kind: "routine", when: "Every week", summary: "", target: "triage" },
+    expect(await driver.listProjectJobs!("lens", ["planner"])).toEqual([
+      { name: "disk-check", kind: "routine", when: "Every week", summary: "", target: "planner" },
       { name: "pr-opened", kind: "notice", when: "Continuous watcher", summary: "", target: null },
     ]);
-    expect(invoke).toHaveBeenCalledWith("loops_list", { project: "lens", targets: ["triage"], gatewayUrl: "http://127.0.0.1:7777" });
+    expect(invoke).toHaveBeenCalledWith("loops_list", { project: "lens", targets: ["planner"], gatewayUrl: "http://127.0.0.1:7777" });
   });
 
   it("the launch boot line names the project's skills, and the role's when it has one", () => {
@@ -130,14 +130,14 @@ describe("Nexus role driver", () => {
     await driver.readAgentConfig!({
       harness: "claude",
       project: "proj-1",
-      agentId: "a-vector",
+      agentId: "a-prober",
       cwd: "/repo",
       expectedGatewayUrl: GW,
     });
     expect(invoke).toHaveBeenCalledWith("agent_config_read", {
       harness: "claude",
       project: "proj-1",
-      agentId: "a-vector",
+      agentId: "a-prober",
       cwd: "/repo",
       expectedGatewayUrl: GW,
     });
@@ -146,49 +146,49 @@ describe("Nexus role driver", () => {
       harness: "claude",
       cwd: "/repo",
       project: "proj-1",
-      agentId: "a-vector",
+      agentId: "a-prober",
       expectedGatewayUrl: GW,
     });
     expect(invoke).toHaveBeenCalledWith("agent_config_library", {
       harness: "claude",
       cwd: "/repo",
       project: "proj-1",
-      agentId: "a-vector",
+      agentId: "a-prober",
       expectedGatewayUrl: GW,
     });
 
     await driver.setProjectMember!({
       projectId: "proj-1",
-      agentId: "a-vector",
+      agentId: "a-prober",
       roleId: "builder",
       setDefaultProject: true,
     });
     expect(invoke).toHaveBeenCalledWith("agent_config_set_project_member", {
       projectId: "proj-1",
-      agentId: "a-vector",
+      agentId: "a-prober",
       roleId: "builder",
       setDefaultProject: true,
     });
 
     await driver.readAgentAccessSummary!({
-      agentId: "a-vector",
+      agentId: "a-prober",
       harness: "claude",
       cwd: "/repo",
       project: "proj-1",
       expectedGatewayUrl: GW,
     });
     expect(invoke).toHaveBeenCalledWith("agent_access_summary", {
-      agentId: "a-vector",
+      agentId: "a-prober",
       harness: "claude",
       cwd: "/repo",
       project: "proj-1",
       expectedGatewayUrl: GW,
     });
 
-    await driver.setAgentAvatar!(targetAgent, { kind: "identicon", seed: "triage-v2", palette: "amber" });
+    await driver.setAgentAvatar!(targetAgent, { kind: "identicon", seed: "planner-v2", palette: "amber" });
     expect(invoke).toHaveBeenCalledWith("set_agent_avatar", {
-      agentRef: "a-triage",
-      avatar: { kind: "identicon", seed: "triage-v2", palette: "amber" },
+      agentRef: "a-planner",
+      avatar: { kind: "identicon", seed: "planner-v2", palette: "amber" },
       expectedGatewayUrl: GW,
     });
     expect(ui.store.refresh).toHaveBeenCalled();
@@ -229,7 +229,7 @@ describe("Nexus role driver", () => {
     expect(ui.setAgentJobRole).not.toHaveBeenCalled();
     expect(invoke).toHaveBeenCalledWith("agent_config_set_project_member", {
       projectId: "proj-a",
-      agentId: "a-triage",
+      agentId: "a-planner",
       roleId: "reviewer",
       expectedMemberPresent: false,
     });
@@ -244,14 +244,14 @@ describe("Nexus role driver", () => {
     expect(ui.setAgentJobRole).not.toHaveBeenCalled();
     expect(invoke).toHaveBeenCalledWith("agent_config_set_project_member", {
       projectId: "proj-a",
-      agentId: "a-triage",
+      agentId: "a-planner",
       roleId: null,
       expectedMemberPresent: true,
       expectedRoleId: "reviewer",
     });
 
     // Stale conflict maps cleanly to RoleChangedElsewhereError
-    invoke.mockRejectedValueOnce(new Error("a-triage's role in project proj-a was changed elsewhere; nothing was written."));
+    invoke.mockRejectedValueOnce(new Error("a-planner's role in project proj-a was changed elsewhere; nothing was written."));
     await expect(
       driver.setJobRole(targetAgent, "pm", {
         expected: null,

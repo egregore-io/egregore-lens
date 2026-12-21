@@ -244,17 +244,17 @@ describe("Needs you through the real path", () => {
   it("never shows a replaced runtime's held answer", async () => {
     seed(1, "p1", "From R1");
     backend.state.holdDecisionReads = true;
-    const r1 = runtime();
-    const r2Page: ActionDecisionsListResult = { decisions: [], counts: { open: 0, decided: 0, withdrawn: 0 }, has_more: false, next_cursor: null };
-    const r2 = createTestRuntime({ actionItems: { ...domainActionItemsRuntime(), listDecisions: vi.fn(async () => r2Page) } });
+    const initialRuntime = runtime();
+    const replacementPage: ActionDecisionsListResult = { decisions: [], counts: { open: 0, decided: 0, withdrawn: 0 }, has_more: false, next_cursor: null };
+    const replacementRuntime = createTestRuntime({ actionItems: { ...domainActionItemsRuntime(), listDecisions: vi.fn(async () => replacementPage) } });
     const view = render(
-      <LensRuntimeProvider runtime={r1}>
+      <LensRuntimeProvider runtime={initialRuntime}>
         <Tab scope={p1} />
       </LensRuntimeProvider>,
     );
     await flush();
     view.rerender(
-      <LensRuntimeProvider runtime={r2}>
+      <LensRuntimeProvider runtime={replacementRuntime}>
         <Tab scope={p1} />
       </LensRuntimeProvider>,
     );
@@ -290,7 +290,7 @@ describe("Needs you through the real path", () => {
 
     backend.state.failDecisionList = new Error("projects.action_decisions_list: Backend offline");
     await act(async () => {
-      await backend.invoke("board.item_create", { item: { id: "t1", title: "A task", metadata: {} } });
+      await backend.invoke("projects.action_decision_create", { title: "Follow-up decision", project_id: "p1" });
     });
     await screen.findByRole("img", { name: "3 open decisions, not current" });
     expect(screen.getAllByRole("article")).toHaveLength(3);
@@ -341,14 +341,14 @@ describe("Needs you through the real path", () => {
   it("retains same-source known board counts across closing Projects Center without claiming stale counts", async () => {
     const { ProjectsHome } = await import("@/ui/extensions/projects-dashboard/ProjectsHome");
     const unscopedTicket = {
-      id: "owner-unscoped",
+      id: "host-unscoped",
       ref: "T-901",
-      title: "Owner: verify handoff",
+      title: "Host: verify handoff",
       description: "Now: READY.",
       status: "todo",
       egregoreProjectId: "",
-      assignee: { type: "user", id: "owner" },
-      origin: { type: "agent", id: "quartz" },
+      assignee: { type: "user", id: "operator" },
+      origin: { type: "agent", id: "scribe" },
       metadata: {},
       createdAt: 10,
       updatedAt: 20,
@@ -436,14 +436,14 @@ describe("Needs you through the real path", () => {
     const { useProjectActionItems } = await import("@/ui/extensions/projects-dashboard/useProjectActionItems");
     type BoardSource = NonNullable<ReturnType<typeof createActionBoardProjectIntegration>["actionItems"]>;
     const unscopedTicket = {
-      id: "owner-src-a",
+      id: "host-src-a",
       ref: "T-902",
-      title: "Owner: from source A",
+      title: "Host: from source A",
       description: "Now: READY.",
       status: "todo",
       egregoreProjectId: "",
-      assignee: { type: "user", id: "owner" },
-      origin: { type: "agent", id: "quartz" },
+      assignee: { type: "user", id: "operator" },
+      origin: { type: "agent", id: "scribe" },
       metadata: {},
       createdAt: 10,
       updatedAt: 20,

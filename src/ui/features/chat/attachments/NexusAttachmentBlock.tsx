@@ -151,7 +151,7 @@ function NexusAttachmentCard({
       href={attachment.path}
       onClick={(event) => {
         event.preventDefault();
-        // T-1619: an image opens the conversation's gallery; other files open in the editor.
+        // an image opens the conversation's gallery; other files open in the editor.
         if (!isImage) {
           openChatFileInRail(attachment.path, { sourceAgent });
           return;

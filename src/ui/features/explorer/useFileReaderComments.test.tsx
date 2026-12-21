@@ -419,7 +419,7 @@ describe("fileCommentProjectId", () => {
 });
 
 describe("cross-project discovery, 3-tier auto-pick, and narrow header folding", () => {
-  const PY_PATH = "/home/developer/Downloads/temp/python-refresher.py";
+  const PY_PATH = "/home/operator/Downloads/temp/python-refresher.py";
   const pyFile = {
     path: PY_PATH,
     contents: "print('hi')\n",
@@ -441,7 +441,7 @@ describe("cross-project discovery, 3-tier auto-pick, and narrow header folding",
       projectId: "proj-b",
       kind: "nexus_agent",
       source: "http://127.0.0.1:8788",
-      targetId: "a_osprey",
+      targetId: "a_organizer",
     };
     hoisted.integrations = [
       {
@@ -452,7 +452,7 @@ describe("cross-project discovery, 3-tier auto-pick, and narrow header folding",
             getSnapshot: (links: Array<{ id: string; target_id: string }>) =>
               links.map((l) => ({
                 linkId: l.id,
-                label: l.target_id === "a_nel" ? "nel" : "osprey",
+                label: l.target_id === "a_nel" ? "nel" : "organizer",
                 state: "online",
               })),
             subscribe: () => () => undefined,
@@ -489,19 +489,19 @@ describe("cross-project discovery, 3-tier auto-pick, and narrow header folding",
                 project: { id: "proj-b", name: "Proj B" },
                 runtime_links: [
                   {
-                    id: "link-osprey",
+                    id: "link-organizer",
                     project_id: "proj-b",
                     kind: "nexus_agent",
                     source: "http://127.0.0.1:8788",
-                    target_id: "a_osprey",
-                    metadata: { label: "osprey" },
+                    target_id: "a_organizer",
+                    metadata: { label: "organizer" },
                   },
                 ],
               },
         ),
       },
     };
-    return { nelRecipient, ottoRecipient };
+    return { nelRecipient, ottoRecipient: peerRecipient };
   }
 
   it("gives each projectless PDF its own persisted owner even beside an active project", async () => {
@@ -534,11 +534,11 @@ describe("cross-project discovery, 3-tier auto-pick, and narrow header folding",
     await waitFor(() => expect(view.result.current.standaloneAgent?.delivery?.targets).toHaveLength(2));
     expect(view.result.current.standaloneAgent?.target).toBeNull();
     expect(hoisted.deliveryFor).not.toContain("p-active");
-    await act(async () => view.result.current.standaloneAgent?.selectOwner("link-osprey"));
+    await act(async () => view.result.current.standaloneAgent?.selectOwner("link-organizer"));
     expect(port.setFileOwner).toHaveBeenCalledWith(firstFile.path, {
-      kind: "agent", id: "osprey", label: "osprey", recipient: peerRecipient,
+      kind: "agent", id: "organizer", label: "organizer", recipient: ottoRecipient,
     });
-    expect(view.result.current.standaloneAgent?.target?.linkId).toBe("link-osprey");
+    expect(view.result.current.standaloneAgent?.target?.linkId).toBe("link-organizer");
 
     view.rerender({ current: secondFile });
     expect(view.result.current.standaloneAgent?.target).not.toBeTruthy();
@@ -550,7 +550,7 @@ describe("cross-project discovery, 3-tier auto-pick, and narrow header folding",
     expect(view.result.current.standaloneAgent).toBeNull();
 
     view.rerender({ current: firstFile });
-    await waitFor(() => expect(view.result.current.standaloneAgent?.target?.linkId).toBe("link-osprey"));
+    await waitFor(() => expect(view.result.current.standaloneAgent?.target?.linkId).toBe("link-organizer"));
   });
 
   it("discovers cross-project targets for project-less files with auto-pick gated OFF (manual owner pick works cleanly)", async () => {
@@ -581,7 +581,7 @@ describe("cross-project discovery, 3-tier auto-pick, and narrow header folding",
     vi.mocked(port.listThreads).mockResolvedValue({
       threads: [],
       olderThreads: null,
-      lastSent: { ...peerRecipient, label: "osprey", sentAt: 100 },
+      lastSent: { ...ottoRecipient, label: "organizer", sentAt: 100 },
     });
     hoisted.port = port;
     // Active Nexus DM + completed tool call + lastSent are all present, yet auto-pick stays gated OFF.
@@ -591,11 +591,11 @@ describe("cross-project discovery, 3-tier auto-pick, and narrow header folding",
       extensionSurfaceId: "nexus-conversation",
       params: { mode: "dm", target: "nel", agentId: "a_nel", gatewayUrl: "http://127.0.0.1:8788" },
     });
-    hoisted.session.sessionId = "s-osprey";
+    hoisted.session.sessionId = "s-organizer";
     hoisted.session.activeSessionMeta = {
-      id: "s-osprey",
-      agent_id: "a_osprey",
-      agent_name: "osprey",
+      id: "s-organizer",
+      agent_id: "a_organizer",
+      agent_name: "organizer",
       project_id: "proj-b",
     };
     hoisted.session.toolCalls = [
@@ -606,7 +606,7 @@ describe("cross-project discovery, 3-tier auto-pick, and narrow header folding",
         params: { path: PY_PATH },
         status: "done",
         timestamp: 200,
-        sessionId: "s-osprey",
+        sessionId: "s-organizer",
       },
     ];
 
@@ -625,14 +625,14 @@ describe("cross-project discovery, 3-tier auto-pick, and narrow header folding",
         });
       });
     });
-    // T-981 successor (Owner 12-10): the panel's draft owner pill is retired; the settled
+    // successor: the panel's draft owner pill is retired; the settled
     // owner is the file owner chip's, and the panel's delivery names it as its owner.
     const shown = () => <>{view.result.current.ownerControl}{view.result.current.panel}</>;
     const rendered = render(shown());
     await waitFor(() => {
       rendered.rerender(shown());
       const props = hoisted.panelProps.at(-1) as FileCommentPanelProps | undefined;
-      expect(props?.delivery?.targets.map((t) => t.label)).toEqual(["nel", "osprey"]);
+      expect(props?.delivery?.targets.map((t) => t.label)).toEqual(["nel", "organizer"]);
       expect(screen.getByRole("button", { name: "File owner: Unassigned" })).toBeTruthy();
     });
 
@@ -684,13 +684,13 @@ describe("cross-project discovery, 3-tier auto-pick, and narrow header folding",
         placement: { startLine: 1, endLine: 1, block: "code", anchor: "print('hi')" },
       });
     });
-    // T-981 successor: the settled owner is the file owner chip's; the panel's delivery has no owner.
+    // successor: the settled owner is the file owner chip's; the panel's delivery has no owner.
     const shown = () => <>{view.result.current.ownerControl}{view.result.current.panel}</>;
     const rendered = render(shown());
     await waitFor(() => {
       rendered.rerender(shown());
       const props = hoisted.panelProps.at(-1) as FileCommentPanelProps | undefined;
-      expect(props?.delivery?.targets.map((target) => target.label)).toEqual(["nel", "osprey"]);
+      expect(props?.delivery?.targets.map((target) => target.label)).toEqual(["nel", "organizer"]);
       expect(screen.getByRole("button", { name: "File owner: Unassigned" })).toBeTruthy();
     });
     const props = hoisted.panelProps.at(-1) as FileCommentPanelProps;
@@ -698,7 +698,7 @@ describe("cross-project discovery, 3-tier auto-pick, and narrow header folding",
   });
 
   it("keeps choices available but suppresses legacy handle-only owner hints as resolved/default recipients in cross-project mode until explicit pick", async () => {
-    const LEGACY_PATH = "/home/developer/Downloads/temp/legacy-owned.py";
+    const LEGACY_PATH = "/home/operator/Downloads/temp/legacy-owned.py";
     const legacyFile = {
       path: LEGACY_PATH,
       contents: "print('legacy')\n",
@@ -769,7 +769,7 @@ describe("cross-project discovery, 3-tier auto-pick, and narrow header folding",
               alias: "TH-1#1",
               threadId: "t-legacy",
               number: 1,
-              author: { kind: "user", label: "Owner" },
+              author: { kind: "user", label: "Host" },
               provenance: "local",
               body: "Check legacy owner",
               createdAt: 10,
@@ -816,21 +816,21 @@ describe("cross-project discovery, 3-tier auto-pick, and narrow header folding",
         </>,
       );
       const props = hoisted.panelProps.at(-1) as FileCommentPanelProps | undefined;
-      expect(props?.delivery?.targets.map((t) => t.label)).toEqual(["nel", "osprey"]);
+      expect(props?.delivery?.targets.map((t) => t.label)).toEqual(["nel", "organizer"]);
       expect(screen.getByRole("button", { name: "File owner: @nel" })).toBeTruthy();
     });
 
-    // T-981 successor: the handle-only owner @nel is shown on the chip but does not resolve,
+    // successor: the handle-only owner @nel is shown on the chip but does not resolve,
     // so the panel's delivery has no owner (no default recipient) until an explicit pick.
     const unresolvedProps = hoisted.panelProps.at(-1) as FileCommentPanelProps;
-    expect(unresolvedProps.delivery?.targets.map((t) => t.label)).toEqual(["nel", "osprey"]);
+    expect(unresolvedProps.delivery?.targets.map((t) => t.label)).toEqual(["nel", "organizer"]);
     expect(unresolvedProps.delivery?.ownerLinkId).toBeNull();
     expect(unresolvedProps.delivery?.projectManagerLinkId).toBeNull();
 
     const chip = screen.getByRole("button", { name: "File owner: @nel" });
     expect(chip.getAttribute("data-tone")).toBe("warning");
     expect(screen.getByRole("button", { name: "Pick owner to send 1 comment" })).toBeTruthy();
-    // T-981: nothing goes to the unresolved owner (only to whom a comment mentions).
+    // nothing goes to the unresolved owner (only to whom a comment mentions).
     expect(screen.queryByRole("button", { name: "Send 1 comment to @nel" })).toBeNull();
 
     // Open the picker: both cross-project options are available, and @nel is NOT pre-checked.
@@ -845,7 +845,7 @@ describe("cross-project discovery, 3-tier auto-pick, and narrow header folding",
     );
     const nelOption = await screen.findByRole("menuitemradio", { name: /@nel/i });
     expect(nelOption.getAttribute("aria-checked")).toBe("false");
-    expect(await screen.findByRole("menuitemradio", { name: /@otto/i })).toBeTruthy();
+    expect(await screen.findByRole("menuitemradio", { name: /@organizer/i })).toBeTruthy();
 
     // Explicit pick binds exact recipient identity and resolves cleanly.
     fireEvent.click(nelOption);

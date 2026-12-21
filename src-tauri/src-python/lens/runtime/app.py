@@ -81,10 +81,10 @@ def construct_services() -> None:
 
     Health()
     # Plugins register through the manifest loader — never by name here.
-    # (Contract: internal/design/plugin-contracts-v1.md; a plugin that fails
+    # (Contract: the design notes; a plugin that fails
     # its gate fails ALONE and LOUDLY without touching the kernel boot.)
     load_bundled_plugins()
-    # T-1170: the Lens event bus. Lanes register as plugins load; the app
+    # the Lens event bus. Lanes register as plugins load; the app
     # process delivers (nudges from CLI/MCP writers + a 30 s maintenance pass).
     from lens.bus import default_bus
     from lens.bus.commands import LanesService
@@ -108,10 +108,12 @@ def construct_services() -> None:
         logging.getLogger(__name__).exception("profile bootstrap failed")
     WorkspaceService()  # Phase 5: file read/tree/edit/export
     ProjectsService()  # Phase 5 + P6a backfill: docs/git/+ CRUD/resources/action_items
+    from lens.domains.projects.needs_badge import install_needs_badge_publisher
     from lens.domains.projects.phone_push import install_phone_push_notifier
 
     install_phone_push_notifier()
-    BoardService()  # T-1297: unified Action Board v2 items, links, review rounds & hooks
+    install_needs_badge_publisher()
+    BoardService()  # unified Action Board revision 2 items, links, review rounds & hooks
     from lens.domains.board.scheduler import start_board_scheduler
 
     start_board_scheduler()
@@ -139,21 +141,23 @@ def _load_profile_service() -> None:
 
 def _load_projects_service() -> None:
     from lens.domains.projects import ProjectsService
+    from lens.domains.projects.needs_badge import install_needs_badge_publisher
     from lens.domains.projects.phone_push import install_phone_push_notifier
 
     ProjectsService()
     install_phone_push_notifier()
+    install_needs_badge_publisher()
 
 
 def construct_services_fast() -> tuple[list[str], Any]:
-    """Bridge-first minimal boot (T-1824): construct only instant kernel doors
+    """Bridge-first minimal boot: construct only instant kernel doors
     and register lazy per-domain / per-plugin loaders so the Electron bridge
     starts serving stdin RPCs in well under 200 ms.
 
     Returns ``(warmup_domains, lazy_plugins)`` for background warmup after
     ``read_stdin`` is already live.
     """
-    # T-1846: initialize the shared pydantic wire-schema package eagerly before
+    # initialize the shared pydantic wire-schema package eagerly before
     # concurrent RPCs or lazy domain loaders run so no worker thread can observe
     # a half-initialized lens.schemas or deadlock on lens.schemas.* submodule locks.
     import lens.schemas  # noqa: F401

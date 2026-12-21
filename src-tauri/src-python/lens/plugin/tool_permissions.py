@@ -1,4 +1,4 @@
-"""Per-agent MCP tool focus switches, remote refusal stub, and audit log (T-781).
+"""Per-agent MCP tool focus switches, remote refusal stub, and audit log.
 
 Storage lives in Lens-owned SQLite (never plugin storage), serialized with an
 RLock and ``BEGIN IMMEDIATE`` transactions.

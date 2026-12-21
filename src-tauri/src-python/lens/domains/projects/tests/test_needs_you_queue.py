@@ -1,4 +1,4 @@
-"""T-1638 Needs-you backend tests: cross-project oldest-first list, dedupe, supersede,
+"""Needs-you backend tests: cross-project oldest-first list, dedupe, supersede,
 rate limits, auto-clear (decision/conversation/action), notification hooks, MCP Hub tools,
 Unix socket ingress, and pure-stdlib CLI (`lens attention ...`)."""
 from __future__ import annotations
@@ -131,7 +131,7 @@ def test_cross_project_oldest_first_list_merges_decisions_conversations_and_acti
             type="action",
             reason="Install pact-memory-mcp 27dff355",
             command="bash ~/Builds/install-pact-memory-mcp-27dff355.sh",
-            cwd="/home/developer/Builds",
+            cwd="/home/operator/Builds",
             dedupe_key="pending_install:pact-memory-mcp",
             version_key="27dff355",
             project_id=None,
@@ -152,12 +152,12 @@ def test_cross_project_oldest_first_list_merges_decisions_conversations_and_acti
     conv = needs_you_request_sync(
         NeedsYouRequestArgs(
             type="conversation",
-            reason="Triage asked whether to cut RC 8.3.38 now",
-            link="nexus://dm/triage/m_abc123",
+            reason="Triager asked whether to cut RC 8.3.38 now",
+            link="nexus://dm/triager/m_abc123",
             project_id=p1.id,
-            agent_id="a_triage",
-            agent_name="triage",
-            session_id="s_triage_1",
+            agent_id="a_triager",
+            agent_name="triager",
+            session_id="s_triager_1",
             message_id="m_abc123",
         ),
         app_handle=handle,
@@ -192,7 +192,7 @@ def test_cross_project_oldest_first_list_merges_decisions_conversations_and_acti
             reason="Please answer D-1",
             link=dec.ref,
             project_id=p2.id,
-            agent_id="a_triage",
+            agent_id="a_triager",
         ),
         app_handle=handle,
         now_fn=clock,
@@ -442,7 +442,7 @@ def test_auto_clear_decision_conversation_and_action_plus_notifier_isolation(env
         # Requesting attention on an already-decided decision refuses cleanly
         with pytest.raises(ValueError, match="already decided"):
             needs_you_request_sync(
-                NeedsYouRequestArgs(type="decision", reason="Re-ping", link=dec.ref, agent_id="a_vector"),
+                NeedsYouRequestArgs(type="decision", reason="Re-ping", link=dec.ref, agent_id="a_validator"),
                 app_handle=handle,
                 now_fn=clock,
             )
@@ -467,9 +467,9 @@ def test_auto_clear_decision_conversation_and_action_plus_notifier_isolation(env
             NeedsYouRequestArgs(
                 type="conversation",
                 reason="Question 1",
-                agent_id="a_vector",
-                agent_name="vector",
-                session_id="s_vector_1",
+                agent_id="a_validator",
+                agent_name="validator",
+                session_id="s_validator_1",
                 message_id="m_1",
             ),
             app_handle=handle,
@@ -480,8 +480,8 @@ def test_auto_clear_decision_conversation_and_action_plus_notifier_isolation(env
                 type="action",
                 reason="Run migration script",
                 command="python3 migrate.py",
-                agent_id="a_vector",
-                agent_name="vector",
+                agent_id="a_validator",
+                agent_name="validator",
             ),
             app_handle=handle,
             now_fn=clock,
@@ -492,10 +492,10 @@ def test_auto_clear_decision_conversation_and_action_plus_notifier_isolation(env
             NeedsYouRequestArgs(
                 type="conversation",
                 reason="Follow-up after reply",
-                dedupe_key="conv:vector:followup",
-                agent_id="a_vector",
-                agent_name="vector",
-                session_id="s_vector_1",
+                dedupe_key="conv:validator:followup",
+                agent_id="a_validator",
+                agent_name="validator",
+                session_id="s_validator_1",
                 message_id="m_2",
             ),
             app_handle=handle,
@@ -503,7 +503,7 @@ def test_auto_clear_decision_conversation_and_action_plus_notifier_isolation(env
         )
 
         cleared = needs_you_clear_for_reply_sync(
-            NeedsYouClearForReplyArgs(agent_name="vector@desktop", replied_at_ms=reply_ts_ms),
+            NeedsYouClearForReplyArgs(agent_name="validator@desktop", replied_at_ms=reply_ts_ms),
             app_handle=handle,
             now_fn=clock,
         )
@@ -550,7 +550,7 @@ async def test_mcp_hub_plugin_tools_request_and_resolve_attention(env: dict[str,
     registry = PluginToolRegistry(PluginToolPermissionStore(env["home"] / "tool-perms.sqlite3"))
     load_bundled_plugins(tool_registry=registry)
     handle = env["handle"]
-    local = PluginToolCaller(agent_id="a_kernel", name="kernel", session_id="s_k1", origin="local")
+    local = PluginToolCaller(agent_id="a_engineer", name="engineer", session_id="s_k1", origin="local")
     remote = PluginToolCaller(agent_id="a_remote", name="remote", origin="remote")
 
     # Remote caller refused
@@ -580,7 +580,7 @@ async def test_mcp_hub_plugin_tools_request_and_resolve_attention(env: dict[str,
     sc = res["structuredContent"]
     assert sc["created"] is True
     assert sc["notified"] is True
-    assert sc["item"]["agentId"] == "a_kernel"
+    assert sc["item"]["agentId"] == "a_engineer"
     assert sc["item"]["dedupeKey"] == "pending_install:lens"
 
     # Idempotent resolve via MCP tool
@@ -631,7 +631,7 @@ def test_unix_socket_and_cli_attention_roundtrip(
         status = await door.start()
         assert status.state == "listening", status.reason
         try:
-            # 1. CLI request matching T-1639 exact flags
+            # 1. CLI request matching exact flags
             rc1 = await asyncio.to_thread(
                 cli_mod.main,
                 [
@@ -652,7 +652,7 @@ def test_unix_socket_and_cli_attention_roundtrip(
                     "--command",
                     "bash ~/Builds/install-pact-memory-mcp-27dff355.sh",
                     "--cwd",
-                    "/home/developer/Builds",
+                    "/home/operator/Builds",
                     "--metadata",
                     '{"component":"pact-memory-mcp"}',
                     "--who",

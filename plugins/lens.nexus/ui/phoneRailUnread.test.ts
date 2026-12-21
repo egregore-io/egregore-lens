@@ -188,7 +188,7 @@ describe("phone rail unread", () => {
         await Promise.resolve();
         expect(visible).toHaveBeenLastCalledWith(true);
         // Never force synchronous getClientRects() reflows inside the MutationObserver
-        // microtask when uncovering a previously drawn pane (T-1909).
+        // microtask when uncovering a previously drawn pane.
         expect(rectSpy.mock.calls.length).toBe(beforeRectCalls);
       }
     } finally {

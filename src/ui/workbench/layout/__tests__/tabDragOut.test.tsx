@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-1806 (re-ported from T-910 story 4, popout-v5 A): a tab dragged past the window's edge and let go with no pane
+// (shared window handling, popout design A): a tab dragged past the window's edge and let go with no pane
 // taking it moves to a new OS window there. A tab dragged from another window is not taken
 // by this window's panes (it pops out of its own window instead).
 import { act, cleanup, createEvent, fireEvent, render } from "@testing-library/react";
@@ -23,7 +23,7 @@ afterEach(() => {
 function mount() {
   const ids = createIdFactory();
   // Tabbed in beside main's chat, so the pane shows its tab strip.
-  const opened = openTab(createDefaultLayout(ids), { kind: "chat", sessionId: "s-timber", title: "Timber" }, ids, { asTab: true });
+  const opened = openTab(createDefaultLayout(ids), { kind: "chat", sessionId: "s-tech", title: "Tech" }, ids, { asTab: true });
   let layout!: ReturnType<typeof useLayoutPort>;
   function Workbench() {
     layout = useLayoutPort();
@@ -38,7 +38,7 @@ function mount() {
       </WorkbenchEngineProvider>
     </LensRuntimeProvider>,
   );
-  return { view, theo: opened.surfaceId, get layout() { return layout; } };
+  return { view, tech: opened.surfaceId, get layout() { return layout; } };
 }
 
 function dragEnd(element: Element, at: { clientX: number; clientY: number; screenX: number; screenY: number }, dropEffect: string) {
@@ -50,9 +50,9 @@ function dragEnd(element: Element, at: { clientX: number; clientY: number; scree
 describe("dragging a tab out of the window", () => {
   it("let go outside the window with no pane taking it, the tab moves to a new OS window there", async () => {
     const harness = mount();
-    const moveTabsToWindow = vi.fn(async () => ({ ok: true as const, windowId: "popout-x1", surfaceIds: [harness.theo] }));
+    const moveTabsToWindow = vi.fn(async () => ({ ok: true as const, windowId: "popout-x1", surfaceIds: [harness.tech] }));
     vi.stubGlobal("lensElectron", { moveTabsToWindow });
-    const tab = harness.view.container.querySelector(`[data-surface-tab="${harness.timber}"]`)!;
+    const tab = harness.view.container.querySelector(`[data-surface-tab="${harness.tech}"]`)!;
     await act(async () => {
       dragEnd(tab, { clientX: window.innerWidth + 40, clientY: 30, screenX: 1700, screenY: 200 }, "none");
       await new Promise((resolve) => setTimeout(resolve, 0));
@@ -61,14 +61,14 @@ describe("dragging a tab out of the window", () => {
     const payload = (moveTabsToWindow.mock.calls[0] as unknown as [{ target: { kind: string; bounds?: { x?: number; y?: number } }; tabs: Array<{ surfaceId: string }> }])[0];
     expect(payload.target.kind).toBe("new");
     expect(payload.target.bounds).toMatchObject({ x: 1580, y: 180 });
-    expect(payload.tabs.map((entry) => entry.surfaceId)).toEqual([harness.theo]);
+    expect(payload.tabs.map((entry) => entry.surfaceId)).toEqual([harness.tech]);
   });
 
   it("let go inside the window, or taken by a pane, nothing pops out", async () => {
     const harness = mount();
     const moveTabsToWindow = vi.fn();
     vi.stubGlobal("lensElectron", { moveTabsToWindow });
-    const tab = harness.view.container.querySelector(`[data-surface-tab="${harness.timber}"]`)!;
+    const tab = harness.view.container.querySelector(`[data-surface-tab="${harness.tech}"]`)!;
     await act(async () => {
       dragEnd(tab, { clientX: 20, clientY: 20, screenX: 20, screenY: 20 }, "none");
       dragEnd(tab, { clientX: window.innerWidth + 40, clientY: 30, screenX: 1700, screenY: 200 }, "move");

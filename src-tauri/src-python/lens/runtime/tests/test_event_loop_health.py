@@ -1,4 +1,4 @@
-"""Tests for T-1909 preferred asyncio event loop selection (uvloop + fallback) and startup logging."""
+"""Tests for preferred asyncio event loop selection (uvloop + fallback) and startup logging."""
 
 from __future__ import annotations
 

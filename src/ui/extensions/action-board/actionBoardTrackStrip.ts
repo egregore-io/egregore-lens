@@ -1,5 +1,5 @@
 /**
- * The track tabs scroll sideways when they do not fit (hand check 2026-11-25:
+ * The track tabs scroll sideways when they do not fit (hand check
  * at 1100 px the active "All tasks" sat cut at the right edge). This keeps the
  * active tab whole in view, with a little room past it, and marks which edges
  * have more tabs beyond them (`data-more`: start, end or both) for the fade.

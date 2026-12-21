@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 //
-// T-910 r2.3 (Timber, review of cfd6b9d76, finding 3 and the node precision
+// (Sender, review of cfd6b9d76, finding 3 and the node precision
 // point): the owners of a backend watch (the shared runtime watch hub and the
 // hook-request store) keep their release obligation through the real plugin
 // invoke seam until it is sent. A failed or refused unwatch is retried, not
@@ -175,7 +175,7 @@ describe("observer cleanup keys carry the node", () => {
     const { ctx } = seamCtx();
     fillCleanupLane(ctx, hold);
     await flush();
-    const identity = { name: "vertex", agentId: "a_vertex", sessionId: "s_same", gateway };
+    const identity = { name: "announcer", agentId: "a_announcer", sessionId: "s_same", gateway };
     const keyA = observerCleanupKey({ ...identity, node: "box-a" });
     const keyB = observerCleanupKey({ ...identity, node: "box-b" });
     expect(keyA).not.toBe(keyB);

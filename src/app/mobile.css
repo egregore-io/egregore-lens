@@ -159,7 +159,7 @@ html[data-lens-phone] {
     flex: 0 1 auto; min-width: 0; font-size: 15px; color: var(--lens-text-secondary);
   }
   .lens-phone-title-slot .lucide-chevron-down { width: 16px; height: 16px; flex: none; color: var(--lens-text-muted); }
-  /* T-1750: the whole name button switches agents; a swipe up starts here only. */
+  /* the whole name button switches agents; a swipe up starts here only. */
   .lens-phone-head .lens-phone-identity[data-agent-switch] {
     padding-inline: 6px; touch-action: none; user-select: none; -webkit-touch-callout: none;
   }
@@ -289,6 +289,17 @@ html[data-lens-phone] {
       }
       & button { flex: none; touch-action: manipulation; }
       & svg { width: 18px; height: 18px; stroke-width: 1.7; }
+      /* Edit's Cancel and Done read as one line, icon then label. */
+      & :is(.lens-ws-customize, .lens-ws-cancel) {
+        display: inline-flex;
+        align-items: center;
+        flex-direction: row;
+        gap: var(--lens-space-1);
+        min-width: 44px;
+        min-height: 44px;
+        padding-inline: var(--lens-space-2);
+        font-size: var(--lens-text-tiny);
+      }
     }
     & > .lens-files-grip {
       position: absolute;
@@ -304,23 +315,12 @@ html[data-lens-phone] {
     }
     & .lens-ws-section { margin-bottom: 8px; }
     & .lens-ws-bar { margin-bottom: 0; }
-    & .lens-ws-bar span { background: none; }
-    & .lens-ws-bar button, & .lens-ws-tab, & .lens-ws-more-tabs {
+    & .lens-ws-rule { background: none; }
+    & .lens-ws-rule::before { content: none; }
+    & .lens-ws-bar button, & .lens-ws-tab, & .lens-ws-entry, & .lens-ws-more {
       min-height: 44px;
       min-width: 44px;
     }
-    & .lens-ws-more-tabs {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      gap: 6px;
-      width: 100%;
-      border: none;
-      background: transparent;
-      color: var(--lens-text-secondary);
-      font: 500 13px var(--lens-font-ui);
-    }
-    & .lens-ws-more-tabs[aria-expanded=true] svg { transform: rotate(180deg); }
     & .lens-rl-foot { margin: 0; padding: 0 12px; border: 0; }
     & .lens-rl-foot:not(:has(.lens-rl-footer-plugins > div > *)) { display: none; }
     & .lens-workspace-dock {
@@ -381,7 +381,7 @@ html[data-lens-phone] {
   }
 }
 
-/* T-1322. One scrollable lane below the phone title, outside chat layout. */
+/*. One scrollable lane below the phone title, outside chat layout. */
 html[data-lens-phone] .lens-toast-viewport {
   --banner-top: calc(env(safe-area-inset-top) + var(--phone-head) + var(--phone-request-height, 0px) + 8px);
   inset: calc(var(--mobile-top, 0px) + var(--banner-top)) max(12px, env(safe-area-inset-right)) auto max(12px, env(safe-area-inset-left));

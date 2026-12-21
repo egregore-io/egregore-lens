@@ -616,7 +616,7 @@ def test_ingest_indexes_current_session_pact_tool_errors(tmp_path: Path, monkeyp
                     "kind": "tool_call",
                     "name": "file_manager_read",
                     "params": {
-                        "path": "/home/developer/Projects/egregore-v2/egregore/core/messaging/scheduler.py"
+                        "path": "/home/operator/Projects/egregore-v2/egregore/core/messaging/scheduler.py"
                     },
                     "status": "error",
                     "error": "Error invoking remote method",

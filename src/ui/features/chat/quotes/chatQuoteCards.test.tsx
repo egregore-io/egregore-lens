@@ -16,7 +16,7 @@ const QUOTE: ChatQuote = {
   id: "q1",
   rowId: "r1",
   text: "the stall is a queue deadlock\non same-second sends",
-  author: "falcon",
+  author: "fixer",
   authorKind: "agent",
   timestamp: Date.UTC(2026, 10, 23, 6, 2),
   messageId: "m_4079e6ae",
@@ -29,14 +29,14 @@ describe("quoted message rendering", () => {
     const view = render(<ChatTurn role={role} content={WIRE} timestamp={1} />);
     const card = view.container.querySelector("figure.lens-chat-quote");
     expect(card).not.toBeNull();
-    expect(card!.querySelector("figcaption")!.textContent).toContain("falcon");
+    expect(card!.querySelector("figcaption")!.textContent).toContain("fixer");
     expect(card!.querySelector("figcaption")!.textContent).toContain("#nexus-dev");
     expect(card!.querySelector("blockquote")!.textContent).toBe(
       "the stall is a queue deadlock\non same-second sends",
     );
     expect(screen.getByText("can you prove it?")).toBeTruthy();
     expect(view.container.textContent).not.toContain("> Quoting");
-    expect(view.container.textContent).not.toContain("Quoting falcon");
+    expect(view.container.textContent).not.toContain("Quoting fixer");
   });
 
   it("opens the quoted message from the attribution when it is in this transcript", () => {
@@ -48,13 +48,13 @@ describe("quoted message rendering", () => {
         <ChatTurn role="user" content={WIRE} timestamp={1} />
       </ChatQuoteNavigationContext.Provider>,
     );
-    fireEvent.click(screen.getByRole("button", { name: /fink/ }));
+    fireEvent.click(screen.getByRole("button", { name: /fixer/ }));
     expect(reveal).toHaveBeenCalledWith("m_4079e6ae");
   });
 
   it("keeps the attribution as plain text when the original is not here", () => {
     render(<ChatTurn role="user" content={WIRE} timestamp={1} />);
-    expect(screen.queryByRole("button", { name: /fink/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /fixer/ })).toBeNull();
   });
 
   it("renders an ordinary message without quote cards", () => {

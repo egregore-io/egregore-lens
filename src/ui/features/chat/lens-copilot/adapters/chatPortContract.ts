@@ -14,7 +14,7 @@ export function chatPortToContract(
     chatBinding?: ChatContract["core"]["identity"]["chatBinding"];
     localSessionFolder?: string;
     retryLocalSessionFolder?(): void;
-    /** T-969: the pane's own Brief and project actions for this session. */
+    /** the pane's own Brief and project actions for this session. */
     ownership?: Pick<
       ChatContract["core"]["composer"],
       "inspectBrief" | "inspectBriefUnavailableReason" | "projectScope"

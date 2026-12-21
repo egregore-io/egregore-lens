@@ -1,4 +1,4 @@
-// Shared viewport/interaction gate for reference chips (T-662).
+// Shared viewport/interaction gate for reference chips.
 // Off-screen chips in long chats stay dormant until they scroll near the
 // viewport (ONE shared IntersectionObserver) or are hovered/focused/clicked.
 // When IntersectionObserver is unavailable (e.g. jsdom unit tests without a

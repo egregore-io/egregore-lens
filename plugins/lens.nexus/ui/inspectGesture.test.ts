@@ -5,8 +5,8 @@ describe("inspect gesture: the brief is the main pane's own", () => {
   it("reads the main Nexus conversation's lane from the pane the gesture names", () => {
     expect(mainInspectLane({ mainContributionId: "nexus-conversation", mainSurfaceParams: { mode: "thread", target: " core-leads ", gatewayUrl: "http://g" } }))
       .toEqual({ mode: "thread", target: "core-leads", gatewayUrl: "http://g" });
-    expect(mainInspectLane({ mainContributionId: "nexus-conversation", mainSurfaceParams: { mode: "session", target: "harbor", agentId: "a1", sessionId: "s_475" } }))
-      .toEqual({ mode: "session", target: "harbor", agentId: "a1", sessionId: "s_475" });
+    expect(mainInspectLane({ mainContributionId: "nexus-conversation", mainSurfaceParams: { mode: "session", target: "integrator", agentId: "a1", sessionId: "s_475" } }))
+      .toEqual({ mode: "session", target: "integrator", agentId: "a1", sessionId: "s_475" });
   });
 
   it("claims nothing for another contribution, a missing pane identity, or a pane with no target", () => {
@@ -85,28 +85,28 @@ describe("inspect gesture: the brief is the main pane's own", () => {
           resolverId: "lens.nexus.conversation",
           target: {
             mode: "session",
-            target: "BuildboxCodex@remote-builder",
+            target: "BuildboxCodex@buildbox-1",
             agentId: "a_codex",
             sessionId: "s_codex",
-            node: "remote-builder",
+            node: "Buildbox-1",
             gatewayUrl: "http://g",
           },
         },
         mainSurfaceParams: {
           mode: "session",
-          target: "BuildboxCodex@remote-builder",
+          target: "BuildboxCodex@buildbox-1",
           agentId: "a_codex",
           sessionId: "s_codex",
-          node: "remote-builder",
+          node: "buildbox-1",
           gatewayUrl: "http://g",
         },
       }),
     ).toEqual({
       mode: "session",
-      target: "BuildboxCodex@remote-builder",
+      target: "BuildboxCodex@buildbox-1",
       agentId: "a_codex",
       sessionId: "s_codex",
-      node: "remote-builder",
+      node: "buildbox-1",
       gatewayUrl: "http://g",
     });
 
@@ -119,15 +119,15 @@ describe("inspect gesture: the brief is the main pane's own", () => {
           resolverId: "lens.nexus.conversation",
           target: {
             mode: "session",
-            target: "BuildboxCodex@remote-builder",
+            target: "BuildboxCodex@buildbox-1",
             agentId: "a_codex",
             sessionId: "s_codex",
-            node: "remote-builder",
+            node: "buildbox-1",
           },
         },
         mainSurfaceParams: {
           mode: "session",
-          target: "BuildboxCodex@remote-builder",
+          target: "BuildboxCodex@buildbox-1",
           agentId: "a_codex",
           sessionId: "s_codex",
           node: "agent-box",

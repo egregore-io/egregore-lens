@@ -2,6 +2,7 @@ import { test } from "vitest";
 import assert from "node:assert/strict";
 
 import {
+  activateSurfaceInTree,
   chatPaneBindingSurfaceId,
   closeRegion,
   createDefaultLayout,
@@ -60,8 +61,8 @@ function regionKinds(state: WorkbenchLayoutState, region: "main" | "right" | "bo
 // --- Persistence ------------------------------------------------------------
 
 /**
- * T-910 r2: a restored main pane keeps only its shown tab and deliberate
- * (`tabbedIn`) tabs (migration tested in layoutRollback.t910.test.ts). These
+ * a restored main pane keeps only its shown tab and deliberate
+ * (`tabbedIn`) tabs (migration tested in layoutRollback.test.ts). These
  * fixtures are about binding normalization across several main tabs, so they
  * mark main's tabs deliberate to keep them through the restore.
  */
@@ -160,7 +161,7 @@ test("surface rehydration schema classifies every SurfaceInstance field", () => 
       "regionClaim",
       "remappedFromSurfaceId",
       "sessionId",
-      // T-910 r2: a deliberate tab-in persists (kept by the main-pane restore).
+      // a deliberate tab-in persists (kept by the main-pane restore).
       "tabbedIn",
       "title",
     ].sort(),
@@ -282,11 +283,10 @@ test("deserialize normalizes the old default right split into tabs", () => {
 
   const restored = deserializeLayout(JSON.stringify(oldDefaultSplit));
   assert.ok(restored);
-  // The right rail boots CLOSED (Owner 2026-07-05); the normalized tab stack
-  // survives as previousTree for a hand-reopen.
-  assert.equal(restored.regions.right.mode, "closed");
-  assert.equal(restored.regions.right.tree, null);
-  const stashed = restored.regions.right.previousTree;
+  // The right rail restores as it was left, open, with the
+  // old default split normalized into one tab stack.
+  assert.equal(restored.regions.right.mode, "open");
+  const stashed = restored.regions.right.tree;
   assert.ok(stashed);
   assert.equal(leaves(stashed).length, 1);
   assert.deepEqual(
@@ -331,7 +331,7 @@ test("deserialize preserves bottom dock when it contains logs", () => {
   assert.equal(restored.regions.bottom.mode, "open");
   // A surface-driven region open carries ONLY the arriving surface — the
   // default stack (shell) is seeded solely when a user opens an empty rail
-  // by hand (Owner 2026-07-05: no more Files/shell tagging along).
+  // by hand (no more Files/shell tagging along).
   assert.deepEqual(regionKinds(restored, "bottom"), ["logs"]);
 });
 
@@ -399,9 +399,9 @@ test("deserialize preserves explicit right panes", () => {
 
   const restored = deserializeLayout(JSON.stringify(explicitSplit));
   assert.ok(restored);
-  // Boot-closed right rail: the explicit split is preserved — as previousTree.
-  assert.equal(restored.regions.right.mode, "closed");
-  const stashed = restored.regions.right.previousTree;
+  // The right rail restores open with the explicit split preserved.
+  assert.equal(restored.regions.right.mode, "open");
+  const stashed = restored.regions.right.tree;
   assert.ok(stashed);
   assert.equal(leaves(stashed).length, 2);
   assert.deepEqual(
@@ -617,8 +617,8 @@ test("preserves a valid terminalBinding across serialize -> deserialize", () => 
   const terminalBinding = {
     endpoint: {
       providerId: "lens.plugins.nexus.terminal",
-      endpointId: "agent:harbor",
-      title: "harbor",
+      endpointId: "agent:helper",
+      title: "helper",
       writable: true,
     },
   } as const;
@@ -712,7 +712,7 @@ test("deserializeLayout and normalizeLayoutChatBindings preserve deliberate same
       target: {
         mode: "session",
         gatewayUrl: "http://127.0.0.1:4100",
-        agentId: "a_alpha",
+        agentId: "a_ace",
         sessionId: "s_1",
       },
     };
@@ -720,7 +720,7 @@ test("deserializeLayout and normalizeLayoutChatBindings preserve deliberate same
       createDefaultLayout(ids),
       {
         kind: "extension",
-        title: "alpha",
+        title: "ace",
         regionAffinity: "main",
         placement: "tab",
         extensionId: "lens.testsplit",
@@ -761,9 +761,9 @@ test("deserializeLayout and normalizeLayoutChatBindings preserve deliberate same
       resolverId,
       target: {
         mode: "session",
-        target: "alpha",
+        target: "ace",
         gatewayUrl: "http://127.0.0.1:4100",
-        agentId: "a_alpha",
+        agentId: "a_ace",
         sessionId: "s_1",
       },
     };
@@ -857,9 +857,9 @@ test("migrates legacy nexus-side-chat (with and without chatBinding) to nexus-co
       resolverId: "lens.nexus.conversation",
       target: {
         mode: "session",
-        target: "alpha",
-        agentId: "a_alpha",
-        sessionId: "s_alpha",
+        target: "ace",
+        agentId: "a_ace",
+        sessionId: "s_ace",
         gatewayUrl: "http://127.0.0.1:4100",
       },
     };
@@ -906,32 +906,32 @@ test("migrates legacy nexus-side-chat (with and without chatBinding) to nexus-co
         [legacySideIdNoBinding]: {
           id: legacySideIdNoBinding,
           kind: "extension",
-          title: "alpha",
+          title: "ace",
           closePolicy: "close-region-if-last",
           regionAffinity: "right",
           extensionId: "lens.nexus",
           extensionSurfaceId: "nexus-side-chat",
           params: {
             mode: "session",
-            target: "alpha",
-            agentId: "a_alpha",
-            sessionId: "s_alpha",
+            target: "ace",
+            agentId: "a_ace",
+            sessionId: "s_ace",
             gatewayUrl: "http://127.0.0.1:4100",
           },
         },
         [dupConversationId]: {
           id: dupConversationId,
           kind: "extension",
-          title: "alpha",
+          title: "ace",
           closePolicy: "close-leaf",
           regionAffinity: "main",
           extensionId: "lens.nexus",
           extensionSurfaceId: "nexus-conversation",
           params: {
             mode: "session",
-            target: "alpha",
-            agentId: "a_alpha",
-            sessionId: "s_alpha",
+            target: "ace",
+            agentId: "a_ace",
+            sessionId: "s_ace",
             gatewayUrl: "http://127.0.0.1:4100",
           },
           chatBinding: legacyRailBinding,
@@ -980,34 +980,34 @@ test("migrates legacy nexus-side-chat (with and without chatBinding) to nexus-co
     assert.ok(restored);
 
     // 1. nexus-side-chat migrated to nexus-conversation with synthesized canonical chatBinding,
-    // and deduplicated with dupConversationId down to ONE Alpha surface.
+    // and deduplicated with dupConversationId down to ONE Developer surface.
     const specialistSurfaces = Object.values(restored.surfaces).filter(
-      (s) => s.extensionSurfaceId === "nexus-conversation" && s.params?.agentId === "a_alpha",
+      (s) => s.extensionSurfaceId === "nexus-conversation" && s.params?.agentId === "a_ace",
     );
     assert.equal(specialistSurfaces.length, 1);
     assert.equal(specialistSurfaces[0]?.extensionSurfaceId, "nexus-conversation");
     assert.deepEqual(specialistSurfaces[0]?.chatBinding?.target, {
       mode: "session",
       gatewayUrl: "http://127.0.0.1:4100",
-      agentId: "a_alpha",
-      sessionId: "s_alpha",
+      agentId: "a_ace",
+      sessionId: "s_ace",
     });
 
-    // Newly opening the same Alpha session reuses the migrated single surface.
+    // Newly opening the same Developer session reuses the migrated single surface.
     const reopenedSpecialist = openSurface(
       restored,
       {
         kind: "extension",
-        title: "alpha",
+        title: "ace",
         extensionId: "lens.nexus",
         extensionSurfaceId: "nexus-conversation",
         regionAffinity: "main",
         navProvenance: markNavDriven("to"),
         params: {
           mode: "session",
-          target: "alpha",
-          agentId: "a_alpha",
-          sessionId: "s_alpha",
+          target: "ace",
+          agentId: "a_ace",
+          sessionId: "s_ace",
           gatewayUrl: "http://127.0.0.1:4100",
         },
         chatBinding: {
@@ -1015,8 +1015,8 @@ test("migrates legacy nexus-side-chat (with and without chatBinding) to nexus-co
           target: {
             mode: "session",
             gatewayUrl: "http://127.0.0.1:4100",
-            agentId: "a_alpha",
-            sessionId: "s_alpha",
+            agentId: "a_ace",
+            sessionId: "s_ace",
           },
         },
       },
@@ -1049,7 +1049,7 @@ test("migrates legacy nexus-side-chat (with and without chatBinding) to nexus-co
   }
 });
 
-test("regression (Hold 1): preserves intentional pre-upgrade splitSurface clones while migrating their bindings and surfaceIds", () => {
+test("preserves intentional pre-upgrade splitSurface clones while migrating their bindings and surfaceIds", () => {
   const dispose = registerChatPaneBindingResolver({
     id: "lens.nexus.conversation",
     normalizeTarget(raw) {
@@ -1119,32 +1119,32 @@ test("regression (Hold 1): preserves intentional pre-upgrade splitSurface clones
         [nexusSplitA]: {
           id: nexusSplitA,
           kind: "extension",
-          title: "alpha",
+          title: "ace",
           closePolicy: "close-leaf",
           regionAffinity: "main",
           extensionId: "lens.nexus",
           extensionSurfaceId: "nexus-side-chat",
           params: {
             mode: "session",
-            target: "alpha",
-            agentId: "a_alpha",
-            sessionId: "s_alpha",
+            target: "ace",
+            agentId: "a_ace",
+            sessionId: "s_ace",
             gatewayUrl: "http://127.0.0.1:4100",
           },
         },
         [nexusSplitB]: {
           id: nexusSplitB,
           kind: "extension",
-          title: "alpha (split)",
+          title: "ace (split)",
           closePolicy: "close-leaf",
           regionAffinity: "main",
           extensionId: "lens.nexus",
           extensionSurfaceId: "nexus-side-chat",
           params: {
             mode: "session",
-            target: "alpha",
-            agentId: "a_alpha",
-            sessionId: "s_alpha",
+            target: "ace",
+            agentId: "a_ace",
+            sessionId: "s_ace",
             gatewayUrl: "http://127.0.0.1:4100",
           },
         },
@@ -1170,8 +1170,8 @@ test("regression (Hold 1): preserves intentional pre-upgrade splitSurface clones
       assert.deepEqual(restored.surfaces[id]?.chatBinding?.target, {
         mode: "session",
         gatewayUrl: "http://127.0.0.1:4100",
-        agentId: "a_alpha",
-        sessionId: "s_alpha",
+        agentId: "a_ace",
+        sessionId: "s_ace",
       });
     }
   } finally {
@@ -1179,7 +1179,7 @@ test("regression (Hold 1): preserves intentional pre-upgrade splitSurface clones
   }
 });
 
-test("regression serializes and deserializes floating overlay returnTo (anchor, null, and legacy undefined)", () => {
+test("serializes and deserializes floating overlay returnTo (anchor, null, and legacy undefined)", () => {
   const ids = createIdFactory();
   const base = restoreRegion(createDefaultLayout(ids), "right", ids);
   const filesId = surfaceIdsInTree(base.regions.right.tree)[0]!;
@@ -1391,7 +1391,7 @@ test("reuses a restored name-only unbound channel-chip tab on re-click while kee
   );
 });
 
-test("regression round-trips left-rail panes and chromeMode/railDomain inside surface-tiling-layout and migrates legacy railShell one-way", () => {
+test("round-trips left-rail panes and chromeMode/railDomain inside surface-tiling-layout and migrates legacy railShell one-way", () => {
   const ids = createIdFactory();
   const opened = openLeftRailPanes(
     setLeftRailChrome(createDefaultLayout(ids), {
@@ -1541,14 +1541,15 @@ test("opening a right-rail chat tab updates leaf.surfaceId and survives reload +
   assert.deepEqual(rightLeaves[0]?.tabSurfaceIds, [pa.surfaceId, coordinator.surfaceId]);
   assert.equal(state.regions.right.activeSurfaceId, coordinator.surfaceId);
 
-  // Full desktop reload closes the right rail onto previousTree; reopening
-  // restores triage (never PA).
+  // A full reload restores the rail open on manager (never PA); closing and
+  // reopening it keeps manager too.
   const reloaded = deserializeLayout(serializeLayout(state));
   assert.ok(reloaded);
-  assert.equal(reloaded.regions.right.mode, "closed");
-  assert.equal(reloaded.regions.right.previousActiveSurfaceId, coordinator.surfaceId);
+  assert.equal(reloaded.regions.right.mode, "open");
+  assert.equal(reloaded.regions.right.activeSurfaceId, coordinator.surfaceId);
+  assert.equal(leaves(reloaded.regions.right.tree)[0]?.surfaceId, coordinator.surfaceId);
 
-  const reopened = restoreRegion(reloaded, "right", ids);
+  const reopened = restoreRegion(closeRegion(reloaded, "right"), "right", ids);
   assert.equal(reopened.regions.right.mode, "open");
   assert.equal(reopened.regions.right.activeSurfaceId, coordinator.surfaceId);
   assert.equal(leaves(reopened.regions.right.tree)[0]?.surfaceId, coordinator.surfaceId);
@@ -1610,7 +1611,7 @@ test("legacy persisted right rail with stale leaf.surfaceId restores region.acti
   assert.notEqual(pa.surfaceId, coordinator.surfaceId);
 
   // Simulate a pre-fix persisted snapshot where region.activeSurfaceId was
-  // triage while leaf.surfaceId remained stuck on PA.
+  // manager while leaf.surfaceId remained stuck on PA.
   const leaf = leaves(state.regions.right.tree)[0]!;
   const legacyState: WorkbenchLayoutState = {
     ...state,
@@ -1665,3 +1666,55 @@ test("closeRegion + restoreRegion preserves active surface in a split right rail
   assert.equal(reopened.regions.right.mode, "open");
   assert.equal(reopened.regions.right.activeSurfaceId, second.surfaceId);
 });
+
+test("deserialize repairs a stored rail or dock size outside the drag range", () => {
+  const state = defaultState();
+  const sane = deserializeLayout(serializeLayout(state))!;
+  for (const bad of [0, null, 0.001, 7, "wide", -1]) {
+    const raw = JSON.parse(serializeLayout(state));
+    raw.regions.right.size = bad;
+    raw.regions.left.size = bad;
+    raw.regions.bottom.size = bad;
+    const restored = deserializeLayout(JSON.stringify(raw));
+    assert.ok(restored, `layout with size ${String(bad)} still restores`);
+    assert.equal(restored.regions.right.size, sane.regions.right.size, `right size ${String(bad)}`);
+    assert.equal(restored.regions.left.size, sane.regions.left.size, `left size ${String(bad)}`);
+    assert.equal(restored.regions.bottom.size, sane.regions.bottom.size, `bottom size ${String(bad)}`);
+  }
+  const raw = JSON.parse(serializeLayout(state));
+  raw.regions.right.size = 0.42;
+  assert.equal(deserializeLayout(JSON.stringify(raw))!.regions.right.size, 0.42, "a size in range is kept");
+});
+
+test("deserialize restores the right rail exactly as it was left: open, closed, tab and width", () => {
+  const ids = createIdFactory();
+  const base = createDefaultLayout(ids);
+  const files = openSurface(base, { kind: "files", title: "Files", regionAffinity: "right", placement: "tab", cardinality: 1 }, ids);
+  const logs = openSurface(files.state, { kind: "logs", title: "Logs", regionAffinity: "right", placement: "tab" }, ids);
+  const open = resizeRegionForTest(focusRightTab(logs.state, files.surfaceId), 0.37);
+  const restoredOpen = deserializeLayout(serializeLayout(open))!;
+  assert.equal(restoredOpen.regions.right.mode, "open");
+  assert.equal(restoredOpen.regions.right.activeSurfaceId, files.surfaceId);
+  assert.equal(restoredOpen.regions.right.size, 0.37);
+  assert.deepEqual(surfaceIdsInTree(restoredOpen.regions.right.tree).sort(), [files.surfaceId, logs.surfaceId].sort());
+
+  const closed = closeRegion(open, "right");
+  const restoredClosed = deserializeLayout(serializeLayout(closed))!;
+  assert.equal(restoredClosed.regions.right.mode, "closed");
+  assert.equal(restoredClosed.regions.right.tree, null);
+  assert.equal(restoredClosed.regions.right.size, 0.37);
+  const reopened = restoreRegion(restoredClosed, "right", ids);
+  assert.equal(reopened.regions.right.activeSurfaceId, files.surfaceId);
+});
+
+function focusRightTab(state: WorkbenchLayoutState, surfaceId: string): WorkbenchLayoutState {
+  const right = state.regions.right;
+  return {
+    ...state,
+    regions: { ...state.regions, right: { ...right, tree: activateSurfaceInTree(right.tree!, surfaceId), activeSurfaceId: surfaceId } },
+  };
+}
+
+function resizeRegionForTest(state: WorkbenchLayoutState, size: number): WorkbenchLayoutState {
+  return { ...state, regions: { ...state.regions, right: { ...state.regions.right, size } } };
+}

@@ -28,7 +28,7 @@ from lens.domains.comments.tests.test_comment_admission import (  # noqa: F401 -
 
 def _admitted(store: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     s = scenario(store)
-    result = admit(store["db"], s["entry"].id, defaults(s, "prism", "bravo"))
+    result = admit(store["db"], s["entry"].id, defaults(s, "planner", "builder"))
     by_target = {r.recipient.target_id: r for r in result.recipients}
     return s, by_target
 
@@ -67,22 +67,22 @@ def _refused(code: str, call: Any) -> None:
 
 def test_a_reply_is_appended_with_honest_provenance_and_consumes_the_capability(store):
     s, by = _admitted(store)
-    token = read_token(by["prism"].credential_path)
-    receipt = reply(store["db"], by["prism"].request_id, token, "Checked.\n\tAll good.",
-                    metadata={"v": 1, "mentions": [{"recipient": by["bravo"].recipient.model_dump(), "label": "Bravo"}]})
+    token = read_token(by["planner"].credential_path)
+    receipt = reply(store["db"], by["planner"].request_id, token, "Checked.\n\tAll good.",
+                    metadata={"v": 1, "mentions": [{"recipient": by["builder"].recipient.model_dump(), "label": "Builder"}]})
 
     entries = _entries(s["thread"].id)
     reply_entry = entries[-1]
     assert (receipt.reply_entry_id, receipt.reply_ref) == (reply_entry.id, reply_entry.ref)
     assert (reply_entry.kind, reply_entry.source, reply_entry.author.type) == ("reply", "local_reply_door", "agent")
-    assert (reply_entry.author.id, reply_entry.author.label) == ("prism", "Prism")
+    assert (reply_entry.author.id, reply_entry.author.label) == ("planner", "Planner")
     assert reply_entry.reply_to_entry_id == s["entry"].id
     assert reply_entry.body == "Checked.\n\tAll good."
     assert reply_entry.recipients == [], "a reply's mentions never create recipients"
-    assert _capability(store["db"], by["prism"].request_id)[0] == "consumed"
+    assert _capability(store["db"], by["planner"].request_id)[0] == "consumed"
     assert len(db_rows(store["db"], "comment_reply_capabilities")) == 3, "nothing minted for mentions"
-    assert not Path(by["prism"].credential_path).exists()
-    # T-1170 B3: a ticket discussion's reply is queued on the board lane.
+    assert not Path(by["planner"].credential_path).exists()
+    # B3: a ticket discussion's reply is queued on the board lane.
     assert thread_changes(store["lane"])[-1][1]["change"] == "reply"
 
 
@@ -92,26 +92,26 @@ def test_an_identical_resubmission_recovers_the_receipt_even_after_expiry_or_clo
     from lens.schemas import CommentThreadStateArgs
 
     s, by = _admitted(store)
-    token = read_token(by["prism"].credential_path)
-    first = reply(store["db"], by["prism"].request_id, token, "Done.", metadata=None)
+    token = read_token(by["planner"].credential_path)
+    first = reply(store["db"], by["planner"].request_id, token, "Done.", metadata=None)
     run(comment_thread_close_impl(CommentThreadStateArgs(thread_id=s["thread"].id), _FakeHandle()))
     later = caps._now_ms() + 2 * 86_400_000
     monkeypatch.setattr(caps, "_now_ms", lambda: later)
     entries_before, emitted = _entries(s["thread"].id), len(store["events"])
     queued = len(store["lane"])
 
-    again = reply(store["db"], by["prism"].request_id, token, "Done.", metadata={"v": 1, "mentions": []})
+    again = reply(store["db"], by["planner"].request_id, token, "Done.", metadata={"v": 1, "mentions": []})
 
     assert again == first
     assert _entries(s["thread"].id) == entries_before
     assert len(store["events"]) == emitted
     assert len(store["lane"]) == queued, "a recovered receipt queues nothing on the board lane"
-    _refused("conflict", lambda: reply(store["db"], by["prism"].request_id, token, "Done!"))
+    _refused("conflict", lambda: reply(store["db"], by["planner"].request_id, token, "Done!"))
 
 
 def test_concurrent_identical_replies_consume_once_and_all_get_the_same_receipt(store):
     s, by = _admitted(store)
-    token = read_token(by["prism"].credential_path)
+    token = read_token(by["planner"].credential_path)
     results: list[Any] = []
     errors: list[BaseException] = []
     barrier = threading.Barrier(6)
@@ -119,7 +119,7 @@ def test_concurrent_identical_replies_consume_once_and_all_get_the_same_receipt(
     def submit() -> None:
         barrier.wait()
         try:
-            results.append(reply(store["db"], by["prism"].request_id, token, "Same answer."))
+            results.append(reply(store["db"], by["planner"].request_id, token, "Same answer."))
         except BaseException as exc:  # pragma: no cover - reported below
             errors.append(exc)
 
@@ -131,7 +131,7 @@ def test_concurrent_identical_replies_consume_once_and_all_get_the_same_receipt(
     assert errors == []
     assert len(results) == 6 and all(r == results[0] for r in results)
     assert [e.source for e in _entries(s["thread"].id)].count("local_reply_door") == 1
-    # T-1170 B3: one reply, so one thread.changed on the board lane.
+    # B3: one reply, so one thread.changed on the board lane.
     assert [key for key, payload in thread_changes(store["lane"]) if payload.get("change") == "reply"] == [
         f"thread:{s['thread'].id}"]
     assert [name for name, payload in store["events"] if payload.get("change") == "reply"] == []
@@ -139,19 +139,19 @@ def test_concurrent_identical_replies_consume_once_and_all_get_the_same_receipt(
 
 def test_invalid_capabilities_reveal_nothing_and_consume_nothing(store):
     s, by = _admitted(store)
-    token = read_token(by["prism"].credential_path)
+    token = read_token(by["planner"].credential_path)
     _refused("invalid_capability", lambda: reply(store["db"], "0" * 32, token))
-    _refused("invalid_capability", lambda: reply(store["db"], by["prism"].request_id, bytes(32)))
-    _refused("invalid_capability", lambda: reply(store["db"], by["bravo"].request_id, token))
+    _refused("invalid_capability", lambda: reply(store["db"], by["planner"].request_id, bytes(32)))
+    _refused("invalid_capability", lambda: reply(store["db"], by["builder"].request_id, token))
     from lens.domains.comments.capabilities import ReplyRefused
 
     for bad in ("   ", "x" * 8001, "bell\x07"):
         with pytest.raises((ReplyRefused, RuntimeError)):
-            reply(store["db"], by["prism"].request_id, token, bad)
+            reply(store["db"], by["planner"].request_id, token, bad)
     with pytest.raises(RuntimeError):
-        reply(store["db"], by["prism"].request_id, token, "ok", metadata={"v": 1, "send": True})
-    _refused("invalid_capability", lambda: reply(store["db"], by["prism"].request_id, token[:31]))
-    assert _capability(store["db"], by["prism"].request_id)[0] == "issued"
+        reply(store["db"], by["planner"].request_id, token, "ok", metadata={"v": 1, "send": True})
+    _refused("invalid_capability", lambda: reply(store["db"], by["planner"].request_id, token[:31]))
+    assert _capability(store["db"], by["planner"].request_id)[0] == "issued"
     assert len(_entries(s["thread"].id)) == 1
 
 
@@ -160,21 +160,21 @@ def test_untrusted_peers_are_refused(store, field):
     import os
 
     _s, by = _admitted(store)
-    token = read_token(by["prism"].credential_path)
+    token = read_token(by["planner"].credential_path)
     override = {"uid": os.geteuid() + 1, "store_identity_id": "f" * 32, "profile_binding": "pb1:" + "0" * 64}[field]
     peer = trusted_peer(store["db"], **{field: override})
-    _refused("invalid_capability", lambda: reply(store["db"], by["prism"].request_id, token, peer=peer))
-    assert _capability(store["db"], by["prism"].request_id)[0] == "issued"
+    _refused("invalid_capability", lambda: reply(store["db"], by["planner"].request_id, token, peer=peer))
+    assert _capability(store["db"], by["planner"].request_id)[0] == "issued"
 
 
 def test_expired_unconsumed_capabilities_refuse(store, monkeypatch):
     import lens.domains.comments.capabilities as caps
 
     _s, by = _admitted(store)
-    token = read_token(by["prism"].credential_path)
+    token = read_token(by["planner"].credential_path)
     later = caps._now_ms() + 86_400_001
     monkeypatch.setattr(caps, "_now_ms", lambda: later)
-    _refused("expired", lambda: reply(store["db"], by["prism"].request_id, token))
+    _refused("expired", lambda: reply(store["db"], by["planner"].request_id, token))
 
 
 # ---------------------------------------------------------------------------
@@ -186,12 +186,12 @@ def test_close_revokes_and_reopen_never_resurrects(store):
     from lens.schemas import CommentThreadStateArgs
 
     s, by = _admitted(store)
-    token = read_token(by["prism"].credential_path)
+    token = read_token(by["planner"].credential_path)
     run(comment_thread_close_impl(CommentThreadStateArgs(thread_id=s["thread"].id), _FakeHandle()))
     run(comment_thread_reopen_impl(CommentThreadStateArgs(thread_id=s["thread"].id), _FakeHandle()))
     assert {_capability(store["db"], r.request_id)[:2] for r in by.values()} == {("revoked", "thread_closed")}
     assert not any(Path(r.credential_path).exists() for r in by.values()), "tidied after commit"
-    _refused("revoked", lambda: reply(store["db"], by["prism"].request_id, token))
+    _refused("revoked", lambda: reply(store["db"], by["planner"].request_id, token))
 
 
 def test_recipient_removal_revokes_only_that_recipient(store):
@@ -200,12 +200,12 @@ def test_recipient_removal_revokes_only_that_recipient(store):
 
     s, by = _admitted(store)
     run(comment_recipient_remove_impl(CommentRecipientRemoveArgs(
-        thread_id=s["thread"].id, recipient_id=s["bravo"].id), _FakeHandle()))
-    assert _capability(store["db"], by["bravo"].request_id)[:2] == ("revoked", "recipient_removed")
-    assert not Path(by["bravo"].credential_path).exists()
-    assert _capability(store["db"], by["prism"].request_id)[0] == "issued"
+        thread_id=s["thread"].id, recipient_id=s["builder"].id), _FakeHandle()))
+    assert _capability(store["db"], by["builder"].request_id)[:2] == ("revoked", "recipient_removed")
+    assert not Path(by["builder"].credential_path).exists()
+    assert _capability(store["db"], by["planner"].request_id)[0] == "issued"
     assert _capability(store["db"], by["carol"].request_id)[0] == "issued", "a mention is not a thread recipient"
-    assert reply(store["db"], by["prism"].request_id, read_token(by["prism"].credential_path)).reply_entry_id
+    assert reply(store["db"], by["planner"].request_id, read_token(by["planner"].credential_path)).reply_entry_id
 
 
 def test_explicit_cancel_and_authority_revocation(store):
@@ -242,11 +242,11 @@ def test_subject_deletion_deletes_capabilities_and_admissions(store):
     from lens.schemas import ActionItemDeleteArgs
 
     s, by = _admitted(store)
-    token = read_token(by["prism"].credential_path)
+    token = read_token(by["planner"].credential_path)
     run(action_item_delete_impl(ActionItemDeleteArgs(id=s["task"].id, delete_threads=True), _FakeHandle()))
     assert db_rows(store["db"], "comment_reply_capabilities") == []
     assert db_rows(store["db"], "comment_entry_admissions") == []
-    _refused("invalid_capability", lambda: reply(store["db"], by["prism"].request_id, token))
+    _refused("invalid_capability", lambda: reply(store["db"], by["planner"].request_id, token))
     from lens.domains.comments.capabilities import reconcile_reply_credentials
 
     assert reconcile_reply_credentials().removed == 3, "the deleted rows' files are orphans for reconciliation"
@@ -283,14 +283,14 @@ def test_storage_refuses_partial_states_and_binding_changes(store, update):
 
 def test_storage_refuses_leaving_a_terminal_state(store):
     _s, by = _admitted(store)
-    reply(store["db"], by["prism"].request_id, read_token(by["prism"].credential_path))
+    reply(store["db"], by["planner"].request_id, read_token(by["planner"].credential_path))
     conn = sqlite3.connect(store["db"])
     try:
         with pytest.raises(sqlite3.IntegrityError, match="issued to consumed or revoked"):
             conn.execute(
                 "UPDATE comment_reply_capabilities SET state = 'revoked', revoked_reason = 'cancelled',"
                 " reply_entry_id = NULL, submission_digest = NULL WHERE request_id = ?",
-                (by["prism"].request_id,),
+                (by["planner"].request_id,),
             )
     finally:
         conn.close()
@@ -305,7 +305,7 @@ def test_door_replies_must_carry_their_capability_and_an_agent_author(store):
                 conn.execute(
                     "INSERT INTO comment_entries (id, thread_id, number, kind, author_type, author_id,"
                     " author_label, source, body, created_at, reply_to_entry_id, reply_capability_id)"
-                    " VALUES ('fake', ?, 99, 'reply', ?, 'prism', 'Prism', 'local_reply_door', 'x', 1, ?, ?)",
+                    " VALUES ('fake', ?, 99, 'reply', ?, 'planner', 'Planner', 'local_reply_door', 'x', 1, ?, ?)",
                     (s["thread"].id, author_type, s["entry"].id, capability),
                 )
     finally:

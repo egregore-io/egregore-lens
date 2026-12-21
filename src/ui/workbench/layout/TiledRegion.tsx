@@ -98,7 +98,7 @@ export function regionContainsSurface(
   return tree !== null && treeContainsSurface(tree, surfaceId);
 }
 
-/** T-910: the work area's panes (main's leaves) wear a tab strip and take
+/** the work area's panes (main's leaves) wear a tab strip and take
  * dropped tabs. Shells are tabs there too (story 3: the Shell drawer is
  * retired; the bottom dock keeps only Logs and the like). The rail (story 5)
  * is not a pane yet. */
@@ -234,7 +234,7 @@ function TiledLeafView({
   }
 
   // Keep the exact same React fiber mounted across Normal <-> Expand <-> Restore
-  // and across bounded tab switches (T-1827) so local pane state (unsaved
+  // and across bounded tab switches so local pane state (unsaved
   // editor drafts, scroll offsets, browser guests, Ghostty terminals) survives.
   return (
     <div
@@ -255,7 +255,7 @@ function TiledLeafView({
         port={port}
         // A work-area pane seats its tabs inside its frame row.
         // Alone in the right rail (no pair), the row is seated at the end
-        // of the rail's tab strip, which is the rail's header (v23 B-074).
+        // of the rail's tab strip, which is the rail's header (B-074).
         // Expanded, a rail pane keeps its own row so Restore is on it.
         seat={inDrawer || (!phone && placement === "rail" && isRoot && !isMaximized && usesRailStripSeat(surface)) ? "header" : "tile"}
         tabStrip={
@@ -297,7 +297,7 @@ export function TiledRegion({
   activeSurfaceId: string | null;
   /** The region's root node (a lone leaf in the right rail seats its row in the rail strip). */
   isRoot?: boolean;
-  /** v23 rail pair: this leaf is the companion (second pane) of that split. */
+  /** rail pair: this leaf is the companion (second pane) of that split. */
   companionOf?: string;
   /** @deprecated kept for callers; the frame row always shows identity now. */
   compactChrome?: boolean;
@@ -359,7 +359,7 @@ export function TiledRegion({
           renderSurface={renderSurface}
           activeSurfaceId={activeSurfaceId}
           isRoot={false}
-          // v23 rail pair: the second pane of a right-rail pair of leaves is
+          // rail pair: the second pane of a right-rail pair of leaves is
           // the companion, with Swap and × in its row.
           companionOf={
             renderContext.regionId === "right" && first.type === "leaf" && second.type === "leaf"

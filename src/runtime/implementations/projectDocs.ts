@@ -1,4 +1,4 @@
-// Nerve Center pages (iteration 6, T-808): search inside one project's pages
+// Nerve Center pages (iteration 6): search inside one project's pages
 // (C-029), sections (C-038), templates (C-039), create a page (C-040), Mark read
 // (C-043), the guarded write's refusal (C-048) and decision backlinks (C-075).
 //
@@ -172,7 +172,7 @@ export type ProjectDocsSearchResult = Readonly<{
   truncated: boolean;
 }>;
 
-/** Search one project's pages (title and body). Not the cross-Nexus search (T-327).
+/** Search one project's pages (title and body). Not the cross-Nexus search.
  *  An empty query is refused with `empty_query`; the caller should not send one. */
 export function searchProjectDocs(
   project_id: string,

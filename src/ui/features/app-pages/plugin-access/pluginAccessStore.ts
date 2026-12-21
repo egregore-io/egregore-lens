@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 import type { PluginAccessReviewPair } from "@/plugin/interop";
 
 /**
- * T-1771: which part of the Plugins marketplace page is showing, and which
+ * which part of the Plugins marketplace page is showing, and which
  * plugin pair an access-review link asked for. Plugin access moved here from
  * Settings > Plugins; this state only routes the view, it never decides access.
  */

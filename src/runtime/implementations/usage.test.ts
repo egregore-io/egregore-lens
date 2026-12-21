@@ -30,11 +30,11 @@ it("queries usage.active_agents and preserves available vs unavailable states in
   mocked.mockReset();
   mocked.mockResolvedValueOnce({
     status: "available",
-    agents: [{ name: "quartz", agentId: "a_quartz", sessionId: "s_quartz", presence: "online", project: "lens" }],
+    agents: [{ name: "scribe", agentId: "a_scribe", sessionId: "s_scribe", presence: "online", project: "lens" }],
   });
   await expect(usageTransport.listActiveAgents("claude")).resolves.toEqual({
     status: "available",
-    agents: [{ name: "quartz", agentId: "a_quartz", sessionId: "s_quartz", presence: "online", project: "lens" }],
+    agents: [{ name: "scribe", agentId: "a_scribe", sessionId: "s_scribe", presence: "online", project: "lens" }],
   });
   expect(mocked).toHaveBeenCalledWith("usage.active_agents", { provider: "claude" });
 

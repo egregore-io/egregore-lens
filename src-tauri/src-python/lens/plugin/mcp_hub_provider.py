@@ -86,7 +86,7 @@ _RESULT_STALE_STATUSES = frozenset((401, 409, 410))
 _DISPLACED_STATUS = 403
 _TRUTHY_ENV = frozenset(("1", "true", "yes", "on"))
 
-# Hub lifecycle error codes (nexus-mcp-hub ``HubError::code``, T-885). Carried as ``code`` in the
+# Hub lifecycle error codes (nexus-mcp-hub ``HubError::code``). Carried as ``code`` in the
 # JSON body of a 403/409/410 from the provider control plane. Older Hubs send no ``code``.
 HUB_CODE_REGISTRATION_REPLACED = "registration_replaced"
 HUB_CODE_LEASE_EXPIRED = "lease_expired"
@@ -102,7 +102,7 @@ _HUB_LIFECYCLE_CODES = frozenset(
     (HUB_CODE_REGISTRATION_REPLACED, HUB_CODE_LEASE_EXPIRED, HUB_CODE_PROVIDER_OFFLINE)
 )
 
-# Alternate Lens data home pairing (T-885 option A). An explicitly paired alternate data home
+# Alternate Lens data home pairing (option A). An explicitly paired alternate data home
 # publishes every provider as ``<namespace>_<tag>``; the canonical default home keeps bare ids.
 MCP_HUB_PAIRING_FILENAME = "mcp-hub-pairing.json"
 _HOME_TAG_RE = re.compile(r"^[a-z0-9]{1,8}$")
@@ -528,7 +528,7 @@ def build_hub_tool_spec(tool: RegisteredPluginTool) -> dict[str, Any]:
 
 
 def is_hub_compatible_tool(provider_id: str, tool: RegisteredPluginTool) -> bool:
-    """Return True if *tool* satisfies Nexus MCP Hub wire-name rules (one shared rule, T-881)."""
+    """Return True if *tool* satisfies Nexus MCP Hub wire-name rules (one shared rule)."""
     return hub_wire_name_issue(provider_id, tool.tool_id) is None
 
 
@@ -569,7 +569,7 @@ def caller_from_hub_payload(raw_caller: Any) -> PluginToolCaller | None:
       ``PluginToolRegistry.call_tool`` refuses before scope resolution and logs
       in ``tool_audit_log``).
     - Nexus ``caller.project`` is a bus namespace (e.g. ``"default"``), NOT a
-      Lens project UUID. Per T-781 R7 it MUST NEVER be bound to ``project_id``.
+      Lens project UUID. It MUST NEVER be bound to ``project_id``.
     """
     if not isinstance(raw_caller, dict):
         return None
@@ -767,7 +767,7 @@ def _extract_bearer(header_value: str | None) -> str | None:
 
 
 def hub_error_code(resp: httpx.Response) -> str | None:
-    """Return the Hub's machine ``code`` from an error body, if any (T-885 Hubs always send one)."""
+    """Return the Hub's machine ``code`` from an error body, if any (Hubs always send one)."""
     try:
         data = resp.json()
     except ValueError:
@@ -893,9 +893,9 @@ class McpHubProviderHost:
         )
 
         # None: canonical default data home, bare provider ids. Otherwise every provider is
-        # published as f"{namespace}_{home_tag}" (paired alternate data home, T-885).
+        # published as f"{namespace}_{home_tag}" (paired alternate data home).
         self._home_tag = home_tag
-        # Per-(Hub, provider id) publisher locks (T-885): held while this host owns a provider id.
+        # Per-(Hub, provider id) publisher locks: held while this host owns a provider id.
         self._publisher_locks = publisher_locks
         self._lock_fds: dict[str, int] = {}
         self._owned_logged: set[str] = set()
@@ -964,7 +964,7 @@ class McpHubProviderHost:
         """Hold the publisher lock covering *provider_id* (no-op when disabled).
 
         The default home (bare ids) holds the legacy per-Hub lock ``hub-<hash>.lock`` for its whole
-        publication lifetime, exactly as pre-T-885 Lens does, so an upgraded desktop and a still
+        publication lifetime, exactly as pre-Lens does, so an upgraded desktop and a still
         running older one interlock instead of replacing each other's ``action_board``. A paired
         alternate home holds one ``hub-<hash>-<id>.lock`` per suffixed id, so it coexists with the
         desktop and contends only with a twin of the same tag.
@@ -1124,7 +1124,7 @@ class McpHubProviderHost:
         for reg in to_remove:
             await self._teardown_registration(reg, send_unregister=True)
         for lock_key in list(self._lock_fds):
-            # The legacy per-Hub lock of the default home is held until stop(), like before T-885.
+            # The legacy per-Hub lock of the default home is held until stop, like before.
             if lock_key != _LEGACY_LOCK_KEY and lock_key not in valid_catalogs:
                 self._release_publisher_lock_for(lock_key)
 
@@ -1214,7 +1214,7 @@ class McpHubProviderHost:
             "leaseTtlSec": self._lease_ttl_sec,
             "invoke": invoke_spec,
             "tools": tools,
-            # T-885 no-takeover: the Hub admits this registration only if no live registration
+            # no-takeover: the Hub admits this registration only if no live registration
             # owns the id (checked atomically with the swap), so recovering from an expiry can
             # never replace a successor we have not heard about. An older Hub ignores the field
             # and replaces as before; only the lease-timing fallback applies there.
@@ -1686,7 +1686,7 @@ class McpHubProviderHost:
     ) -> Literal["displaced", "stale"] | None:
         """Classify a failed control-plane response for *reg*.
 
-        A Hub that names the cause (T-885 ``code``) is authoritative:
+        A Hub that names the cause (``code``) is authoritative:
         ``registration_replaced`` -> ``"displaced"`` (retire, never take the id back);
         ``lease_expired`` / ``provider_offline`` -> ``"stale"`` (clean re-register).
         Without a lifecycle ``code`` (older Hub), fall back to the send-time lease deadline plus
@@ -1857,11 +1857,11 @@ def resolve_publisher_lock_path(state_dir: Path | None = None, *, provider_id: s
     """Return the canonical publisher lock path for (*Hub*, *provider_id*).
 
     ``provider_id=None`` is the legacy per-Hub lock ``hub-<hash>.lock`` that the default home holds
-    for all its bare ids (and that pre-T-885 Lens holds), so old and new desktops interlock.
+    for all its bare ids (and that pre-Lens holds), so old and new desktops interlock.
 
     Keyed by the resolved Hub state directory rather than ``LENS_DATA_HOME`` so parallel Lens
     processes with distinct data roots targeting the same Hub contend on the same lock for the
-    same provider id, and by the Hub provider id (T-885) so the desktop's ``action_board`` and a
+    same provider id, and by the Hub provider id so the desktop's ``action_board`` and a
     paired home's ``action_board_<tag>`` publish side by side without displacing each other.
     """
     if provider_id is not None and not _PROVIDER_ID_RE.fullmatch(provider_id):

@@ -26,7 +26,7 @@ const LazyControlRequestsHost = lazy(() =>
 );
 
 function ControlRequestsHost() {
-  // T-1875: Keep chat control-request card UI & CSS out of cold boot unless
+  // Keep chat control-request card UI & CSS out of cold boot unless
   // at least one control request is actually active.
   const requests = useControlRequests();
   if (requests.length === 0) return null;
@@ -153,7 +153,7 @@ const LazyNeedsYouBadgeHost = lazy(() =>
 
 function WorkbenchToasts({ startBackgroundRequests = false }: { startBackgroundRequests?: boolean }) {
   useHookRequestPluginActivation(startBackgroundRequests);
-  // Live agent prompts are Needs you badge items (badge v5); no separate waiting toast.
+  // Live agent prompts are Needs you badge items (badge); no separate waiting toast.
   return <>
     <ToastHost />
     <Suspense fallback={null}>
@@ -198,7 +198,7 @@ export default function App() {
     return <AppTestEntry />;
   }
 
-  // T-1806: a pop-out is a real OS window running the same workbench with its own layout.
+  // a pop-out is a real OS window running the same workbench with its own layout.
   // App-wide background work (usage monitor, hook requests) runs once, in the main window,
   // so a pop-out adds no polling of its own.
   const windowId = currentWindowId(typeof window === "undefined" ? "" : window.location.search);

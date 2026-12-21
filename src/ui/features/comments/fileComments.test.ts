@@ -22,7 +22,7 @@ const DOC = sourceLines([
   "",
   "| Step | Owner |",
   "| ---- | ----- |",
-  "| Build | Alpha |",
+  "| Build | Ace |",
 ].join("\r\n"));
 
 describe("file comment placement", () => {
@@ -31,7 +31,7 @@ describe("file comment placement", () => {
       startLine: 6,
       endLine: 8,
       block: "table",
-      anchor: "| Step | Owner |\n| ---- | ----- |\n| Build | Alpha |",
+      anchor: "| Step | Owner |\n| ---- | ----- |\n| Build | Ace |",
     });
   });
 
@@ -74,10 +74,10 @@ describe("file comment placement", () => {
   });
 
   it("places words across sections on the lines from the first word to the last, past list and quote markers", () => {
-    const lines = sourceLines(["Question: keep both?", "- a. Only the Gateway.", "", "> Owner: a."].join("\n"));
+    const lines = sourceLines(["Question: keep both?", "- a. Only the Gateway.", "", "> Host: a."].join("\n"));
     const block = { start: 1, end: 4, kind: "paragraph" as const };
     expect(selectionPlacement(lines, block, "keep both?\n\na. Only")).toMatchObject({ startLine: 1, endLine: 2 });
-    expect(selectionPlacement(lines, block, "Gateway.\nOwner")).toMatchObject({ startLine: 2, endLine: 4 });
+    expect(selectionPlacement(lines, block, "Gateway.\nHost")).toMatchObject({ startLine: 2, endLine: 4 });
   });
 
   it("keeps the quote on the whole block when the words cannot be placed", () => {

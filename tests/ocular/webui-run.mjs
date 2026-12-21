@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// WebUI companion driver (Prism, m_31ca12ba / approved m_a918aef3). Usage:
+// WebUI companion driver (Maintainer, m_31ca12ba / approved m_a918aef3). Usage:
 //   node tests/ocular/webui-run.mjs [--case W2] [--list]
 // Drives the gateway-served WebUI in an EXTERNAL browser tab attached via CDP
 // (OCULAR_WEBUI_CDP_URL) — never through Lens' renderer. Same ocular rule as
@@ -258,7 +258,7 @@ const impl = {
   },
 };
 
-// ---- canonical E2/G1 evidence bundle (mirrors run.mjs; Prism, 2026-07-19) ----
+// ---- canonical E2/G1 evidence bundle (mirrors run.mjs) ----
 async function collectIdentity() {
   const identity = {
     gitSha: null, lensVersion: null,

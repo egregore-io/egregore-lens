@@ -21,7 +21,7 @@ const UPLOAD_IDLE_TIMEOUT_MS = 30 * 60 * 1000; // 30 min idle expiry between chu
 const UPLOAD_MAX_LIFETIME_MS = 2 * 60 * 60 * 1000; // 2 h max lifetime per chunked upload
 
 // Process-wide registry of live in-progress `.part-*` upload temp files so
-// attachment retention never deletes an active upload (T-1893 r2).
+// attachment retention never deletes an active upload.
 const activeUploadPaths = new Set();
 
 function getActiveUploadPaths() {
@@ -124,7 +124,7 @@ function createMobileDesktop(
   },
   publish,
 ) {
-  // T-1893: Store phone chat attachments in durable dataHome/attachments/mobile
+  // Store phone chat attachments in durable dataHome/attachments/mobile
   // when dataHome is configured (falls back to tempRoot in tests without dataHome).
   const durableAttachments = typeof dataHome === "string" && Boolean(dataHome.trim());
   const attachmentStorageRoot = durableAttachments ? dataHome : tempRoot;

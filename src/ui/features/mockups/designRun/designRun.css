@@ -1,6 +1,6 @@
-/* T-1561: Design Runs V2 (T-1558), reproduced one to one. Geometry, type and states are V2's;
-   colours are Lens theme tokens; where V2's colour differs, the token wins (Operator's rule). V2's viewport breakpoints are container queries on the
-   pane itself (plan: measure the pane). Only elements V2 draws carry dr- classes, so the native
+/* Design Runs reproduced one to one. Geometry, type and states are 's;
+   colours are Lens theme tokens; where 's colour differs, the token wins (the rule). 's viewport breakpoints are container queries on the
+   pane itself (plan: measure the pane). Only elements draws carry dr- classes, so the native
    review layer inside the stage keeps its own styles. */
 
 .dr {
@@ -15,7 +15,7 @@
   background: var(--lens-bg-primary);
   font: 0.8125rem/1.45 var(--lens-font-ui);
 }
-/* The run root only receives focus to keep its keys working; V2 draws no ring for it. */
+/* The run root only receives focus to keep its keys working; draws no ring for it. */
 .dr:focus { outline: none; }
 .dr *,
 .dr *::before,
@@ -166,7 +166,7 @@
 .dr-zoom .dr-pct { font-variant-numeric: tabular-nums; font-size: 0.6875rem; }
 .dr-bottom .dr-vline { margin: 0 3px; }
 .dr-float { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); padding: 7px 12px; border-radius: calc(var(--lens-radius-control) + 1px); background: var(--lens-surface-raised); color: var(--lens-text-primary); font-size: 0.75rem; box-shadow: 0 3px 12px color-mix(in srgb, var(--lens-bg-primary) 25%, transparent); z-index: 3; max-width: 95%; width: max-content; pointer-events: none; }
-/* A live board's status bar (Delivered to …, a ready version) or an open note card takes the stage: the tool hint steps aside while it shows (T-1772). */
+/* A live board's status bar (Delivered to …, a ready version) or an open note card takes the stage: the tool hint steps aside while it shows. */
 .dr-stage:has(.review-bar, .review-floating-card-slot) .dr-float { display: none; }
 .dr-canvasmeta { position: absolute; top: 17px; left: 20px; right: 20px; display: flex; align-items: center; gap: 8px; color: var(--lens-text-muted); font-size: 0.75rem; pointer-events: none; }
 .dr-canvasmeta svg { width: 17px; height: 17px; }
@@ -176,7 +176,7 @@
 .dr-compare .dr-tile { position: relative; cursor: default; }
 .dr-compact, .dr-mobilebar { display: none; }
 
-/* Notes panel. T-1765: docked on the right edge of the pane (docked-notes-v1, variant A). */
+/* Notes panel. docked on the right edge of the pane (docked-notes design, variant A). */
 .dr-notes { width: 288px; flex: none; background: var(--lens-bg-secondary); border-left: 1px solid var(--lens-border-strong); display: flex; flex-direction: column; min-height: 0; z-index: 4; position: relative; }
 .dr-notes h2 { font-size: 0.875rem; font-weight: 600; letter-spacing: -0.2px; }
 .dr-notes .dr-between { padding: 0; }
@@ -218,12 +218,12 @@
 .dr-compose .dr-between { margin-top: 6px; }
 .dr-compose .dr-row { gap: 4px; }
 .dr-compose .dr-muted { color: var(--lens-text-muted); }
-/* Primary buttons are dark grey (Operator's rule, as drawn). */
+/* Primary buttons are dark grey (the rule, as drawn). */
 .dr-compose .dr-solid, .dr-compose .dr-solid:hover { min-height: 28px; height: 28px; padding: 3px 10px; background: var(--lens-surface-selected); color: var(--lens-text-primary); border: 1px solid var(--lens-border-strong); }
 .dr-compose .dr-solid:disabled { opacity: 0.5; }
 .dr-notes .dr-sidefoot .dr-b { width: 100%; height: 32px; }
 
-/* T-1765: the slim rail of note chips, grouped by board. */
+/* the slim rail of note chips, grouped by board. */
 .dr-rail { width: 46px; align-items: center; padding: 8px 0; gap: 4px; overflow: visible; }
 .dr-rail .dr-icon { width: 32px; height: 32px; }
 .dr-rail-count, .dr-rail-label { font-size: 0.59375rem; color: var(--lens-text-muted); font-weight: 650; letter-spacing: 0.3px; }
@@ -236,7 +236,7 @@
 .dr-peek p { font-size: 0.78125rem; margin: 4px 0 0; }
 .dr-peek .dr-link { display: inline-flex; align-items: center; gap: 5px; padding: 0; }
 
-/* T-1765: the leader line, the spot outline, lit pins and the off-screen cue. */
+/* the leader line, the spot outline, lit pins and the off-screen cue. */
 .dr-leader { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 5; overflow: visible; }
 .dr-leader-halo { stroke: color-mix(in srgb, var(--lens-accent) 26%, transparent); stroke-width: 6; fill: none; stroke-linecap: round; }
 .dr-leader-wire { stroke: var(--lens-accent-hover); stroke-width: 1.6; fill: none; stroke-linecap: round; }
@@ -259,7 +259,7 @@
   100% { box-shadow: 0 0 0 12px transparent; }
 }
 
-/* T-1765 (phone): notes in a bottom sheet; a tapped note folds it to a bar with prev/next. */
+/* (phone): notes in a bottom sheet; a tapped note folds it to a bar with prev/next. */
 .dr-grab { width: 38px; height: 4px; border-radius: var(--lens-radius-sm); background: var(--lens-border-strong); margin: 8px auto 2px; flex: none; }
 .dr-peekbar { position: absolute; left: 8px; right: 8px; bottom: 10px; z-index: 20; display: flex; align-items: center; gap: 2px; background: var(--lens-surface-raised); border: 1px solid var(--lens-border-strong); border-radius: calc(var(--lens-radius-xl) + 2px); padding: 9px 8px 9px 12px; box-shadow: 0 8px 26px color-mix(in srgb, var(--lens-bg-primary) 55%, transparent); }
 .dr-peekbar-text { flex: 1; min-width: 0; }
@@ -286,7 +286,7 @@
 .dr-body:has(.dr-notes) .dr-dock .dr-b span { display: none; }
 .dr-live-board { position: absolute; inset: 0; }
 
-/* V2 breakpoints, measured on the pane. */
+/* breakpoints, measured on the pane. */
 @container run (max-width: 1060px) {
   .dr-wide { display: none; }
   .dr-dock .dr-b { padding: 0 6px; }
@@ -299,7 +299,7 @@
   .dr-aside { position: absolute; inset: 0 auto 0 0; width: 229px; box-shadow: 5px 0 20px color-mix(in srgb, var(--lens-bg-primary) 31%, transparent); }
   .dr-notes { position: absolute; inset: 0 0 0 auto; width: min(292px, 94%); box-shadow: -10px 0 28px color-mix(in srgb, var(--lens-bg-primary) 50%, transparent); }
   .dr-notes.dr-rail { width: 46px; }
-  /* The dock leaves the overlaid part of the stage free (docked-notes-v1, 630 px). */
+  /* The dock leaves the overlaid part of the stage free (docked-notes design, 630 px). */
   .dr-body:has(.dr-dock-notes) .dr-bottom { inset-inline-end: calc(min(292px, 94%) + 12px); }
   .dr-header { padding: 10px; gap: 6px; }
   .dr-cluster { gap: 5px; }
@@ -408,7 +408,7 @@
 /* The preview guest renders off-screen at the board's own size; it is never seen or focused. */
 .dr-preview-host { position: absolute; left: 0; top: 0; z-index: -1; pointer-events: none; overflow: hidden; }
 
-/* The live board is the native review canvas (C47 N1) in V2's frame. */
+/* The live board is the native review canvas (C47 N1) in the earlier implementation's frame. */
 .dr-scroller-live { padding: 0; overflow: hidden; }
 .dr-live-board { position: absolute; inset: 0; }
 .dr-live-board > .review-host { height: 100%; }
@@ -430,10 +430,10 @@
 .dr-frame-live > .review-host { position: absolute; inset: 0; }
 .dr-frame-live .mockups-canvas { padding: 0; overflow: visible; background: none; }
 .dr-frame-live .mockups-artboard[data-board] { outline: none; box-shadow: none; margin: 0; }
-/* Compare (V2): two boards in one row, the selected one live with its review. */
+/* Compare: two boards in one row, the selected one live with its review. */
 .dr-live-board[data-paired] { position: relative; inset: auto; flex: none; }
 .dr-live-board[data-paired] .review-host, .dr-live-board[data-paired] .mockups-stage { height: 100%; }
-/* The paired board's label and outline sit outside its box, as on every V2 board. */
+/* The paired board's label and outline sit outside its box, as on every board. */
 .dr-live-board[data-paired] .review-host,
 .dr-live-board[data-paired] .review-layer,
 .dr-live-board[data-paired] .review-stage { overflow: visible; }
@@ -441,12 +441,12 @@
 .dr-live-board[data-paired] .mockups-artboard[data-board] { margin: 0; }
 .dr-compare-guest { display: flex; border: 0; transform-origin: 0 0; }
 .dr-missing { position: absolute; inset: 0; display: grid; place-items: center; color: var(--lens-text-muted); font-size: 0.75rem; }
-/* G2 (Operator, 2026-12-16): Lens's Send island stays bottom right, lifted clear of V2's dock and zoom. */
+/* G2: Lens's Send island stays bottom right, lifted clear in the earlier implementation's dock and zoom. */
 .dr-stage .review-send-island { bottom: 62px; }
 @container run (max-width: 540px) { .dr-stage .review-send-island { bottom: 100px; } }
 .dr-label > span[title] svg { width: 14px; height: 14px; color: var(--lens-text-muted); }
 
-/* T-1774: Approve's ticket. The preselected ticket is a chip with Change; the picker searches by ref or title. */
+/* Approve's ticket. The preselected ticket is a chip with Change; the picker searches by ref or title. */
 .dr-ticket { display: grid; gap: 7px; min-width: 0; }
 .dr-ticket-chip { display: flex; align-items: center; gap: 9px; padding: 7px 7px 7px 11px; border-radius: var(--lens-radius-md); background: var(--lens-surface-inset); border: 1px solid var(--lens-border-strong); min-width: 0; }
 .dr-ticket-text { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 7px; align-items: baseline; flex: 1; min-width: 0; }

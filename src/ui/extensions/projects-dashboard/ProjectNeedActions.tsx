@@ -1,4 +1,5 @@
 import { useMemo, useState, type ReactNode } from "react";
+import { needsOversight as readyForReview } from "@/runtime/types/boardStatus";
 import { Check, Clock3, CornerUpLeft, ExternalLink, Send, X } from "lucide-react";
 import { useDecisionCardSender } from "./DecisionDiscussSlot";
 import {
@@ -25,11 +26,7 @@ import {
   type ProjectsHomeNeed,
 } from "./ProjectsHomeNeedsModel";
 
-export { ticketBrief };
-
-export function readyForReview(status: string) {
-  return status === "ready" || status === "ready_for_earl";
-}
+export { ticketBrief, readyForReview };
 
 function Reply({
   label,

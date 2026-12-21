@@ -1,4 +1,4 @@
-"""T-1758: the Lens-wide banner silence record kept by the plugin backend."""
+"""the Lens-wide banner silence record kept by the plugin backend."""
 
 from __future__ import annotations
 

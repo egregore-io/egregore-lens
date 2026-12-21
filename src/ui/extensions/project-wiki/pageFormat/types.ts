@@ -1,18 +1,18 @@
-// Nerve Center page format (iteration 6, T-808): the shared types every lane reads.
+// Nerve Center page format (iteration 6): the shared types every lane reads.
 //
 // A page is a Markdown file with a YAML-ish frontmatter block and component tags in
-// the body (v27, index-v27.html around line 5561):
+// the body (index-v27.html around line 5561):
 //
 //   ---
 //   template: plan
-//   author: trisha
+// author: manager
 //   plugins: [action-board, nexus]
 //   ---
 //
 //   # Project plan
 //
 //   <BottomLine />
-//   <Ticket id="T-603" />
+// <Ticket id="" />
 //   <Decision id="D-112" />
 //
 // Pages stay `.md` with component tags; they are not compiled MDX. A tag is looked up
@@ -41,7 +41,7 @@ export type PageFrontmatter = Readonly<{
   owner?: string;
   /** Plugin ids whose components this page may use (the insert palette is filtered by it). */
   plugins: readonly string[];
-  /** A report's window as written, e.g. "2026-12-01T08:00 / 2026-12-02T08:00". */
+  /** A report's window as written, e.g. "T08:00 / T08:00". */
   range?: string;
   /** The section id the page belongs to (see ../sections.ts), e.g. "briefs" or "specs". */
   section?: string;
@@ -60,7 +60,7 @@ export type PageMarkdownNode = Readonly<{
   range: PageSourceRange;
 }>;
 
-/** One component tag, e.g. `<TicketClose id="T-603" allowNote>…</TicketClose>`. */
+/** One component tag, e.g. `<TicketClose id="" allowNote>…</TicketClose>`. */
 export type PageComponentNode = Readonly<{
   type: "component";
   /** The tag name as written, e.g. "TicketClose". Looked up with getPageComponent(tag). */

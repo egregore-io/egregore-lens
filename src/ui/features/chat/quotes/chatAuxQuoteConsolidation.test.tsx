@@ -96,7 +96,7 @@ function makeRows(channelName: string): ChatStreamRow[] {
       content: `hello from ${channelName}`,
       timestamp: AT,
       metadata: {
-        author: { id: "s_falcon", name: "falcon", kind: "agent" },
+        author: { id: "s_fixer", name: "fixer", kind: "agent" },
         nexus: { mode: "thread", target: channelName, messageId: "m_1" },
       },
     },
@@ -108,7 +108,7 @@ function makeRows(channelName: string): ChatStreamRow[] {
       timestamp: AT + 10_000,
       metadata: {
         source: "nexus",
-        author: { id: "s_falcon", name: "falcon", kind: "agent", harness: "claude" },
+        author: { id: "s_fixer", name: "fixer", kind: "agent", harness: "claude" },
         nexus: {
           mode: "thread",
           target: channelName,
@@ -277,7 +277,7 @@ describe("ChatQuoteTray and ChatItemReplyTray consolidation inside AuxiliaryChat
 
     // Removing the quote chip returns focus cleanly to composerBox.
     fireEvent.click(
-      within(quoteBand).getByRole("button", { name: "Remove quote from falcon" }),
+      within(quoteBand).getByRole("button", { name: "Remove quote from fixer" }),
     );
     expect(container.querySelectorAll(".lens-chat-quote-chip")).toHaveLength(0);
     expect(document.activeElement).toBe(composerBox);

@@ -106,7 +106,7 @@ describe("page model (iteration 6)", () => {
     expect(pageCommentsEnabled({ comments: "off" })).toBe(false);
     expect(pageCommentsEnabled({})).toBe(true);
     expect(pageFallbackOwner({ author: "triage" })).toBe("triage");
-    expect(pageFallbackOwner({ owner: "Plank", author: "triage" })).toBe("Plank");
+    expect(pageFallbackOwner({ owner: "Planner", author: "triage" })).toBe("Planner");
     const now = Date.parse("2026-12-03T12:00:00Z");
     expect(formatUpdated(now - 30_000, now)).toBe("just now");
     expect(formatUpdated(now - 12 * 60_000, now)).toBe("12m ago");

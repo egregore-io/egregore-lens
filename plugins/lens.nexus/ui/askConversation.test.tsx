@@ -30,9 +30,9 @@ it("takes a live transcript ask through the ordinary prompt of that exact agent"
   const invoke = vi.fn(async (verb: string, args?: Record<string, unknown>) => {
     switch (verb) {
       case "status": return { configured: true, connected: true, writeAuthenticated: true, gatewayUrl, recordingMode: "gateway" };
-      case "members": return { members: [{ name: "triage", ...authority, agent: "claude", presence: "online" }] };
+      case "members": return { members: [{ name: "coordinator", ...authority, agent: "claude", presence: "online" }] };
       case "threads": return { threads: [] };
-      case "queue_snapshot": return { ...authority, target: "triage", commands: [], seq: 0, revision: 0 };
+      case "queue_snapshot": return { ...authority, target: "coordinator", commands: [], seq: 0, revision: 0 };
       case "session_transcript": return { events: [] };
       case "observe_tail": return { turnActive: false, events: [
         { id: "ask", role: "agent", when: 1, text: JSON.stringify(ask) },
@@ -55,7 +55,7 @@ it("takes a live transcript ask through the ordinary prompt of that exact agent"
   } as unknown as PluginContext;
   await plugin.activate(ctx);
   const Conversation = surfaces.get("nexus-conversation")!;
-  render(<Conversation params={{ mode: "session", target: "triage", ...authority, gatewayUrl }} active updateParams={() => {}} />);
+  render(<Conversation params={{ mode: "session", target: "coordinator", ...authority, gatewayUrl }} active updateParams={() => {}} />);
   await screen.findByText("We can keep talking.");
   const dock = within(await screen.findByRole("region", { name: "Pinned interactive elements" }));
   const composer = screen.getByPlaceholderText(/Prompt session/);
@@ -87,15 +87,15 @@ it("takes a live transcript ask through the ordinary prompt of that exact agent"
 
 it("docks an ask-user command sent in a channel and posts the answers to that channel", async () => {
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
-  const envelope = JSON.stringify({ type: "ask-user", source: "triage", payload: { id: "ask_channel", questions: [{
+  const envelope = JSON.stringify({ type: "ask-user", source: "coordinator", payload: { id: "ask_channel", questions: [{
     id: "ship", header: "Ship", question: "Ship tonight?", options: [{ label: "Yes" }, { label: "Wait" }],
   }] } });
   const invoke = vi.fn(async (verb: string) => {
     switch (verb) {
       case "status": return { configured: true, connected: true, writeAuthenticated: true, gatewayUrl: "http://gateway" };
-      case "members": return { members: [{ name: "triage", agentId: "a_one", sessionId: "s_one", agent: "claude", presence: "online" }] };
-      case "threads": return { threads: [{ name: "general", members: ["Operator", "triage"], lastAt: 1 }] };
-      case "thread_history": return { entries: [{ from: "triage", when: 1, summary: null, body: envelope }] };
+      case "members": return { members: [{ name: "coordinator", agentId: "a_one", sessionId: "s_one", agent: "claude", presence: "online" }] };
+      case "threads": return { threads: [{ name: "general", members: ["Principal One", "coordinator"], lastAt: 1 }] };
+      case "thread_history": return { entries: [{ from: "coordinator", when: 1, summary: null, body: envelope }] };
       case "thread_metadata": return { metadata: {} };
       case "post": return { ok: true };
       default: return {};
@@ -108,14 +108,14 @@ it("docks an ask-user command sent in a channel and posts the answers to that ch
     surfaces: { bind: (key: string, surface: SurfaceRender) => surfaces.set(key, surface) },
     commands: { bind: vi.fn() }, rail: { bind: vi.fn() }, projectIntegrations: { bind: vi.fn() },
     plugins: { bind: vi.fn() }, nav: { openSurface: vi.fn() }, events: { on: () => () => {} },
-    storage: { get: (key: string, fallback: unknown) => key === "identity" ? { name: "Operator" } : fallback, set: vi.fn() },
+    storage: { get: (key: string, fallback: unknown) => key === "identity" ? { name: "Principal One" } : fallback, set: vi.fn() },
     chatPlane: createChatPlaneContract(), fail: vi.fn(),
   } as unknown as PluginContext;
   await plugin.activate(ctx);
   const Conversation = surfaces.get("nexus-conversation")!;
   render(<Conversation params={{ mode: "thread", target: "general" }} active updateParams={() => {}} />);
   const dock = within(await screen.findByRole("region", { name: "Pinned interactive elements" }));
-  expect(dock.getByText("1 question from triage")).toBeTruthy();
+  expect(dock.getByText("1 question from coordinator")).toBeTruthy();
   fireEvent.click(dock.getByRole("radio", { name: /Wait/ }));
   fireEvent.click(dock.getByRole("button", { name: "Send answers" }));
   await waitFor(() => expect(invoke.mock.calls.filter(([verb]) => verb === "post")).toHaveLength(1));
@@ -127,17 +127,17 @@ it("docks an ask-user command sent in a channel and posts the answers to that ch
 it("pages a multi-question ask-user command card one question per page in a chat pane", async () => {
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   const gatewayUrl = "http://gateway";
-  const authority = { agentId: "a_triage", sessionId: "s_triage" };
+  const authority = { agentId: "a_coordinator", sessionId: "s_coordinator" };
   const envelope = JSON.stringify({
     type: "ask-user",
-    source: "triage",
+    source: "coordinator",
     payload: {
       id: "ask_226eba21fbab",
       questions: [
         {
-          id: "louis",
-          header: "Louis",
-          question: "Relaunch Louis fresh?",
+          id: "lodger",
+          header: "Lodger",
+          question: "Relaunch Lodger fresh?",
           options: [
             { label: "Relaunch now (Recommended)", description: "You run the remove; I launch the new one" },
             { label: "Later" },
@@ -164,9 +164,9 @@ it("pages a multi-question ask-user command card one question per page in a chat
   const invoke = vi.fn(async (verb: string, args?: Record<string, unknown>) => {
     switch (verb) {
       case "status": return { configured: true, connected: true, writeAuthenticated: true, gatewayUrl, recordingMode: "gateway" };
-      case "members": return { members: [{ name: "triage", ...authority, agent: "claude", presence: "online" }] };
+      case "members": return { members: [{ name: "coordinator", ...authority, agent: "claude", presence: "online" }] };
       case "threads": return { threads: [] };
-      case "queue_snapshot": return { ...authority, target: "triage", commands: [], seq: 0, revision: 0 };
+      case "queue_snapshot": return { ...authority, target: "coordinator", commands: [], seq: 0, revision: 0 };
       case "session_transcript": return { events: [] };
       case "observe_tail": return { turnActive: false, events: [
         { id: "cmd_ask", role: "agent", when: 1, text: envelope },
@@ -187,13 +187,13 @@ it("pages a multi-question ask-user command card one question per page in a chat
   } as unknown as PluginContext;
   await plugin.activate(ctx);
   const Conversation = surfaces.get("nexus-conversation")!;
-  render(<Conversation params={{ mode: "session", target: "triage", ...authority, gatewayUrl }} active updateParams={() => {}} />);
+  render(<Conversation params={{ mode: "session", target: "coordinator", ...authority, gatewayUrl }} active updateParams={() => {}} />);
 
   const dock = within(await screen.findByRole("region", { name: "Pinned interactive elements" }));
-  expect(dock.getByText("3 questions from triage")).toBeTruthy();
+  expect(dock.getByText("3 questions from coordinator")).toBeTruthy();
   // Only ONE question is visible at a time — never all 3 stacked.
   expect(dock.getAllByTestId("ask-user-question")).toHaveLength(1);
-  expect(dock.getByText("Relaunch Louis fresh?")).toBeTruthy();
+  expect(dock.getByText("Relaunch Lodger fresh?")).toBeTruthy();
   expect(dock.queryByText("Turn the #Nexus architecture into phased tickets?")).toBeNull();
   expect(dock.queryByText(/Does this card show one question per page/)).toBeNull();
   expect(dock.getByText("1 of 3")).toBeTruthy();
@@ -235,7 +235,7 @@ it("pages a multi-question ask-user command card one question per page in a chat
     kind: "answers",
     setId: "ask_226eba21fbab",
     answers: {
-      louis: "Relaunch now",
+      lodger: "Relaunch now",
       arch: "Yes, phase 1",
       paging: "Yes",
     },
@@ -245,7 +245,7 @@ it("pages a multi-question ask-user command card one question per page in a chat
 it("pages a multi-question lens_ask_user tool call one question per page in a chat pane", async () => {
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   const gatewayUrl = "http://gateway";
-  const authority = { agentId: "a_triage", sessionId: "s_triage" };
+  const authority = { agentId: "a_coordinator", sessionId: "s_coordinator" };
   const toolArgs = {
     questions: [
       { id: "db", header: "Database", question: "Which database?", options: [{ label: "PostgreSQL" }, { label: "SQLite" }] },
@@ -256,9 +256,9 @@ it("pages a multi-question lens_ask_user tool call one question per page in a ch
   const invoke = vi.fn(async (verb: string, args?: Record<string, unknown>) => {
     switch (verb) {
       case "status": return { configured: true, connected: true, writeAuthenticated: true, gatewayUrl, recordingMode: "gateway" };
-      case "members": return { members: [{ name: "triage", ...authority, agent: "claude", presence: "online" }] };
+      case "members": return { members: [{ name: "coordinator", ...authority, agent: "claude", presence: "online" }] };
       case "threads": return { threads: [] };
-      case "queue_snapshot": return { ...authority, target: "triage", commands: [], seq: 0, revision: 0 };
+      case "queue_snapshot": return { ...authority, target: "coordinator", commands: [], seq: 0, revision: 0 };
       case "session_transcript": return { events: [] };
       case "observe_tail": return { turnActive: false, events: [
         { id: "tool_ask", role: "agent", when: 1, text: "", tool: { id: "t1", name: "mcp__lens__lens_ask_user", status: "done", args: JSON.stringify(toolArgs), result: toolResult } },
@@ -279,7 +279,7 @@ it("pages a multi-question lens_ask_user tool call one question per page in a ch
   } as unknown as PluginContext;
   await plugin.activate(ctx);
   const Conversation = surfaces.get("nexus-conversation")!;
-  render(<Conversation params={{ mode: "session", target: "triage", ...authority, gatewayUrl }} active updateParams={() => {}} />);
+  render(<Conversation params={{ mode: "session", target: "coordinator", ...authority, gatewayUrl }} active updateParams={() => {}} />);
 
   const dock = within(await screen.findByRole("region", { name: "Pinned interactive elements" }));
   expect(dock.getAllByTestId("ask-user-question")).toHaveLength(1);

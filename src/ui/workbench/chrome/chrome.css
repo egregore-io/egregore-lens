@@ -518,7 +518,7 @@
 }
 
 @layer lens-features {
-  /* v23 (B-076): the tab keeps its kind icon; its own close sits after the
+  /* (B-076): the tab keeps its kind icon; its own close sits after the
      title and shows on hover, keyboard focus and on the showing tab. Keyed
      on the label so it holds for every pane tab (side, main, exclusive). */
   .lens-header-pane-tab-label .lens-tab-close {

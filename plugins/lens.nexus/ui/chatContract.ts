@@ -63,6 +63,7 @@ import {
 import { NEXUS_INTERACTIVE_ELEMENT_KIND, NEXUS_INTERACTIVE_REFERENCE_KIND, type NexusInteractiveProjection } from "./interactiveElements";
 import { INTERACTIVE_ELEMENT_ID_KEY, INTERACTIVE_REFERENCE_LABEL_KEY } from "@/ui/features/chat/interactive/InteractiveElementFrame";
 import { formatEffortLabel } from "./briefLiveFacts";
+import { modelDisplayName } from "./modelDisplayName";
 
 export type NexusRowPactOrder = {
   kind: "pact";
@@ -94,7 +95,7 @@ export type NexusRowArrivalOrder = {
   afterAnchors?: readonly string[];
   /** True when the lane was empty at send time and no later timestamp placed the row. */
   emptyLaneAtSend?: boolean;
-  /** Queue command tie-breaker (T-1021 interrupted live prompts ahead of newer saved prompts). */
+  /** Queue command tie-breaker (interrupted live prompts ahead of newer saved prompts). */
   queueCreatedAt?: number;
   queueSequence?: number;
   /** Place explicitly by arrival metadata (ceiling / queue / anchor / tsMs) relative to base rows. */
@@ -102,7 +103,7 @@ export type NexusRowArrivalOrder = {
 };
 
 /**
- * Single conversation-row ordering descriptor across all surfaces (T-1803):
+ * Single conversation-row ordering descriptor across all surfaces:
  *   1. `proxy`: position in model request observed by nexus-proxy (proxy-routed sessions only)
  *   2. `transcript`: harness transcript JSON position (primary when no proxy / direct)
  *   3. `pact`: recorded PACT coordinates (authoritative for history/reload when no proxy/transcript key is present)
@@ -118,9 +119,9 @@ export type NexusRowSource = "pact" | "live" | "cache" | "channel" | "dm" | "pee
 
 export type NexusConversationRow = {
   evidence?: RecordingEvidence;
-  /** Explicit origin marker for the row (T-1803): never overloaded onto `evidence`. */
+  /** Explicit origin marker for the row: never overloaded onto `evidence`. */
   rowSource?: NexusRowSource;
-  /** Single source of truth for row order: proxy -> transcript -> pact -> arrival (T-1803). */
+  /** Single source of truth for row order: proxy -> transcript -> pact -> arrival. */
   order?: NexusRowOrder;
   /** Recorded PACT coordinates retained alongside proxy/transcript order so PACT agreement is audited without overriding. */
   pactOrder?: NexusRowPactOrder;
@@ -163,7 +164,7 @@ export type NexusConversationRow = {
   outgoingRetryable?: boolean;
   outgoingTier?: "proxy" | "transcript" | "hook" | "pact" | "acp";
   outgoingRetryAfterMs?: number;
-  /** T-1021: operator prompt proved interrupted by Stop via owned, current, accepted errorReason="interrupted". */
+  /** operator prompt proved interrupted by Stop via owned, current, accepted errorReason="interrupted". */
   interrupted?: boolean;
   author: string;
   authorKind: string;
@@ -290,7 +291,7 @@ const PARSED_TOOL_ARGS_CACHE = new WeakMap<
 >();
 
 /** Memoize parsed tool args per tool object so chat re-renders never
- * re-parse large live JSON payloads (T-1909). */
+ * re-parse large live JSON payloads. */
 function parseToolArgsMemoized(tool: NexusObserveToolCall): unknown {
   const cached = PARSED_TOOL_ARGS_CACHE.get(tool);
   if (cached && cached.raw === tool.args) {
@@ -316,10 +317,10 @@ function parseToolArgs(raw: string): unknown {
   return value;
 }
 
-/** liv's blessed shape (chat-plane ruling): metadata.author = WHO;
+/** editor's blessed shape (chat-plane ruling): metadata.author = WHO;
  * role stays layout-only. SESSION rows keep the 1:1 bubbles — and carry NO
  * author metadata at all: a 1:1 lane repeating "faye AGENT claude · s_…"
- * on every turn is noise (Owner, 2026-07-05). Threads and synthetic DM
+ * on every turn is noise. Threads and synthetic DM
  * threads keep the byline, including the RAW harness for the avatar mark. */
 /** An agent session lane's input row draws what the harness's paste
  * envelope holds (a Nexus batch, a pasted text), never the envelope: the
@@ -343,7 +344,7 @@ type CodexCompactionSegment =
   | { readonly kind: "text"; readonly body: string; readonly index: number };
 
 /**
- * T-1598: Legacy headless Codex (`codex-acp`) sessions recorded auto-compaction
+ * Legacy headless Codex (`codex-acp`) sessions recorded auto-compaction
  * notices as plain italic assistant text (`*Context compacted to fit the model's
  * context window.*`), often coalesced directly onto the top of the next reply.
  * Split standalone sentinel lines (outside fenced code blocks) into structured
@@ -561,7 +562,7 @@ export function toChatMessage(
   };
 }
 
-/** T-1044: hide only the composed text of a completed Claude no-op turn.
+/** hide only the composed text of a completed Claude no-op turn.
  * Tools and other non-text rows do not change the turn's text or disappear. */
 function claudeNoOpTextRows(
   rows: readonly NexusConversationRow[],
@@ -638,7 +639,7 @@ export function buildNexusChatContract(options: {
   /** Optional explicit composer placeholder override (e.g. unreachable remote node). */
   placeholderOverride?: string;
   inFlight: boolean;
-  /** True when live background work/subagents remain active (T-1184). */
+  /** True when live background work/subagents remain active. */
   backgroundWorkActive?: boolean;
   /** Set only by the owner of an exact, current Claude Code session lane. */
   claudeSession?: boolean;
@@ -699,7 +700,7 @@ export function buildNexusChatContract(options: {
   if (!identity) {
     throw new Error("Nexus conversation identity is unavailable");
   }
-  // T-456: raw recording DTOs stay with the recording/log owners. Neither
+  // raw recording DTOs stay with the recording/log owners. Neither
   // transcript collection carries them, and no count/placeholder is drawn.
   let historyGapPending = false;
   const beforeVisibleRow = (row: NexusConversationRow) => {
@@ -713,8 +714,8 @@ export function buildNexusChatContract(options: {
     });
   };
   // An agent's session lane: what Nexus delivered to the agent lives in the
-  // lane inbox (T-248) and leaves nothing in the conversation (Owner,
-  // 2026-11-25: no pill, icon or line). Where it arrived is kept as a
+  // lane inbox and leaves nothing in the conversation (Operator,
+  // no pill, icon or line). Where it arrived is kept as a
   // landing: the drawn row that follows it (else the one before), so the
   // inbox can show the place in the conversation.
   // For each source row: whether it was a delivery and how many rows were
@@ -1069,10 +1070,13 @@ export function buildNexusChatContract(options: {
       ...(options.retryOutgoing ? { retryOutgoing: options.retryOutgoing } : {}),
       ...(options.dismissOutgoing ? { dismissOutgoing: options.dismissOutgoing } : {}),
       // Default busy native_steer sessions (e.g. Codex app-server) to immediate
-      // steer instead of holding in the durable queue until turn end (T-1513).
+      // steer instead of holding in the durable queue until turn end.
       ...(options.mode === "session" && options.redirectMode !== "native_steer"
         ? { defaultSubmitMode: "submit" as const }
         : {}),
+      // A session prompt carries its clientMessageId end to end: the phone
+      // transport queues it in order while the link reconnects.
+      ...(options.mode === "session" ? { queuesWhileReconnecting: true } : {}),
       ...(options.mode === "session" && options.workingDirectory
         ? { workingDirectory: options.workingDirectory }
         : {}),
@@ -1222,15 +1226,27 @@ export function createNexusSessionModelProfile(options: {
   const nativeChoiceLabel = pendingChoice &&
     (pendingChoice.modelLabel ?? catalog?.displayModels.find(value => value.id === pendingChoice.modelId)?.label ?? pendingChoice.modelId);
   const chosenEffortLabel = pendingChoice?.effort ? formatEffortLabel(pendingChoice.effort) : null;
+  const change = nativeRequest?.effort && nativeRequest.modelId === activeId
+    ? "Effort change" : "Model change";
+  const selectionError = nativeRequest?.status === "not-sent"
+    ? nativeRequest.failureReason === "catalog_changed"
+      ? "Catalog changed. Reopen the picker and choose again."
+      : change + " not sent. Reopen the picker to try again."
+    : nativeRequest?.status === "rejected"
+      ? nativeRequest.failureReason === "model_not_found"
+        ? "Model not found. Choose another model."
+        : change + " rejected by the agent."
+      : nativeRequest?.status === "unknown"
+        ? change + " unconfirmed. Check the agent terminal."
+        : undefined;
   const configureNative = options.configureNative;
-  const configureNativeQuietly = configureNative && (async (choice: NativeChoice, effort?: string) => {
+  const configureNativeWithFeedback = configureNative && (async (choice: NativeChoice, effort?: string) => {
     try {
       await configureNative(choice, effort);
     } catch (error) {
       if (!(error instanceof NativeModelSwitchOutcomeError)) throw error;
-      // Keep the dispatch result in the model store and diagnostics, out of
-      // the composer's generic action toast. Catalog and admission errors
-      // still go through the normal action error path.
+      // The exact-session store owns inline feedback, including late daemon facts.
+      // A retired request must not put an error on its replacement.
       logInteraction("nexus", "model.change:outcome", { status: error.status ?? "unknown" });
     }
   });
@@ -1239,13 +1255,13 @@ export function createNexusSessionModelProfile(options: {
   const readOnly = Boolean(nativeBusy) || (!julySelectable && !nativeSelectable);
   const unhealthyReason = runtimeUnhealthyReason(catalog?.runtimeId ?? julyCatalog?.runtimeId, options.runtimeSnapshot);
   const catalogError = options.snapshot.catalogError;
-  // Only the local validation diagnostic has known safe contents. Transport
-  // errors can include URLs, credentials or whole response bodies.
-  const catalogWarning = catalogError === undefined || pendingChoice
+  // Only an invalid catalog earns the chip warning. A failed read (transport,
+  // 502, no ACP state) keeps the last good catalog and says nothing: Lens shows
+  // the reported model or "Model not reported" instead.
+  const catalogInvalid = catalogError === INVALID_SESSION_MODEL_CATALOG;
+  const catalogWarning = !catalogInvalid || pendingChoice
     ? undefined
-    : catalogError === INVALID_SESSION_MODEL_CATALOG
-      ? "The session returned an invalid model catalog."
-      : "The session model catalog request failed.";
+    : "The session returned an invalid model catalog.";
   const binding = options.runtimeSnapshot?.report.binding;
   const boundCatalog = julyCatalog && binding?.runtimeId === julyCatalog.runtimeId
     && binding.agentId === julyCatalog.agentId && catalogRuntimeCurrent(julyCatalog.runtimeId, options.runtimeSnapshot)
@@ -1308,7 +1324,7 @@ export function createNexusSessionModelProfile(options: {
   const activeAliasVersion = headedMatch?.aliasMatch && activeId && headedMatch.choice.id !== activeId
     ? { choiceId: headedMatch.choice.id, version: activeId }
     : undefined;
-  const liveModelGroups = catalogError
+  const liveModelGroups = catalogInvalid
     ? undefined
     : snapshotModelGroups(options.snapshot, Boolean(options.configureNative), options.runtimeSnapshot, activeAliasVersion);
   return {
@@ -1318,19 +1334,20 @@ export function createNexusSessionModelProfile(options: {
       title: `${selectedTitle}${currentTitle}${actionTitle ? ` ${actionTitle}` : ""}`,
       readOnly,
       ...(catalogWarning && { catalogWarning }),
+      ...(selectionError && { selectionError }),
       ...(readOnly && {
         readOnlyReason: nativeBusy ? "Model selection is read-only in Lens."
           : unhealthyReason ?? catalog?.readOnlyReason ?? julyUnsupportedReason ?? "Model selection is read-only in Lens.",
       }),
     },
-    ...(catalog && catalogCurrent && !catalogError ? {
+    ...(catalog && catalogCurrent && !catalogInvalid ? {
       modelOptions: sessionModelOptions({
         catalog,
         modelId: configured?.id ?? activeId ?? null,
         observedEffort: headedMatch?.effort ?? undefined,
         busyReason: nativeBusy ? "Model options are read-only in Lens." : undefined,
         isRuntimeCurrent: () => catalogRuntimeCurrent(catalog.runtimeId, readRuntimeSnapshot()),
-        configureNative: configureNativeQuietly,
+        configureNative: configureNativeWithFeedback,
         configureOption: options.configureOption,
         programLabel: options.programLabel,
       }),
@@ -1353,8 +1370,11 @@ export function createNexusSessionModelProfile(options: {
     ...(liveModelGroups ? { modelGroups: liveModelGroups } : {}),
     listModelGroups: async () => {
       const snapshot = await options.refreshCatalog();
-      if (snapshot.catalogError) throw new Error(snapshot.catalogError);
-      return snapshotModelGroups(snapshot, Boolean(options.configureNative), readRuntimeSnapshot(), activeAliasVersion) ?? [];
+      const groups = snapshot.catalogError === INVALID_SESSION_MODEL_CATALOG
+        ? undefined
+        : snapshotModelGroups(snapshot, Boolean(options.configureNative), readRuntimeSnapshot(), activeAliasVersion);
+      if (snapshot.catalogError && !groups?.length) throw new Error(snapshot.catalogError);
+      return groups ?? [];
     },
     refreshProfiles: refresh,
     setApiMode() {
@@ -1363,13 +1383,14 @@ export function createNexusSessionModelProfile(options: {
     setModel(selection) {
       const snapshot = options.readSnapshot();
       const currentRuntime = readRuntimeSnapshot();
-      if (snapshot.acpCatalog && configureNativeQuietly) {
+      if (snapshot.acpCatalog && configureNativeWithFeedback) {
         if (!catalogRuntimeCurrent(snapshot.acpCatalog.runtimeId, currentRuntime)) {
           throw new Error("Model switching requires a live agent runtime");
         }
         const choice = typeof selection.catalogOffer === "string"
           ? snapshot.acpCatalog.choices.find(value => value.id === selection.provider && value.offerKey === selection.catalogOffer) : undefined;
-        if (!choice) throw new Error("This model is no longer offered by the exact session");
+        if (!choice) throw Object.assign(new Error("This model is no longer offered by the exact session"),
+          { selectionFailure: "offer_changed" });
         const effortVetoed =
           choice.effortAvailability === "unavailable"
           || choice.effortAvailability === "unsupported"
@@ -1378,7 +1399,7 @@ export function createNexusSessionModelProfile(options: {
         const effort = !effortVetoed && choice.efforts?.includes(selection.reasoningEffort)
           ? selection.reasoningEffort
           : undefined;
-        return configureNativeQuietly(choice, effort);
+        return configureNativeWithFeedback(choice, effort);
       }
       const catalog = snapshot.catalog;
       if (
@@ -1506,7 +1527,7 @@ export function sessionModelOptions(input: {
 }
 
 function julyModelLabel(catalog: SessionModelCatalog | null, id: string): string {
-  return catalog?.models?.find(model => model.id === id)?.displayName ?? id;
+  return catalog?.models?.find(model => model.id === id)?.displayName ?? modelDisplayName(id);
 }
 
 function profileEffort(value: string | undefined): ReasoningEffort {
@@ -1525,7 +1546,7 @@ function composerReportedModel(snapshot: RuntimeSnapshotState | null | undefined
   const report = runtime?.modelReport;
   if (!runtime || runtime.agentId !== binding.agentId || runtime.runtimeId !== binding.runtimeId
     || !runtime.active || !isLivePresence(runtime.presence) || runtime.stoppedAt != null || !report?.observerActive) return null;
-  // T-1763: prefer the harness's selected (`configured`) model over per-turn or per-response
+  // prefer the harness's selected (`configured`) model over per-turn or per-response
   // fallback so auxiliary/side-call responses never override the selected model.
   for (const [slot, description, title] of [
     [report.configured, "configured", (label: string) => `Configured ${label}.`],

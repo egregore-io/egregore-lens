@@ -1,4 +1,4 @@
-"""Project skill files with versions (T-646 Roles, register R-007, R-010, R-011).
+"""Project skill files with versions (Roles, register R-007, R-010, R-011).
 
 A project keeps two kinds of skill file in its Lens home
 (``LENS_DATA_HOME/projects/<id>/skills/``): the base skill every agent loads,

@@ -14,12 +14,12 @@ describe("dismiss failed chat bubbles", () => {
 
   it("removes a failed session outgoing bubble via dismiss() and renders Dismiss next to Retry", () => {
     const outgoing = new SessionOutgoingRows();
-    const lane = "lane:triage";
+    const lane = "lane:planner";
     outgoing.begin(lane, {
       clientMessageId: "c-fail",
       gateway: "http://127.0.0.1:4100",
-      agentId: "a_triage",
-      sessionId: "s_triage",
+      agentId: "a_planner",
+      sessionId: "s_planner",
       text: "failed prompt",
       canonical: [],
       isCurrent: () => true,
@@ -29,15 +29,15 @@ describe("dismiss failed chat bubbles", () => {
 
     // Cannot dismiss a healthy sent bubble.
     expect(outgoing.dismiss(lane, "c-fail")).toBe(false);
-    expect(outgoing.project(lane, [], "Owner")).toHaveLength(1);
+    expect(outgoing.project(lane, [], "Supervisor")).toHaveLength(1);
 
     // Fail the bubble -> renders Retry + Dismiss.
     outgoing.refuse(lane, "c-fail", "Gateway unavailable", true);
-    const projected = outgoing.project(lane, [], "Owner");
+    const projected = outgoing.project(lane, [], "Supervisor");
     expect(projected).toHaveLength(1);
     expect(projected[0]!.outgoingStatus).toBe("failed");
 
-    const msg = toChatMessage(projected[0]!, "dm", "triage");
+    const msg = toChatMessage(projected[0]!, "dm", "planner");
     const retryOutgoing = vi.fn();
     const dismissOutgoing = vi.fn((rowId: string) => {
       outgoing.dismiss(lane, rowId);
@@ -60,14 +60,14 @@ describe("dismiss failed chat bubbles", () => {
     fireEvent.click(dismissBtn);
 
     expect(dismissOutgoing).toHaveBeenCalledWith(projected[0]!.key);
-    expect(outgoing.project(lane, [], "Owner")).toHaveLength(0);
+    expect(outgoing.project(lane, [], "Supervisor")).toHaveLength(0);
   });
 
   it("dismisses a failed channel outgoing post via ChannelOutgoingRows.dismiss()", async () => {
     const owner = {};
     const store = channelOutgoingRows(owner);
     const scope = "channel:dev";
-    await store.start(scope, null, "Owner", "bad post", () => true, async (_nonce, settle) => {
+    await store.start(scope, null, "Supervisor", "bad post", () => true, async (_nonce, settle) => {
       settle({ status: "refused", reason: "rejected" });
     });
 

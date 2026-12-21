@@ -854,7 +854,7 @@ it("preserves toolCall.content end-to-end through snapshot and live ingress into
   const store = new HookRequestStore(ctx);
 
   function MountedPermissionBar() {
-    const perms = usePermissionControls(store, lane, "Triage", true);
+    const perms = usePermissionControls(store, lane, "Coordinator", true);
     const contract = createChatPlaneContract().buildConversation({
       identity: { chatId: "mounted-ingress", scope: "primary", sessionId: lane.sessionId },
       transcript: { messages: [], rows: [] },
@@ -882,7 +882,7 @@ it("preserves toolCall.content end-to-end through snapshot and live ingress into
         agentId: lane.agentId,
         sessionId: lane.sessionId,
         agent: "agy",
-        name: "triage",
+        name: "coordinator",
         role: null,
         currentWork: null,
         presence: "busy",
@@ -1199,7 +1199,7 @@ it("projects Claude form questions (single oneOf + _other, multi items.anyOf + _
     alwaysAllow: vi.fn(),
   };
 
-  const mounted = renderHook(({ canAnswer }) => usePermissionControls(store, lane, "Nimbus", canAnswer), {
+  const mounted = renderHook(({ canAnswer }) => usePermissionControls(store, lane, "Maintainer", canAnswer), {
     initialProps: { canAnswer: true },
   });
   const controls = mounted.result.current!.requests;
@@ -1217,7 +1217,7 @@ it("projects Claude form questions (single oneOf + _other, multi items.anyOf + _
   expect(store.reply).toHaveBeenLastCalledWith(urlReq, { action: "decline" });
   expect(c1.purpose).toBe("elicitation_form");
   expect(c1.presentation?.kind).toBe("form");
-  expect(c1.presentation?.kicker).toBe("Nimbus · claude");
+  expect(c1.presentation?.kicker).toBe("Maintainer · claude");
   expect(c1.presentation?.title).toBe("Architecture choices");
   expect(c1.presentation?.actionShortcuts).toBeUndefined();
   expect(c1.allowedActions).toEqual(["accept", "decline"]);
@@ -1336,7 +1336,7 @@ it("a replacement offer cannot receive the old draft or held accept", async () =
   const store = new HookRequestStore(ctx);
 
   function MountedClaudeBar() {
-    const perms = usePermissionControls(store, lane, "Nimbus", true);
+    const perms = usePermissionControls(store, lane, "Maintainer", true);
     const contract = createChatPlaneContract().buildConversation({
       identity: { chatId: "mounted-claude", scope: "primary", sessionId: lane.sessionId },
       transcript: { messages: [], rows: [] },
@@ -1364,7 +1364,7 @@ it("a replacement offer cannot receive the old draft or held accept", async () =
         agentId: lane.agentId,
         sessionId: lane.sessionId,
         agent: "claude",
-        name: "nimbus",
+        name: "maintainer",
         role: null,
         currentWork: null,
         presence: "online",
@@ -1432,7 +1432,7 @@ it("fences a prefilled replacement offer that reuses requestId across reconnect 
   const store = new HookRequestStore(ctx);
 
   function MountedClaudeBar() {
-    const perms = usePermissionControls(store, lane, "Nimbus", true);
+    const perms = usePermissionControls(store, lane, "Maintainer", true);
     const contract = createChatPlaneContract().buildConversation({
       identity: { chatId: "mounted-claude-2", scope: "primary", sessionId: lane.sessionId },
       transcript: { messages: [], rows: [] },
@@ -1460,7 +1460,7 @@ it("fences a prefilled replacement offer that reuses requestId across reconnect 
         agentId: lane.agentId,
         sessionId: lane.sessionId,
         agent: "claude",
-        name: "nimbus",
+        name: "maintainer",
         role: null,
         currentWork: null,
         presence: "online",
@@ -1572,7 +1572,7 @@ it("keeps a replacement same-ID question mounted and answerable when an in-fligh
   const store = new HookRequestStore(ctx);
 
   function MountedClaudeBar() {
-    const perms = usePermissionControls(store, lane, "Nimbus", true);
+    const perms = usePermissionControls(store, lane, "Maintainer", true);
     const contract = createChatPlaneContract().buildConversation({
       identity: { chatId: "mounted-claude-3", scope: "primary", sessionId: lane.sessionId },
       transcript: { messages: [], rows: [] },
@@ -1600,7 +1600,7 @@ it("keeps a replacement same-ID question mounted and answerable when an in-fligh
         agentId: lane.agentId,
         sessionId: lane.sessionId,
         agent: "claude",
-        name: "nimbus",
+        name: "maintainer",
         role: null,
         currentWork: null,
         presence: "online",
@@ -1733,7 +1733,7 @@ it("auto-watches a claude lane end-to-end into AuxiliaryChatBar, answers a Claud
   const store = new HookRequestStore(ctx);
 
   function MountedClaudeBar() {
-    const perms = usePermissionControls(store, lane, "Nimbus", true);
+    const perms = usePermissionControls(store, lane, "Maintainer", true);
     const contract = createChatPlaneContract().buildConversation({
       identity: { chatId: "mounted-claude", scope: "primary", sessionId: lane.sessionId },
       transcript: { messages: [], rows: [] },
@@ -1761,7 +1761,7 @@ it("auto-watches a claude lane end-to-end into AuxiliaryChatBar, answers a Claud
         agentId: lane.agentId,
         sessionId: lane.sessionId,
         agent: "claude",
-        name: "nimbus",
+        name: "maintainer",
         role: null,
         currentWork: null,
         presence: "online",
@@ -1847,7 +1847,7 @@ it("auto-watches a claude lane end-to-end into AuxiliaryChatBar, answers a Claud
       ],
     });
 
-    expect(screen.getByText("Nimbus · claude")).toBeTruthy();
+    expect(screen.getByText("Maintainer · claude")).toBeTruthy();
     expect(screen.getByText("Which database should we use?")).toBeTruthy();
     expect(screen.getByText("ACID relational store")).toBeTruthy();
     expect(screen.getByText("Embedded file store")).toBeTruthy();

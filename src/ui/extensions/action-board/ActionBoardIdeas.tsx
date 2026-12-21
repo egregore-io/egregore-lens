@@ -1,4 +1,4 @@
-// Ideas (ruling 3, Owner 2026-12-02; drawn in v25): the board's uncounted
+// Ideas (ruling 3,; drawn in the earlier implementation): the board's uncounted
 // place. What used to sit in a "Later" column lives here, per project: jot a
 // line, add an optional note, promote it to a ticket in a
 // chosen column, or discard it. An idea is a record like any ticket (it keeps

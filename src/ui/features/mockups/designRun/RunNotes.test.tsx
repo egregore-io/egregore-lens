@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-1764: notes saved on a plain folder's pages show again (Notes panel and Canvas pins), a
+// notes saved on a plain folder's pages show again (Notes panel and Canvas pins), a
 // published run's `revisions/` notes still do, and a note on a tile too small for the note card
 // opens in Focus on that board.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -34,7 +34,7 @@ const saved = (body: string) => ({
   path: "", versions: [{ number: 1 }], suggestions: [],
   marks: [{
     number: 1, thread: { id: `th-${body}`, state: "open" }, version: 1, page: 1, rect: [0.2, 0.3, 0.1, 0.05], sent: false,
-    entries: [{ author: { type: "user", id: "user", label: "Operator" }, body }],
+    entries: [{ author: { type: "user", id: "user", label: "Director" }, body }],
   }],
 });
 

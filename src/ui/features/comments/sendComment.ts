@@ -1,4 +1,4 @@
-// Sending a comment to agents (C40 "Sending to an agent"; T-981, Owner 2026-12-10: "this is
+// Sending a comment to agents (C40 "Sending to an agent"; "this is
 // just supposed to be a parser: check how many are mentioned, send them all in nexus").
 //
 // One path for every comment surface (task and decision threads, Discuss, file and review
@@ -103,7 +103,7 @@ export const notLiveAgent = (name: string) => `@${name} isn't a live agent.`;
 export const notOneLiveAgent = (name: string) => `@${name} matches more than one live agent; it was not sent to them.`;
 
 /**
- * Resolve who `text` goes to NOW (T-981, Owner 12-10). `text` is what the person typed, before
+ * Resolve who `text` goes to NOW. `text` is what the person typed, before
  * the owner's lead mention is added (`withOwnerLead`), so the owner is reached only by its id.
  * Pass the delivery current at the click, never one captured while typing.
  */

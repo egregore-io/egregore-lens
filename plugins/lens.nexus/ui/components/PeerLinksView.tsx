@@ -1,4 +1,4 @@
-// Machines & peer-link pages (v5 Access rows 87–90, 96; owner-only pin over /api/v1/links):
+// Machines & peer-link pages (Access rows 87–90, 96; owner-only pin over /api/v1/links):
 //   1. Machines (This machine, linked machines, pending invitations)
 //   2. Invite a machine and Join a machine (centred step pages)
 //   3. One machine's page (staged shared threads, remote agents) and Remove machine link
@@ -331,7 +331,7 @@ export function PeerLinksView({
   const awaitingLink = scopeReady && (visibleInvites.length > 0 || resultUnfinished);
   useEffect(() => {
     if (!awaitingLink) return;
-    // T-1170 audit B7: while an invite waits, re-read when the Gateway pushes a peer-links
+    // audit B7: while an invite waits, re-read when the Gateway pushes a peer-links
     // change (members/events, routed onto lens.nexus/link), not on a timer. One read at a
     // time: a change that arrives mid-read re-reads once after it settles.
     let stopped = false;

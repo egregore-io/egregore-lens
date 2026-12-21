@@ -63,12 +63,12 @@ describe("lastChatTarget", () => {
       extensionId: "lens.nexus",
       extensionSurfaceId: "nexus-conversation",
       presentation: "chat",
-      title: "rover",
+      title: "scout",
       params: {
         mode: "session",
-        target: "rover",
-        agentId: "a_rover",
-        sessionId: "s_rover",
+        target: "scout",
+        agentId: "a_scout",
+        sessionId: "s_scout",
       },
     });
     const contribution = {
@@ -87,7 +87,7 @@ describe("lastChatTarget", () => {
 
     expect(captured?.kind).toBe("surface");
     if (captured?.kind === "surface") {
-      expect(captured.surfaceTarget.title).toBe("rover");
+      expect(captured.surfaceTarget.title).toBe("scout");
       expect(captured.surfaceTarget.subtitle).toBe("Nexus");
       expect(captured.surfaceTarget.surface.params).toEqual(surface.params);
       // Shallow clone prevents aliasing.
@@ -150,12 +150,12 @@ describe("lastChatTarget", () => {
       regionAffinity: "right",
       extensionId: "lens.nexus",
       extensionSurfaceId: "nexus-side-chat",
-      title: "rover",
+      title: "scout",
       params: {
         mode: "session",
-        target: "rover",
-        agentId: "a_rover",
-        sessionId: "s_rover",
+        target: "scout",
+        agentId: "a_scout",
+        sessionId: "s_scout",
         gatewayUrl: "http://127.0.0.1:4100",
         projectId: "proj-1",
       },
@@ -164,16 +164,16 @@ describe("lastChatTarget", () => {
         target: {
           mode: "session",
           gatewayUrl: "http://127.0.0.1:4100",
-          agentId: "a_rover",
-          sessionId: "s_rover",
+          agentId: "a_scout",
+          sessionId: "s_scout",
         },
         bindingRef: {
           subject: {
             kind: "lens.plugins.nexus.agent",
-            id: "a_rover",
-            label: "rover",
+            id: "a_scout",
+            label: "scout",
           },
-          title: "rover",
+          title: "scout",
         },
       },
     });
@@ -196,7 +196,7 @@ describe("lastChatTarget", () => {
     });
     expect(captured?.kind).toBe("surface");
     if (captured?.kind === "surface") {
-      expect(captured.surfaceTarget.title).toBe("rover");
+      expect(captured.surfaceTarget.title).toBe("scout");
       // Does not mislabel a 1:1 agent side chat with the generic "Thread" contribution title.
       expect(captured.surfaceTarget.subtitle).toBeNull();
       expect(captured.surfaceTarget.surface.chatBinding).toEqual(sideChat.chatBinding);
@@ -210,8 +210,8 @@ describe("lastChatTarget", () => {
       extensionId: "lens.nexus",
       extensionSurfaceId: "nexus-agent-brief",
       presentation: "inspector",
-      title: "rover",
-      params: { target: "rover", agentId: "a_rover", sessionId: "s_rover" },
+      title: "scout",
+      params: { target: "scout", agentId: "a_scout", sessionId: "s_scout" },
       // Even with a chatBinding present, presentation: "inspector" excludes briefs.
       chatBinding: sideChat.chatBinding,
     });

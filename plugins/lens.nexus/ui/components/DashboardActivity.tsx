@@ -1,4 +1,4 @@
-// v5 dashboard pieces: the hero, the unread inbox list, recent conversations
+// dashboard pieces: the hero, the unread inbox list, recent conversations
 // and the featured "Needs your input" question.
 import { useEffect, useId, useState, useSyncExternalStore } from "react";
 import { Hash, Inbox, MessageCircleQuestion, Plus } from "lucide-react";

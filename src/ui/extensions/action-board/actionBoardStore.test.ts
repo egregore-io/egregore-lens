@@ -7,6 +7,8 @@ import {
   readActionBoardItems,
   refreshActionBoardItems,
   subscribeActionBoardItems,
+  subscribeActionBoardTracks,
+  subscribeDashboardDecisions,
   updateActionBoardItem,
 } from "./actionBoardStore";
 
@@ -17,10 +19,11 @@ const hostMocks = vi.hoisted(() => ({
   writeTextSpy: vi.fn(),
   listActionItems: vi.fn(),
   changesSince: vi.fn(),
+  refreshActionColumns: vi.fn(),
   createActionItem: vi.fn(),
   updateActionItem: vi.fn(),
   deleteActionItem: vi.fn(),
-  door: null as { changesSince?: ReturnType<typeof vi.fn> } | null,
+  door: null as { changesSince?: ReturnType<typeof vi.fn>; listTracks?: ReturnType<typeof vi.fn>; listDecisions?: ReturnType<typeof vi.fn> } | null,
   defaultDoor: {} as { changesSince?: ReturnType<typeof vi.fn> },
 }));
 
@@ -35,7 +38,7 @@ vi.mock("@/ui/extensions/host", () => {
     listActionItems: hostMocks.listActionItems,
     currentActionItemsDoor: () => hostMocks.door ?? hostMocks.defaultDoor,
     currentActionItemsVisit: () => 1,
-    refreshActionColumns: vi.fn(),
+    refreshActionColumns: hostMocks.refreshActionColumns,
     createActionItem: hostMocks.createActionItem,
     updateActionItem: hostMocks.updateActionItem,
     deleteActionItem: hostMocks.deleteActionItem,
@@ -236,7 +239,7 @@ describe("Action Board item cache read memoization", () => {
       description: "",
       status: "todo",
       priority: "medium",
-      assignee: { type: "user", id: "owner" },
+      assignee: { type: "user", id: "host" },
       metadata: {},
       createdAt: 1000,
       updatedAt: 1000,
@@ -445,6 +448,316 @@ describe("Action Board item cache read memoization", () => {
       expect(cached?.updateCount).toBe(1);
     } finally {
       unsubscribe();
+      hostMocks.door = null;
+    }
+  });
+
+  it("ignores jira:true and untyped non-item events, scopes refreshes strictly by kind, and coalesces mid-flight bursts", async () => {
+    const target = new EventTarget();
+    vi.stubGlobal("window", target);
+    const item = {
+      id: "ticket-1",
+      title: "Ticket 1",
+      description: "Body",
+      status: "in_progress" as const,
+      priority: "medium" as const,
+      assignee: null,
+      metadata: {},
+      createdAt: 1000,
+      updatedAt: 1000,
+    };
+    const listTracks = vi.fn().mockResolvedValue({ tracks: [] });
+    const listDecisions = vi.fn().mockResolvedValue({
+      decisions: [],
+      counts: { open: 0, decided: 0, withdrawn: 0 },
+      has_more: false,
+      next_cursor: null,
+    });
+    const changesSince = vi.fn().mockResolvedValue({
+      headSeq: 41,
+      fullReload: false,
+      items: [{ ...item, status: "done", updatedAt: 2000 }],
+      deletedItemIds: [],
+      tracks: [],
+      deletedTrackIds: [],
+      columnScopes: [],
+      decisions: [],
+      deletedDecisionIds: [],
+      updatedItemIds: [],
+      associatedItemIds: [],
+      tombstones: [],
+    });
+    hostMocks.door = { changesSince, listTracks, listDecisions };
+    hostMocks.listActionItems.mockResolvedValue({ items: [item], headSeq: 40 });
+    hostMocks.refreshActionColumns.mockReset();
+
+    const unsubItems = subscribeActionBoardItems(() => {});
+    const unsubTracks = subscribeActionBoardTracks({ listTracks } as never, () => {});
+    const decisionOwner = { projectId: "p1", readFirstPage: listDecisions } as never;
+    const unsubDecisions = subscribeDashboardDecisions(decisionOwner, () => {});
+    try {
+      await refreshActionBoardItems({ full: true });
+      await new Promise((r) => setTimeout(r, 15));
+      changesSince.mockClear();
+      listTracks.mockClear();
+      listDecisions.mockClear();
+      hostMocks.refreshActionColumns.mockClear();
+      hostMocks.listActionItems.mockClear();
+
+      // 1. Jira connection-status / no-op poll events must trigger ZERO refreshes across all 4 slices.
+      target.dispatchEvent(
+        new CustomEvent(LENS_ACTION_ITEMS_REFRESH_EVENT, {
+          detail: { jira: true, projectId: "133b", connectionId: "conn-1" },
+        }),
+      );
+      target.dispatchEvent(
+        new CustomEvent(LENS_ACTION_ITEMS_REFRESH_EVENT, {
+          detail: { kind: "jira", projectId: "133b" },
+        }),
+      );
+      // Untyped opaque object without item signals must also trigger ZERO refreshes.
+      target.dispatchEvent(
+        new CustomEvent(LENS_ACTION_ITEMS_REFRESH_EVENT, { detail: { unrelated: true } }),
+      );
+      await new Promise((r) => setTimeout(r, 15));
+      expect(changesSince).not.toHaveBeenCalled();
+      expect(hostMocks.listActionItems).not.toHaveBeenCalled();
+      expect(listTracks).not.toHaveBeenCalled();
+      expect(listDecisions).not.toHaveBeenCalled();
+      expect(hostMocks.refreshActionColumns).not.toHaveBeenCalled();
+
+      // 2. Untyped item payload ({ id, updated }) refreshes ONLY items (never tracks/decisions/columns).
+      target.dispatchEvent(
+        new CustomEvent(LENS_ACTION_ITEMS_REFRESH_EVENT, {
+          detail: { id: "ticket-1", updated: true },
+        }),
+      );
+      await new Promise((r) => setTimeout(r, 15));
+      expect(changesSince).toHaveBeenCalledTimes(1);
+      expect(listTracks).not.toHaveBeenCalled();
+      expect(listDecisions).not.toHaveBeenCalled();
+      expect(hostMocks.refreshActionColumns).not.toHaveBeenCalled();
+
+      // 3. Kind-scoped events refresh ONLY their named slice.
+      changesSince.mockClear();
+      target.dispatchEvent(
+        new CustomEvent(LENS_ACTION_ITEMS_REFRESH_EVENT, { detail: { kind: "column" } }),
+      );
+      await new Promise((r) => setTimeout(r, 15));
+      expect(hostMocks.refreshActionColumns).toHaveBeenCalledTimes(1);
+      expect(changesSince).not.toHaveBeenCalled();
+      expect(listTracks).not.toHaveBeenCalled();
+      expect(listDecisions).not.toHaveBeenCalled();
+
+      hostMocks.refreshActionColumns.mockClear();
+      target.dispatchEvent(
+        new CustomEvent(LENS_ACTION_ITEMS_REFRESH_EVENT, { detail: { kind: "track" } }),
+      );
+      await new Promise((r) => setTimeout(r, 15));
+      expect(listTracks).toHaveBeenCalledTimes(1);
+      expect(changesSince).not.toHaveBeenCalled();
+      expect(hostMocks.refreshActionColumns).not.toHaveBeenCalled();
+      expect(listDecisions).not.toHaveBeenCalled();
+
+      // 3b. Column delete/kind-change and track delete events that mutate tickets
+      // (movedTaskCount / rewrittenTaskCount / clearedTaskCount > 0) DO refresh items
+      // alongside their own slice, while count === 0 leaves items untouched.
+      changesSince.mockClear();
+      listTracks.mockClear();
+      hostMocks.refreshActionColumns.mockClear();
+      target.dispatchEvent(
+        new CustomEvent(LENS_ACTION_ITEMS_REFRESH_EVENT, {
+          detail: { kind: "column", change: "deleted", movedTaskCount: 0 },
+        }),
+      );
+      target.dispatchEvent(
+        new CustomEvent(LENS_ACTION_ITEMS_REFRESH_EVENT, {
+          detail: { kind: "track", change: "deleted", clearedTaskCount: 0 },
+        }),
+      );
+      await new Promise((r) => setTimeout(r, 15));
+      expect(changesSince).not.toHaveBeenCalled();
+      expect(hostMocks.refreshActionColumns).toHaveBeenCalledTimes(1);
+      expect(listTracks).toHaveBeenCalledTimes(1);
+
+      changesSince.mockClear();
+      hostMocks.refreshActionColumns.mockClear();
+      target.dispatchEvent(
+        new CustomEvent(LENS_ACTION_ITEMS_REFRESH_EVENT, {
+          detail: { kind: "column", change: "deleted", movedTaskCount: 3 },
+        }),
+      );
+      await new Promise((r) => setTimeout(r, 15));
+      expect(hostMocks.refreshActionColumns).toHaveBeenCalledTimes(1);
+      expect(changesSince).toHaveBeenCalledTimes(1);
+
+      changesSince.mockClear();
+      hostMocks.refreshActionColumns.mockClear();
+      target.dispatchEvent(
+        new CustomEvent(LENS_ACTION_ITEMS_REFRESH_EVENT, {
+          detail: { kind: "column", change: "updated", rewrittenTaskCount: 2 },
+        }),
+      );
+      await new Promise((r) => setTimeout(r, 15));
+      expect(hostMocks.refreshActionColumns).toHaveBeenCalledTimes(1);
+      expect(changesSince).toHaveBeenCalledTimes(1);
+
+      changesSince.mockClear();
+      listTracks.mockClear();
+      target.dispatchEvent(
+        new CustomEvent(LENS_ACTION_ITEMS_REFRESH_EVENT, {
+          detail: { kind: "track", change: "deleted", clearedTaskCount: 4 },
+        }),
+      );
+      await new Promise((r) => setTimeout(r, 15));
+      expect(listTracks).toHaveBeenCalledTimes(1);
+      expect(changesSince).toHaveBeenCalledTimes(1);
+
+      // 4. Coalescing mid-flight burst: 5 item events arriving while a refresh is running produce
+      // at most ONE follow-up changesSince read (2 total: in-flight + 1 coalesced follow-up).
+      let releaseFirst!: () => void;
+      changesSince.mockReset();
+      changesSince
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              releaseFirst = () =>
+                resolve({
+                  headSeq: 42,
+                  fullReload: false,
+                  items: [{ ...item, status: "done", updatedAt: 2500 }],
+                  deletedItemIds: [],
+                  tracks: [],
+                  deletedTrackIds: [],
+                  columnScopes: [],
+                  decisions: [],
+                  deletedDecisionIds: [],
+                  updatedItemIds: [],
+                  associatedItemIds: [],
+                  tombstones: [],
+                });
+            }),
+        )
+        .mockResolvedValue({
+          headSeq: 43,
+          fullReload: false,
+          items: [{ ...item, status: "done", updatedAt: 3000 }],
+          deletedItemIds: [],
+          tracks: [],
+          deletedTrackIds: [],
+          columnScopes: [],
+          decisions: [],
+          deletedDecisionIds: [],
+          updatedItemIds: [],
+          associatedItemIds: [],
+          tombstones: [],
+        });
+
+      target.dispatchEvent(
+        new CustomEvent(LENS_ACTION_ITEMS_REFRESH_EVENT, { detail: { kind: "item", id: "ticket-1" } }),
+      );
+      for (let i = 0; i < 5; i += 1) {
+        target.dispatchEvent(
+          new CustomEvent(LENS_ACTION_ITEMS_REFRESH_EVENT, { detail: { kind: "item", id: "ticket-1" } }),
+        );
+      }
+      releaseFirst();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(changesSince).toHaveBeenCalledTimes(2);
+
+      // 5. Explicit resync refreshes all active slices.
+      hostMocks.listActionItems.mockClear();
+      listTracks.mockClear();
+      listDecisions.mockClear();
+      hostMocks.refreshActionColumns.mockClear();
+      target.dispatchEvent(
+        new CustomEvent(LENS_ACTION_ITEMS_REFRESH_EVENT, { detail: { resync: true, reason: "reset" } }),
+      );
+      await new Promise((r) => setTimeout(r, 20));
+      expect(hostMocks.listActionItems).toHaveBeenCalledTimes(1);
+      expect(listTracks).toHaveBeenCalledTimes(1);
+      expect(listDecisions).toHaveBeenCalledTimes(1);
+      expect(hostMocks.refreshActionColumns).toHaveBeenCalledTimes(1);
+    } finally {
+      unsubItems();
+      unsubTracks();
+      unsubDecisions();
+      hostMocks.door = null;
+    }
+  });
+
+  it("patches single-item bus events in place with zero changesSince/listActionItems RPCs and preserves unchanged item refs", async () => {
+    const target = new EventTarget();
+    vi.stubGlobal("window", target);
+    const itemA = {
+      id: "ticket-a",
+      ref: "T-101",
+      title: "Alpha",
+      status: "todo" as const,
+      priority: "medium" as const,
+      assignee: { id: "tester", name: "tester", kind: "agent" as const },
+      createdAt: 1000,
+      updatedAt: 1500,
+    };
+    const itemB = {
+      id: "ticket-b",
+      ref: "T-102",
+      title: "Beta",
+      status: "todo" as const,
+      priority: "low" as const,
+      assignee: { id: "", name: "", kind: "none" as const },
+      createdAt: 900,
+      updatedAt: 1200,
+    };
+    hostMocks.listActionItems.mockResolvedValue({ items: [itemA, itemB], headSeq: 100 });
+    const changesSince = vi.fn();
+    hostMocks.door = { changesSince };
+    const unsub = subscribeActionBoardItems(() => {});
+    try {
+      await refreshActionBoardItems({ full: true });
+      hostMocks.listActionItems.mockClear();
+      changesSince.mockClear();
+      const before = readActionBoardItems();
+      const beforeB = before.find((r) => r.id === "ticket-b");
+      expect(beforeB).toBeDefined();
+
+      // Paired board.changed + item.status_changed with full hydrated item payload:
+      // 0 RPCs, item-a patched in place, item-b keeps exact same object identity.
+      target.dispatchEvent(
+        new CustomEvent(LENS_ACTION_ITEMS_REFRESH_EVENT, {
+          detail: { eventType: "board.changed", laneSeq: 101, kind: "item", id: "ticket-a", updated: true },
+        }),
+      );
+      target.dispatchEvent(
+        new CustomEvent(LENS_ACTION_ITEMS_REFRESH_EVENT, {
+          detail: {
+            eventType: "item.status_changed",
+            laneSeq: 102,
+            itemId: "ticket-a",
+            item: { ...itemA, status: "done", updatedAt: 2500 },
+          },
+        }),
+      );
+      await new Promise((r) => setTimeout(r, 30));
+
+      expect(changesSince).not.toHaveBeenCalled();
+      expect(hostMocks.listActionItems).not.toHaveBeenCalled();
+      const afterPatch = readActionBoardItems();
+      expect(afterPatch.find((r) => r.id === "ticket-a")?.status).toBe("done");
+      expect(afterPatch.find((r) => r.id === "ticket-b")).toBe(beforeB);
+
+      // In-place delete via item.deleted: 0 RPCs.
+      target.dispatchEvent(
+        new CustomEvent(LENS_ACTION_ITEMS_REFRESH_EVENT, {
+          detail: { eventType: "item.deleted", laneSeq: 103, itemId: "ticket-b" },
+        }),
+      );
+      await new Promise((r) => setTimeout(r, 25));
+      expect(changesSince).not.toHaveBeenCalled();
+      expect(hostMocks.listActionItems).not.toHaveBeenCalled();
+      expect(readActionBoardItems().map((r) => r.id)).toEqual(["ticket-a"]);
+    } finally {
+      unsub();
       hostMocks.door = null;
     }
   });

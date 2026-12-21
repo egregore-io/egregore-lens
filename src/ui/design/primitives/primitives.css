@@ -24,7 +24,7 @@
     color: var(--lens-text-primary);
   }
 
-  /* v23: the keyboard focus ring is one of the few places the accent shows. */
+  /* the keyboard focus ring is one of the few places the accent shows. */
   .lens-button:focus-visible {
     outline: none;
     border-color: transparent;

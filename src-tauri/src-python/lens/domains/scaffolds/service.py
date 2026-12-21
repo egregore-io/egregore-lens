@@ -336,7 +336,7 @@ class ScaffoldsService(CommandService):
 
     def _publish_live_setting(self, event_type: str, **extra: Any) -> None:
         """A live session's instructions or agent settings changed: windows
-        showing that session's profile re-read (T-1170 audit D4)."""
+        showing that session's profile re-read (audit D4)."""
         session_id = self.store.get("current_session_id")
         if session_id:
             publish_core("lens.core/settings", event_type,

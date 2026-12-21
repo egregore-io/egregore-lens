@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-1732: one reader for an Action Board comment relayed as a DM, the relay
+// one reader for an Action Board comment relayed as a DM, the relay
 // mark the sender adds, and the comment card every DM view draws.
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -49,7 +49,7 @@ describe("readActionBoardComment", () => {
     });
   });
 
-  // T-1732: the kind comes from the thread id; "type" is only a hint.
+  // the kind comes from the thread id; "type" is only a hint.
   it.each([
     ["task", "D-118/TH-617", "decision", "D-118"],
     ["decision", "D-118/TH-617", "decision", "D-118"],
@@ -65,9 +65,9 @@ describe("readActionBoardComment", () => {
 
   it("draws the card for a decision thread sent as \"type\":\"task\"", () => {
     const body = RELAY.replace('"type":"decision"', '"type":"task"');
-    render(<ActionBoardCommentCard comment={readActionBoardComment(body)!} author="Operator" />);
+    render(<ActionBoardCommentCard comment={readActionBoardComment(body)!} author="Principal One" />);
     expect(screen.getByTestId("action-board-comment").querySelector(".nx-abc-title")?.textContent)
-      .toBe("Action Board · comment by Operator on D-118");
+      .toBe("Action Board · comment by Principal One on D-118");
   });
 
   it.each([
@@ -78,15 +78,15 @@ describe("readActionBoardComment", () => {
     ["a bare subject id", RELAY.replace('"D-118/TH-617"', '"D-118"')],
   ])("leaves %s alone", (_label, body) => {
     expect(readActionBoardComment(body)).toBeNull();
-    expect(actionBoardRelayMetadata(body, () => "Operator")).toBeNull();
+    expect(actionBoardRelayMetadata(body, () => "Principal One")).toBeNull();
   });
 });
 
 describe("relay mark for the sender", () => {
   it("names the board, the thread and the author, without touching the body", () => {
     const body = String(RELAY);
-    expect(actionBoardRelayMetadata(body, () => " Operator ")).toEqual({
-      relay: { source: "action-board", thread: "D-118/TH-617", author: "Operator" },
+    expect(actionBoardRelayMetadata(body, () => " Principal One ")).toEqual({
+      relay: { source: "action-board", thread: "D-118/TH-617", author: "Principal One" },
     });
     expect(body).toBe(RELAY);
     expect(actionBoardRelayMetadata(body, () => " ")).toBeNull();
@@ -96,9 +96,9 @@ describe("relay mark for the sender", () => {
 describe("ActionBoardCommentCard", () => {
   it("draws the header, ref chip, markdown text and the open-thread action, never the CLI commands", async () => {
     const comment = readActionBoardComment(RELAY)!;
-    const { container } = render(<ActionBoardCommentCard comment={comment} author="Operator" />);
+    const { container } = render(<ActionBoardCommentCard comment={comment} author="Principal One" />);
     const card = screen.getByTestId("action-board-comment");
-    expect(card.querySelector(".nx-abc-title")?.textContent).toBe("Action Board · comment by Operator on D-118");
+    expect(card.querySelector(".nx-abc-title")?.textContent).toBe("Action Board · comment by Principal One on D-118");
     expect(screen.getByTestId("reference-text").textContent).toBe("D-118");
     expect(card.querySelector(".nx-abc-thread")?.textContent).toBe("TH-617");
     expect(await screen.findByText("Postgres", { selector: "strong" })).toBeTruthy();
@@ -110,12 +110,12 @@ describe("ActionBoardCommentCard", () => {
   it("without a workbench layout, opens through the host's own path, or offers no action", () => {
     hasLayout = false;
     const onOpenThread = vi.fn();
-    const { unmount } = render(<ActionBoardCommentCard comment={readActionBoardComment(RELAY)!} author="Operator" onOpenThread={onOpenThread} />);
+    const { unmount } = render(<ActionBoardCommentCard comment={readActionBoardComment(RELAY)!} author="Principal One" onOpenThread={onOpenThread} />);
     fireEvent.click(screen.getByRole("button", { name: "Open decision D-118, comment thread TH-617" }));
     expect(onOpenThread).toHaveBeenCalledTimes(1);
     expect(openDiscussionReference).not.toHaveBeenCalled();
     unmount();
-    render(<ActionBoardCommentCard comment={readActionBoardComment(RELAY)!} author="Operator" />);
+    render(<ActionBoardCommentCard comment={readActionBoardComment(RELAY)!} author="Principal One" />);
     expect(screen.queryByRole("button", { name: /Open decision/ })).toBeNull();
   });
 });
@@ -123,8 +123,8 @@ describe("ActionBoardCommentCard", () => {
 describe("DM preview rows", () => {
   it("carry the parsed comment for a relay and nothing for other bodies", () => {
     const rows = recentDmMessages([
-      { messageId: "a", from: "Operator", when: 1, body: RELAY },
-      { messageId: "b", from: "harbor", when: 2, body: '{"type":"message-thread","source":"other"}' },
+      { messageId: "a", from: "Principal One", when: 1, body: RELAY },
+      { messageId: "b", from: "integrator", when: 2, body: '{"type":"message-thread","source":"other"}' },
     ]);
     expect(rows.map((row) => row.comment?.discussionRef ?? null)).toEqual(["D-118/TH-617", null]);
     expect(rows[0]!.body).toBe(RELAY);

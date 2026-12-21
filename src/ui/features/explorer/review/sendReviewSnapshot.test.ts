@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ReviewMark } from "@/runtime/types/reviews";
 import { reviewSnapshotItems } from "./sendReviewSnapshot";
 
-// T-981 (Operator 12-10): the marked-page batch, its Retry, replay and screenshot are gone from the
+// the marked-page batch, its Retry, replay and screenshot are gone from the
 // send. What stays here is which saved notes wait for the Send island.
 
 type Row = { id: string; delivery: { state: string } | null };

@@ -593,7 +593,7 @@ export function AgentContextMenuContent({
   allowRemoteLifecycle?: boolean;
   openMode?: "session" | "dm";
   onOpenInMain?: () => void;
-  /** T-910 r2.1: "Open as tab in main" (the same open, as a deliberate tab). */
+  /** "Open as tab in main" (the same open, as a deliberate tab). */
   onOpenAsTabInMain?: () => void;
   onOpenInRail?: () => void;
   onFloat?: () => void;
@@ -613,7 +613,7 @@ export function AgentContextMenuContent({
   onRename?: () => void;
   onKill?: () => void;
   onDelete?: () => void;
-  /** T-960: hide this (remote) agent from the rail list only. */
+  /** hide this (remote) agent from the rail list only. */
   onHideFromRail?: () => void;
 }) {
   const jobRoles = useJobRoles();
@@ -633,7 +633,7 @@ export function AgentContextMenuContent({
         </ContextMenuItem>
       ) : null}
       {onOpenAsTabInMain ? (
-        // T-910 r2 (Owner): the same open, tabbed in beside main's one thing
+        // (Operator): the same open, tabbed in beside main's one thing
         // (r2.1: through the plugin's public nav door).
         <ContextMenuItem onSelect={onOpenAsTabInMain}>
           Open as tab in main
@@ -832,7 +832,7 @@ export function AgentLifecycleDialog({
 }
 
 /**
- * T-795: Operator-only force-restart sequence for a busy or wedged runtime:
+ * Operator-only force-restart sequence for a busy or wedged runtime:
  * kill the live process first (preserving durable identity and session), then
  * resume the exact same session. Never resumes if kill fails.
  */

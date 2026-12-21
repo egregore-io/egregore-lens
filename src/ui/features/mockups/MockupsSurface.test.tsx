@@ -144,7 +144,7 @@ function sampleHeaderState(overrides: Partial<MockupHeaderState> = {}): MockupHe
   return {
     versions: [
       { number: 1, author: "File" },
-      { number: 2, author: "Operator" },
+      { number: 2, author: "Director" },
     ],
     version: 2,
     openNotes: 2,
@@ -185,7 +185,7 @@ describe("MockupsSurface (C47)", () => {
     render(device === "phone" ? <PhoneDrawerContext.Provider value={vi.fn()}>{pane}</PhoneDrawerContext.Provider> :
       <SurfaceFrame frameKey="surface-mockups" placement="main" title="Mock-ups"
         policy={() => ({ placement: "main", title: "Mock-ups", handlers: {} })}>{pane}</SurfaceFrame>);
-    await act(async () => requestMockupOpen("/alias/topic-mockups/index.html", { sourceAgent: "Bravo" }));
+    await act(async () => requestMockupOpen("/alias/topic-mockups/index.html", { sourceAgent: "Clerk" }));
     const menu = await screen.findByRole("navigation", { name: "Mock-up pages" });
     expect(within(menu).getAllByRole("button").map(button => button.textContent)).toEqual(["Brief", "Channel"]);
     expect(screen.queryByTestId("mockup-review")).toBeNull();
@@ -193,13 +193,13 @@ describe("MockupsSurface (C47)", () => {
     fireEvent.click(within(menu).getByText("Brief"));
     const review = await screen.findByTestId("mockup-review");
     expect(review.textContent).toContain("/real/topic-mockups/Brief.html");
-    expect(review.dataset.sourceAgent).toBe("Bravo");
+    expect(review.dataset.sourceAgent).toBe("Clerk");
     fireEvent.click(await screen.findByRole("button", { name: "Back to menu" }));
     expect(screen.queryByTestId("mockup-review")).toBeNull();
     expect(screen.queryByRole("button", { name: /^(Note|Edit text|Approve)$/ })).toBeNull();
     expect(screen.getByRole("navigation", { name: "Mock-up pages" })).toBeTruthy();
     fireEvent.click(screen.getByText("Channel"));
-    expect((await screen.findByTestId("mockup-review")).getAttribute("data-source-agent")).not.toBe("Bravo");
+    expect((await screen.findByTestId("mockup-review")).getAttribute("data-source-agent")).not.toBe("Clerk");
     await openMockup("/real/topic-mockups/Channel.html");
     expect(screen.getByTestId("mockup-review").textContent).toContain("Channel.html");
   });
@@ -208,7 +208,7 @@ describe("MockupsSurface (C47)", () => {
     folderWith("index.html", "Actual.html");
     const store = createSurfaceStateStore();
     const id = contract.identity.surfaceId;
-    const doc = { path: "/alias/topic-mockups/index.html", ticketId: "T-42", sourceAgent: "Bravo" };
+    const doc = { path: "/alias/topic-mockups/index.html", ticketId: "T-42", sourceAgent: "Clerk" };
     store.setState({ records: {
       [id]: { surfaceKey: "native:mockups", definition: null, initial: {}, snapshot: { doc, notesOpen: true } },
     } });
@@ -338,7 +338,7 @@ describe("MockupsSurface (C47)", () => {
         requestMockupOpen("/work/run-mockups/design-run.json", { targetSurfaceId: "surface-mockups" });
       });
     }
-    // T-1774: the sheet's ticket is a searchable picker: type the ref, Enter picks the first match.
+    // the sheet's ticket is a searchable picker: type the ref, Enter picks the first match.
     function pickTicket(sheet: HTMLElement, ref: string) {
       const change = within(sheet).queryByRole("button", { name: /^Change ticket/ });
       if (change) fireEvent.click(change);
@@ -414,7 +414,7 @@ describe("MockupsSurface (C47)", () => {
   });
 
   describe("a plain mock-up folder opens in the Mock-ups design", () => {
-    const legacyPlaenm = `${folderRoot}/peek-v2.html`;
+    const secondRevision = `${folderRoot}/peek-v2.html`;
     const ticket = (links: object[] = []) => ({
       id: "uuid-1040", ref: "T-1040", title: "Peek", egregoreProjectId: "p1", updatedAt: 50, boardLinks: links,
     }) as unknown as PersistedActionItem;
@@ -423,7 +423,7 @@ describe("MockupsSurface (C47)", () => {
       const review = {
         run: vi.fn(async (path: string) => ({
           manifest: folderRun, root: folderRoot, warning: null, broken: {}, derived: true,
-          board: path === legacyPlaenm ? { revision: "peek-v2", screen: "page", state: "default", viewport: "desktop" } : null,
+          board: path === secondRevision ? { revision: "peek-v2", screen: "page", state: "default", viewport: "desktop" } : null,
         })),
         open: vi.fn(async (path: string) => ({ path, versions: [{ number: 1, source_hash: "h2", texts: {} }], marks: [], suggestions: [] })),
         runScope: vi.fn(),
@@ -442,13 +442,13 @@ describe("MockupsSurface (C47)", () => {
     }
     async function openPage() {
       render(<PhoneDrawerContext.Provider value={vi.fn()}><MockupsSurface active contract={contract} /></PhoneDrawerContext.Provider>);
-      await openMockup(legacyPlaenm);
+      await openMockup(secondRevision);
     }
     it("draws the folder's pages as boards with no conversion step and no branch controls", async () => {
       const { review } = folderFixture(ticket());
       await openPage();
       await screen.findByTestId("design-run");
-      expect(review.run).toHaveBeenCalledWith(legacyPlaenm);
+      expect(review.run).toHaveBeenCalledWith(secondRevision);
       expect(screen.queryByTestId("mockup-review")).toBeNull();
       expect(screen.queryAllByRole("button", { name: /^(Branch from|New direction)/ })).toEqual([]);
       // Branching and approval scopes write into the folder; a plain folder never calls them.
@@ -459,7 +459,7 @@ describe("MockupsSurface (C47)", () => {
     it("shows the single-page viewer's existing approval of the file on its board", async () => {
       folderFixture(ticket([{
         id: "l", fromId: "uuid-1040", kind: "documented_by", toType: "document", state: "active", createdAt: 1, updatedAt: 1,
-        toRef: legacyPlaenm, toVersion: "v2", metadata: { docType: "mockup", docKind: "mockup", approved: true, sourceHash: "h2", approvedAt: "2026-12-16T00:00:00.000Z" },
+        toRef: secondRevision, toVersion: "v2", metadata: { docType: "mockup", docKind: "mockup", approved: true, sourceHash: "h2", approvedAt: "2026-12-16T00:00:00.000Z" },
       }]));
       await openPage();
       await screen.findByTestId("design-run");
@@ -475,7 +475,7 @@ describe("MockupsSurface (C47)", () => {
       await act(async () => { fireEvent.click(button); });
       await waitFor(() => expect(addBoardLink).toHaveBeenCalledTimes(1));
       expect(addBoardLink).toHaveBeenCalledWith({
-        fromId: "uuid-1040", kind: "documented_by", toType: "document", toRef: legacyPlaenm,
+        fromId: "uuid-1040", kind: "documented_by", toType: "document", toRef: secondRevision,
         toVersion: "v2", expectedProjectId: "p1", expectedUpdatedAt: 50,
         metadata: { docType: "mockup", docKind: "mockup", sourceHash: "h2", approved: true, approvedAt: expect.any(String) },
       });
@@ -487,8 +487,8 @@ describe("MockupsSurface (C47)", () => {
       writeExperimentalSettings({ ...DEFAULT_EXPERIMENTAL_SETTINGS, designRuns: false });
       const { review } = folderFixture(ticket());
       render(<MockupsSurface active contract={contract} />);
-      await openMockup(legacyPlaenm);
-      expect((await screen.findByTestId("mockup-review")).textContent).toContain(legacyPlaenm);
+      await openMockup(secondRevision);
+      expect((await screen.findByTestId("mockup-review")).textContent).toContain(secondRevision);
       expect(screen.queryByTestId("design-run")).toBeNull();
       expect(review.run).not.toHaveBeenCalled();
     });
@@ -613,15 +613,15 @@ describe("MockupsSurface (C47)", () => {
     render(<MockupsSurface active contract={contract} />);
     await act(async () => {
       requestMockupOpen("/work/topic-mockups/notify-settings.html", {
-        sourceAgent: "coordinator",
+        sourceAgent: "translator",
         targetSurfaceId: "surface-mockups",
       });
     });
-    expect((await screen.findByTestId("mockup-review")).getAttribute("data-source-agent")).toBe("coordinator");
+    expect((await screen.findByTestId("mockup-review")).getAttribute("data-source-agent")).toBe("translator");
   });
 
   it("shows the owner chip in the SurfaceFrame header", async () => {
-    fixture.headerState = sampleHeaderState({ ownerControl: <button type="button">File owner: @coordinator</button> });
+    fixture.headerState = sampleHeaderState({ ownerControl: <button type="button">File owner: @translator</button> });
     render(
       <SurfaceFrame
         frameKey="surface-mockups"
@@ -635,7 +635,7 @@ describe("MockupsSurface (C47)", () => {
     await openMockup("/work/topic-mockups/notify-settings.html");
     await screen.findByTestId("mockup-review");
     const row = document.querySelector<HTMLElement>('[data-surface-frame-row="main"]')!;
-    expect(within(row).getByRole("button", { name: "File owner: @coordinator" })).toBeTruthy();
+    expect(within(row).getByRole("button", { name: "File owner: @translator" })).toBeTruthy();
   });
 
   it("never shows an address, host or port as text", async () => {
@@ -921,7 +921,7 @@ describe("MockupsSurface (C47)", () => {
   });
 
   it("toggles All mock-ups list view, opens a card, and switches via Switch mock-up menu without exposing addresses", async () => {
-    // The single-page list (T-1743: with the Mock-ups design on, a folder is one card; see mockupDiscovery tests).
+    // The single-page list (with the Mock-ups design on, a folder is one card; see mockupDiscovery tests).
     writeExperimentalSettings({ ...DEFAULT_EXPERIMENTAL_SETTINGS, designRuns: false });
     const ticket = {
       id: "uuid-1040",
@@ -1008,8 +1008,8 @@ describe("MockupsSurface (C47)", () => {
 
 describe("Approve finds the mock-up's ticket from the board's attached documents", () => {
   const folder = "/home/e/p/egregore-nexus/.git/internal-docs/mockups/gateway-signup-mockups";
-  const legacyDlpmcg = `${folder}/signup-v1.html`;
-  const legacyPlaenm = `${folder}/signup-v2.html`;
+  const firstRevision = `${folder}/signup-v1.html`;
+  const secondRevision = `${folder}/signup-v2.html`;
 
   function boardTicket(n: number, documentCount = 1): PersistedActionItem {
     return {
@@ -1022,7 +1022,7 @@ describe("Approve finds the mock-up's ticket from the board's attached documents
       item_id: itemId,
       documents: (documents[itemId] ?? []).map((target, index) => ({
         id: `doc-${itemId}-${index}`, item_id: itemId, kind: "file" as const, target, label: "",
-        file_name: target.split("/").pop() ?? "", location: "", exists: true, is_image: false, created_at: 1, created_by: "operator",
+        file_name: target.split("/").pop() ?? "", location: "", exists: true, is_image: false, created_at: 1, created_by: "director",
       })),
       links: [],
       blocked: false,
@@ -1042,18 +1042,18 @@ describe("Approve finds the mock-up's ticket from the board's attached documents
 
   async function openFromChat(path: string) {
     await act(async () => {
-      requestMockupOpen(path, { sourceAgent: "coordinator", targetSurfaceId: "surface-mockups" });
+      requestMockupOpen(path, { sourceAgent: "translator", targetSurfaceId: "surface-mockups" });
     });
     await screen.findByTestId("mockup-review");
   }
 
   it("links the one ticket with an earlier version attached, shows its ref in the header and approves to it", async () => {
     const { addBoardLink } = registerReviewBoard([boardTicket(1108), boardTicket(1200, 0)]);
-    const listAssociations = associations({ "uuid-1108": [legacyDlpmcg] });
+    const listAssociations = associations({ "uuid-1108": [firstRevision] });
     fixture.runtime = { actionItems: { listAssociations, addBoardLink } };
     fixture.headerState = sampleHeaderState({ versionLabel: "v2", sourceHash: "hash-2" });
     const row = renderFramed();
-    await openFromChat(legacyPlaenm);
+    await openFromChat(secondRevision);
 
     await waitFor(() => expect(row().textContent).toContain("T-1108"));
     // Only tickets the board counts documents on are read.
@@ -1064,15 +1064,15 @@ describe("Approve finds the mock-up's ticket from the board's attached documents
     expect(screen.queryByRole("combobox", { name: "Ticket" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Approve v2" }));
     await waitFor(() => expect(addBoardLink).toHaveBeenCalledTimes(1));
-    expect(addBoardLink.mock.calls[0]![0]).toMatchObject({fromId:"uuid-1108", toRef:legacyPlaenm, toVersion:"v2"});
+    expect(addBoardLink.mock.calls[0]![0]).toMatchObject({fromId:"uuid-1108", toRef:secondRevision, toVersion:"v2"});
   });
 
   it("links the ticket with the exact file attached over one with another file in the folder", async () => {
     registerReviewBoard([boardTicket(1108), boardTicket(1200)]);
-    fixture.runtime = { actionItems: { listAssociations: associations({ "uuid-1108": [legacyDlpmcg], "uuid-1200": [legacyPlaenm] }) } };
+    fixture.runtime = { actionItems: { listAssociations: associations({ "uuid-1108": [firstRevision], "uuid-1200": [secondRevision] }) } };
     fixture.headerState = sampleHeaderState({ versionLabel: "v2", sourceHash: "hash-2" });
     const row = renderFramed();
-    await openFromChat(legacyPlaenm);
+    await openFromChat(secondRevision);
 
     await waitFor(() => expect(row().textContent).toContain("T-1200"));
     expect(row().textContent).not.toContain("T-1108");
@@ -1082,11 +1082,11 @@ describe("Approve finds the mock-up's ticket from the board's attached documents
 
   it("asks which ticket when several tickets have files in the same folder", async () => {
     registerReviewBoard([boardTicket(1108), boardTicket(1200)]);
-    const listAssociations = associations({ "uuid-1108": [legacyDlpmcg], "uuid-1200": [`${folder}/index.html`] });
+    const listAssociations = associations({ "uuid-1108": [firstRevision], "uuid-1200": [`${folder}/index.html`] });
     fixture.runtime = { actionItems: { listAssociations } };
     fixture.headerState = sampleHeaderState({ versionLabel: "v2", sourceHash: "hash-2" });
     const row = renderFramed();
-    await openFromChat(legacyPlaenm);
+    await openFromChat(secondRevision);
 
     await waitFor(() => expect(listAssociations).toHaveBeenCalledTimes(2));
     await act(async () => undefined);
@@ -1097,11 +1097,11 @@ describe("Approve finds the mock-up's ticket from the board's attached documents
 
   it("keeps the ticket the pane was opened from over attached documents", async () => {
     registerReviewBoard([boardTicket(1040, 0), boardTicket(1108)]);
-    const listAssociations = associations({ "uuid-1108": [legacyPlaenm] });
+    const listAssociations = associations({ "uuid-1108": [secondRevision] });
     fixture.runtime = { actionItems: { listAssociations } };
     fixture.headerState = sampleHeaderState({ versionLabel: "v2", sourceHash: "hash-2" });
     const row = renderFramed();
-    await openMockup(legacyPlaenm);
+    await openMockup(secondRevision);
     await screen.findByTestId("mockup-review");
 
     await waitFor(() => expect(row().textContent).toContain("T-1040"));
@@ -1124,7 +1124,7 @@ describe("Approve finds the mock-up's ticket from the board's attached documents
       return {
         item_id: itemId,
         documents: itemId === "uuid-2042"
-          ? [{ id: "doc-42", item_id: itemId, kind: "file" as const, target: legacyDlpmcg, label: "v1", created_at: 1, created_by: "operator" }]
+          ? [{ id: "doc-42", item_id: itemId, kind: "file" as const, target: firstRevision, label: "v1", created_at: 1, created_by: "director" }]
           : [],
         links: [],
         blocked: false,
@@ -1134,7 +1134,7 @@ describe("Approve finds the mock-up's ticket from the board's attached documents
     fixture.runtime = { actionItems: { listAssociations } };
     fixture.headerState = sampleHeaderState({ versionLabel: "v2", sourceHash: "hash-2" });
     const row = renderFramed();
-    await openFromChat(legacyPlaenm);
+    await openFromChat(secondRevision);
 
     await waitFor(() => expect(row().textContent).toContain("T-2042"), { timeout: 5000 });
     expect(listAssociations).toHaveBeenCalledTimes(80);
@@ -1165,7 +1165,7 @@ describe("mockupHeaderDeclaration", () => {
   it("uses a single plain version label when only v1 exists and omits state when openNotes is 0", () => {
     const decl = mockupHeaderDeclaration(
       { path: "/a/topic-mockups/notify-settings.html" },
-      sampleHeaderState({ versions: [{ number: 1, author: "Operator" }], version: 1, openNotes: 0 }),
+      sampleHeaderState({ versions: [{ number: 1, author: "Director" }], version: 1, openNotes: 0 }),
     );
     expect(decl.items?.map((item) => item.id)).toEqual(["version", "edit-text", "notes"]);
     expect(decl.items?.[0]).toMatchObject({ id: "version", label: "v1", display: "text", fold: 2 });

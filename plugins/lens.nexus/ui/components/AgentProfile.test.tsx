@@ -6,6 +6,7 @@ import type { NexusSnapshot } from "../store";
 import type { NexusUi } from "../runtime";
 import { AgentProfile } from "./AgentProfile";
 import { NexusDirectory } from "./NexusDirectory";
+import { notifyMcpHubChanged } from "../mcpGrantsApi";
 
 const GW = "http://127.0.0.1:4197";
 let unregister: (() => void) | null = null;
@@ -17,7 +18,7 @@ afterEach(() => {
 
 const member = {
   agentId: "a_tri",
-  name: "triage",
+  name: "coordinator",
   sessionId: "s_tri",
   agent: "claude",
   role: null,
@@ -77,7 +78,12 @@ function config(skillsOn: string[], playwright: "allow" | "deny" | null): RoleAg
   };
 }
 
-function setup(initial: RoleAgentConfigReadResult, extra: Partial<RoleAgentDriver> = {}, snap: NexusSnapshot = snapshot) {
+function setup(
+  initial: RoleAgentConfigReadResult,
+  extra: Partial<RoleAgentDriver> = {},
+  snap: NexusSnapshot = snapshot,
+  invokeImpl?: (verb: string, args?: Record<string, unknown>) => Promise<unknown>,
+) {
   let current = initial;
   const driver = {
     ...extra,
@@ -91,17 +97,19 @@ function setup(initial: RoleAgentConfigReadResult, extra: Partial<RoleAgentDrive
     setAgentConfigScope: vi.fn(async () => ({})),
   } satisfies RoleAgentDriver;
   unregister = registerRoleAgentDriver(driver);
-  const invoke = vi.fn(async (verb: string) =>
-    verb === "accounts_list"
-      ? {
-          providerAvailable: true,
-          accounts: [
-            { id: "acc_w", harness: "claude", label: "Work account · Max", status: "active", attachedIdentities: [{ agentId: "a_tri" }] },
-            { id: "acc_p", harness: "claude", label: "Personal account · Pro", status: "active", attachedIdentities: [] },
-            { id: "acc_c", harness: "codex", label: "Codex work", status: "active", attachedIdentities: [] },
-          ],
-        }
-      : { agentId: "a_tri", byHarness: {}, version: 2 },
+  const invoke = vi.fn(
+    invokeImpl ??
+      (async (verb: string) =>
+        verb === "accounts_list"
+          ? {
+              providerAvailable: true,
+              accounts: [
+                { id: "acc_w", harness: "claude", label: "Work account · Max", status: "active", attachedIdentities: [{ agentId: "a_tri" }] },
+                { id: "acc_p", harness: "claude", label: "Personal account · Pro", status: "active", attachedIdentities: [] },
+                { id: "acc_c", harness: "codex", label: "Codex work", status: "active", attachedIdentities: [] },
+              ],
+            }
+          : { agentId: "a_tri", byHarness: {}, version: 2 }),
   );
   const ui = {
     store: { getSnapshot: () => snap, subscribe: () => () => {}, refresh: vi.fn() },
@@ -178,8 +186,74 @@ describe("Agent profile v7", () => {
     );
   });
 
-  it("falls back on an older backend: lists the library with switches, keeps nexus-bus locked and writes the agent scope", async () => {
-    const { driver, setConfig } = setup(config([], "allow"));
+  it("lists the library with switches, keeps nexus-bus locked, writes skills/custom MCP to agent scope and Hub grants to live Hub", async () => {
+    const { driver, invoke, setConfig } = setup(config([], "allow"), {}, snapshot, async (verb: string) => {
+      if (verb === "mcp_grants_effective") {
+        return {
+          revision: 5,
+          agentId: "a_tri",
+          agentName: "coordinator",
+          origin: "local",
+          defaultPolicy: "allow_local",
+          overrides: [
+            {
+              agentId: "a_tri",
+              agentName: "coordinator",
+              target: "playwright/browser_click",
+              effect: "deny",
+              updatedAt: 1797600000,
+              updatedBy: "operator:Lens:principal",
+            },
+          ],
+          providers: [
+            {
+              providerId: "playwright",
+              displayName: "playwright",
+              online: true,
+              allowed: true,
+              effect: "allow",
+              reason: "Allowed",
+              matchedTarget: null,
+              isOverride: false,
+              globalEnabled: true,
+              blockedBy: null,
+              canGrantForAgent: true,
+              tools: [
+                {
+                  toolId: "browser_click",
+                  wireName: "playwright__browser_click",
+                  allowed: false,
+                  effect: "deny",
+                  reason: "Explicit deny override",
+                  matchedTarget: "playwright/browser_click",
+                  isOverride: true,
+                  globalEnabled: true,
+                  blockedBy: null,
+                  canGrantForAgent: true,
+                },
+              ],
+            },
+          ],
+        };
+      }
+      if (verb === "agent_tool_requirements") {
+        return {
+          agentId: "a_tri",
+          requirements: [
+            {
+              target: "playwright",
+              providerId: "playwright",
+              sources: [{ kind: "role", id: "pm", label: "PM" }],
+            },
+          ],
+        };
+      }
+      if (verb === "mcp_grants_grant") {
+        return { revision: 6, changed: true, entry: { agentId: "a_tri", target: "playwright/browser_click", effect: "allow", updatedAt: 1, updatedBy: "principal" } };
+      }
+      return { providerAvailable: true, accounts: [] };
+    });
+
     fireEvent.click(screen.getByRole("button", { name: /Skills and tools/ }));
     const bus = await screen.findByTestId("nexus-skill-nexus-bus");
     expect((within(bus).getByRole("switch") as HTMLButtonElement).disabled).toBe(true);
@@ -191,27 +265,34 @@ describe("Agent profile v7", () => {
     await waitFor(() =>
       expect(driver.setAgentConfigScope).toHaveBeenCalledWith({ scope: "agent:a_tri", skills: { crit: { enabled: true } } }),
     );
-    expect(await screen.findByText("Changes apply when triage next starts.")).toBeTruthy();
+    expect(await screen.findByText("Changes apply when coordinator next starts.")).toBeTruthy();
     await waitFor(() =>
       expect(within(screen.getByTestId("nexus-skill-crit")).getByRole("switch").getAttribute("aria-checked")).toBe("true"),
     );
-    // Hub provider from the grants, with its denied tool shown off.
+    // Hub provider reads live Hub state, surfaces read-only role requirement, and toggles tool via live Hub (never agentConfig).
     const pw = screen.getByTestId("nexus-mcp-playwright");
-    expect(within(pw).getByText("0 of 1 tools")).toBeTruthy();
+    await waitFor(() => expect(within(pw).getByText(/0 of 1 tools/)).toBeTruthy());
+    expect(within(pw).getByText(/Required by role: PM/)).toBeTruthy();
     fireEvent.click(within(pw).getByRole("button", { name: "Tools of playwright" }));
     fireEvent.click(within(pw).getByRole("button", { name: /browser_click/ }));
     await waitFor(() =>
-      expect(driver.setAgentConfigScope).toHaveBeenCalledWith({
-        scope: "agent:a_tri",
-        hubGrants: { "playwright/browser_click": "allow" },
+      expect(invoke).toHaveBeenCalledWith("mcp_grants_grant", {
+        expectedGatewayUrl: GW,
+        agent: "a_tri",
+        target: "playwright/browser_click",
+        expectedRevision: 5,
       }),
     );
-    // Agent-local server switches the whole server.
+    // Agent-local server switches the whole server via agentConfig.
     const px = screen.getByTestId("nexus-mcp-pixellab");
     fireEvent.click(within(px).getByRole("switch", { name: "Grant pixellab" }));
     await waitFor(() =>
       expect(driver.setAgentConfigScope).toHaveBeenCalledWith({ scope: "agent:a_tri", mcpServers: { pixellab: { enabled: true } } }),
     );
+    // Zero hubGrants writes ever hit agent_config_set_scope.
+    for (const [call] of (driver.setAgentConfigScope as ReturnType<typeof vi.fn>).mock.calls) {
+      expect(call.hubGrants).toBeUndefined();
+    }
   });
 
   it("shows the access summary read-only, with what is unreported as not available yet", async () => {
@@ -262,11 +343,11 @@ describe("Agent profile v7", () => {
   });
 
   it("does not leak one agent's notice, grants, tab or filter into the next, even with a late read", async () => {
-    const nextMember = { ...member, agentId: "a_bravo", name: "bravo", sessionId: "s_bravo" };
+    const nextMember = { ...member, agentId: "a_implementer", name: "implementer", sessionId: "s_implementer" };
     const twoSnapshot = {
       ...snapshot,
       members: [member, nextMember],
-      runtimes: [...(snapshot.runtimes ?? []), { agentId: "a_bravo", runtimeId: "s_bravo", active: true, presence: "online", harness: "claude" }],
+      runtimes: [...(snapshot.runtimes ?? []), { agentId: "a_implementer", runtimeId: "s_implementer", active: true, presence: "online", harness: "claude" }],
     } as unknown as NexusSnapshot;
     const lateA: { release: (() => void) | null } = { release: null };
     let aReads = 0;
@@ -275,7 +356,7 @@ describe("Agent profile v7", () => {
       sendNote: vi.fn(),
       listSkills: vi.fn(async () => [{ name: "crit", description: "", source: "user" }, { name: "speak", description: "", source: "user" }]),
       readAgentConfig: vi.fn(async ({ agentId }: { agentId?: string | null }) => {
-        if (agentId === "a_bravo") return config(["speak"], null);
+        if (agentId === "a_implementer") return config(["speak"], null);
         aReads += 1;
         if (aReads === 1) return config([], null);
         // A's re-read after its write: held until B has loaded.
@@ -301,8 +382,8 @@ describe("Agent profile v7", () => {
     expect(await screen.findByTestId("nexus-profile-next-boot")).toBeTruthy();
     await waitFor(() => expect(lateA.release).not.toBeNull());
 
-    view.rerender(<NexusDirectory ui={ui} snapshot={twoSnapshot} params={params("a_bravo", "s_bravo")} />);
-    expect(screen.getByRole("heading", { name: "bravo" })).toBeTruthy();
+    view.rerender(<NexusDirectory ui={ui} snapshot={twoSnapshot} params={params("a_implementer", "s_implementer")} />);
+    expect(screen.getByRole("heading", { name: "implementer" })).toBeTruthy();
     expect(screen.queryByTestId("nexus-profile-next-boot")).toBeNull();
     expect(screen.getByRole("button", { name: /Overview/ }).getAttribute("aria-current")).toBe("page");
     fireEvent.click(screen.getByRole("button", { name: /Skills and tools/ }));
@@ -321,15 +402,15 @@ describe("Agent profile v7", () => {
     const setAgentAvatar = vi.fn(async () => ({}));
     const { ui } = setup(config([], null), { setAgentAvatar });
     fireEvent.click(screen.getByRole("button", { name: "Change avatar" }));
-    const dialog = screen.getByRole("dialog", { name: "Avatar for triage" });
+    const dialog = screen.getByRole("dialog", { name: "Avatar for coordinator" });
     expect(within(dialog).getAllByRole("button", { name: /^Avatar \d$/ })).toHaveLength(8);
     expect(within(dialog).getByRole("button", { name: "Avatar 1" }).getAttribute("aria-pressed")).toBe("true");
     fireEvent.click(within(dialog).getByRole("button", { name: "Avatar 3" }));
     fireEvent.click(within(dialog).getByRole("button", { name: "Use avatar" }));
     await waitFor(() =>
       expect(setAgentAvatar).toHaveBeenCalledWith(
-        { agentId: "a_tri", name: "triage", gatewayUrl: GW },
-        { kind: "identicon", seed: "triage#2" },
+        { agentId: "a_tri", name: "coordinator", gatewayUrl: GW },
+        { kind: "identicon", seed: "coordinator#2" },
       ),
     );
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -340,16 +421,16 @@ describe("Agent profile v7", () => {
     const setAgentAvatar = vi.fn(async () => ({}));
     const custom = {
       ...snapshot,
-      avatars: new Map([["triage", { kind: "identicon", identity: "triage", seed: "triage#5" }]]),
+      avatars: new Map([["coordinator", { kind: "identicon", identity: "coordinator", seed: "coordinator#5" }]]),
     } as unknown as NexusSnapshot;
     setup(config([], null), { setAgentAvatar }, custom);
     fireEvent.click(screen.getByRole("button", { name: "Change avatar" }));
-    const dialog = screen.getByRole("dialog", { name: "Avatar for triage" });
+    const dialog = screen.getByRole("dialog", { name: "Avatar for coordinator" });
     expect(within(dialog).getByRole("button", { name: "Avatar 6" }).getAttribute("aria-pressed")).toBe("true");
     fireEvent.click(within(dialog).getByRole("button", { name: "Avatar 1" }));
     fireEvent.click(within(dialog).getByRole("button", { name: "Use avatar" }));
     await waitFor(() =>
-      expect(setAgentAvatar).toHaveBeenCalledWith({ agentId: "a_tri", name: "triage", gatewayUrl: GW }, null),
+      expect(setAgentAvatar).toHaveBeenCalledWith({ agentId: "a_tri", name: "coordinator", gatewayUrl: GW }, null),
     );
   });
 
@@ -491,24 +572,32 @@ describe("Agent profile v7", () => {
     expect(screen.getByTestId("nexus-skill-warning-foxtrot-github").textContent).toContain("Needs github, not set up");
   });
 
-  it("resets explicit Hub server and tool overrides to default and shows inline Can X call Y check", async () => {
-    const { driver, ui } = setup(config([], "allow"));
-    (ui.ctx.backend.invoke as ReturnType<typeof vi.fn>).mockImplementation(async (verb: string) => {
+  it("resets explicit Hub server and tool overrides via live mcp_grants_reset, locks globally disabled servers, and refreshes on mcp_hub.changed", async () => {
+    let globalEnabled = true;
+    const { driver, invoke, ui } = setup(config([], "allow"), {}, snapshot, async (verb: string) => {
       if (verb === "mcp_grants_effective") {
         return {
-          revision: 3,
+          revision: globalEnabled ? 3 : 4,
           agentId: "a_tri",
-          agentName: "triage",
+          agentName: "coordinator",
           origin: "local",
           defaultPolicy: "allow_local",
           overrides: [
             {
               agentId: "a_tri",
-              agentName: "triage",
+              agentName: "coordinator",
+              target: "playwright",
+              effect: "allow",
+              updatedAt: 1797600000,
+              updatedBy: "operator:Lens:principal",
+            },
+            {
+              agentId: "a_tri",
+              agentName: "coordinator",
               target: "playwright/browser_click",
               effect: "deny",
               updatedAt: 1797600000,
-              updatedBy: "operator:Lens:owner",
+              updatedBy: "operator:Lens:principal",
             },
           ],
           providers: [
@@ -516,25 +605,37 @@ describe("Agent profile v7", () => {
               providerId: "playwright",
               displayName: "Playwright",
               online: true,
-              allowed: true,
-              effect: "allow",
-              reason: "Allowed by default policy (allow_local)",
-              matchedTarget: null,
-              isOverride: false,
+              allowed: globalEnabled,
+              effect: globalEnabled ? "allow" : "deny",
+              reason: globalEnabled ? "Explicit allow override" : "Disabled globally",
+              matchedTarget: "playwright",
+              isOverride: true,
+              globalEnabled,
+              blockedBy: globalEnabled ? null : "global_provider",
+              canGrantForAgent: globalEnabled,
               tools: [
                 {
                   toolId: "browser_click",
                   wireName: "playwright__browser_click",
                   allowed: false,
                   effect: "deny",
-                  reason: "Explicit deny override",
+                  reason: globalEnabled ? "Explicit deny override" : "Disabled globally",
                   matchedTarget: "playwright/browser_click",
                   isOverride: true,
+                  globalEnabled,
+                  blockedBy: globalEnabled ? null : "global_provider",
+                  canGrantForAgent: globalEnabled,
                 },
               ],
             },
           ],
         };
+      }
+      if (verb === "mcp_grants_reset") {
+        return { revision: 4, agentId: "a_tri", removedCount: 1 };
+      }
+      if (verb === "agent_tool_requirements") {
+        return { agentId: "a_tri", requirements: [] };
       }
       return { providerAvailable: true, accounts: [] };
     });
@@ -542,33 +643,46 @@ describe("Agent profile v7", () => {
     fireEvent.click(screen.getByRole("button", { name: /Skills and tools/ }));
     const pw = await screen.findByTestId("nexus-mcp-playwright");
 
-    // Reset explicit server override back to default (null)
-    fireEvent.click(within(pw).getByRole("button", { name: "Reset playwright to default" }));
+    // Reset explicit server override via live Hub (never agentConfig).
+    fireEvent.click(await within(pw).findByRole("button", { name: "Reset playwright to default" }));
     await waitFor(() =>
-      expect(driver.setAgentConfigScope).toHaveBeenCalledWith({
-        scope: "agent:a_tri",
-        hubGrants: { playwright: null },
+      expect(invoke).toHaveBeenCalledWith("mcp_grants_reset", {
+        expectedGatewayUrl: GW,
+        agent: "a_tri",
+        target: "playwright",
+        expectedRevision: 3,
       }),
     );
+    expect(driver.setAgentConfigScope).not.toHaveBeenCalled();
 
-    // Expand tools and reset explicit tool override(s) back to default (null)
+    // Expand tools and reset explicit tool override(s) via live Hub.
     fireEvent.click(within(pw).getByRole("button", { name: "Tools of playwright" }));
     fireEvent.click(within(pw).getByRole("button", { name: "Reset tool overrides for playwright" }));
     await waitFor(() =>
-      expect(driver.setAgentConfigScope).toHaveBeenCalledWith({
-        scope: "agent:a_tri",
-        hubGrants: { "playwright/browser_click": null },
+      expect(invoke).toHaveBeenCalledWith("mcp_grants_reset", {
+        expectedGatewayUrl: GW,
+        agent: "a_tri",
+        target: "playwright/browser_click",
+        expectedRevision: 3,
       }),
     );
 
-    // Inline live "Can triage call an MCP tool?" check from Nexus mcp_grants_effective
+    // Inline live "Can manager call an MCP tool?" check from Nexus mcp_grants_effective
     const check = await screen.findByTestId("nexus-profile-mcp-check");
     fireEvent.change(within(check).getByLabelText("MCP tool to check"), {
       target: { value: "browser_click" },
     });
     expect(within(check).getByTestId("nexus-profile-mcp-verdict").textContent).toContain(
-      "No — triage cannot call playwright/browser_click",
+      "No — coordinator cannot call playwright/browser_click",
     );
+
+    // Push mcp_hub.changed disabling playwright globally -> toggle locks live with zero polling.
+    globalEnabled = false;
+    notifyMcpHubChanged({ scope: "global", revision: 4, op: "grants.set_global" });
+    await waitFor(() =>
+      expect((within(pw).getByRole("switch") as HTMLButtonElement).disabled).toBe(true),
+    );
+    expect(pw.textContent).toContain("Disabled globally in MCP Hub");
 
     // Clicking "By tool" opens the dedicated McpAccessView on the By tool tab
     fireEvent.click(within(check).getByRole("button", { name: "By tool" }));

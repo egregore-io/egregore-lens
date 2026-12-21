@@ -18,7 +18,7 @@ export function RecordingGapNotice({ ctx, lane, gaps, active }: {
   const eligible = active && lane !== null &&
     [lane.gateway, lane.agentId, lane.sessionId].every((part) => part.trim());
   const keysJson = JSON.stringify(eligible ? gaps.map((gap) =>
-    `recordingGapSeen:v1:${JSON.stringify([lane.gateway, lane.agentId, lane.sessionId, gap])}`,
+    `recordingGapSeen:${JSON.stringify([lane.gateway, lane.agentId, lane.sessionId, gap])}`,
   ) : []);
   const owned = useRef<Notice | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);

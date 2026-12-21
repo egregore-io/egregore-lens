@@ -1,4 +1,4 @@
-// The v5 profile artwork: 32 flowing lines fading in from the left.
+// The profile artwork: 32 flowing lines fading in from the left.
 const LINES = Array.from({ length: 32 }, (_, i) =>
   `M0 ${6 * i} C145 ${170 - 5 * i} 205 ${-70 + 11 * i} 315 ${73 + 3 * i} S425 ${-25 + 4 * i} 465 ${120 - 4 * i}`,
 );

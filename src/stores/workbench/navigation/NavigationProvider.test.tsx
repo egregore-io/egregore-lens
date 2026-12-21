@@ -557,7 +557,7 @@ describe("useNavigation", () => {
       const extensionSurfaceId = result.current.layout.state.regions.main.activeSurfaceId;
       expect(extensionSurfaceId).toBeTruthy();
 
-      // T-910 r2/r2.1: a plain open replaces main's shown thing; the
+      // r2.1: a plain open replaces main's shown thing; the
       // session's chat is opened as a tab in main (deliberately), so the
       // extension surface stays in main beside it to regain focus.
       act(() => {
@@ -588,7 +588,7 @@ describe("useNavigation", () => {
     }
   });
 
-  // T-910 (replaces "restores a moved unbound main extension surface from
+  // (replaces "restores a moved unbound main extension surface from
   // the right rail ... to main"): one instance per thing; navigation focuses
   // the open surface where it lives and refreshes its params there.
   it("focuses a moved unbound main extension surface in the right rail via direct navigation.to and refreshes its requested params there", async () => {
@@ -665,7 +665,7 @@ describe("useNavigation", () => {
     }
   });
 
-  // T-910 (replaces "moves a bound channel already open in the right rail to
+  // (replaces "moves a bound channel already open in the right rail to
   // main"): the open channel is focused where it lives, never moved or copied.
   it("focuses a bound channel already open in the right rail where it is, without duplicating or corrupting a bound legacy main conversation", async () => {
     const extension = registerBundledExtension(
@@ -840,7 +840,7 @@ describe("useNavigation", () => {
         kind: "extension-surface", extensionId: "lens.nexus", extensionSurfaceId: "nexus-conversation",
         params: chipParams, title: "# Ops",
       }));
-      // T-910 r2: the restore kept main's shown tab (the channel); the root
+      // the restore kept main's shown tab (the channel); the root
       // chat beside it was not tabbed in deliberately and left the layout.
       expect(surfaceIdsInTree(hook.result.current.layout.state.regions.main.tree)).toEqual([opened.surfaceId]);
       expect(hook.result.current.navigation.canGoBack).toBe(false);

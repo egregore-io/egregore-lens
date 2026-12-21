@@ -28,8 +28,8 @@ function messageMetadata(
 ): Record<string, unknown> {
   return {
     author: {
-      id: "s_harbor",
-      name: "harbor",
+      id: "s_integrator",
+      name: "integrator",
       kind: "agent",
       harness: "claude",
       model: "claude-opus-4.8",
@@ -37,8 +37,8 @@ function messageMetadata(
       summary: "deploying",
       presence: options.presence ?? "online",
       lastSeen: Date.now(),
-      sessionId: "s_harbor",
-      sessionChip: "claude · s_harbor",
+      sessionId: "s_integrator",
+      sessionChip: "claude · s_integrator",
     },
     nexus: {
       mode: options.mode ?? "thread",
@@ -55,7 +55,7 @@ describe("ChannelMessageTurn quotes", () => {
     const view = render(
       <ChannelMessageTurn
         content={[
-          "> Quoting faye in #core-leads, 2026-11-23 06:02 UTC, message m_1:",
+          "> Quoting forecaster in #core-leads, 2026-11-23 06:02 UTC, message m_1:",
           "> route is green",
           "",
           "ship it",
@@ -65,9 +65,9 @@ describe("ChannelMessageTurn quotes", () => {
       />,
     );
     const card = view.container.querySelector("figure.lens-chat-quote");
-    expect(card?.querySelector("figcaption")?.textContent).toContain("faye");
+    expect(card?.querySelector("figcaption")?.textContent).toContain("forecaster");
     expect(card?.querySelector("blockquote")?.textContent).toBe("route is green");
-    expect(view.container.textContent).not.toContain("Quoting faye");
+    expect(view.container.textContent).not.toContain("Quoting forecaster");
     expect(view.container.textContent).toContain("ship it");
   });
 });
@@ -82,7 +82,7 @@ describe("ChannelMessageTurn social layer", () => {
       />,
     );
 
-    expect(screen.getByText("harbor")).toBeTruthy();
+    expect(screen.getByText("integrator")).toBeTruthy();
     expect(
       document.querySelector(".nx-channel-avatar .nx-identicon"),
     ).toBeTruthy();
@@ -96,12 +96,12 @@ describe("ChannelMessageTurn social layer", () => {
       provider: {
         index: (scope) =>
           scope.gateway === "http://g"
-            ? new Map([["harbor", { id: "http://g\na_harbor\ns_1234567890", label: "harbor" }]])
+            ? new Map([["integrator", { id: "http://g\na_integrator\ns_1234567890", label: "integrator" }]])
             : null,
-        confirm: () => ({ mode: "session", target: "harbor" }),
+        confirm: () => ({ mode: "session", target: "integrator" }),
         peek: () => ({
           type: "agent",
-          name: "harbor",
+          name: "integrator",
           harness: "claude",
           state: "busy",
           work: "reviewing gateway",
@@ -120,7 +120,7 @@ describe("ChannelMessageTurn social layer", () => {
         </ReferenceScope>,
       );
 
-      const trigger = screen.getByRole("button", { name: "Open harbor’s lane" });
+      const trigger = screen.getByRole("button", { name: "Open integrator’s lane" });
       fireEvent.pointerEnter(trigger, { pointerType: "mouse" });
       fireEvent.pointerMove(trigger, { pointerType: "mouse" });
 
@@ -130,7 +130,7 @@ describe("ChannelMessageTurn social layer", () => {
       expect(screen.queryByRole("dialog")).toBeNull();
       expect(document.querySelector(".lens-agent-peek")).toBeNull();
       expect(document.querySelector(".nx-hovercard")).toBeNull();
-      expect(trigger.getAttribute("title")).toBe("harbor");
+      expect(trigger.getAttribute("title")).toBe("integrator");
 
       fireEvent.click(trigger);
       expect(open).toHaveBeenCalledTimes(1);
@@ -150,8 +150,8 @@ describe("ChannelMessageTurn social layer", () => {
       </ChatRowActionsContext.Provider>,
     );
 
-    expect(screen.getByText("harbor")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Open harbor’s lane" })).toBeNull();
+    expect(screen.getByText("integrator")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Open integrator’s lane" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Reply to message" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Quote message" })).toBeNull();
     expect(document.querySelector(".nx-hovercard")).toBeNull();
@@ -172,7 +172,7 @@ describe("ChannelMessageTurn social layer", () => {
       <ChatRowActionsContext.Provider value={{ messageAction: "reply", replyToRow, quoteRow, activeReply: null, clearReply: vi.fn() }}>
         <div data-chat-row-id="render-key-not-on-wire">
           <ChannelMessageTurn content="deploying" role="assistant"
-            metadata={messageMetadata({ replies: { count: 2, repliers: ["cara", "liv"], lastAt: Date.now() } })} />
+            metadata={messageMetadata({ replies: { count: 2, repliers: ["caretaker", "lookout"], lastAt: Date.now() } })} />
         </div>
       </ChatRowActionsContext.Provider>,
     );
@@ -180,7 +180,7 @@ describe("ChannelMessageTurn social layer", () => {
     expect(screen.getAllByRole("button", { name: /repl/i })).toHaveLength(1);
     fireEvent.click(screen.getByRole("button", { name: "Reply to message" }));
     expect(replyToRow).toHaveBeenCalledExactlyOnceWith("render-key-not-on-wire", {
-      messageId: "m_1234", author: "harbor", authorKind: "agent", excerpt: "deploying",
+      messageId: "m_1234", author: "integrator", authorKind: "agent", excerpt: "deploying",
     });
     expect(quoteRow).not.toHaveBeenCalled();
   });
@@ -272,7 +272,7 @@ describe("ChannelMessageTurn social layer", () => {
           "please inspect",
           "",
           "Attachments:",
-          "- wire.png: /home/developer/Pictures/wire.png",
+          "- wire.png: /home/localuser/Pictures/wire.png",
           "  thumbnail: /tmp/lens-image-attachments/wire-thumb.jpg",
         ].join("\n")}
         role="assistant"
@@ -289,7 +289,7 @@ describe("ChannelMessageTurn social layer", () => {
     expect(thumb.getAttribute("src")).toBe("data:image/jpeg;base64,AAAA");
     expect(screen.queryByText("Attachments:")).toBeNull();
     expect(
-      screen.queryByText("- wire.png: /home/developer/Pictures/wire.png"),
+      screen.queryByText("- wire.png: /home/localuser/Pictures/wire.png"),
     ).toBeNull();
     expect(
       screen.queryByText(
@@ -313,7 +313,7 @@ describe("ChannelMessageTurn social layer", () => {
           "please inspect",
           "",
           "Attachments:",
-          "- wire.png: /home/developer/Pictures/wire.png",
+          "- wire.png: /home/localuser/Pictures/wire.png",
           "  thumbnail: /tmp/lens-image-attachments/wire-thumb.jpg",
         ].join("\n")}
         role="assistant"
@@ -338,7 +338,7 @@ describe("ChannelMessageTurn social layer", () => {
         metadata={messageMetadata({
           replies: {
             count: 2,
-            repliers: ["cara", "liv"],
+            repliers: ["caretaker", "lookout"],
             lastAt: Date.now(),
           },
         })}

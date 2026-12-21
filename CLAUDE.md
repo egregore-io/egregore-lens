@@ -14,7 +14,7 @@ Run from the worktree, in the background, with the sandbox disabled:
 NODE_ENV=development \
 VITE_DEV_SERVER_URL=http://localhost:1421 \
 LENS_DEV_PORT=1421 \
-LENS_PYTHON=/home/developer/Projects/egregore-project/egregore-lens/.venv/bin/python \
+LENS_PYTHON=.venv/bin/python \
 node_modules/.bin/electron --remote-debugging-port=9222 electron/main.cjs
 ```
 
@@ -26,7 +26,7 @@ Check `free -h` first; never prefix the launch with `pkill`.
   `python3`, which can't import `egregore`. The bridge then dies on boot and every
   `lens:invoke` fails ("Python bridge exited"), so no sessions/data load. The venv that
   HAS egregore (→ the `egregore-v2` checkout) is
-  `/home/developer/Projects/egregore-project/egregore-lens/.venv/bin/python`. Point `LENS_PYTHON` at
+  `.venv/bin/python`. Point `LENS_PYTHON` at
   it. (`npm run electron:dev` resolves this automatically by iterating git worktrees,
   but it does NOT add `--remote-debugging-port`, so for CDP driving use the raw command
   above with `LENS_PYTHON` set.)
@@ -36,19 +36,19 @@ Check `free -h` first; never prefix the launch with `pkill`.
   `--disable-gpu`, which the user has asked to avoid). The old `--use-gl=swiftshader`
   is SILENTLY IGNORED by current Electron (Chrome 138) — it looks applied but hardware
   GL stays active and the app still dies (bit us 2026-07-09, took the app down under
-  Owner twice). Verify the flag took: eval a WebGL `UNMASKED_RENDERER_WEBGL` probe over
+  Operator twice). Verify the flag took: eval a WebGL `UNMASKED_RENDERER_WEBGL` probe over
   CDP and expect a `SwiftShader` renderer string.
 - **Raster crawl under SwiftShader:** software raster draws invalidated tiles in
   progressive passes (low-res bright first, then crisp) — reads as a creeping
   "gradient animation" over cards/washes on every click/hover/accordion toggle
-  (Owner hit this repeatedly 2026-07-09). ALWAYS add
+  (Operator hit this repeatedly 2026-07-09). ALWAYS add
   `--disable-low-res-tiling --disable-checker-imaging --disable-partial-raster`
   to SwiftShader launches; verified to make post-interaction frames pixel-stable
   (frame-diff 0 where it was a multi-second 60→12 decay).
 - **SwiftShader pink-accumulation bug (2026-07-09, later same day):** even with
   the raster flags, hover-repaints on chrome elements (New chat slab, side tab
   strip) ACCUMULATED magenta garbage frame over frame ("glows until it's all
-  pink" — Owner) — classic uninitialized-tile compositing under software GL.
+  pink" — Operator) — classic uninitialized-tile compositing under software GL.
   Resolution: PREFER HARDWARE GL. A flagless `--remote-debugging-port=9222`
   launch ran hardware GL (AMD radeonsi) stably and survived a 15s hover-stress
   with zero artifacts and zero GPU-process errors — the "hardware GL always
@@ -100,17 +100,3 @@ re-hydrated), so it faithfully re-exercises boot-time code. After a reload, read
 prints the traceback and `os._exit(1)` on a startup exception — so a broken bridge is
 visible in the Electron logs (`[lens-python] ...`) instead of silently pretending to be
 fine. Keep it that way.
-
-### Planning and Internal
-All Plans are supposed to go into the Internal folder
-
-### Interactive testing tracker
-`internal/testing/` is the official tracker for everything interactive that unit
-tests can't fully cover (live UI flows, reactivity, backend↔frontend behavior).
-Split into `frontend/`, `backend/`, and `plugins/` (each bundled plugin tracked
-separately, with its own Backend + Frontend sub-sections). Every row is one
-behavior in the form `what we're testing : expected behavior` and points to a
-test; status is 🔴/🟡/🟢/⚪. **When you catch deviant behavior — while driving the
-app, running a test, or just using it — log it in the "Deviant behavior log"
-table in `internal/testing/README.md` and flag the matching row 🔴.** Start at
-`internal/testing/README.md`.

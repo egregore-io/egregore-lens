@@ -1,8 +1,8 @@
 /**
  * Pure, zero-JSON paint-only projection, reconciliation, and bounded byte
- * estimation for Lens's local chat cache (T-1755 / T-1909).
+ * estimation for Lens's local chat cache.
  *
- * Design invariants (T-1909):
+ * Design invariants:
  * - Cache stores ONLY what is needed to paint the visible chat: ids, order
  *   keys, display text, and concise one-line tool summaries.
  * - Full tool arguments and full tool results are NEVER cached; tool details

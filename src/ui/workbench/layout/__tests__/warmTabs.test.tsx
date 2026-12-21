@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-1827: Bounded tab keep-warm (window-and-panel-management Rules 4, 7 & 8; T-662 memory bounds).
+// Bounded tab keep-warm (window-and-panel-management Rules 4, 7 & 8; memory bounds).
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

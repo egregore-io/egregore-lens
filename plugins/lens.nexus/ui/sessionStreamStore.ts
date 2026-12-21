@@ -30,14 +30,14 @@ export type NexusCompactionTrigger = "auto" | "manual";
 
 /**
  * Quiet fail-closed settlement ceiling when a harness starts compaction but
- * never delivers an ending or cleared signal (T-641). Clears live compacting
+ * never delivers an ending or cleared signal. Clears live compacting
  * chrome without fabricating a "Context compacted" confirmation.
  */
 export const COMPACTION_STALE_TIMEOUT_MS = 180_000;
 
-/** Ended compaction keys remembered per lane (T-969). */
+/** Ended compaction keys remembered per lane. */
 const ENDED_COMPACTION_MEMORY = 32;
-/** Lanes whose ended keys are remembered, least recently ended first out (T-969). */
+/** Lanes whose ended keys are remembered, least recently ended first out. */
 const ENDED_COMPACTION_LANES = 128;
 
 let compactionEpochCounter = 0;
@@ -54,7 +54,7 @@ export type NexusCompactionEpisode = Readonly<{
   source?: string | null;
   trigger?: NexusCompactionTrigger | null;
   vendorVersion?: string | null;
-  /** Optional producer request witness correlating a manual compaction to a specific `/compact` send (T-650 / T-841). */
+  /** Optional producer request witness correlating a manual compaction to a specific `/compact` send. */
   clientMessageId?: string | null;
   startedAt?: number | null;
   endedAt?: number | null;
@@ -172,7 +172,7 @@ export type NexusStreamRow = {
   settled?: boolean;
   /** Authoritative turn-end marker attested by ObserveReader on RUN_FINISHED. */
   turnEnded?: boolean;
-  /** Structured Claude/harness flag marking a synthetic API/transport error message (T-895). */
+  /** Structured Claude/harness flag marking a synthetic API/transport error message. */
   isApiErrorMessage?: boolean;
 };
 
@@ -283,7 +283,7 @@ export type NexusTranscriptPageMeta = {
     beforeCursor: NexusStreamCursor | null;
     hasBefore: boolean;
   } | null;
-  /** Additional persisted authentic Gateway segment cuts (e.g. phone cache restore, T-1894). */
+  /** Additional persisted authentic Gateway segment cuts (e.g. phone cache restore). */
   pageCuts?: ReadonlyArray<{
     firstRowId: string;
     beforeCursor: NexusStreamCursor;
@@ -326,7 +326,7 @@ export type NexusQueueCommand = {
   sequence?: number;
   error?: string | null;
   errorCode?: number;
-  /** T-1021: structured terminal reason from Gateway error_json.reason (e.g. "interrupted"). */
+  /** structured terminal reason from Gateway error_json.reason (e.g. "interrupted"). */
   errorReason?: string;
   correlationOwned?: boolean;
   /** Local inspection key only; never a durable command or wire correlation. */
@@ -695,7 +695,7 @@ export type NexusDeliveryStatusEvent = {
     | "pact_recorded"
     | "delivery_status"
     | "runtime_restarted";
-  /** Normalized T-1897 stage (single contract across headed and headless adapters). */
+  /** Normalized stage (single contract across headed and headless adapters). */
   stage?:
     | "accepted"
     | "accepted_by_harness"
@@ -712,7 +712,7 @@ export type NexusDeliveryStatusEvent = {
   proxyRouted?: boolean;
   locksEdit?: boolean;
   deliveredSeq?: number;
-  /** ObserveReader generation fencing delivery-status sequence cursors (T-1897). */
+  /** ObserveReader generation fencing delivery-status sequence cursors. */
   deliveryEpoch?: string;
   tuiQueueCount?: number;
   batchSize?: number;
@@ -729,15 +729,36 @@ export type NexusDeliveryStatusEvent = {
   sessionId?: string;
   agentId?: string;
   clientMessageId?: string;
-  /** Coalesced batch confirmation IDs (e.g. agy 3-into-1 turn drain, T-1897). */
+  /** Coalesced batch confirmation IDs (e.g. agy 3-into-1 turn drain). */
   clientMessageIds?: readonly string[];
   provider?: string;
   status?: number;
   errorKind?: string;
   retryAfterMs?: number;
+  retryCount?: number;
+  waitMs?: number;
+  midStream?: boolean;
+  retriesExhausted?: boolean;
+  requeued?: boolean;
+  queuedForProviderRecovery?: boolean;
+  requeuedCommandId?: string;
   reason?: string;
   ts: number;
 };
+
+/** Visible post-acceptance turn failure from a mid-stream or exhausted provider error. */
+export type NexusProviderTurnFailure = Readonly<{
+  reason: string;
+  provider?: string;
+  errorKind?: string;
+  status?: number;
+  midStream: boolean;
+  retriesExhausted: boolean;
+  requeued: boolean;
+  requeuedCommandId?: string;
+  clientMessageId?: string;
+  ts: number;
+}>;
 
 export type NexusSessionStreamMutation = {
   sourceGeneration?: string;
@@ -764,6 +785,7 @@ export type NexusSessionStreamMutation = {
     | "queue_transition"
     | "queue_inspection"
     | "queue_authority"
+    | "stream_error"
     | "native_queue_state"
     | "native_queue_send_now"
     | "native_queue_revoked"
@@ -797,11 +819,11 @@ export type NexusSessionStreamMutation = {
   /** False for activity corrections that did not observe a live turn ending. */
   turnEndObserved?: boolean;
   /** True when Nexus explicitly proved the lane is idle (e.g. interrupt reason="idle" or
-   *  ACTIVE_TURN_REQUIRED refusal), overriding any stale pre-restart observation owner (T-1789). */
+   * ACTIVE_TURN_REQUIRED refusal), overriding any stale pre-restart observation owner. */
   forceClearIdle?: boolean;
-  /** True when a live turn ended on RUN_ERROR rather than RUN_FINISHED (T-895). */
+  /** True when a live turn ended on RUN_ERROR rather than RUN_FINISHED. */
   turnFailed?: boolean;
-  /** Optional error text carried by RUN_ERROR (T-895). */
+  /** Optional error text carried by RUN_ERROR. */
   turnError?: string | null;
   /** False for non-live / warm-retained reads that must not advance activityRevision. */
   liveTurnObserved?: boolean;
@@ -817,6 +839,11 @@ export type NexusSessionStreamMutation = {
   clientMessageId?: string | null;
   error?: string | Readonly<{ code: number; message: string }>;
   available?: boolean;
+  /** `stream_error`: true while parked, false once Retry restarted observe. */
+  active?: boolean;
+  closeCode?: number | null;
+  closeReason?: string | null;
+  count?: number;
   phase?: NexusQueueErrPhase | string | null;
   seq?: number | null;
   sourceEventId?: string | null;
@@ -838,15 +865,21 @@ export type NexusSessionStreamMutation = {
   terminalReceiptOnly?: boolean;
   /** Internal provenance: receipt is a `harness.prompt` with `result.delivered === true`. */
   terminalReceiptProvesDelivered?: boolean;
-  /** Store-internal raw received commands admitted by the terminalSnapshotCurrent fence (T-1021). */
+  /** Store-internal raw received commands admitted by the terminalSnapshotCurrent fence. */
   interruptionEvidence?: readonly NexusQueueCommand[];
 };
 
-/** Gateway queue wire contract phases (Prism,
- * m_01234567bd3ee040256dde799db925e2): subscribe/hydrate failures are
+/** Gateway queue wire contract phases (Maintainer,
+ * direct message): subscribe/hydrate failures are
  * socket-fatal and never reach this store; refresh/events failures arrive
  * as recoverable queue_authority outages. */
 export type NexusQueueErrPhase = "subscribe" | "hydrate" | "refresh" | "events";
+
+export type NexusStreamError = {
+  closeCode: number | null;
+  closeReason: string | null;
+  count: number;
+};
 
 export type NexusQueueAuthority = {
   available: boolean;
@@ -890,7 +923,7 @@ export type NexusSessionStreamState = {
   loadingBefore: boolean;
   beforeCursor: NexusStreamCursor | null;
   /** True when beforeCursor was advanced to the oldest kept row after front-trimming
-   * Gateway evidence without an intermediate authentic page cut (T-1894 / T-1874). */
+   * Gateway evidence without an intermediate authentic page cut. */
   beforeCursorSynthetic?: boolean;
   afterCursor: NexusStreamCursor | null;
   pactRootId: string | null;
@@ -898,30 +931,35 @@ export type NexusSessionStreamState = {
   turnActive: boolean;
   /** Lane revision at the latest live turn end, cleared when it loses authority. */
   turnEndRevision: number;
+  /** Visible failed-turn banner state from a mid-stream or retry-exhausted provider error. */
+  providerTurnFailure?: NexusProviderTurnFailure | null;
   compaction: NexusLaneCompactionState;
   redirectMode: NexusRedirectMode;
   queueCommands: ReadonlyMap<string, NexusQueueCommand>;
-  /** T-1021: clientMessageIds proved interrupted by Stop via owned, current, accepted queue cancellations. */
+  /** clientMessageIds proved interrupted by Stop via owned, current, accepted queue cancellations. */
   interruptedPrompts: ReadonlySet<string>;
-  /** T-1275: interrupted prompt IDs already auto-resent/resolved by exact positive acceptance. */
+  /** interrupted prompt IDs already auto-resent/resolved by exact positive acceptance. */
   resolvedInterruptedPrompts: ReadonlySet<string>;
-  /** T-1021: accepted replacement clientMessageId -> original interrupted prompt IDs (for single-row dedupe). */
+  /** accepted replacement clientMessageId -> original interrupted prompt IDs (for single-row dedupe). */
   resolvedInterruptedReplacements: ReadonlyMap<string, readonly string[]>;
-  /** T-1275: in-flight/uncertain replacement clientMessageId -> original interrupted prompt IDs.
+  /** in-flight/uncertain replacement clientMessageId -> original interrupted prompt IDs.
    * Kept separate from resolvedInterruptedPrompts so uncertain sends neither clear Not delivered
    * nor trigger duplicate fresh-ID replays. */
   pendingInterruptedResends: ReadonlyMap<string, readonly string[]>;
-  /** Live TUI tray + Nexus FIFO overflow state from T-1095/T-1120. */
+  /** Live TUI tray + Nexus FIFO overflow state in the earlier design. */
   nativeQueue: NexusNativeQueueState | null;
   /** Exact native input observed for retained queue commands, keyed by client message ID. */
   nativeSubmissions: ReadonlyMap<string, NativeSubmission>;
   queueRevision: number;
   queueSequence: number;
   queueAuthority: NexusQueueAuthority;
+  /** Set while this lane's observe reader is parked on a repeating stream
+   * error (same Gateway 1011 close on the same cursor); cleared by Retry. */
+  streamError?: NexusStreamError | null;
   inputResults: ReadonlyMap<string, NexusInputResult>;
   commandReceipts: ReadonlyMap<string, NexusTerminalCommandReceipt>;
   deliveryEvents: ReadonlyMap<string, NexusDeliveryStatusEvent>;
-  /** Monotonic per-lane DeliveryStatus cursor for bounded reconnect/reopen catch-up (T-1897). */
+  /** Monotonic per-lane DeliveryStatus cursor for bounded reconnect/reopen catch-up. */
   deliveryCursor?: string | null;
   lastDeliveredSeq?: number | null;
   deliveryEpoch?: string | null;
@@ -934,7 +972,7 @@ export type NexusSessionStreamState = {
   settledRowRevisions: ReadonlyMap<string, number>;
   /** Causal saved-head ceilings for pre-reopen unanchored live rows that were
    * not witnessed by a fresh post-reopen observe_tail; used strictly for
-   * non-destructive ordering ahead of strictly newer saved revisions (T-1082). */
+   * non-destructive ordering ahead of strictly newer saved revisions. */
   liveSavedCeilings: ReadonlyMap<string, NexusLiveSavedCeiling>;
   openRowIds: ReadonlySet<string>;
   revision: number;
@@ -954,6 +992,7 @@ const EMPTY: NexusSessionStreamState = {
   pactRevision: null,
   turnActive: false,
   turnEndRevision: 0,
+  providerTurnFailure: null,
   compaction: EMPTY_COMPACTION_STATE,
   redirectMode: "none",
   queueCommands: new Map(),
@@ -1000,6 +1039,10 @@ export class NexusSessionStreamStore {
   // Ordered, disposable membership only; bounded with rows in commit().
   // Offscreen heuristic retirement drops payloads but keeps one window of placement hints.
   private retiredRightAnchors = new Map<string, Map<string, string>>();
+  // Live rows retired off the front of the window, by row identity, with the
+  // version retired. A later reconcile that replays that same version does not
+  // put the row back; only a newer version or paging back does.
+  private retiredLiveRows = new Map<string, Map<string, RetiredLiveRow>>();
   private canonicalRows = new Map<string, Set<string>>();
   // Compact content digests (no evidence or duplicate text strings) so live
   // redraws can detect uncommitted changes without pinning 2x transcript RAM.
@@ -1020,10 +1063,26 @@ export class NexusSessionStreamStore {
   // newer saved head prove the live stream moved on without deleting the row.
   private parkedLiveHeads = new Map<string, Map<string, NexusLiveSavedCeiling>>();
   private terminalReceipts = new Map<string, NexusTerminalCommandReceipt>();
+  private queueActionErrors = new Map<
+    string,
+    Map<
+      string,
+      {
+        error: string;
+        state: NexusQueueState;
+        revision?: number;
+        sequence?: number;
+      }
+    >
+  >();
   private dismissedQueueCommands = new Map<
     string,
     Map<string, QueueDismissalMarker>
   >();
+  // Rotating per-lane LRU of clientMessageIds proven `in_context`, wider than
+  // the 128-entry `deliveryEvents` window so rotating past the delivery cap
+  // never lets a late duplicate downgrade or re-open an already-settled send.
+  private seenInContextClientIds = new Map<string, Set<string>>();
   private artifactRevisions = new Map<string, number>();
   private listeners = new Set<() => void>();
   private laneListeners = new Map<string, Set<() => void>>();
@@ -1054,7 +1113,7 @@ export class NexusSessionStreamStore {
    * verified completion, a keyed refusal, or the stale ceiling), newest last.
    * A later start for one of them is a replay of an episode that is over (a
    * reattach snapshot of a source that never settled it), never a new one, so
-   * it cannot bring the chip back (T-969). Bounded per lane and in lanes;
+   * it cannot bring the chip back. Bounded per lane and in lanes;
    * kept across ordinary remounts and lost observations (disconnect, resync,
    * reset are not recorded, so a live episode can still be recovered), and
    * retired with the lane identity (`discard`, a new runtime session).
@@ -1152,7 +1211,7 @@ export class NexusSessionStreamStore {
 
   /**
    * The lane draws its saved Gateway history itself while its live stream is
-   * stuck behind that history (stopgap, 2026-11-25). Never a claim of live.
+   * stuck behind that history (stopgap). Never a claim of live.
    */
   followingHistory(session: string): boolean {
     return this.currentState(session).followingHistory === true;
@@ -1312,6 +1371,8 @@ export class NexusSessionStreamStore {
   /** Revoke display rows on operator/source replacement, independently of queue ownership. */
   clearTranscriptRows(): void {
     this.retiredRightAnchors.clear();
+    this.retiredLiveRows.clear();
+    this.seenInContextClientIds.clear();
     this.canonicalRows.clear();
     this.canonicalContent.clear();
     this.pageBoundaries.clear();
@@ -1403,6 +1464,7 @@ export class NexusSessionStreamStore {
     for (const key of [...this.compactionTimers.keys()]) {
       this.clearCompactionTimer(key);
     }
+    this.seenInContextClientIds.clear();
   }
 
   getCompaction = (session: string): NexusLaneCompactionState =>
@@ -1416,12 +1478,15 @@ export class NexusSessionStreamStore {
     const removed = this.sessions.delete(session);
     this.historyGaps.delete(session);
     this.retiredRightAnchors.delete(session);
+    this.retiredLiveRows.delete(session);
+    this.seenInContextClientIds.delete(session);
     this.canonicalRows.delete(session);
     this.canonicalContent.delete(session);
     this.pageBoundaries.delete(session);
     this.parkedLiveHeads.delete(session);
     this.queueOrdering.delete(session);
     this.dismissedQueueCommands.delete(session);
+    this.queueActionErrors.delete(session);
     const artifactRemoved = this.artifactRevisions.delete(session);
     const compactionChanged = this.syncLaneCompactionSummary(session, EMPTY);
     if (removed || artifactRemoved || compactionChanged) {
@@ -1431,10 +1496,11 @@ export class NexusSessionStreamStore {
 
   /** Evict rebuildable transcript rows/evidence for an idle closed lane so
    * closed chats do not pin multi-MB transcripts in V8 heap indefinitely
-   * (T-645). Preserves lightweight queue/submission control state if present. */
+   *. Preserves lightweight queue/submission control state if present. */
   evictTranscriptCache(session: string): boolean {
     const current = this.sessions.get(session);
     this.retiredRightAnchors.delete(session);
+    this.retiredLiveRows.delete(session);
     const hadCanonicalRows = this.canonicalRows.delete(session);
     const hadCanonicalContent = this.canonicalContent.delete(session);
     const hadPageBoundaries = this.pageBoundaries.delete(session);
@@ -1473,6 +1539,8 @@ export class NexusSessionStreamStore {
       this.sessions.delete(session);
       this.queueOrdering.delete(session);
       this.dismissedQueueCommands.delete(session);
+      this.queueActionErrors.delete(session);
+      this.seenInContextClientIds.delete(session);
       const artifactRemoved = this.artifactRevisions.delete(session);
       const compactionChanged = this.syncLaneCompactionSummary(session, EMPTY);
       if (hadTranscript || artifactRemoved || compactionChanged) {
@@ -1506,7 +1574,7 @@ export class NexusSessionStreamStore {
     return true;
   }
 
-  /** Return authentic Gateway page boundaries still present in the lane's kept rows (T-1894). */
+  /** Return authentic Gateway page boundaries still present in the lane's kept rows. */
   getPageBoundaries(
     session: string,
   ): Array<{ firstRowId: string; beforeCursor: NexusStreamCursor; hasBefore: boolean }> {
@@ -1534,7 +1602,7 @@ export class NexusSessionStreamStore {
    * - "trimmed": trimmed cleanly at an authentic Gateway cut leaving <= maxRows
    * - "oversized": exceeds maxRows with no authentic cut fitting <= maxRows;
    *   caller should skip warming and evict rather than keep an oversized lane
-   *   or forge a cursor (T-645). */
+   * or forge a cursor. */
   trimClosedLaneToWarmWindow(
     session: string,
     maxRows = 100,
@@ -1621,6 +1689,7 @@ export class NexusSessionStreamStore {
     if (current.runtimeSessionId) this.endedCompactions.delete(session);
     this.queueOrdering.delete(session);
     this.dismissedQueueCommands.delete(session);
+    this.queueActionErrors.delete(session);
     this.commit(session, {
       ...current,
       runtimeSessionId,
@@ -1652,7 +1721,7 @@ export class NexusSessionStreamStore {
     });
   }
 
-  /** Sync the active ObserveReader delivery epoch when a replacement reader starts (T-1897). */
+  /** Sync the active ObserveReader delivery epoch when a replacement reader starts. */
   syncDeliveryEpoch(session: string, epoch: string | null | undefined): void {
     const clean = typeof epoch === "string" ? epoch.trim() : "";
     if (!clean) return;
@@ -1711,7 +1780,66 @@ export class NexusSessionStreamStore {
     this.commit(session, this.currentState(session));
   }
 
-  /** T-1275: link an in-flight replacement prompt to the original Stop-interrupted prompt IDs. */
+  /** Visible error from the last Retry/Discard of a failed queue row. It is
+   * pinned to the row's clock and state, so a newer transition of the same
+   * command (a fresh failure, a requeue) clears it without any bookkeeping. */
+  setQueueActionError(
+    session: string,
+    commandId: string,
+    error: string | undefined,
+  ): void {
+    const errors = this.queueActionErrors.get(session) ?? new Map();
+    if (error === undefined) {
+      if (!errors.delete(commandId)) return;
+    } else {
+      const command = this.currentState(session).queueCommands.get(commandId);
+      if (!command) return;
+      errors.set(commandId, {
+        error,
+        state: command.state,
+        revision: command.revision,
+        sequence: command.sequence,
+      });
+      while (errors.size > SESSION_QUEUE_COMMAND_LIMIT) {
+        const oldest = errors.keys().next().value;
+        if (oldest === undefined) break;
+        errors.delete(oldest);
+      }
+    }
+    this.queueActionErrors.set(session, errors);
+    this.commit(session, this.currentState(session));
+  }
+
+  /** Republish a lane unchanged, for projection inputs held outside the store. */
+  touch(session: string): void {
+    this.commit(session, this.currentState(session));
+  }
+
+  queueActionError(session: string, commandId: string): string | undefined {
+    const marker = this.queueActionErrors.get(session)?.get(commandId);
+    if (!marker) return undefined;
+    const command = this.currentState(session).queueCommands.get(commandId);
+    if (
+      !command ||
+      command.state !== marker.state ||
+      command.revision !== marker.revision ||
+      command.sequence !== marker.sequence
+    ) {
+      return undefined;
+    }
+    return marker.error;
+  }
+
+  dismissProviderTurnFailure(session: string): void {
+    const current = this.sessions.get(session);
+    if (!current || !current.providerTurnFailure) return;
+    this.commit(session, {
+      ...current,
+      providerTurnFailure: null,
+    });
+  }
+
+  /** link an in-flight replacement prompt to the original Stop-interrupted prompt IDs. */
   registerInterruptedPromptReplacement(
     session: string,
     originalIds: readonly string[],
@@ -1729,7 +1857,7 @@ export class NexusSessionStreamStore {
     });
   }
 
-  /** T-1275: true while any of the original interrupted prompt IDs already has an in-flight or uncertain replacement. */
+  /** true while any of the original interrupted prompt IDs already has an in-flight or uncertain replacement. */
   hasPendingInterruptedResend(
     session: string,
     originalIds: readonly string[],
@@ -1744,7 +1872,7 @@ export class NexusSessionStreamStore {
     return false;
   }
 
-  /** T-1275: resolve original interrupted prompt IDs once their exact replacement is positively accepted. */
+  /** resolve original interrupted prompt IDs once their exact replacement is positively accepted. */
   confirmInterruptedPromptReplacement(
     session: string,
     replacementClientMessageId: string,
@@ -1768,7 +1896,7 @@ export class NexusSessionStreamStore {
     });
   }
 
-  /** T-1275: clear a pending replacement link when dispatch is rejected/failed without resolving the original. */
+  /** clear a pending replacement link when dispatch is rejected/failed without resolving the original. */
   clearInterruptedPromptReplacement(
     session: string,
     replacementClientMessageId: string,
@@ -1785,7 +1913,7 @@ export class NexusSessionStreamStore {
     });
   }
 
-  /** T-1275: mark Stop-interrupted prompt IDs resolved once auto-resent on the next send. */
+  /** mark Stop-interrupted prompt IDs resolved once auto-resent on the next send. */
   resolveInterruptedPrompts(session: string, ids: readonly string[]): void {
     const clean = ids.map((id) => id.trim()).filter(Boolean);
     if (!clean.length) return;
@@ -1810,7 +1938,7 @@ export class NexusSessionStreamStore {
     if (!dismissed) return false;
     const command = this.currentState(session).queueCommands.get(commandId);
     const direct = dismissed.get(commandId);
-    // Final per viewer and command (Owner 2026-11-25: "if I dismiss them ...
+    // Final per viewer and command ("if I dismiss them...
     // they should be dead on the ui"): no later evidence brings it back.
     if (direct) return true;
     const clientMessageId = command?.clientMessageId;
@@ -1879,7 +2007,15 @@ export class NexusSessionStreamStore {
           ),
           current.deliveryEvents,
         );
-        this.commit(observedOrder.session, { ...current, rows });
+        // Commit only a real reorder: an unchanged order is not a new frame.
+        const before = [...current.rows.keys()];
+        let moved = rows.size !== before.length;
+        let index = 0;
+        for (const id of rows.keys()) {
+          if (moved) break;
+          moved = before[index++] !== id;
+        }
+        if (moved) this.commit(observedOrder.session, { ...current, rows });
       }
     } finally {
       this.batchDepth -= 1;
@@ -1908,7 +2044,7 @@ export class NexusSessionStreamStore {
   /** Record the saved-head watermark for closed/parked live rows without
    * deleting them. A later live WS mutation or fresh observe_tail sighting
    * clears the watermark; only a fresh non-unchanged observe_tail paired with
-   * strictly newer saved history promotes it to an ordering ceiling (T-1082). */
+   * strictly newer saved history promotes it to an ordering ceiling. */
   markLiveRowsParked(session: string): void {
     const current = this.sessions.get(session);
     if (!current || current.rows.size === 0) return;
@@ -1932,7 +2068,7 @@ export class NexusSessionStreamStore {
   /** Promote parked/cached unanchored live rows to non-destructive causal
    * ordering ceilings after a fresh, complete observe_tail proves they are no
    * longer in the live tail and saved history strictly advanced past their
-   * parked head (T-1082). Never deletes any row. */
+   * parked head. Never deletes any row. */
   promoteParkedLiveCeilings(
     session: string,
     savedHead: NexusLiveSavedCeiling,
@@ -2002,8 +2138,20 @@ export class NexusSessionStreamStore {
     const rowRevisions = new Map<string, number>();
     const settledRowRevisions = new Map<string, number>();
     const openRowIds = new Set<string>();
+    if (
+      page &&
+      ((page.headRootId && current.pactRootId && page.headRootId !== current.pactRootId) ||
+        replaceSettledRows ||
+        page.tailReset)
+    ) {
+      // A replaced window starts its own front edge.
+      this.retiredLiveRows.delete(session);
+    }
     for (const row of rows) {
       const id = rowIdentity(row);
+      // The live tail still names rows that already left the window's front.
+      // Replaying the version that left must not put it back (and evict again).
+      if (!current.rows.has(id) && this.isRetiredLiveReplay(session, id, row)) continue;
       const nextRev = current.revision + 1;
       const prior = nextRows.get(id);
       const effective =
@@ -2078,7 +2226,7 @@ export class NexusSessionStreamStore {
           (hasContinuationProvenance(row) ||
             hasContinuationProvenance(snapshot)),
       );
-      // T-1823: when PACT catches up and delivers an authoritative recorded row
+      // when PACT catches up and delivers an authoritative recorded row
       // for a live-only tail message sharing the same identity, let the PACT
       // snapshot replace the unrecorded live row in place.
       const snapshotUpgradesToPact = Boolean(
@@ -2472,6 +2620,8 @@ export class NexusSessionStreamStore {
     );
     // A backward page ends where the window it was read before begins.
     this.recordHistoryPage(session, orderedRows, (id) => current.rows.has(id), rows.map(rowIdentity), true);
+    // Paging back moves the window top up: rows retired off it may return.
+    this.retiredLiveRows.delete(session);
     // A bounded backward evidence read must keep the requested older window.
     // Prefer evicting newer committed evidence, never open/live aggregates.
     // While an unread stretch separates two saved windows, the page is filling
@@ -2690,7 +2840,7 @@ export class NexusSessionStreamStore {
       dropQueueMutation("invalid_inspection");
       return;
     }
-    // Strip any caller-supplied store-internal interruptionEvidence before gating (T-1021).
+    // Strip any caller-supplied store-internal interruptionEvidence before gating.
     if ("interruptionEvidence" in mutation) {
       const { interruptionEvidence: _ignored, ...rest } = mutation;
       mutation = rest;
@@ -3080,7 +3230,7 @@ export class NexusSessionStreamStore {
         nextDeliveredSeq !== (current.lastDeliveredSeq ?? null) ||
         nextCursor !== (current.deliveryCursor ?? null);
       if (!wrongLane && delivery.kind === "runtime_restarted") {
-        // T-1897 Section 11 #5: discard pre-restart harness-queued items idempotently
+        // Section 11 #5: discard pre-restart harness-queued items idempotently
         // AND always advance the delivery cursor/epoch so reconnect never replays it.
         if (alreadyReplayedInEpoch) {
           return;
@@ -3142,6 +3292,8 @@ export class NexusSessionStreamStore {
       // session-level non-failure event with empty clientMessageId(s) must never lock on a guess.
       const unbound = clientIds.length === 0 && stage !== "failed" && stage !== "deferred";
       if (wrongLane || unbound) {
+        // Already consumed in this epoch: a catch-up replay is a no-op.
+        if (unbound && !wrongLane && alreadyReplayedInEpoch) return;
         emitChatStreamLog({
           event: "chat.delivery.unmatched", outcome: "skip",
           summary: wrongLane ? "Delivery belongs to another lane" : "Awaiting delivery identity",
@@ -3150,6 +3302,17 @@ export class NexusSessionStreamStore {
             clientMessageId: delivery.clientMessageId,
             traceId: delivery.traceId ?? mutation.sourceEventId ?? null },
         });
+        // This lane's event is consumed even when it cannot bind: advance the
+        // cursor so catch-up reads after it instead of replaying it every read.
+        if (cursorAdvanced && !wrongLane) {
+          this.commit(mutation.session, {
+            ...current,
+            deliveryEpoch: nextDeliveryEpoch,
+            deliveryCursor: nextCursor,
+            lastDeliveredSeq: nextDeliveredSeq,
+            seenSourceEvents: commitSeen(),
+          });
+        }
         return;
       }
       const keys = clientIds.length > 0 ? clientIds : ["__turn_latest__"];
@@ -3164,14 +3327,57 @@ export class NexusSessionStreamStore {
               : delivery.state ?? "sent";
       const normalizedTier = nexusConfirmationTier(delivery) ?? delivery.tier;
       const normalizedTs = typeof delivery.ts === "number" ? delivery.ts : Date.now();
+      let nextProviderTurnFailure: NexusProviderTurnFailure | null | undefined =
+        current.providerTurnFailure;
+      if (
+        delivery.kind === "proxy_error" &&
+        delivery.errorKind !== "auth" &&
+        (delivery.midStream === true ||
+          delivery.retriesExhausted === true ||
+          stage === "failed")
+      ) {
+        const providerLabel = delivery.provider?.trim() || "provider";
+        const fallbackReason = delivery.midStream
+          ? `${providerLabel} connection error (mid-stream)`
+          : `${providerLabel} upstream error`;
+        nextProviderTurnFailure = {
+          reason: delivery.reason?.trim() || fallbackReason,
+          ...(delivery.provider ? { provider: delivery.provider } : {}),
+          ...(delivery.errorKind ? { errorKind: delivery.errorKind } : {}),
+          ...(typeof delivery.status === "number" ? { status: delivery.status } : {}),
+          midStream: delivery.midStream === true,
+          retriesExhausted: delivery.retriesExhausted === true,
+          requeued: delivery.requeued === true,
+          ...(delivery.requeuedCommandId
+            ? { requeuedCommandId: delivery.requeuedCommandId }
+            : {}),
+          ...(clientIds[0] ? { clientMessageId: clientIds[0] } : {}),
+          ts: normalizedTs,
+        };
+      } else if (
+        current.providerTurnFailure &&
+        (delivery.kind === "input_seen" ||
+          delivery.kind === "pact_recorded" ||
+          stage === "in_context") &&
+        normalizedTs > current.providerTurnFailure.ts
+      ) {
+        nextProviderTurnFailure = null;
+      }
       let anyUpdated = false;
       const logIds: string[] = [];
       for (const key of keys) {
-        // T-1456: PACT `in_context` is final authority and cannot be overwritten by
+        // PACT `in_context` is final authority and cannot be overwritten by
         // a late proxy/hook error or earlier stage for the same clientMessageId.
+        // Check both the active deliveryEvents LRU and the wider rotating clientMessageId
+        // in_context dedupe window so rotating past the 128 cap never allows a late
+        // duplicate or downgrade.
         const existing = nextDelivery.get(key);
         const existingStage = deliveryStatusStage(existing);
-        if (key !== "__turn_latest__" && existingStage === "in_context" && stage !== "in_context") {
+        const alreadyInContext =
+          key !== "__turn_latest__" &&
+          (existingStage === "in_context" ||
+            this.seenInContextClientIds.get(mutation.session)?.has(key) === true);
+        if (alreadyInContext && stage !== "in_context") {
           continue;
         }
         // Keep the authoritative proxy position when a lower-tier echo arrives later.
@@ -3190,7 +3396,12 @@ export class NexusSessionStreamStore {
           ...(normalizedTier ? { tier: normalizedTier } : {}),
           ts: normalizedTs,
         };
+        // Promote key to MRU so active deliveries rotate out least-recently-used entries.
+        nextDelivery.delete(key);
         nextDelivery.set(key, entry);
+        if (key !== "__turn_latest__" && stage === "in_context") {
+          this.rememberInContextClientId(mutation.session, key);
+        }
         anyUpdated = true;
         if (key !== "__turn_latest__") {
           const newlyConfirmed =
@@ -3205,7 +3416,8 @@ export class NexusSessionStreamStore {
           }
         }
       }
-      if (!anyUpdated && !cursorAdvanced) {
+      const failureChanged = nextProviderTurnFailure !== current.providerTurnFailure;
+      if (!anyUpdated && !cursorAdvanced && !failureChanged) {
         return;
       }
       while (nextDelivery.size > 128) {
@@ -3245,6 +3457,7 @@ export class NexusSessionStreamStore {
         deliveryEpoch: nextDeliveryEpoch,
         deliveryCursor: nextCursor,
         lastDeliveredSeq: nextDeliveredSeq,
+        providerTurnFailure: nextProviderTurnFailure ?? null,
         seenSourceEvents: commitSeen(),
       });
       return;
@@ -3253,7 +3466,7 @@ export class NexusSessionStreamStore {
       // Stamped native observations own both activity directions so a delayed bare RUN_STARTED
       // cannot reopen a verified-idle lane and legacy completion cannot clear an active native
       // turn. Explicit Nexus idle proofs (`forceClearIdle: true`, from `interrupt` reason="idle"
-      // or `ACTIVE_TURN_REQUIRED`) override any stale observation owner immediately (T-1789).
+      // or `ACTIVE_TURN_REQUIRED`) override any stale observation owner immediately.
       const forceIdle =
         mutation.forceClearIdle === true && mutation.turnActive === false;
       const allowActivityMutation = !current.observation?.owner || forceIdle;
@@ -3288,12 +3501,15 @@ export class NexusSessionStreamStore {
         liveTurnBegan && evidence?.liveIdleRevision
           ? { ...evidence, liveIdleRevision: 0 }
           : evidence;
+      const nextProviderTurnFailure =
+        turnActive && !current.turnActive ? null : current.providerTurnFailure ?? null;
       const seenSourceEvents = commitSeen();
       if (
         turnActive === current.turnActive &&
         nextObservation === current.observation &&
         nextTurnEndRevision === current.turnEndRevision &&
-        nextNativeTurnEvidence === current.nativeTurnEvidence
+        nextNativeTurnEvidence === current.nativeTurnEvidence &&
+        nextProviderTurnFailure === (current.providerTurnFailure ?? null)
       ) {
         if (seenSourceEvents !== current.seenSourceEvents || liveActivityProof) {
           this.sessions.set(mutation.session, {
@@ -3315,6 +3531,7 @@ export class NexusSessionStreamStore {
         turnActive,
         observation: nextObservation,
         turnEndRevision: nextTurnEndRevision,
+        providerTurnFailure: nextProviderTurnFailure,
         // A new live turn retires idle proof but keeps its native replay fence.
         nativeTurnEvidence: nextNativeTurnEvidence,
         ...(liveActivityProof
@@ -3595,7 +3812,7 @@ export class NexusSessionStreamStore {
               return ev?.state === "in_context" || ev?.kind === "pact_recorded";
             })(),
         );
-        // T-1629: if a local `queued` command (sequence=0, inserted on HTTP 202)
+        // if a local `queued` command (sequence=0, inserted on HTTP 202)
         // is absent from an authoritative queue_snapshot whose server sequence has
         // strictly advanced past insertion (e.g. fast completion during a queue-lane
         // drop/reattach), do not retain it forever as Queued.
@@ -4227,8 +4444,15 @@ export class NexusSessionStreamStore {
         !inspection &&
         sequence <= ordering.snapshotSequence &&
         !current.queueCommands.has(mutation.command.commandId);
+      const isRetrySaving =
+        mutation.op === "queue_transition" &&
+        mutation.command.state === "saving" &&
+        existing?.state === "failed" &&
+        existing.deliveryEvidence !== "terminal_uncertain" &&
+        existing.errorCode !== -32011;
       const staleClock =
-        sequence > 0
+        !isRetrySaving &&
+        (sequence > 0
           ? behindSnapshot ||
             compareQueueClock(
               sequence,
@@ -4236,7 +4460,7 @@ export class NexusSessionStreamStore {
               knownSequence,
               knownRevision,
             ) <= 0
-          : knownSequence > 0;
+          : knownSequence > 0);
       if (staleClock) {
         if (reconciledExisting?.changed && existing) {
           const queueCommands = new Map(current.queueCommands);
@@ -4339,9 +4563,39 @@ export class NexusSessionStreamStore {
       const previous =
         current.queueCommands.get(mutation.command.commandId) ??
         (optimisticId ? current.queueCommands.get(optimisticId) : undefined);
+      const clearedFailure =
+        mutation.command.state !== "failed"
+          ? {
+              error: undefined,
+              errorCode: undefined,
+              errorReason: undefined,
+              deliveryEvidence: mutation.command.deliveryEvidence,
+            }
+          : {};
+      let nextCommandReceipts = current.commandReceipts;
+      if (
+        mutation.command.state !== "failed" &&
+        (knownClientMessageId ?? mutation.command.clientMessageId)
+      ) {
+        const clientId =
+          knownClientMessageId ?? mutation.command.clientMessageId!;
+        const receiptKey = JSON.stringify([
+          mutation.laneKey ?? current.runtimeSessionId,
+          clientId,
+        ]);
+        if (this.terminalReceipts.get(receiptKey)?.state === "failed") {
+          this.terminalReceipts.delete(receiptKey);
+        }
+        if (current.commandReceipts.get(receiptKey)?.state === "failed") {
+          const mutableReceipts = new Map(current.commandReceipts);
+          mutableReceipts.delete(receiptKey);
+          nextCommandReceipts = mutableReceipts;
+        }
+      }
       const updated: NexusQueueCommand = {
         ...previous,
         ...mutation.command,
+        ...clearedFailure,
         ...(knownClientMessageId
           ? { clientMessageId: knownClientMessageId }
           : {}),
@@ -4435,6 +4689,7 @@ export class NexusSessionStreamStore {
       this.commit(mutation.session, {
         ...current,
         seenSourceEvents,
+        commandReceipts: nextCommandReceipts,
         queueCommands,
         interruptedPrompts,
         ...reconciledResends,
@@ -4443,6 +4698,22 @@ export class NexusSessionStreamStore {
         redirectMode: nextRedirectMode,
       });
       this.notifyPromptRejected(mutation.session, updated, mutation.runtimeSessionId ?? current.runtimeSessionId);
+      return;
+    }
+    if (mutation.op === "stream_error") {
+      const next: NexusStreamError | null =
+        mutation.active === true
+          ? {
+              closeCode: typeof mutation.closeCode === "number" ? mutation.closeCode : null,
+              closeReason:
+                typeof mutation.closeReason === "string" && mutation.closeReason.trim()
+                  ? mutation.closeReason.trim().slice(0, 200)
+                  : null,
+              count: typeof mutation.count === "number" ? mutation.count : 0,
+            }
+          : null;
+      if (next === null && !current.streamError) return;
+      this.commit(mutation.session, { ...current, streamError: next });
       return;
     }
     if (mutation.op === "queue_authority") {
@@ -4469,8 +4740,8 @@ export class NexusSessionStreamStore {
         });
         return;
       }
-      // Restore requires an explicit boolean true (Bravo's review,
-      // m_012345675cd54e08d9490b541b0d0cbe). Malformed frames with absent
+      // Restore requires an explicit boolean true (the review,
+      // direct message). Malformed frames with absent
       // or non-boolean availability must not clear a real outage.
       if (mutation.available !== true) return;
       this.commit(mutation.session, {
@@ -4571,6 +4842,22 @@ export class NexusSessionStreamStore {
       return;
     }
 
+    if (
+      mutation.op === "upsert" &&
+      mutation.row &&
+      rowId &&
+      !current.rows.has(rowId) &&
+      this.isRetiredLiveReplay(mutation.session, rowId, {
+        ...mutation.row,
+        sourceSeq: mutation.sourceSeq ?? mutation.row.sourceSeq,
+      })
+    ) {
+      return;
+    }
+    if (mutation.rowId && mutation.op !== "upsert") {
+      // A remove or a new fragment is news about the row, not a replay.
+      this.retiredLiveRows.get(mutation.session)?.delete(mutation.rowId);
+    }
     let rows = this.writableMap(current.rows);
     let returningId: string | undefined;
     const rowRevisions = this.writableMap(current.rowRevisions);
@@ -4615,9 +4902,18 @@ export class NexusSessionStreamStore {
       // Upsert is an authoritative row snapshot, not a delta. Reconnect and
       // settled replays redraw incomplete rows by stable message/tool id.
       const nextRev = current.revision + 1;
-      this.freezeCanonicalRowBeforeReplace(mutation.session, id, rows.get(id));
+      const previousRow = rows.get(id);
+      this.freezeCanonicalRowBeforeReplace(mutation.session, id, previousRow);
+      // A redraw never moves a message later in time. Gateway AG-UI frames
+      // carry no timestamp, so a reconnect or restart replay is stamped with
+      // the moment Lens observed it; keep the row's earlier known time.
+      const keptWhen =
+        previousRow && previousRow.when > 0 && !(mutation.row.when > 0 && mutation.row.when <= previousRow.when)
+          ? previousRow.when
+          : mutation.row.when;
       rows.set(id, {
         ...mutation.row,
+        when: keptWhen,
         sourceSeq: incomingSourceSeq,
       });
       if (mutation.row.role === "operator" || mutation.row.evidence) {
@@ -4751,7 +5047,7 @@ export class NexusSessionStreamStore {
   }
 
   /**
-   * T-1894 / T-1874: Keep `beforeCursor` and `hasBefore` consistent whenever front
+   * Keep `beforeCursor` and `hasBefore` consistent whenever front
    * trimming evicts saved/canonical rows off the top of `rows`, and retire matching
    * settled live rows so detached live copies never jump to index 0 after their
    * saved PACT anchor is evicted.
@@ -4778,7 +5074,7 @@ export class NexusSessionStreamStore {
   } {
     // 1. Retire settled live rows whose matching saved PACT evidence was evicted
     //    (covering tool_call, user_input clientMessageId/messageId/bus:m_*,
-    //    text/thinking itemId, and nexus-occurrence:v1:*), OR whose ceiling /
+    // text/thinking itemId, and nexus-occurrence:revision 1:*), OR whose ceiling /
     //    real-epoch timestamp sits strictly older than the oldest kept PACT row.
     if (evictedEvidence || pruneStaleLiveFloor) {
       const evictedAnchors = new Set<string>();
@@ -4814,7 +5110,7 @@ export class NexusSessionStreamStore {
       }
       const entries = [...rows.entries()];
       const totalRows = entries.length;
-      // Merge-from-the-bottom protection (T-1909): heuristic front-eviction
+      // Merge-from-the-bottom protection: heuristic front-eviction
       // must never bulk-retire visible rows inside the bottom viewport window
       // (e.g. collapsing 300 -> 136 live `agy` thought/occurrence rows in one
       // frame and blanking the top third of the pane above bottom tool rows).
@@ -4833,6 +5129,7 @@ export class NexusSessionStreamStore {
           rows.delete(id);
           rowRevisions.delete(id);
           retiredLiveIds.push(id);
+          this.markRetiredLive(session, id, row);
           onExtraEvict?.(id);
           continue;
         }
@@ -4856,6 +5153,7 @@ export class NexusSessionStreamStore {
           rowRevisions.delete(id);
           retiredLiveIds.push(id);
           heuristicRetired.add(id);
+          this.markRetiredLive(session, id, row);
           onExtraEvict?.(id);
           continue;
         }
@@ -4883,6 +5181,7 @@ export class NexusSessionStreamStore {
           rowRevisions.delete(id);
           retiredLiveIds.push(id);
           heuristicRetired.add(id);
+          this.markRetiredLive(session, id, row);
           onExtraEvict?.(id);
         }
       }
@@ -5191,13 +5490,62 @@ export class NexusSessionStreamStore {
     sourceEventId: string,
   ): ReadonlySet<string> {
     const next = this.writableSet(current);
-    if (next.size >= 2048) next.clear();
+    // Rotate LRU instead of clearing the whole set on overflow so recent
+    // source events remain deduplicated across the 2048-entry boundary.
+    next.delete(sourceEventId);
     next.add(sourceEventId);
+    while (next.size > 2048) {
+      const oldest = next.values().next().value;
+      if (oldest === undefined) break;
+      next.delete(oldest);
+    }
     return next;
+  }
+
+  private rememberInContextClientId(session: string, clientMessageId: string): void {
+    let seen = this.seenInContextClientIds.get(session);
+    if (!seen) {
+      seen = new Set();
+      this.seenInContextClientIds.set(session, seen);
+    }
+    seen.delete(clientMessageId);
+    seen.add(clientMessageId);
+    while (seen.size > SEEN_IN_CONTEXT_CLIENT_ID_LIMIT) {
+      const oldest = seen.values().next().value;
+      if (oldest === undefined) break;
+      seen.delete(oldest);
+    }
   }
 
   private sealBatchSnapshots(): void {
     this.batchOwnedCollections?.clear();
+  }
+
+  private markRetiredLive(session: string, rowId: string, row: NexusStreamRow): void {
+    let marks = this.retiredLiveRows.get(session);
+    if (!marks) {
+      marks = new Map();
+      this.retiredLiveRows.set(session, marks);
+    }
+    marks.delete(rowId);
+    marks.set(rowId, { digest: canonicalRowDigest(row), sourceSeq: row.sourceSeq ?? null });
+    while (marks.size > RETIRED_LIVE_ROW_LIMIT) marks.delete(marks.keys().next().value!);
+  }
+
+  /** True when `row` is the same settled version that left the window's front.
+   * Any newer, changed or still-open version clears the mark and may return. */
+  private isRetiredLiveReplay(session: string, rowId: string, row: NexusStreamRow): boolean {
+    const marks = this.retiredLiveRows.get(session);
+    const mark = marks?.get(rowId);
+    if (!marks || !mark) return false;
+    const replay =
+      !row.evidence &&
+      row.settled !== false &&
+      row.tool?.status !== "running" &&
+      !isSourceNewer(row.sourceSeq, mark.sourceSeq) &&
+      sameCanonicalDigest(row, { digest: mark.digest });
+    if (!replay) marks.delete(rowId);
+    return replay;
   }
 
   private retireCanonicalRow(session: string, rowId: string): void {
@@ -5587,14 +5935,15 @@ export class NexusSessionStreamStore {
   }
 }
 
-// T-662 / T-1874: Bound per-open-chat in-memory transcript rows (~15-20 screens of
+// Bound per-open-chat in-memory transcript rows (~15-20 screens of
 // instant scrollback) so 10 concurrent open chats stay well within the ~750 MB total
 // Lens memory budget; older turns page cleanly from PACT / lane-history on scroll.
 export const SESSION_STREAM_ROW_LIMIT = 300;
 export const SESSION_QUEUE_COMMAND_LIMIT = 128;
 export const SESSION_INTERRUPTED_PROMPT_LIMIT = 256;
+const SEEN_IN_CONTEXT_CLIENT_ID_LIMIT = 512;
 
-/** T-1021: a lane's own prompt that Stop cut off before any reply. Judged on
+/** a lane's own prompt that Stop cut off before any reply. Judged on
  * the incoming evidence itself, never on a merged record: only the Gateway's
  * structured reason counts (error codes and messages are not specific
  * enough), and ownership must be explicit on that same evidence. */
@@ -5613,7 +5962,7 @@ export function isInterruptedPrompt(
   );
 }
 
-/** T-1021: marks are part of the accepted queue outcome. A received,
+/** marks are part of the accepted queue outcome. A received,
  * explicitly owned, current, sequenced interrupted cancellation counts only if
  * the queue's accepted record for that command is the same cancellation (same
  * session, client message, sequence and revision, and no other reason); a
@@ -5861,6 +6210,12 @@ function canonicalRowDigest(row: NexusStreamRow): CanonicalRowDigest {
   canonicalRowDigestCache.set(row, digest);
   return digest;
 }
+
+type RetiredLiveRow = {
+  digest: CanonicalRowDigest;
+  sourceSeq: NexusStreamRow["sourceSeq"] | null;
+};
+const RETIRED_LIVE_ROW_LIMIT = 2 * SESSION_STREAM_ROW_LIMIT;
 
 type CanonicalContentEntry = {
   digest?: CanonicalRowDigest;

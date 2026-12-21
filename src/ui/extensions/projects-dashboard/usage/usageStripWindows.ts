@@ -119,7 +119,7 @@ export function usageStripWindowFreshness(
   return "current";
 }
 
-/** The v23 quick view and rail share the two proved durations and one freshness rule. */
+/** The quick view and rail share the two proved durations and one freshness rule. */
 export function projectUsageStripWindows(
   account: UsageAccount, now: number, readFailed: boolean,
 ): readonly UsageStripWindow[] {

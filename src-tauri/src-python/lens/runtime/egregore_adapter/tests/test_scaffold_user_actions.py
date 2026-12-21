@@ -164,8 +164,8 @@ async def test_file_mutation_fails_closed_without_the_session_action_seam() -> N
     assert scaffold.state.value == "before"
 
 
-# --- T-517: a UI write carrying the bridge's truncation note -----------------
-# (Bravo's holds of 68a604e9: the guard must open nothing, and must not run before
+# --- a UI write carrying the bridge's truncation note -----------------
+# (Reviewer's holds of 68a604e9: the guard must open nothing, and must not run before
 # the session's filesystem seam admits the action or on a committed replay.)
 
 

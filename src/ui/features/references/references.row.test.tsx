@@ -21,7 +21,7 @@ vi.mock("@/ui/workbench/routing", () => ({ requestPaneActivation: vi.fn() }));
 beforeEach(() => {
   requestExplorerFileOpen.mockReset();
   installLensRuntime(createTestRuntime({
-    workspace: { getUserHomePath: async () => "/home/owner" } as never,
+    workspace: { getUserHomePath: async () => "/home/operator" } as never,
   }));
 });
 
@@ -106,12 +106,12 @@ describe("the row is the boundary", () => {
 });
 
 describe("a code span that is exactly one reference", () => {
-  // A ~/ path links again (Owner 2026-11-25): under this runtime's home.
+  // A ~/ path links again: under this runtime's home.
   it("links a ticket, absolute and ~/ paths (with :line or #L) and an http(s) URL; nothing else", async () => {
     const content = [
       "Ticket `T-7`.",
-      "Path `/home/owner/x/plan.md`, `/home/owner/x/plan.md:12`, `/home/owner/x/plan.md#L30` and `~/notes/today.md`.",
-      "Web `https://example.org/a?b=1`, not `ftp://example.org/a`, `javascript:alert(1)` or `see /home/owner/x/plan.md`.",
+      "Path `/home/operator/x/plan.md`, `/home/operator/x/plan.md:12`, `/home/operator/x/plan.md#L30` and `~/notes/today.md`.",
+      "Web `https://example.org/a?b=1`, not `ftp://example.org/a`, `javascript:alert(1)` or `see /home/operator/x/plan.md`.",
     ].join("\n\n");
     const view = render(row(content, "settled"));
 
@@ -121,31 +121,31 @@ describe("a code span that is exactly one reference", () => {
     expect(screen.getByRole("button", { name: "T-7" }).classList.contains("lens-refchip--ticket")).toBe(true);
     const hrefs = whole().filter((node) => node.tagName === "A").map((a) => a.getAttribute("href"));
     expect(hrefs).toEqual([
-      "/home/owner/x/plan.md",
-      "/home/owner/x/plan.md:12",
-      "/home/owner/x/plan.md#L30",
-      "/home/owner/notes/today.md",
+      "/home/operator/x/plan.md",
+      "/home/operator/x/plan.md:12",
+      "/home/operator/x/plan.md#L30",
+      "/home/operator/notes/today.md",
       "https://example.org/a?b=1",
     ]);
-    for (const literal of ["ftp://example.org/a", "javascript:alert(1)", "see /home/owner/x/plan.md"]) {
+    for (const literal of ["ftp://example.org/a", "javascript:alert(1)", "see /home/operator/x/plan.md"]) {
       const code = [...view.container.querySelectorAll("code")].find((node) => node.textContent === literal)!;
       expect(code.closest("a, button")).toBeNull();
     }
-    fireEvent.click(screen.getByText("/home/owner/x/plan.md:12"));
-    expect(requestExplorerFileOpen).toHaveBeenCalledWith("/home/owner/x/plan.md");
+    fireEvent.click(screen.getByText("/home/operator/x/plan.md:12"));
+    expect(requestExplorerFileOpen).toHaveBeenCalledWith("/home/operator/x/plan.md");
   });
 
   it("counts inside the same row budget", async () => {
-    const view = await rendered(`${mentions(1, REFERENCE_LINK_LIMIT)}\n\nThen \`/home/owner/x/plan.md\` and \`T-9999\`.`, "settled", "T-9999");
+    const view = await rendered(`${mentions(1, REFERENCE_LINK_LIMIT)}\n\nThen \`/home/operator/x/plan.md\` and \`T-9999\`.`, "settled", "T-9999");
     expect(buttons(view.container)).toHaveLength(REFERENCE_LINK_LIMIT);
-    const path = [...view.container.querySelectorAll("code")].find((node) => node.textContent === "/home/owner/x/plan.md")!;
+    const path = [...view.container.querySelectorAll("code")].find((node) => node.textContent === "/home/operator/x/plan.md")!;
     expect(path.closest("a")).toBeNull();
   }, 60_000);
 
   it("in a comment entry (plain text) too", () => {
-    const { container } = render(<p><ReferenceText text="See `/home/owner/x/plan.md`, `T-4` and `https://example.org/z`." /></p>);
+    const { container } = render(<p><ReferenceText text="See `/home/operator/x/plan.md`, `T-4` and `https://example.org/z`." /></p>);
     expect(container.querySelectorAll("button.lens-ref-link")).toHaveLength(1);
-    expect([...container.querySelectorAll("a")].map((a) => a.getAttribute("href"))).toEqual(["/home/owner/x/plan.md", "https://example.org/z"]);
-    expect(container.textContent).toBe("See /home/owner/x/plan.md, T-4 and https://example.org/z.");
+    expect([...container.querySelectorAll("a")].map((a) => a.getAttribute("href"))).toEqual(["/home/operator/x/plan.md", "https://example.org/z"]);
+    expect(container.textContent).toBe("See /home/operator/x/plan.md, T-4 and https://example.org/z.");
   });
 });

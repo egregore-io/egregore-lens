@@ -36,13 +36,13 @@ export type MockupHeaderState = Readonly<{
   comparing?: boolean;
   zoom: number;
   fitZoom: boolean;
-  /** The file owner chip (T-1172): who the notes go to, changeable in place. */
+  /** The file owner chip: who the notes go to, changeable in place. */
   ownerControl?: ReactNode;
-  /** T-1765: the file owner's name, which leads a reply sent from a design run's docked note (T-981). */
+  /** the file owner's name, which leads a reply sent from a design run's docked note. */
   ownerLabel?: string;
-  /** T-1773: who is editing (edits.json `saved_by`, the message's first word). */
+  /** who is editing (edits.json `saved_by`, the message's first word). */
   operatorName?: string;
-  /** T-1773: send one message to the file owner (Nexus DM, as a note's Send); resolves with the owner's name. */
+  /** send one message to the file owner (Nexus DM, as a note's Send); resolves with the owner's name. */
   sendToOwner?: (text: string, key: string) => Promise<string>;
   onVersionChange: (version: number) => void;
   onSelectLook?: () => void;
@@ -61,7 +61,7 @@ export type MockupHeaderOptions = Readonly<{
   onToggleList?: () => void;
   switcher?: ReactNode;
   approval?: ReactNode;
-  /** The linked ticket's chip (T-1185): the ticket Approve records on. */
+  /** The linked ticket's chip: the ticket Approve records on. */
   ticket?: ReactNode;
   ticketLabel?: string;
   approvalSummary?: string;

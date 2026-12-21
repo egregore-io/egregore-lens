@@ -35,7 +35,7 @@ export type SettingsContribution = Readonly<{
   sections?: readonly SettingsSectionDef[];
   /** C15 addendum: searchable rows. Each row names the section it lives in. */
   rows?: readonly SettingsRowDef[];
-  /** C15 addendum: the host draws the section tab bar (v9 subnav, and a
+  /** C15 addendum: the host draws the section tab bar (subnav, and a
    * "Section" select on phone). Leave unset when the page draws its own. */
   sectionTabs?: boolean;
   /** C15 addendum: "project" pages get a host project picker and keep their
@@ -148,7 +148,7 @@ export type SettingsRailGroup = Readonly<{
   items: readonly SettingsContribution[];
 }>;
 
-/** v9 rail: Lens pages (and core modules such as Nexus) above a divider,
+/** rail: Lens pages (and core modules such as Nexus) above a divider,
  * optional plugin pages (sorted by display name) below it. An empty plugin
  * group is omitted. */
 export function groupSettingsContributions(

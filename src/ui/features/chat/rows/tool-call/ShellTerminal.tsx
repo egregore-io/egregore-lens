@@ -51,7 +51,7 @@ export function ShellTerminal({ calls }: { calls: ToolCallChip[] }) {
           </span>
         )}
         {/* "done" is the default state — only running/error are worth ink,
-            and muted at that (Owner, 2026-07-05). */}
+            and muted at that. */}
         {status !== "done" ? (
           <span className="lens-tool-shell-status u-shrink-0" data-status={status}>
             {status === "unknown" ? "Result unavailable" : status}

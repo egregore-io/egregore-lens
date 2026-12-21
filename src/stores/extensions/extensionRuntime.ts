@@ -388,7 +388,7 @@ export function supportsAgentExecution(): boolean {
 
 /**
  * Intentional local window invalidation for operator-initiated Projects Home
- * refresh (C-125/C-131, T-1728).
+ * refresh (C-125/C-131).
  *
  * Unlike a backend mutation or ad-hoc sibling-surface event bus, clicking
  * Refresh in Projects Home asks every mounted projects/sessions reader in the

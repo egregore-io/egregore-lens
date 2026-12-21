@@ -1,4 +1,4 @@
-// Script system identities on Nexus > Jobs (T-1661). The Gateway routes behind
+// Script system identities on Nexus > Jobs. The Gateway routes behind
 // `nexus admin scripts list|show|revoke|restore` are read through the plugin's
 // system_identit* commands; a Gateway that refuses or lacks them reads as
 // "not available yet" and never as invented identities.
@@ -21,7 +21,7 @@ export type SystemIdentity = {
 type ListReply = { available: boolean; identities?: SystemIdentity[] };
 type ShowReply = { available: boolean; identity?: SystemIdentity };
 
-/** The CLI counterpart of every identity action (Owner 12-10: `nexus admin scripts`). */
+/** The CLI counterpart of every identity action (`nexus admin scripts`). */
 export function scriptsCli(action: "list" | "show" | "revoke" | "restore", name?: string): string {
   const quoted = name === undefined ? "" : /^[\w./@:+-]+$/.test(name) ? ` ${name}` : ` '${name.replace(/'/g, `'\\''`)}'`;
   return `nexus admin scripts ${action}${quoted}`;

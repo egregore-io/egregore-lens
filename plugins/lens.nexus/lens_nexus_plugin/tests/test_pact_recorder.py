@@ -437,7 +437,7 @@ def _tool_row(tool_id: str, name: str, args: Any, *, result: str = "ok", status:
 def test_existing_file_size_does_not_reject_before_worker_enqueue(
     tmp_path: Path, batch: bool,
 ) -> None:
-    pact = tmp_path / "Bravo" / "pact" / "session.pact"
+    pact = tmp_path / "Clerk" / "pact" / "session.pact"
     pact.parent.mkdir(parents=True)
     with pact.open("wb") as handle:
         handle.truncate(8 * 1024 * 1024 + 1)
@@ -457,9 +457,9 @@ def test_existing_file_size_does_not_reject_before_worker_enqueue(
     recorder.last_activity = time.monotonic()
 
     if batch:
-        recorder.record_batch("Bravo", [_text_row("m1", "new answer")], cursor="2")
+        recorder.record_batch("Clerk", [_text_row("m1", "new answer")], cursor="2")
     else:
-        recorder.record("Bravo", _text_row("m1", "new answer"), cursor="2")
+        recorder.record("Clerk", _text_row("m1", "new answer"), cursor="2")
 
     # File validity is checked by the native writer, not a lifetime byte cap
     # in the enqueue path. Real-file append/reopen is covered separately.
@@ -844,7 +844,7 @@ def test_pact_transcript_preserves_webstream_identity_and_completed_turn(
     from lens_nexus_plugin.pact.session_projection import session_transcript_rows
 
     text = _text_row("message-1", "durable text", role="operator", when=1234)
-    text.update({"streamEventId": "stream-8", "sourceSeq": "8", "from": "Owner"})
+    text.update({"streamEventId": "stream-8", "sourceSeq": "8", "from": "Director"})
     tool = _tool_row("call-1", "Read", {"file_path": "/work/a.md"})
     tool.update({"streamEventId": "stream-9", "sourceSeq": "9"})
     recorder.record_batch("s_rows", [text, tool], cursor="turn-8")
@@ -862,7 +862,7 @@ def test_pact_transcript_preserves_webstream_identity_and_completed_turn(
         "streamEventId": "stream-8",
         "sourceSeq": "8",
         "role": "operator",
-        "from": "Owner",
+        "from": "Director",
         "when": 1234,
         "text": "durable text",
         "tool": None,
@@ -1204,7 +1204,7 @@ def test_multiple_sessions_isolated(recorder: PactRecorder, tmp_path: Path) -> N
 def test_concatenated_args_fragments_parse(recorder: PactRecorder, tmp_path: Path) -> None:
     """opencode streams TOOL_CALL_ARGS as fragments that accumulate to
     '{}{"filePath":...}' or 'nullnull...' — the LAST dict fragment is the
-    real parameters (live wire shape, cody 2026-07-11)."""
+    real parameters (live wire shape, cashier)."""
     row = _tool_row("call_3", "write", {})
     row["tool"]["args"] = '{}{"content":"hi","filePath":"/tmp/frag.md"}'
     recorder.record("s_a", row, cursor="5")
@@ -1715,7 +1715,7 @@ def test_commits_across_drains_survive_tree_reload(
     recorder: PactRecorder, tmp_path: Path
 ) -> None:
     """The child releases each tree after save (5.7GB-resident recorder,
-    2026-07-10) and reloads from the .pact on the next settle — rows from
+    ) and reloads from the.pact on the next settle — rows from
     two separate drains must land in one projection."""
     recorder.record("s_a", _text_row("m1", "first drain row"), cursor="1")
     recorder.flush()

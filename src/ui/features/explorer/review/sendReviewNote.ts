@@ -11,7 +11,7 @@ export type WaitingReviewNote = { threadId: string; number: number };
 export const emptyReviewSendReport = (): ReviewSendReport => ({ sent: [], failed: [], notices: [] });
 
 /**
- * The Send island's send on every review surface (Files HTML, PDF, mock-ups), T-981 (Owner
+ * The Send island's send on every review surface (Files HTML, PDF, mock-ups), (Operator
  * 12-10): "a parser: check how many are mentioned, send them all in nexus". For EACH waiting
  * note, in order:
  *   1. `entryFor` picks the note's saved entry (`review_send_entry`, which records the version);

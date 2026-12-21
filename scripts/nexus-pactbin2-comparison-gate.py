@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only PACTBIN2 parity gate against the frozen Lenskeeper v1 fixture."""
+"""Read-only PACTBIN2 parity gate against the frozen Maintainer revision 1 fixture."""
 
 from __future__ import annotations
 
@@ -15,13 +15,13 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_FIXTURE = ROOT / "src/testing/fixtures/pact/lenskeeper-comparison.json"
 DEFAULT_BINARY = Path(
-    "/home/developer/.config/superpowers/worktrees/pactree/"
+    "~/.config/superpowers/worktrees/pactree/"
     "v01-one-spine/target/release/pactree"
-)
+).expanduser()
 DEFAULT_PYTHON = Path(
-    "/home/developer/.config/superpowers/worktrees/pactree-py/"
+    "~/.config/superpowers/worktrees/pactree-py/"
     "v01-read-handle-compat/.venv/bin/python"
-)
+).expanduser()
 DEFAULT_PACT = Path("/tmp/lenskeeper-pactbin2-splittable.pact")
 
 

@@ -43,8 +43,8 @@ function connected(extra: Record<string, unknown> = {}) {
     threads: { threads: [] },
     members: {
       members: [
-        { agentId: "a_triage", name: "triage", sessionId: "s_t", agent: "claude", role: null, presence: "online", currentWork: null },
-        { agentId: "a_bravo", name: "bravo", sessionId: null, agent: "codex", role: null, presence: "offline", currentWork: null },
+        { agentId: "a_coordinator", name: "coordinator", sessionId: "s_t", agent: "claude", role: null, presence: "online", currentWork: null },
+        { agentId: "a_implementer", name: "implementer", sessionId: null, agent: "codex", role: null, presence: "offline", currentWork: null },
       ],
     },
     ...extra,
@@ -57,11 +57,11 @@ function link(fields: Partial<ProjectIntegrationRuntimeLink> = {}): ProjectInteg
     project_id: "p1",
     kind: "nexus-agent",
     source: GATEWAY,
-    target_id: "a_triage",
+    target_id: "a_coordinator",
     role: "related",
     created_at: 1,
     updated_at: 1,
-    metadata: { label: "triage" },
+    metadata: { label: "coordinator" },
     provider_id: "lens.nexus",
     integration_id: "nexus",
     ...fields,
@@ -69,7 +69,7 @@ function link(fields: Partial<ProjectIntegrationRuntimeLink> = {}): ProjectInteg
 }
 
 const MESSAGE = '{"type":"message-thread","source":"action-board","payload":{"id":"T-1/TH-1","type":"task","seq":0,"content":"Check the redirect"}}';
-// T-1732: the operator's Action Board comment is marked as the board relaying it.
+// the operator's Action Board comment is marked as the board relaying it.
 const RELAY = { source: "action-board", thread: "T-1/TH-1", author: "operator" };
 
 async function deliver(responses: Record<string, unknown>, target = link()) {
@@ -94,7 +94,7 @@ describe("Nexus comment delivery", () => {
       link: link(), message: MESSAGE, idempotencyKey: "lens-comment:snap-1", voiceContext,
     });
     expect(invoke).toHaveBeenCalledWith("dm_agent", {
-      agentId: "a_triage", name: "triage", expectedGatewayUrl: GATEWAY,
+      agentId: "a_coordinator", name: "coordinator", expectedGatewayUrl: GATEWAY,
       message: MESSAGE, idempotencyKey: "lens-comment:snap-1",
       metadata: { origin: "voice", voiceContext, relay: RELAY },
     });
@@ -108,8 +108,8 @@ describe("Nexus comment delivery", () => {
       [
         "dm_agent",
         {
-          agentId: "a_triage",
-          name: "triage",
+          agentId: "a_coordinator",
+          name: "coordinator",
           message: MESSAGE,
           idempotencyKey: "lens-comment:snap-1",
           expectedGatewayUrl: GATEWAY,
@@ -122,10 +122,10 @@ describe("Nexus comment delivery", () => {
   it("sends to an offline agent too: the bus holds it; presence is shown, not enforced", async () => {
     const { result, dms } = await deliver(
       connected({ dm_agent: { status: "accepted", messageId: "m_43", reason: "" } }),
-      link({ target_id: "a_bravo" }),
+      link({ target_id: "a_implementer" }),
     );
     expect(result).toEqual({ status: "accepted", messageId: "m_43" });
-    expect(dms[0][1]).toMatchObject({ agentId: "a_bravo", name: "bravo" });
+    expect(dms[0][1]).toMatchObject({ agentId: "a_implementer", name: "implementer" });
   });
 
   it.each([
@@ -146,7 +146,7 @@ describe("Nexus comment delivery", () => {
   it("L1: refuses a stale relaunched agentId instead of silently redirecting to a same-name live agent at send time", async () => {
     const { result, dms } = await deliver(
       connected({ dm_agent: { status: "accepted", messageId: "m_relaunch", reason: "" } }),
-      link({ target_id: "a_triage_retired", metadata: { label: "triage" } }),
+      link({ target_id: "a_coordinator_retired", metadata: { label: "coordinator" } }),
     );
     expect(result).toEqual({ status: "refused", reason: "Not on this Gateway" });
     expect(dms).toEqual([]);
@@ -157,7 +157,7 @@ describe("Nexus comment delivery", () => {
     const responses = connected({
       members: {
         members: [
-          { agentId: "a_triage_old", name: "triage", sessionId: "s_old", agent: "codex", role: null, presence: "online", currentWork: null },
+          { agentId: "a_coordinator_old", name: "coordinator", sessionId: "s_old", agent: "codex", role: null, presence: "online", currentWork: null },
         ],
       },
       dm_agent: { status: "refused", messageId: null, reason: "agent not found" },
@@ -168,7 +168,7 @@ describe("Nexus comment delivery", () => {
     // Simulate roster replacement with a different same-name agentId after admission.
     responses.members = {
       members: [
-        { agentId: "a_triage_new", name: "triage", sessionId: "s_new", agent: "codex", role: null, presence: "online", currentWork: null },
+        { agentId: "a_coordinator_new", name: "coordinator", sessionId: "s_new", agent: "codex", role: null, presence: "online", currentWork: null },
       ],
     };
     const origInvoke = ui.sendAgentDm!.bind(ui);
@@ -177,7 +177,7 @@ describe("Nexus comment delivery", () => {
       return origInvoke(args);
     };
     const result = await sendProjectNexusComment(ui, {
-      link: link({ target_id: "a_triage_old", metadata: { label: "triage" } }),
+      link: link({ target_id: "a_coordinator_old", metadata: { label: "coordinator" } }),
       message: MESSAGE,
       idempotencyKey: "lens-comment:snap-old",
     });
@@ -185,7 +185,7 @@ describe("Nexus comment delivery", () => {
     expect(calls).toBe(1);
     const dmCalls = invoke.mock.calls.filter(([verb]) => verb === "dm_agent");
     expect(dmCalls).toHaveLength(1);
-    expect((dmCalls[0]![1] as Record<string, unknown>).agentId).toBe("a_triage_old");
+    expect((dmCalls[0]![1] as Record<string, unknown>).agentId).toBe("a_coordinator_old");
   });
 
   it("L1: refuses ambiguous same-name local agents and remote peers when exact admitted agentId is absent", async () => {
@@ -193,13 +193,13 @@ describe("Nexus comment delivery", () => {
       connected({
         members: {
           members: [
-            { agentId: "a_n1", name: "nimbus", sessionId: "s1", agent: "codex", role: null, presence: "online", currentWork: null },
-            { agentId: "a_n2", name: "nimbus", sessionId: "s2", agent: "codex", role: null, presence: "online", currentWork: null },
+            { agentId: "a_n1", name: "maintainer", sessionId: "s1", agent: "codex", role: null, presence: "online", currentWork: null },
+            { agentId: "a_n2", name: "maintainer", sessionId: "s2", agent: "codex", role: null, presence: "online", currentWork: null },
           ],
         },
         dm_agent: { status: "accepted", messageId: "m_x", reason: "" },
       }),
-      link({ target_id: "a_nimbus_old", metadata: { label: "nimbus" } }),
+      link({ target_id: "a_maintainer_old", metadata: { label: "maintainer" } }),
     );
     expect(ambiguous.result).toEqual({ status: "refused", reason: "Not on this Gateway" });
     expect(ambiguous.dms).toEqual([]);
@@ -208,12 +208,12 @@ describe("Nexus comment delivery", () => {
       connected({
         members: {
           members: [
-            { agentId: "a_nimbus_peer", name: "nimbus", sessionId: "s_p", agent: "codex", role: null, presence: "online", currentWork: null, remote: true, node: "workbench" },
+            { agentId: "a_maintainer_peer", name: "maintainer", sessionId: "s_p", agent: "codex", role: null, presence: "online", currentWork: null, remote: true, node: "workbench" },
           ],
         },
         dm_agent: { status: "accepted", messageId: "m_x", reason: "" },
       }),
-      link({ target_id: "a_nimbus_old", metadata: { label: "nimbus" } }),
+      link({ target_id: "a_maintainer_old", metadata: { label: "maintainer" } }),
     );
     expect(remoteOnly.result).toEqual({ status: "refused", reason: "Not on this Gateway" });
     expect(remoteOnly.dms).toEqual([]);

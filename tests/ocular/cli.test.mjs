@@ -1,4 +1,4 @@
-// TDD guard for runner CLI hygiene (Prism's lab findings, ocular v0.1.5):
+// TDD guard for runner CLI hygiene (Maintainer's lab findings, ocular v0.1.5):
 //  1. `--help` must print usage and perform ZERO CDP/hook/artifact work.
 //  2. Unknown flags must refuse (usage to stderr, exit 2) — never fall
 //     through into executing the lab matrix.
@@ -119,7 +119,7 @@ describe("run-scoped lab evidence (OCULAR_LAB=1; audit blocker 3)", () => {
   });
 });
 
-// Packed handoff argv pin (Prism + Bravo): the lab calls EXACTLY
+// Packed handoff argv pin (Maintainer + Reviewer): the lab calls EXACTLY
 // `run.mjs --release` and `webui-run.mjs --release` — both runners must know
 // the flag, document it, apply the strict ANY-non-PASS verdict, and refuse the
 // nonexistent `--all` spelling loudly instead of running a default matrix.
@@ -150,7 +150,7 @@ describe.each([
 });
 
 describe("O3 genuine-turn verdict", () => {
-  // Reproduces Prism's false positive: no live agent registered, yet O3 passed.
+  // Reproduces Maintainer's false positive: no live agent registered, yet O3 passed.
   // A user bubble + error/system row must not satisfy the gate.
   it("rejects user-bubble + error row (no assistant turn)", () => {
     const v = genuineTurnVerdict({ turns: 2, lastRole: "user", assistantTurns: 0, lastLen: 42, grew: false, errorChips: 1, streaming: false });

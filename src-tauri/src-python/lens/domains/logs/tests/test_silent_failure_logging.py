@@ -170,13 +170,13 @@ def test_portable_transport_stream_events_route_through_observability():
         hook_requests._emit_stream_event(
             "stream.hook.dropped",
             "dropped hook frame",
-            agent="kernel",
+            agent="engineer",
             session_id="s_1",
         )
         runtime_snapshots._emit_runtime_stream_event(
             "stream.runtime.reconnect",
             "reconnecting runtime stream",
-            agent="kernel",
+            agent="engineer",
         )
     finally:
         observability.configure_transport_observability(

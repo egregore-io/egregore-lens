@@ -785,7 +785,7 @@ def test_elicitation_rejects_explicit_conflicting_or_invalid_inner_session_id(
 
 
 def test_stale_before_dispatch_and_stale_after_dispatch_fenced_to_backend_offer():
-    """Bravo HOLD bd27650: same-ID resnapshot must reject stale A before dispatch and protect B from A's late 503."""
+    """Reviewer HOLD bd27650: same-ID resnapshot must reject stale A before dispatch and protect B from A's late 503."""
     from lens_nexus.transport.hook_requests import HookStream
     from lens_nexus_plugin.hook_watches import _Watch
 
@@ -987,7 +987,7 @@ def test_native_settlement_reads_omitted_unknown_evidence_as_null():
 
 
 def test_hook_request_reply_preserves_first_winner_and_ignores_smuggled_flag():
-    """T-481 R2: 409 already_settled (e.g. competing Lens cancel), 503, and local cache hits emit firstWinner=False."""
+    """409 already_settled (e.g. competing Lens cancel), 503, and local cache hits emit firstWinner=False."""
     from lens_nexus.transport.hook_requests import HookStream
     from lens_nexus_plugin.hook_watches import _Watch
 

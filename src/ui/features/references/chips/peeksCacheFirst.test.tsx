@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-1826: Peeks paint instantly from cache on frame 0, then refresh in background
+// Peeks paint instantly from cache on frame 0, then refresh in background
 // without relaxing security, project, runtime-visit, or plugin-revocation fences.
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -143,7 +143,7 @@ describe("cache-first peeks with background refresh", () => {
       title: "Peeks paint instantly from cache",
       description: "Cache-first peeks.",
       status: "in_progress",
-      assignee: { type: "profile", id: "vector" },
+      assignee: { type: "profile", id: "verifier" },
       project: "Lens",
       egregoreProjectId: "p1",
       updatedAt: 1_700_000_000_000,
@@ -152,7 +152,7 @@ describe("cache-first peeks with background refresh", () => {
         id: "u-auto",
         kind: "status",
         body: "Moved to in progress",
-        author: "vector",
+        author: "verifier",
         auto: true,
         createdAt: 1_700_000_000_000,
       },
@@ -164,7 +164,7 @@ describe("cache-first peeks with background refresh", () => {
           id: "u-manual",
           kind: "note",
           body: "Manual benchmark note",
-          author: "vector",
+          author: "verifier",
           auto: false,
           createdAt: 1_700_000_000_000,
         },
@@ -223,7 +223,7 @@ describe("cache-first peeks with background refresh", () => {
         kind: "note",
         body: "First comment",
         created_at: now - 120_000,
-        author: { type: "user", id: "owner", label: "Owner" },
+        author: { type: "user", id: "host", label: "Host" },
       },
       {
         id: "e2",
@@ -233,7 +233,7 @@ describe("cache-first peeks with background refresh", () => {
         kind: "reply",
         body: "Second cached reply",
         created_at: now - 60_000,
-        author: { type: "agent", id: "vector", label: "vector" },
+        author: { type: "agent", id: "verifier", label: "verifier" },
       },
     ];
     let pendingEntries: ReturnType<typeof deferred<unknown>> | null = null;
@@ -418,11 +418,11 @@ describe("cache-first peeks with background refresh", () => {
 
   it("AgentPeekCard opens its live session synchronously on frame 0 without a loading flash", () => {
     const state: AgentPeekLiveState = {
-      name: "Vector",
+      name: "Verifier",
       harness: "agy",
       state: "working",
       work: "Optimizing peeks",
-      messages: [{ id: "m1", mine: false, author: "Vector", body: "Instant agent peek", when: Date.now() }],
+      messages: [{ id: "m1", mine: false, author: "Verifier", body: "Instant agent peek", when: Date.now() }],
       canSend: true,
     };
     const session: AgentPeekSession = {
@@ -434,8 +434,8 @@ describe("cache-first peeks with background refresh", () => {
         id: "test.t1826/agent",
         grammar: { type: "sigil-name", sigil: "@" },
         provider: {
-          index: () => new Map([["Vector", { id: "g\na_vector\ns_vector", label: "Vector" }]]),
-          confirm: () => ({ target: "Vector" }),
+          index: () => new Map([["Verifier", { id: "g\na_verifier\ns_verifier", label: "Verifier" }]]),
+          confirm: () => ({ target: "Verifier" }),
           openPeekSession: () => session,
         },
         open: () => true,
@@ -447,8 +447,8 @@ describe("cache-first peeks with background refresh", () => {
         target={{
           kind: "scoped",
           style: "agent",
-          reference: { kind: "test.t1826/agent", text: "@Vector", value: "Vector" },
-          entry: { id: "g\na_vector\ns_vector", label: "Vector" },
+          reference: { kind: "test.t1826/agent", text: "@Verifier", value: "Verifier" },
+          entry: { id: "g\na_verifier\ns_verifier", label: "Verifier" },
           scope: { gateway: "http://g" },
         }}
         actions={{}}
@@ -458,7 +458,7 @@ describe("cache-first peeks with background refresh", () => {
     );
 
     expect(view.container.querySelector(".lens-peek-loading")).toBeNull();
-    expect(screen.getAllByText("Vector").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Verifier").length).toBeGreaterThan(0);
     expect(screen.getByText("Instant agent peek")).toBeTruthy();
   });
 

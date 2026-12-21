@@ -4,7 +4,7 @@ state, and safe document_id-scoped image thumbnail reading.
 Tables live in the Action Board SQLite store (``action_item_documents`` and
 ``action_item_links``). ``project_resource_relations`` is untouched.
 Each write stages its change on ``lens.action-board/items`` inside its own
-transaction (T-1170 B3): key ``document:<id>`` or ``link:<id>``, a removal
+transaction (B3): key ``document:<id>`` or ``link:<id>``, a removal
 leaves a tombstone.
 """
 from __future__ import annotations

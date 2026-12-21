@@ -427,7 +427,7 @@ def _ui_cache_file_key(path: Path) -> tuple[str, int, int] | None:
 
 
 def _repair_agent_assignee_types(conn: sqlite3.Connection) -> int:
-    """T-1600: repair existing action_items rows where a durable agent id was stored with type != 'profile'.
+    """repair existing action_items rows where a durable agent id was stored with type != 'profile'.
 
     Uses an explicit BEGIN IMMEDIATE / commit transaction only when rows need repair so
     `conn.in_transaction` is guaranteed False on return (required by `ensure_comment_threads_schema`).

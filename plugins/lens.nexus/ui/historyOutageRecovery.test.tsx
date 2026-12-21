@@ -11,7 +11,7 @@ vi.mock("@/stores/ai/providers", () => ({
   useProviderPort: () => ({ listProviders: async () => ({ groups: [] }) }),
 }));
 
-// T-973: "Could not load history for <agent>: nexus gateway not configured"
+// "Could not load history for <agent>: nexus gateway not configured"
 // (gateway.json missing) must clear once discovery recovers and a durable read
 // succeeds / new rows arrive for that lane, without a click or remount. A
 // lane's banner never clears because ANOTHER lane recovered.
@@ -36,7 +36,7 @@ afterEach(() => {
 
 async function workbench() {
   // Per-agent outage: which lanes' history reads still see no gateway.json.
-  const server = { unconfigured: new Set(["Alpha", "Bravo"]), rows: ["original"] };
+  const server = { unconfigured: new Set(["Sender", "Implementer"]), rows: ["original"] };
   const invoke = vi.fn(async (verb: string, args: Record<string, unknown> = {}) => {
     if (verb === "status") {
       return { configured: true, connected: true, gatewayUrl: gateway, recordingMode: "gateway",
@@ -46,13 +46,13 @@ async function workbench() {
     if (verb === "session_transcript_cached") return null;
     if (verb === "members" || verb === "channel_roster") {
       return { members: [
-        { name: "Alpha", ...firstSession, kind: "local.agent", agent: "codex", presence: "online" },
-        { name: "Bravo", ...secondSession, kind: "local.agent", agent: "codex", presence: "online" },
+        { name: "Sender", ...firstSession, kind: "local.agent", agent: "codex", presence: "online" },
+        { name: "Implementer", ...secondSession, kind: "local.agent", agent: "codex", presence: "online" },
       ] };
     }
     if (verb === "threads") return { threads: [] };
     const name = String(args.name ?? args.target ?? "");
-    const lane = name === "Bravo" ? secondSession : firstSession;
+    const lane = name === "Implementer" ? secondSession : firstSession;
     if (verb === "queue_snapshot") return { target: name, sessionId: lane.sessionId, commands: [] };
     if (verb === "observe_tail") return { events: [], turnActive: false, live: true };
     if (verb === "session_transcript") {
@@ -75,7 +75,7 @@ async function workbench() {
   let pushSeq = 0;
   // Gateway announces new durable rows for one lane (transcript head push).
   const pushRows = async (name: string) => {
-    const lane = name === "Bravo" ? secondSession : firstSession;
+    const lane = name === "Implementer" ? secondSession : firstSession;
     await act(async () => {
       listeners.get("session-stream")?.({ session: name, gateway, agentId: lane.agentId,
         runtimeSessionId: lane.sessionId, op: "transcript_updated", latestSeq: ++pushSeq });
@@ -91,11 +91,11 @@ async function workbench() {
   await ui.store.refresh();
   const Conversation = makeConversation(ui);
   const view = render(<>
-    <section aria-label="Alpha pane">
-      <Conversation active params={{ mode: "session", target: "Alpha", gatewayUrl: gateway, ...firstSession }} updateParams={() => {}} />
+    <section aria-label="Sender pane">
+      <Conversation active params={{ mode: "session", target: "Sender", gatewayUrl: gateway, ...firstSession }} updateParams={() => {}} />
     </section>
-    <section aria-label="Bravo pane">
-      <Conversation active params={{ mode: "session", target: "Bravo", gatewayUrl: gateway, ...secondSession }} updateParams={() => {}} />
+    <section aria-label="Implementer pane">
+      <Conversation active params={{ mode: "session", target: "Implementer", gatewayUrl: gateway, ...secondSession }} updateParams={() => {}} />
     </section>
   </>);
   await act(async () => { await vi.advanceTimersByTimeAsync(25); });
@@ -105,22 +105,22 @@ async function workbench() {
 
 it("clears the not-configured history banner once the lane's history reads again, and only for that lane", async () => {
   const { server, pane, pushRows } = await workbench();
-  for (const name of ["Alpha", "Bravo"]) {
+  for (const name of ["Sender", "Implementer"]) {
     const alert = pane(name).getByRole("alert");
     expect(alert.textContent).toContain(`Could not load history for ${name}`);
     expect(alert.textContent).toContain("nexus gateway not configured");
   }
 
-  // Discovery recovers for Alpha only (gateway.json reappears) and new rows land.
-  server.unconfigured.delete("Alpha");
+  // Discovery recovers for Developer only (gateway.json reappears) and new rows land.
+  server.unconfigured.delete("Sender");
   server.rows = ["original", "after recovery"];
   // Background schedule only: no Retry click, no remount, no explicit refresh.
   await act(async () => { await vi.advanceTimersByTimeAsync(31_000); });
-  await pushRows("Alpha");
-  await pushRows("Bravo");
+  await pushRows("Sender");
+  await pushRows("Implementer");
 
-  expect(pane("Alpha").getByText("Alpha history after recovery")).toBeTruthy();
-  expect(pane("Alpha").queryByRole("alert")).toBeNull();
-  // Bravo's outage is still real; Alpha's recovery must not clear it.
-  expect(pane("Bravo").getByRole("alert").textContent).toContain("nexus gateway not configured");
+  expect(pane("Sender").getByText("Sender history after recovery")).toBeTruthy();
+  expect(pane("Sender").queryByRole("alert")).toBeNull();
+  // Reviewer's outage is still real; Developer's recovery must not clear it.
+  expect(pane("Implementer").getByRole("alert").textContent).toContain("nexus gateway not configured");
 });

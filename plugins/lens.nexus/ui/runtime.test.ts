@@ -70,9 +70,9 @@ const CONNECTED = {
   members: {
     members: [
       {
-        agentId: "a_harbor",
-        name: "harbor",
-        sessionId: "s_harbor",
+        agentId: "a_integrator",
+        name: "integrator",
+        sessionId: "s_integrator",
         agent: "claude",
         role: null,
         presence: "online",
@@ -84,12 +84,12 @@ const CONNECTED = {
 
 it("uses backend-confirmed local operator identity without a password wizard", async () => {
   const responses = { ...CONNECTED, status: { ...CONNECTED.status,
-    writeAuthenticated: true, localOperatorName: "Operator", localOperatorProject: "default" } };
+    writeAuthenticated: true, localOperatorName: "Human Supervisor", localOperatorProject: "default" } };
   const { ctx, invoke } = fakeCtx(responses);
   const ui = new NexusUi(ctx);
   expect(ui.showFirstBootWizard()).toBe(false);
   await ui.store.refresh();
-  expect(ui.identityName()).toBe("Operator");
+  expect(ui.identityName()).toBe("Human Supervisor");
   expect(ui.needsFirstBoot()).toBe(false);
   expect(ui.showFirstBootWizard()).toBe(false);
   expect(ctx.storage.get("identity", null)).toBeNull();
@@ -118,8 +118,8 @@ it("captures side-chat brief identity in params, binding and restoration", async
   const { ctx } = fakeCtx(CONNECTED);
   const ui = new NexusUi(ctx);
   await ui.store.refresh();
-  ui.openSideChat("session", "harbor", undefined, "brief");
-  const exact = { agentId: "a_harbor", sessionId: "s_harbor", gatewayUrl: "http://g" };
+  ui.openSideChat("session", "integrator", undefined, "brief");
+  const exact = { agentId: "a_integrator", sessionId: "s_integrator", gatewayUrl: "http://g" };
   expect(ctx.nav.openSurface).toHaveBeenCalledWith("nexus-conversation",
     expect.objectContaining(exact), expect.objectContaining({
       regionAffinity: "right",
@@ -134,11 +134,11 @@ it("captures direct main author entry before a display name can be reused", asyn
   const { ctx } = fakeCtx(CONNECTED);
   const ui = new NexusUi(ctx);
   await ui.store.refresh();
-  ui.openConversation("session", "harbor");
+  ui.openConversation("session", "integrator");
   expect(ctx.nav.openSurface).toHaveBeenCalledWith("nexus-conversation",
-    { mode: "session", target: "harbor", agentId: "a_harbor", sessionId: "s_harbor", gatewayUrl: "http://g" },
+    { mode: "session", target: "integrator", agentId: "a_integrator", sessionId: "s_integrator", gatewayUrl: "http://g" },
     expect.anything(), expect.anything());
-  expect(ui.activeLane()).toMatchObject({ agentId: "a_harbor", sessionId: "s_harbor" });
+  expect(ui.activeLane()).toMatchObject({ agentId: "a_integrator", sessionId: "s_integrator" });
   ui.dispose();
 });
 
@@ -149,13 +149,13 @@ it("phone agent open leaves the transcript visible until Brief is requested", as
   const ui = new NexusUi(ctx);
   try {
     await ui.store.refresh();
-    ui.openAgentSession("harbor");
+    ui.openAgentSession("integrator");
     expect(ctx.nav.openSurface).toHaveBeenCalledTimes(1);
     expect(ctx.nav.openSurface).toHaveBeenCalledWith("nexus-conversation",
-      expect.objectContaining({ target: "harbor", agentId: "a_harbor", sessionId: "s_harbor" }), expect.anything(), expect.anything());
-    ui.openAgentBrief("harbor");
+      expect.objectContaining({ target: "integrator", agentId: "a_integrator", sessionId: "s_integrator" }), expect.anything(), expect.anything());
+    ui.openAgentBrief("integrator");
     expect(ctx.nav.openSurface).toHaveBeenLastCalledWith("nexus-agent-brief",
-      expect.objectContaining({ target: "harbor", agentId: "a_harbor", sessionId: "s_harbor" }), { title: "harbor" });
+      expect.objectContaining({ target: "integrator", agentId: "a_integrator", sessionId: "s_integrator" }), { title: "integrator" });
   } finally { ui.dispose(); vi.unstubAllGlobals(); }
 });
 
@@ -166,12 +166,12 @@ it("opens transcript and brief with the same captured authority", async () => {
   const ui = new NexusUi(ctx);
   try {
     await ui.store.refresh();
-    ui.openAgentSession("harbor");
+    ui.openAgentSession("integrator");
     expect(ctx.nav.openSurface).toHaveBeenCalledWith("nexus-agent-brief",
-      { target: "harbor", agentId: "a_harbor", sessionId: "s_harbor", gatewayUrl: "http://g" }, { title: "harbor" });
+      { target: "integrator", agentId: "a_integrator", sessionId: "s_integrator", gatewayUrl: "http://g" }, { title: "integrator" });
     expect(ctx.nav.openSurface).toHaveBeenCalledWith("nexus-conversation",
-      expect.objectContaining({ target: "harbor", agentId: "a_harbor", sessionId: "s_harbor" }), expect.anything(), expect.anything());
-    expect(dispatchEvent).toHaveBeenCalledWith(expect.objectContaining({ detail: expect.objectContaining({ agentId: "a_harbor", sessionId: "s_harbor" }) }));
+      expect.objectContaining({ target: "integrator", agentId: "a_integrator", sessionId: "s_integrator" }), expect.anything(), expect.anything());
+    expect(dispatchEvent).toHaveBeenCalledWith(expect.objectContaining({ detail: expect.objectContaining({ agentId: "a_integrator", sessionId: "s_integrator" }) }));
   } finally { ui.dispose(); vi.unstubAllGlobals(); }
 });
 
@@ -179,10 +179,10 @@ it("preserves reasoning when projecting the exact session stream", async () => {
   const { ctx } = fakeCtx(CONNECTED);
   const ui = new NexusUi(ctx);
   await ui.store.refresh();
-  const authority = { agentId: "a_harbor", sessionId: "s_harbor" };
+  const authority = { agentId: "a_integrator", sessionId: "s_integrator" };
   const lane = ui.sessionLaneKey("old-name", authority);
   ui.sessionStream.apply({ session: lane, op: "upsert", row: { id: "thought", role: "agent", channel: "reasoning", text: "same", when: 0 } });
-  expect(ui.sessionConversationRows("old-name", "operator", authority)[0]).toMatchObject({ channel: "reasoning", author: "harbor", authorKind: "claude" });
+  expect(ui.sessionConversationRows("old-name", "operator", authority)[0]).toMatchObject({ channel: "reasoning", author: "integrator", authorKind: "claude" });
   ui.dispose();
 });
 
@@ -226,9 +226,9 @@ function completedModelReceiptMutation(
 
 describe("NexusUi session runtime contract", () => {
   describe("native queue delivery", () => {
-    const target = "harbor";
+    const target = "integrator";
     const authority = {
-      gatewayUrl: "http://g", agentId: "a_harbor", sessionId: "s_harbor",
+      gatewayUrl: "http://g", agentId: "a_integrator", sessionId: "s_integrator",
     };
 
     function nativeCommand(sequence: number) {
@@ -711,7 +711,7 @@ describe("NexusUi session runtime contract", () => {
       const status = {
         ...CONNECTED.status,
         recordingMode: "gateway",
-        localOperatorName: "Owner",
+        localOperatorName: "Supervisor",
         localOperatorProject: "default",
         writeAuthenticated: true,
       };
@@ -802,7 +802,7 @@ describe("NexusUi session runtime contract", () => {
       const status = {
         ...CONNECTED.status,
         recordingMode: "gateway",
-        localOperatorName: "Owner",
+        localOperatorName: "Supervisor",
         localOperatorProject: "default",
         writeAuthenticated: true,
       };
@@ -929,7 +929,7 @@ describe("NexusUi session runtime contract", () => {
         expect(ui.queueProjection(target, authority).messages).toEqual([]);
         expect(ui.sessionStream.getSnapshot(lane).deliveryEpoch).toBe("de_reader_1");
         expect(ui.sessionStream.getSnapshot(lane).lastDeliveredSeq).toBe(5);
-        const afterReconnect1 = ui.sessionOutgoing.project(lane, [], "Owner");
+        const afterReconnect1 = ui.sessionOutgoing.project(lane, [], "Supervisor");
         expect(afterReconnect1).toHaveLength(1);
         expect(afterReconnect1[0]).toMatchObject({
           clientMessageId: preRestartCmd.clientMessageId,
@@ -961,7 +961,7 @@ describe("NexusUi session runtime contract", () => {
         ]);
         expect(
           ui.sessionOutgoing
-            .project(lane, [], "Owner")
+            .project(lane, [], "Supervisor")
             .find((r) => r.clientMessageId === postRestartCmd.clientMessageId)?.outgoingStatus,
         ).toBe("sent");
 
@@ -976,7 +976,7 @@ describe("NexusUi session runtime contract", () => {
         ]);
         expect(
           ui.sessionOutgoing
-            .project(lane, [], "Owner")
+            .project(lane, [], "Supervisor")
             .find((r) => r.clientMessageId === postRestartCmd.clientMessageId)?.outgoingStatus,
         ).toBe("sent");
         expect(invoke.mock.calls.filter(([verb]) => verb === "reconcile_native_queued")).toHaveLength(0);
@@ -1097,7 +1097,7 @@ describe("NexusUi session runtime contract", () => {
         ]);
         expect(snapAfterCatchup.nativeQueue).not.toBeNull();
         expect(snapAfterCatchup.nativeQueue?.trayCount).toBe(2);
-        const outAfterCatchup = ui.sessionOutgoing.project(lane, [], "Owner");
+        const outAfterCatchup = ui.sessionOutgoing.project(lane, [], "Supervisor");
         expect(outAfterCatchup.find((r) => r.clientMessageId === cmdA.clientMessageId)).toMatchObject({
           outgoingStatus: "failed",
           outgoingReason: "not delivered, the agent restarted",
@@ -1734,7 +1734,7 @@ describe("NexusUi session runtime contract", () => {
   describe("persistent queue dismissal", () => {
     const selector = { commandId: "original", clientMessageId: "original" };
     const snapshot = {
-      target: "harbor", sessionId: "s_harbor", sourceGeneration: "source",
+      target: "integrator", sessionId: "s_integrator", sourceGeneration: "source",
       commands: [], seq: 1, revision: 1,
     };
     const unknownEntry = {
@@ -1758,27 +1758,27 @@ describe("NexusUi session runtime contract", () => {
       });
       const first = new NexusUi(ctx);
       await first.store.refresh();
-      await first.bootstrapSession("harbor");
+      await first.bootstrapSession("integrator");
       await vi.advanceTimersByTimeAsync(0);
-      const removal = first.dismissQueueMessage("harbor", "original");
-      expect(first.queueProjection("harbor").messages).toHaveLength(1);
+      const removal = first.dismissQueueMessage("integrator", "original");
+      expect(first.queueProjection("integrator").messages).toHaveLength(1);
       expect(invoke).toHaveBeenCalledWith("queue_dismiss", {
-        name: "harbor", agentId: "a_harbor", sessionId: "s_harbor",
+        name: "integrator", agentId: "a_integrator", sessionId: "s_integrator",
         gateway: "http://g", sourceGeneration: "source", ...selector, evidence: "unconfirmed",
       });
       dismissed = [selector];
       write.resolve({ ...snapshot, dismissed });
       await removal;
-      expect(first.queueProjection("harbor").messages).toEqual([]);
-      expect(first.sessionStream.getSnapshot("harbor").queueCommands.size).toBe(1);
+      expect(first.queueProjection("integrator").messages).toEqual([]);
+      expect(first.sessionStream.getSnapshot("integrator").queueCommands.size).toBe(1);
       first.dispose();
 
       const restarted = new NexusUi(ctx);
       await restarted.store.refresh();
-      await restarted.bootstrapSession("harbor");
+      await restarted.bootstrapSession("integrator");
       await vi.advanceTimersByTimeAsync(0);
-      expect(restarted.queueProjection("harbor").messages).toEqual([]);
-      expect(restarted.sessionStream.getSnapshot("harbor").queueCommands.size).toBe(1);
+      expect(restarted.queueProjection("integrator").messages).toEqual([]);
+      expect(restarted.sessionStream.getSnapshot("integrator").queueCommands.size).toBe(1);
       expect(invoke.mock.calls.filter(([verb]) => ["prompt", "steer", "queue_mutate"].includes(verb))).toEqual([]);
       restarted.dispose();
     });
@@ -1790,14 +1790,14 @@ describe("NexusUi session runtime contract", () => {
       });
       const ui = new NexusUi(ctx);
       await ui.store.refresh();
-      await ui.refreshQueueProjection("harbor");
-      ui.markQueueSaving("harbor", "not confirmed", "original");
-      await expect(ui.dismissQueueMessage("harbor", "original")).rejects.toThrow("storage unavailable");
-      expect(ui.queueProjection("harbor").messages).toHaveLength(1);
+      await ui.refreshQueueProjection("integrator");
+      ui.markQueueSaving("integrator", "not confirmed", "original");
+      await expect(ui.dismissQueueMessage("integrator", "original")).rejects.toThrow("storage unavailable");
+      expect(ui.queueProjection("integrator").messages).toHaveLength(1);
       ui.dispose();
     });
 
-    // Owner 2026-11-25: a dismissed Unconfirmed row must not come back on
+    //: a dismissed Unconfirmed row must not come back on
     // every restart. The click records what it acknowledged (the row was
     // unconfirmed).
     it("sends what the click acknowledged: an unconfirmed row's dismissal says so", async () => {
@@ -1810,12 +1810,12 @@ describe("NexusUi session runtime contract", () => {
       });
       const ui = new NexusUi(ctx);
       await ui.store.refresh();
-      await ui.bootstrapSession("harbor");
+      await ui.bootstrapSession("integrator");
       await vi.advanceTimersByTimeAsync(0);
-      expect(ui.queueProjection("harbor").messages).toHaveLength(1);
-      await ui.dismissQueueMessage("harbor", "original");
+      expect(ui.queueProjection("integrator").messages).toHaveLength(1);
+      await ui.dismissQueueMessage("integrator", "original");
       expect(invoke).toHaveBeenCalledWith("queue_dismiss", expect.objectContaining({ ...selector, evidence: "unconfirmed" }));
-      expect(ui.queueProjection("harbor").messages).toEqual([]);
+      expect(ui.queueProjection("integrator").messages).toEqual([]);
       ui.dispose();
     });
 
@@ -1825,24 +1825,24 @@ describe("NexusUi session runtime contract", () => {
       const { ctx } = fakeCtx(responses);
       const ui = new NexusUi(ctx);
       await ui.store.refresh();
-      await ui.refreshQueueProjection("harbor");
-      await ui.bootstrapSession("harbor", "s_harbor", false);
-      ui.markQueueSaving("harbor", "old", "original");
-      const removal = ui.dismissQueueMessage("harbor", "original");
-      if (replacement === "session") ui.sessionStream.bindRuntimeSession("harbor", "replacement");
+      await ui.refreshQueueProjection("integrator");
+      await ui.bootstrapSession("integrator", "s_integrator", false);
+      ui.markQueueSaving("integrator", "old", "original");
+      const removal = ui.dismissQueueMessage("integrator", "original");
+      if (replacement === "session") ui.sessionStream.bindRuntimeSession("integrator", "replacement");
       else if (replacement === "source") {
         responses.queue_snapshot = { ...snapshot, sourceGeneration: "replacement" };
-        await ui.refreshQueueProjection("harbor");
+        await ui.refreshQueueProjection("integrator");
       } else ui.dispose();
-      ui.sessionStream.apply({ session: "harbor", op: "queue_transition", command: {
+      ui.sessionStream.apply({ session: "integrator", op: "queue_transition", command: {
         commandId: "original", clientMessageId: "original", text: "new",
         state: "saving", createdAt: 1,
       } });
-      const before = ui.sessionStream.getSnapshot("harbor");
+      const before = ui.sessionStream.getSnapshot("integrator");
       write.resolve({ ...snapshot, dismissed: [selector] });
       await removal;
-      expect(ui.sessionStream.getSnapshot("harbor")).toBe(before);
-      expect(ui.queueProjection("harbor").messages.length).toBeGreaterThan(0);
+      expect(ui.sessionStream.getSnapshot("integrator")).toBe(before);
+      expect(ui.queueProjection("integrator").messages.length).toBeGreaterThan(0);
       ui.dispose();
     });
 
@@ -1857,10 +1857,10 @@ describe("NexusUi session runtime contract", () => {
       });
       const ui = new NexusUi(ctx);
       await ui.store.refresh();
-      await ui.refreshQueueProjection("harbor");
-      ui.markQueueSaving("harbor", "not confirmed", "original");
-      await expect(ui.dismissQueueMessage("harbor", "original")).rejects.toThrow(/dismiss/i);
-      expect(ui.queueProjection("harbor").messages).toHaveLength(1);
+      await ui.refreshQueueProjection("integrator");
+      ui.markQueueSaving("integrator", "not confirmed", "original");
+      await expect(ui.dismissQueueMessage("integrator", "original")).rejects.toThrow(/dismiss/i);
+      expect(ui.queueProjection("integrator").messages).toHaveLength(1);
       ui.dispose();
     });
 
@@ -1868,7 +1868,7 @@ describe("NexusUi session runtime contract", () => {
       vi.useFakeTimers();
       const observe = deferred<unknown>();
       const durable = {
-        commandId: "durable", clientMessageId: "original", sessionId: "s_harbor",
+        commandId: "durable", clientMessageId: "original", sessionId: "s_integrator",
         text: "not confirmed", state: "claimed" as const, createdAt: 1,
         sequence: 2, revision: 2, correlationOwned: true,
       };
@@ -1884,7 +1884,7 @@ describe("NexusUi session runtime contract", () => {
       });
       const ui = new NexusUi(ctx);
       await ui.completeFirstBoot("Operator", "test-password");
-      const bootstrap = ui.bootstrapSession("harbor");
+      const bootstrap = ui.bootstrapSession("integrator");
       await vi.advanceTimersByTimeAsync(0);
       expect(invoke).toHaveBeenCalledWith("submission_recovery", expect.objectContaining({ queueEntries: [] }), { read: true });
       observe.resolve({ events: [], live: true, activityLive: true, sourceGeneration: "source", queue: {
@@ -1895,8 +1895,8 @@ describe("NexusUi session runtime contract", () => {
       expect(invoke).toHaveBeenCalledWith("submission_recovery", expect.objectContaining({
         queueEntries: [{ commandId: "durable", clientMessageId: "original" }],
       }), { read: true });
-      expect(ui.queueProjection("harbor").messages).toEqual([]);
-      expect(ui.sessionStream.getSnapshot("harbor").queueCommands.get("durable")?.state).toBe("claimed");
+      expect(ui.queueProjection("integrator").messages).toEqual([]);
+      expect(ui.sessionStream.getSnapshot("integrator").queueCommands.get("durable")?.state).toBe("claimed");
       ui.dispose();
     });
 
@@ -1911,27 +1911,27 @@ describe("NexusUi session runtime contract", () => {
       });
       const ui = new NexusUi(ctx);
       await ui.store.refresh();
-      await ui.bootstrapSession("harbor");
+      await ui.bootstrapSession("integrator");
       await vi.advanceTimersByTimeAsync(80_000);
       const reads = () => invoke.mock.calls.filter(([verb]) => verb === "submission_recovery").length;
       expect(reads()).toBe(7);
       for (let seq = 2; seq < 12; seq += 1) {
-        ui.sessionStream.apply({ session: "harbor", op: "upsert", row: {
+        ui.sessionStream.apply({ session: "integrator", op: "upsert", row: {
           id: "streaming", role: "agent", when: 1, text: `token ${seq}`,
         } });
       }
       await vi.advanceTimersByTimeAsync(80_000);
       expect(reads()).toBe(7);
-      ui.sessionStream.apply({ session: "harbor", op: "queue_transition", command: {
-        commandId: "late", sessionId: "s_harbor", text: "late hidden command",
+      ui.sessionStream.apply({ session: "integrator", op: "queue_transition", command: {
+        commandId: "late", sessionId: "s_integrator", text: "late hidden command",
         state: "claimed", createdAt: 1, sequence: 2, revision: 2,
       } });
       await vi.advanceTimersByTimeAsync(80_000);
       expect(reads()).toBe(14);
-      expect(ui.queueProjection("harbor").messages.some((row) => row.commandId === "late")).toBe(false);
+      expect(ui.queueProjection("integrator").messages.some((row) => row.commandId === "late")).toBe(false);
       for (let seq = 3; seq < 13; seq += 1) {
-        ui.sessionStream.apply({ session: "harbor", op: "queue_transition", command: {
-          commandId: "late", sessionId: "s_harbor", text: "late hidden command",
+        ui.sessionStream.apply({ session: "integrator", op: "queue_transition", command: {
+          commandId: "late", sessionId: "s_integrator", text: "late hidden command",
           state: "claimed", createdAt: 1, sequence: seq, revision: seq,
         } });
       }
@@ -1953,22 +1953,22 @@ describe("NexusUi session runtime contract", () => {
       const { ctx } = fakeCtx(responses);
       const ui = new NexusUi(ctx);
       await ui.store.refresh();
-      await ui.bootstrapSession("harbor");
+      await ui.bootstrapSession("integrator");
       await vi.advanceTimersByTimeAsync(0);
-      if (replacement === "session") ui.sessionStream.bindRuntimeSession("harbor", "replacement");
+      if (replacement === "session") ui.sessionStream.bindRuntimeSession("integrator", "replacement");
       else {
         generation = "replacement";
         responses.queue_snapshot = { ...snapshot, sourceGeneration: "replacement" };
-        await ui.refreshQueueProjection("harbor");
+        await ui.refreshQueueProjection("integrator");
       }
-      ui.sessionStream.apply({ session: "harbor", op: "queue_transition", command: {
+      ui.sessionStream.apply({ session: "integrator", op: "queue_transition", command: {
         commandId: "original", clientMessageId: "original", text: "new caller",
         state: "saving", createdAt: 1,
       } });
       read.resolve({ ...snapshot, entries: [], dismissed: [selector] });
       await vi.advanceTimersByTimeAsync(0);
-      expect(ui.queueProjection("harbor").messages).toHaveLength(1);
-      expect(ui.sessionStream.isQueueCommandDismissed("harbor", "original")).toBe(false);
+      expect(ui.queueProjection("integrator").messages).toHaveLength(1);
+      expect(ui.sessionStream.isQueueCommandDismissed("integrator", "original")).toBe(false);
       ui.dispose();
     });
 
@@ -1978,17 +1978,17 @@ describe("NexusUi session runtime contract", () => {
       });
       const ui = new NexusUi(ctx);
       await ui.store.refresh();
-      await ui.bootstrapSession("harbor");
-      ui.sessionStream.apply({ session: "harbor", op: "queue_transition", command: {
-        commandId: "foreign", clientMessageId: "original", sessionId: "s_harbor",
+      await ui.bootstrapSession("integrator");
+      ui.sessionStream.apply({ session: "integrator", op: "queue_transition", command: {
+        commandId: "foreign", clientMessageId: "original", sessionId: "s_integrator",
         text: "foreign", state: "claimed", sequence: 2, revision: 2, createdAt: 1,
         correlationOwned: false,
       } });
-      await ui.dismissQueueMessage("harbor", "foreign");
+      await ui.dismissQueueMessage("integrator", "foreign");
       const args = invoke.mock.calls.find(([verb]) => verb === "queue_dismiss")?.[1];
       expect(args).not.toHaveProperty("clientMessageId");
-      ui.markQueueSaving("harbor", "mine", "original");
-      expect(ui.queueProjection("harbor").messages.map((row) => row.id)).toEqual(["original"]);
+      ui.markQueueSaving("integrator", "mine", "original");
+      expect(ui.queueProjection("integrator").messages.map((row) => row.id)).toEqual(["original"]);
       ui.dispose();
     });
 
@@ -1999,7 +1999,7 @@ describe("NexusUi session runtime contract", () => {
         submission_recovery: (args: { reconciled?: unknown[] }) => ({
           ...snapshot, dismissed: [], entries: args.reconciled?.length ? [] : [{
             ...unknownEntry, status: "accepted", lookupSequence: 923, lookupRevision: 923,
-            command: { commandId: "promoted", clientMessageId: "original", sessionId: "s_harbor",
+            command: { commandId: "promoted", clientMessageId: "original", sessionId: "s_integrator",
               text: "not confirmed", mode: "redirect", state: "completed", seq: 923,
               revision: 5, correlationOwned: true },
           }],
@@ -2007,10 +2007,10 @@ describe("NexusUi session runtime contract", () => {
       });
       const ui = new NexusUi(ctx);
       await ui.store.refresh();
-      await ui.bootstrapSession("harbor");
+      await ui.bootstrapSession("integrator");
       await vi.advanceTimersByTimeAsync(1000);
-      expect(ui.queueProjection("harbor").messages).toEqual([]);
-      expect(ui.sessionStream.getSnapshot("harbor").queueCommands.get("promoted")).toMatchObject({
+      expect(ui.queueProjection("integrator").messages).toEqual([]);
+      expect(ui.sessionStream.getSnapshot("integrator").queueCommands.get("promoted")).toMatchObject({
         clientMessageId: "original", mode: "redirect", state: "completed", correlationOwned: true,
       });
       expect(invoke).toHaveBeenCalledWith("submission_recovery", expect.objectContaining({
@@ -2036,11 +2036,11 @@ describe("NexusUi session runtime contract", () => {
       ui.sessionStream,
       "invalidateCallerCorrelations",
     );
-    const pending = ui.refreshQueueProjection("harbor");
+    const pending = ui.refreshQueueProjection("integrator");
     ui.dispose();
     release({
-      target: "harbor",
-      sessionId: "s_harbor",
+      target: "integrator",
+      sessionId: "s_integrator",
       sourceGeneration: "new-source",
       commands: [],
       seq: 1,
@@ -2056,7 +2056,7 @@ describe("NexusUi session runtime contract", () => {
       const command = {
         commandId: "durable-original",
         clientMessageId: "original",
-        sessionId: "s_harbor",
+        sessionId: "s_integrator",
         text: "hello",
         mode: operation === "prompt" ? "queue" : "redirect",
         state: "started",
@@ -2069,14 +2069,14 @@ describe("NexusUi session runtime contract", () => {
         prompt: new Error("reply disappeared"),
         steer: new Error("reply disappeared"),
         queue_snapshot: {
-          target: "harbor",
-          sessionId: "s_harbor",
+          target: "integrator",
+          sessionId: "s_integrator",
           commands: [],
           sourceGeneration: "source",
           seq: 9,
         },
         submission_recovery: (args: { reconciled?: unknown[] }) => ({
-          sessionId: "s_harbor",
+          sessionId: "s_integrator",
           sourceGeneration: "source",
           dismissed: [],
           entries: args.reconciled?.length
@@ -2098,16 +2098,16 @@ describe("NexusUi session runtime contract", () => {
       const first = new NexusUi(ctx);
       await first.store.refresh();
       if (operation === "prompt") {
-        await first.send("session", "harbor", "hello", {
+        await first.send("session", "integrator", "hello", {
           clientMessageId: "original",
         });
       } else {
-        await first.steerSession("harbor", "hello", "original");
+        await first.steerSession("integrator", "hello", "original");
       }
       first.dispose();
       const restarted = new NexusUi(ctx);
       await restarted.store.refresh();
-      await restarted.bootstrapSession("harbor");
+      await restarted.bootstrapSession("integrator");
       await vi.advanceTimersByTimeAsync(3000);
       expect(
         invoke.mock.calls.filter(([verb]) => verb === operation),
@@ -2116,7 +2116,7 @@ describe("NexusUi session runtime contract", () => {
         invoke.mock.calls.some(([verb]) => verb === "submission_recovery"),
       ).toBe(true);
       expect([
-        ...restarted.sessionStream.getSnapshot("harbor").queueCommands.values(),
+        ...restarted.sessionStream.getSnapshot("integrator").queueCommands.values(),
       ]).toEqual(
         expect.arrayContaining([
           expect.objectContaining({
@@ -2138,17 +2138,17 @@ describe("NexusUi session runtime contract", () => {
       prompt: {
         disposition: "rejected_before_submission",
         clientMessageId: "original",
-        sessionId: "s_harbor",
+        sessionId: "s_integrator",
         error: "Inspection storage unavailable; no input enqueued",
       },
     });
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
     await expect(
-      ui.send("session", "harbor", "hello", { clientMessageId: "original" }),
+      ui.send("session", "integrator", "hello", { clientMessageId: "original" }),
     ).rejects.toThrow("no input enqueued");
     expect([
-      ...ui.sessionStream.getSnapshot("harbor").queueCommands.values(),
+      ...ui.sessionStream.getSnapshot("integrator").queueCommands.values(),
     ]).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -2165,20 +2165,20 @@ describe("NexusUi session runtime contract", () => {
       prompt: {
         disposition: "acknowledged",
         sourceGeneration: "OLD",
-        sessionId: "s_harbor",
+        sessionId: "s_integrator",
         clientMessageId: "same",
         receipt: {
           commandId: "old-command",
           clientMessageId: "same",
-          sessionId: "s_harbor",
+          sessionId: "s_integrator",
           state: "queued",
           seq: 1,
           revision: 1,
         },
       },
       queue_snapshot: {
-        target: "harbor",
-        sessionId: "s_harbor",
+        target: "integrator",
+        sessionId: "s_integrator",
         sourceGeneration: "NEW",
         seq: 2,
         revision: 2,
@@ -2186,7 +2186,7 @@ describe("NexusUi session runtime contract", () => {
           {
             commandId: "old-command",
             clientMessageId: "same",
-            sessionId: "s_harbor",
+            sessionId: "s_integrator",
             text: "OLD original",
             state: "queued",
             seq: 1,
@@ -2199,29 +2199,29 @@ describe("NexusUi session runtime contract", () => {
     const { ctx, invoke } = fakeCtx(responses);
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
-    ui.sessionStream.bindRuntimeSession("harbor", "s_harbor");
-    await ui.send("session", "harbor", "OLD original", {
+    ui.sessionStream.bindRuntimeSession("integrator", "s_integrator");
+    await ui.send("session", "integrator", "OLD original", {
       clientMessageId: "same",
     });
     expect(
-      ui.sessionStream.getSnapshot("harbor").queueCommands.get("old-command")
+      ui.sessionStream.getSnapshot("integrator").queueCommands.get("old-command")
         ?.correlationOwned,
     ).toBe(true);
-    await ui.refreshQueueProjection("harbor");
+    await ui.refreshQueueProjection("integrator");
     expect(
-      ui.sessionStream.getSnapshot("harbor").queueCommands.get("old-command")
+      ui.sessionStream.getSnapshot("integrator").queueCommands.get("old-command")
         ?.correlationOwned,
     ).toBe(false);
     responses.prompt = {
       disposition: "ack_pending_uncertain",
       sourceGeneration: "NEW",
-      sessionId: "s_harbor",
+      sessionId: "s_integrator",
       clientMessageId: "same",
     } as any;
-    await ui.send("session", "harbor", "NEW original", {
+    await ui.send("session", "integrator", "NEW original", {
       clientMessageId: "same",
     });
-    expect(ui.queueProjection("harbor").messages).toEqual(
+    expect(ui.queueProjection("integrator").messages).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
           commandId: "old-command",
@@ -2243,9 +2243,9 @@ describe("NexusUi session runtime contract", () => {
     const { ctx } = fakeCtx({
       ...CONNECTED,
       models: {
-        agentId: "a_harbor",
-        sessionId: "s_harbor",
-        runtimeId: "runtime-harbor",
+        agentId: "a_integrator",
+        sessionId: "s_integrator",
+        runtimeId: "runtime-integrator",
         adapterGeneration: "adapter-1",
         catalogRevision: "catalog-1",
         availability: "selectable",
@@ -2255,35 +2255,35 @@ describe("NexusUi session runtime contract", () => {
     });
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
-    await ui.refreshSessionModelCatalog("harbor");
-    ui.setDesiredSessionModel("harbor", {
+    await ui.refreshSessionModelCatalog("integrator");
+    ui.setDesiredSessionModel("integrator", {
       catalogRevision: "catalog-1",
       modelId: "model-1",
     });
-    const original = ui.freezeSessionModelPrompt("harbor", {
+    const original = ui.freezeSessionModelPrompt("integrator", {
       clientMessageId: "same",
       text: "OLD original",
     })!;
     const binding = {
       gateway: "http://g",
-      agentId: "a_harbor",
-      sessionId: "s_harbor",
+      agentId: "a_integrator",
+      sessionId: "s_integrator",
     };
-    const before = ui.sessionModelSnapshot("harbor");
+    const before = ui.sessionModelSnapshot("integrator");
     await ui.completeFirstBoot("NEW human", "fixture");
     expect(ui.sessionModels.isFrozenPromptPending(binding, original)).toBe(
       false,
     );
-    expect(ui.sessionModelSnapshot("harbor")).toEqual(before);
+    expect(ui.sessionModelSnapshot("integrator")).toEqual(before);
     expect(original.text).toBe("OLD original");
     expect(original.selection.modelId).toBe("model-1");
-    const current = ui.freezeSessionModelPrompt("harbor", {
+    const current = ui.freezeSessionModelPrompt("integrator", {
       clientMessageId: "same",
       text: "NEW original",
     })!;
     expect(ui.sessionModels.isFrozenPromptPending(binding, current)).toBe(true);
     expect(current.text).toBe("NEW original");
-    expect(ui.sessionModelSnapshot("harbor").retryDraft).toBeNull();
+    expect(ui.sessionModelSnapshot("integrator").retryDraft).toBeNull();
     ui.dispose();
   });
   it.each([
@@ -2297,7 +2297,7 @@ describe("NexusUi session runtime contract", () => {
       const oldCommand = {
         commandId: "old-command",
         clientMessageId: "same",
-        sessionId: "s_harbor",
+        sessionId: "s_integrator",
         text: "old human",
         state: "queued",
         createdAt: 1,
@@ -2308,8 +2308,8 @@ describe("NexusUi session runtime contract", () => {
       const responses = {
         ...CONNECTED,
         queue_snapshot: {
-          target: "harbor",
-          sessionId: "s_harbor",
+          target: "integrator",
+          sessionId: "s_integrator",
           sourceGeneration: "OLD",
           seq: 1,
           revision: 1,
@@ -2318,7 +2318,7 @@ describe("NexusUi session runtime contract", () => {
         login: { sourceGeneration: "NEW" },
         prompt: {
           disposition: "ack_pending_uncertain",
-          sessionId: "s_harbor",
+          sessionId: "s_integrator",
           clientMessageId: "same",
           sourceGeneration: scenario === "unowned-shared" ? "OLD" : "NEW",
         },
@@ -2326,9 +2326,9 @@ describe("NexusUi session runtime contract", () => {
       const { ctx, invoke } = fakeCtx(responses);
       const ui = new NexusUi(ctx);
       await ui.store.refresh();
-      await ui.refreshQueueProjection("harbor");
+      await ui.refreshQueueProjection("integrator");
       if (scenario === "local-before-login") {
-        ui.markQueueSaving("harbor", "old unknown original", "same");
+        ui.markQueueSaving("integrator", "old unknown original", "same");
       }
       if (scenario === "owned-before-source-switch") {
         responses.queue_snapshot = {
@@ -2336,16 +2336,16 @@ describe("NexusUi session runtime contract", () => {
           sourceGeneration: "NEW",
           commands: [{ ...oldCommand, correlationOwned: false }],
         };
-        await ui.refreshQueueProjection("harbor");
+        await ui.refreshQueueProjection("integrator");
       } else if (scenario !== "unowned-shared")
         await ui.completeFirstBoot("new human", "fixture");
-      await ui.send("session", "harbor", "NEW original", {
+      await ui.send("session", "integrator", "NEW original", {
         clientMessageId: "same",
       });
       expect(
         invoke.mock.calls.filter(([verb]) => verb === "prompt"),
       ).toHaveLength(1);
-      const projected = ui.queueProjection("harbor").messages;
+      const projected = ui.queueProjection("integrator").messages;
       expect(projected).toEqual(
         expect.arrayContaining([
           expect.objectContaining({
@@ -2365,8 +2365,8 @@ describe("NexusUi session runtime contract", () => {
         projected.length,
       );
       responses.queue_snapshot = {
-        target: "harbor",
-        sessionId: "s_harbor",
+        target: "integrator",
+        sessionId: "s_integrator",
         sourceGeneration: scenario === "unowned-shared" ? "OLD" : "NEW",
         seq: 2,
         revision: 2,
@@ -2381,12 +2381,12 @@ describe("NexusUi session runtime contract", () => {
           } as any,
         ],
       };
-      await ui.refreshQueueProjection("harbor");
+      await ui.refreshQueueProjection("integrator");
       expect(
-        ui.sessionStream.getSnapshot("harbor").queueCommands.get("old-command")
+        ui.sessionStream.getSnapshot("integrator").queueCommands.get("old-command")
           ?.correlationOwned,
       ).toBe(false);
-      expect(ui.queueProjection("harbor").messages).toEqual(
+      expect(ui.queueProjection("integrator").messages).toEqual(
         expect.arrayContaining([
           expect.objectContaining({
             content: "NEW original",
@@ -2396,22 +2396,22 @@ describe("NexusUi session runtime contract", () => {
       );
       responses.prompt = {
         disposition: "acknowledged",
-        sessionId: "s_harbor",
+        sessionId: "s_integrator",
         clientMessageId: "same",
         sourceGeneration: scenario === "unowned-shared" ? "OLD" : "NEW",
         receipt: {
           commandId: "new-command",
           clientMessageId: "same",
-          sessionId: "s_harbor",
+          sessionId: "s_integrator",
           state: "queued",
           seq: 3,
           revision: 1,
         },
       } as any;
-      await ui.send("session", "harbor", "NEW original", {
+      await ui.send("session", "integrator", "NEW original", {
         clientMessageId: "same",
       });
-      expect(ui.queueProjection("harbor").messages).toEqual(
+      expect(ui.queueProjection("integrator").messages).toEqual(
         expect.arrayContaining([
           expect.objectContaining({
             commandId: "new-command",
@@ -2425,7 +2425,7 @@ describe("NexusUi session runtime contract", () => {
         ]),
       );
       if (scenario === "local-before-login")
-        expect(ui.queueProjection("harbor").messages).toEqual(
+        expect(ui.queueProjection("integrator").messages).toEqual(
           expect.arrayContaining([
             expect.objectContaining({ content: "old unknown original" }),
           ]),
@@ -2442,8 +2442,8 @@ describe("NexusUi session runtime contract", () => {
     const { ctx, invoke } = fakeCtx({
       ...CONNECTED,
       queue_snapshot: {
-        target: "harbor",
-        sessionId: "s_harbor",
+        target: "integrator",
+        sessionId: "s_integrator",
         sourceGeneration: "OLD",
         seq: 1,
         revision: 1,
@@ -2455,15 +2455,15 @@ describe("NexusUi session runtime contract", () => {
           ? old.promise
           : {
               disposition: "ack_pending_uncertain",
-              sessionId: "s_harbor",
+              sessionId: "s_integrator",
               clientMessageId: "same",
               sourceGeneration: "NEW",
             },
     });
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
-    await ui.refreshQueueProjection("harbor");
-    const oldSend = ui.send("session", "harbor", "OLD original", {
+    await ui.refreshQueueProjection("integrator");
+    const oldSend = ui.send("session", "integrator", "OLD original", {
       clientMessageId: "same",
     });
     await vi.waitFor(() =>
@@ -2472,18 +2472,18 @@ describe("NexusUi session runtime contract", () => {
       ).toHaveLength(1),
     );
     await ui.completeFirstBoot("new human", "fixture");
-    await ui.send("session", "harbor", "NEW original", {
+    await ui.send("session", "integrator", "NEW original", {
       clientMessageId: "same",
     });
     old.resolve({
       disposition: "acknowledged",
-      sessionId: "s_harbor",
+      sessionId: "s_integrator",
       clientMessageId: "same",
       sourceGeneration: "OLD",
       receipt: {
         commandId: "old-command",
         clientMessageId: "same",
-        sessionId: "s_harbor",
+        sessionId: "s_integrator",
         state: "queued",
         seq: 2,
         revision: 1,
@@ -2492,7 +2492,7 @@ describe("NexusUi session runtime contract", () => {
     await oldSend;
     expect(
       ui
-        .queueProjection("harbor")
+        .queueProjection("integrator")
         .messages.map((row) => [
           row.content,
           row.clientMessageId,
@@ -2503,7 +2503,7 @@ describe("NexusUi session runtime contract", () => {
       ["NEW original", "same", "ack_pending_uncertain"],
     ]);
     expect(
-      ui.sessionStream.getSnapshot("harbor").queueCommands.has("old-command"),
+      ui.sessionStream.getSnapshot("integrator").queueCommands.has("old-command"),
     ).toBe(false);
     ui.dispose();
   });
@@ -2511,8 +2511,8 @@ describe("NexusUi session runtime contract", () => {
     const responses = {
       ...CONNECTED,
       queue_snapshot: {
-        target: "harbor",
-        sessionId: "s_harbor",
+        target: "integrator",
+        sessionId: "s_integrator",
         sourceGeneration: "SAME",
         seq: 1,
         revision: 1,
@@ -2520,7 +2520,7 @@ describe("NexusUi session runtime contract", () => {
       },
       prompt: {
         disposition: "ack_pending_uncertain",
-        sessionId: "s_harbor",
+        sessionId: "s_integrator",
         clientMessageId: "same",
         sourceGeneration: "SAME",
       },
@@ -2528,18 +2528,18 @@ describe("NexusUi session runtime contract", () => {
     const { ctx } = fakeCtx(responses);
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
-    await ui.refreshQueueProjection("harbor");
-    await ui.send("session", "harbor", "current original", {
+    await ui.refreshQueueProjection("integrator");
+    await ui.send("session", "integrator", "current original", {
       clientMessageId: "same",
     });
     const original = ui.sessionStream
-      .getSnapshot("harbor")
+      .getSnapshot("integrator")
       .queueCommands.get("same");
-    await ui.refreshQueueProjection("harbor");
-    expect(ui.sessionStream.getSnapshot("harbor").queueCommands.get("same")).toBe(
+    await ui.refreshQueueProjection("integrator");
+    expect(ui.sessionStream.getSnapshot("integrator").queueCommands.get("same")).toBe(
       original,
     );
-    expect(ui.queueProjection("harbor").messages).toEqual([
+    expect(ui.queueProjection("integrator").messages).toEqual([
       expect.objectContaining({
         id: "same",
         content: "current original",
@@ -2558,16 +2558,16 @@ describe("NexusUi session runtime contract", () => {
     });
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
-    ui.sessionStream.bindRuntimeSession("harbor", "s_harbor");
-    ui.markQueueSaving("harbor", "original", "original");
-    const oldRead = ui.refreshQueueProjection("harbor");
+    ui.sessionStream.bindRuntimeSession("integrator", "s_integrator");
+    ui.markQueueSaving("integrator", "original", "original");
+    const oldRead = ui.refreshQueueProjection("integrator");
     const rejected = expect(oldRead).rejects.toThrow(
       /authentication source changed/,
     );
-    const freshRead = ui.refreshQueueProjection("harbor");
+    const freshRead = ui.refreshQueueProjection("integrator");
     fresh.resolve({
-      target: "harbor",
-      sessionId: "s_harbor",
+      target: "integrator",
+      sessionId: "s_integrator",
       sourceGeneration: "new-source",
       seq: 3,
       revision: 1,
@@ -2575,7 +2575,7 @@ describe("NexusUi session runtime contract", () => {
         {
           commandId: "new-command",
           clientMessageId: "new-client",
-          sessionId: "s_harbor",
+          sessionId: "s_integrator",
           state: "queued",
           seq: 3,
           revision: 1,
@@ -2585,11 +2585,11 @@ describe("NexusUi session runtime contract", () => {
     });
     await freshRead;
     expect(
-      ui.sessionStream.getSnapshot("harbor").queueCommands.has("new-command"),
+      ui.sessionStream.getSnapshot("integrator").queueCommands.has("new-command"),
     ).toBe(true);
     old.resolve({
-      target: "harbor",
-      sessionId: "s_harbor",
+      target: "integrator",
+      sessionId: "s_integrator",
       sourceGeneration: "old-source",
       seq: 4,
       revision: 1,
@@ -2597,7 +2597,7 @@ describe("NexusUi session runtime contract", () => {
         {
           commandId: "old-command",
           clientMessageId: "original",
-          sessionId: "s_harbor",
+          sessionId: "s_integrator",
           state: "failed",
           seq: 4,
           revision: 1,
@@ -2607,7 +2607,7 @@ describe("NexusUi session runtime contract", () => {
       ],
     });
     await rejected;
-    expect(ui.queueProjection("harbor").messages).toEqual(
+    expect(ui.queueProjection("integrator").messages).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
           commandId: "original",
@@ -2618,7 +2618,7 @@ describe("NexusUi session runtime contract", () => {
       ]),
     );
     expect(
-      ui.sessionStream.getSnapshot("harbor").queueCommands.has("old-command"),
+      ui.sessionStream.getSnapshot("integrator").queueCommands.has("old-command"),
     ).toBe(false);
     ui.dispose();
   });
@@ -2632,22 +2632,22 @@ describe("NexusUi session runtime contract", () => {
           ? new Error("IPC response lost after enqueue")
           : {
               disposition: "ack_pending_uncertain",
-              sessionId: "s_harbor",
+              sessionId: "s_integrator",
               clientMessageId: "original",
             },
       });
       const ui = new NexusUi(ctx);
       await ui.store.refresh();
-      ui.markQueueSaving("harbor", "frozen text", "original");
+      ui.markQueueSaving("integrator", "frozen text", "original");
       await expect(
-        ui.send("session", "harbor", "frozen text", {
+        ui.send("session", "integrator", "frozen text", {
           clientMessageId: "original",
         }),
       ).resolves.toBeUndefined();
       expect(
         invoke.mock.calls.filter(([verb]) => verb === "prompt"),
       ).toHaveLength(1);
-      expect(ui.queueProjection("harbor").messages).toEqual([
+      expect(ui.queueProjection("integrator").messages).toEqual([
         expect.objectContaining({
           clientMessageId: "original",
           content: "frozen text",
@@ -2669,13 +2669,13 @@ describe("NexusUi session runtime contract", () => {
     });
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
-    ui.sessionStream.bindRuntimeSession("harbor", "s_harbor");
-    const pending = ui.refreshQueueProjection("harbor");
+    ui.sessionStream.bindRuntimeSession("integrator", "s_integrator");
+    const pending = ui.refreshQueueProjection("integrator");
     ui.sessionStream.apply({
-      session: "harbor",
+      session: "integrator",
       op: "queue_snapshot",
       observation: {
-        sessionId: "s_harbor",
+        sessionId: "s_integrator",
         state: "nativeOpen",
         owner: "NEW",
         revision: 1,
@@ -2683,15 +2683,15 @@ describe("NexusUi session runtime contract", () => {
       },
     } as any);
     resolve({
-      target: "harbor",
-      sessionId: "s_harbor",
+      target: "integrator",
+      sessionId: "s_integrator",
       seq: 4,
       revision: 4,
       commands: [
         { commandId: "retained", text: "work", state: "queued", seq: 4 },
       ],
       observation: {
-        sessionId: "s_harbor",
+        sessionId: "s_integrator",
         state: "verifiedIdle",
         owner: "OLD",
         revision: 99,
@@ -2699,12 +2699,12 @@ describe("NexusUi session runtime contract", () => {
       },
     });
     await pending;
-    expect(ui.sessionStream.getSnapshot("harbor").turnActive).toBe(true);
+    expect(ui.sessionStream.getSnapshot("integrator").turnActive).toBe(true);
     expect(
-      ui.sessionStream.getSnapshot("harbor").queueCommands.has("retained"),
+      ui.sessionStream.getSnapshot("integrator").queueCommands.has("retained"),
     ).toBe(true);
     expect(
-      (ui.sessionStream.getSnapshot("harbor") as any).observation?.owner,
+      (ui.sessionStream.getSnapshot("integrator") as any).observation?.owner,
     ).toBe("NEW");
     ui.dispose();
   });
@@ -2713,13 +2713,13 @@ describe("NexusUi session runtime contract", () => {
     const { ctx } = fakeCtx({
       ...CONNECTED,
       queue_snapshot: {
-        target: "harbor",
-        sessionId: "s_harbor",
+        target: "integrator",
+        sessionId: "s_integrator",
         seq: 0,
         revision: 0,
         commands: [],
         observation: {
-          sessionId: "s_harbor",
+          sessionId: "s_integrator",
           state: "nativeOpen",
           owner: "A",
           revision: 1,
@@ -2729,9 +2729,9 @@ describe("NexusUi session runtime contract", () => {
     });
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
-    ui.sessionStream.bindRuntimeSession("harbor", "s_harbor");
-    await ui.refreshQueueProjection("harbor");
-    expect(ui.sessionStream.getSnapshot("harbor").turnActive).toBe(true);
+    ui.sessionStream.bindRuntimeSession("integrator", "s_integrator");
+    await ui.refreshQueueProjection("integrator");
+    expect(ui.sessionStream.getSnapshot("integrator").turnActive).toBe(true);
     ui.dispose();
   });
 
@@ -2750,16 +2750,16 @@ describe("NexusUi session runtime contract", () => {
       const ui = new NexusUi(ctx);
       await ui.store.refresh();
       invoke.mockClear();
-      const old = { agentId: "a_harbor", sessionId: "s_old" };
+      const old = { agentId: "a_integrator", sessionId: "s_old" };
       const action =
         operation === "send"
-          ? ui.send("session", "harbor", "draft", { sessionAuthority: old })
+          ? ui.send("session", "integrator", "draft", { sessionAuthority: old })
           : operation === "steer"
-            ? ui.steerSession("harbor", "draft", "stable", old)
+            ? ui.steerSession("integrator", "draft", "stable", old)
             : operation === "interrupt"
-              ? ui.interruptSession("harbor", "stable", old)
+              ? ui.interruptSession("integrator", "stable", old)
               : ui.mutateQueue(
-                  "harbor",
+                  "integrator",
                   operation as "cancel",
                   { commandId: "cmd", expectedRevision: 1 },
                   old,
@@ -2791,7 +2791,7 @@ describe("NexusUi session runtime contract", () => {
       const ui = new NexusUi(ctx);
       await ui.store.refresh();
       invoke.mockClear();
-      await expect(ui.send("session", "harbor", "draft")).rejects.toThrow();
+      await expect(ui.send("session", "integrator", "draft")).rejects.toThrow();
       expect(invoke).not.toHaveBeenCalled();
       ui.dispose();
     },
@@ -2819,10 +2819,10 @@ describe("NexusUi session runtime contract", () => {
         await ui.store.refresh();
         const action =
           operation === "send"
-            ? ui.send("session", "harbor", "draft", { clientMessageId: "stable" })
+            ? ui.send("session", "integrator", "draft", { clientMessageId: "stable" })
             : operation === "steer"
-              ? ui.steerSession("harbor", "draft", "stable")
-              : ui.interruptSession("harbor", "stable");
+              ? ui.steerSession("integrator", "draft", "stable")
+              : ui.interruptSession("integrator", "stable");
         if (operation === "send" || operation === "steer")
           await expect(action).resolves.toBeUndefined();
         else
@@ -2830,13 +2830,13 @@ describe("NexusUi session runtime contract", () => {
         expect(invoke).toHaveBeenCalledWith(
           operation === "send" ? "prompt" : operation,
           expect.objectContaining({
-            agentId: "a_harbor",
-            sessionId: "s_harbor",
+            agentId: "a_integrator",
+            sessionId: "s_integrator",
             expectedGatewayUrl: "http://g",
           }),
         );
         if (operation === "send" || operation === "steer")
-          expect(ui.queueProjection("harbor").messages).toEqual([
+          expect(ui.queueProjection("integrator").messages).toEqual([
             expect.objectContaining({
               clientMessageId: "stable",
               deliveryEvidence:
@@ -2844,7 +2844,7 @@ describe("NexusUi session runtime contract", () => {
             }),
           ]);
         else
-          expect(ui.sessionStream.getSnapshot("harbor").queueCommands.size).toBe(
+          expect(ui.sessionStream.getSnapshot("integrator").queueCommands.size).toBe(
             0,
           );
         ui.dispose();
@@ -2868,16 +2868,16 @@ describe("NexusUi session runtime contract", () => {
     const { ctx, invoke } = fakeCtx(responses);
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
-    const action = ui.steerSession("harbor", "original", "original-id");
+    const action = ui.steerSession("integrator", "original", "original-id");
     const handled = expect(action).resolves.toBeUndefined();
     responses.members = { members: CONNECTED.members.members.map((member) => ({ ...member, sessionId: "s_new" })) };
     await ui.store.refresh();
-    if (settlement === "resolve") pending.resolve({ sessionId: "s_harbor", accepted: true });
+    if (settlement === "resolve") pending.resolve({ sessionId: "s_integrator", accepted: true });
     else pending.reject(new Error("old reply lost"));
     await handled;
     expect(invoke.mock.calls.filter(([verb]) => verb === "steer")).toHaveLength(1);
     expect(invoke.mock.calls.filter(([verb]) => verb === "prompt")).toHaveLength(0);
-    expect([...ui.sessionStream.getSnapshot("harbor").queueCommands.values()].some((row) => row.sessionId === "s_new")).toBe(false);
+    expect([...ui.sessionStream.getSnapshot("integrator").queueCommands.values()].some((row) => row.sessionId === "s_new")).toBe(false);
     ui.dispose();
   });
 
@@ -2898,10 +2898,10 @@ describe("NexusUi session runtime contract", () => {
         await ui.store.refresh();
         const action =
           operation === "send"
-            ? ui.send("session", "harbor", "draft", { clientMessageId: "stable" })
+            ? ui.send("session", "integrator", "draft", { clientMessageId: "stable" })
             : operation === "steer"
-              ? ui.steerSession("harbor", "draft", "stable")
-              : ui.interruptSession("harbor", "stable");
+              ? ui.steerSession("integrator", "draft", "stable")
+              : ui.interruptSession("integrator", "stable");
         const rejected =
           operation === "send" || operation === "steer"
             ? expect(action).resolves.toBeUndefined()
@@ -2923,14 +2923,14 @@ describe("NexusUi session runtime contract", () => {
                 receipt: {
                   commandId: "cmd",
                   clientMessageId: "stable",
-                  sessionId: "s_harbor",
+                  sessionId: "s_integrator",
                   state: "queued",
                   revision: 1,
                   seq: 1,
                 },
               }
             : {}),
-          sessionId: "s_harbor",
+          sessionId: "s_integrator",
           clientMessageId: "stable",
           commandId: "cmd",
           state: "queued",
@@ -2944,15 +2944,15 @@ describe("NexusUi session runtime contract", () => {
           ),
         ).toHaveLength(1);
         expect(
-          ui.sessionStream.getSnapshot("harbor").queueCommands.has("cmd"),
+          ui.sessionStream.getSnapshot("integrator").queueCommands.has("cmd"),
         ).toBe(false);
         if (operation === "send" || operation === "steer")
           expect(
-            ui.sessionStream.getSnapshot("harbor").queueCommands.get("stable")
+            ui.sessionStream.getSnapshot("integrator").queueCommands.get("stable")
               ?.sessionId,
-          ).toBe("s_harbor");
+          ).toBe("s_integrator");
         else
-          expect(ui.sessionStream.getSnapshot("harbor").queueCommands.size).toBe(
+          expect(ui.sessionStream.getSnapshot("integrator").queueCommands.size).toBe(
             0,
           );
         ui.dispose();
@@ -2962,7 +2962,7 @@ describe("NexusUi session runtime contract", () => {
 
   const reorderCommands = ["A", "B"].map((commandId) => ({
     commandId,
-    sessionId: "s_harbor",
+    sessionId: "s_integrator",
     text: commandId,
     state: "queued" as const,
     createdAt: 1,
@@ -2978,7 +2978,7 @@ describe("NexusUi session runtime contract", () => {
         ...CONNECTED,
         queue_mutate: {
           commandId: null,
-          sessionId: "s_harbor",
+          sessionId: "s_integrator",
           state: "queued",
           steerCapability: "none",
           seq: 5,
@@ -2987,17 +2987,17 @@ describe("NexusUi session runtime contract", () => {
       });
       const ui = new NexusUi(ctx);
       await ui.store.refresh();
-      ui.sessionStream.bindRuntimeSession("harbor", "s_harbor");
+      ui.sessionStream.bindRuntimeSession("integrator", "s_integrator");
       ui.sessionStream.apply({
-        session: "harbor",
-        runtimeSessionId: "s_harbor",
+        session: "integrator",
+        runtimeSessionId: "s_integrator",
         op: "queue_snapshot",
         commands: reorderCommands,
         queueSequence: 1,
       });
       let settled = false;
       const result = ui
-        .mutateQueue("harbor", "reorder", {
+        .mutateQueue("integrator", "reorder", {
           commandIds: ["B", "A"],
           expectedRevision: 1,
         })
@@ -3018,12 +3018,12 @@ describe("NexusUi session runtime contract", () => {
       );
       expect(settled).toBe(false);
       expect([
-        ...ui.sessionStream.getSnapshot("harbor").queueCommands.keys(),
+        ...ui.sessionStream.getSnapshot("integrator").queueCommands.keys(),
       ]).toEqual(["A", "B"]);
       if (scenario === "newer concurrent") {
         ui.sessionStream.apply({
-          session: "harbor",
-          runtimeSessionId: "s_harbor",
+          session: "integrator",
+          runtimeSessionId: "s_integrator",
           op: "queue_snapshot",
           commands: reorderCommands,
           queueSequence: 6,
@@ -3033,7 +3033,7 @@ describe("NexusUi session runtime contract", () => {
         read.reject(new Error("command revision changed during snapshot read"));
       else
         read.resolve({
-          sessionId: "s_harbor",
+          sessionId: "s_integrator",
           steerCapability: "none",
           seq: scenario === "below" ? 4 : 5,
           revision: 5,
@@ -3046,7 +3046,7 @@ describe("NexusUi session runtime contract", () => {
         );
       else expect(error).toBeNull();
       expect([
-        ...ui.sessionStream.getSnapshot("harbor").queueCommands.keys(),
+        ...ui.sessionStream.getSnapshot("integrator").queueCommands.keys(),
       ]).toEqual(scenario === "equal" ? ["B", "A"] : ["A", "B"]);
       expect(
         invoke.mock.calls.filter(([verb]) => verb === "queue_mutate"),
@@ -3071,19 +3071,19 @@ describe("NexusUi session runtime contract", () => {
       });
       const ui = new NexusUi(ctx);
       await ui.store.refresh();
-      const authority = { agentId: "a_harbor", sessionId: "s_harbor" };
-      const oldKey = ui.sessionLaneKey("harbor", authority);
-      ui.sessionStream.bindRuntimeSession(oldKey, "s_harbor");
+      const authority = { agentId: "a_integrator", sessionId: "s_integrator" };
+      const oldKey = ui.sessionLaneKey("integrator", authority);
+      ui.sessionStream.bindRuntimeSession(oldKey, "s_integrator");
       ui.sessionStream.apply({
-        session: "harbor",
+        session: "integrator",
         laneKey: oldKey,
-        runtimeSessionId: "s_harbor",
+        runtimeSessionId: "s_integrator",
         op: "queue_snapshot",
         commands: reorderCommands,
         queueSequence: 1,
       });
       const result = ui.mutateQueue(
-        "harbor",
+        "integrator",
         "reorder",
         { commandIds: ["B", "A"] },
         authority,
@@ -3091,7 +3091,7 @@ describe("NexusUi session runtime contract", () => {
       if (phase === "read") {
         mutation.resolve({
           commandId: null,
-          sessionId: "s_harbor",
+          sessionId: "s_integrator",
           state: "queued",
           steerCapability: "none",
           seq: 5,
@@ -3104,17 +3104,17 @@ describe("NexusUi session runtime contract", () => {
       }
       gateway = "http://replacement";
       await ui.store.refresh();
-      const replacementKey = ui.sessionLaneKey("harbor", authority);
+      const replacementKey = ui.sessionLaneKey("integrator", authority);
       const replacement = ui.sessionStream.getSnapshot(replacementKey);
       mutation.resolve({
         commandId: null,
-        sessionId: "s_harbor",
+        sessionId: "s_integrator",
         state: "queued",
         steerCapability: "none",
         seq: 5,
       });
       read.resolve({
-        sessionId: "s_harbor",
+        sessionId: "s_integrator",
         seq: 5,
         commands: [...reorderCommands].reverse(),
       });
@@ -3143,7 +3143,7 @@ describe("NexusUi session runtime contract", () => {
           commandId: null,
           ...(foreign === "missing receipt session"
             ? {}
-            : { sessionId: foreign === "receipt" ? "s_foreign" : "s_harbor" }),
+            : { sessionId: foreign === "receipt" ? "s_foreign" : "s_integrator" }),
           state: "queued",
           steerCapability: "none",
           seq: 5,
@@ -3157,17 +3157,17 @@ describe("NexusUi session runtime contract", () => {
       });
       const ui = new NexusUi(ctx);
       await ui.store.refresh();
-      ui.sessionStream.bindRuntimeSession("harbor", "s_harbor");
+      ui.sessionStream.bindRuntimeSession("integrator", "s_integrator");
       ui.sessionStream.apply({
-        session: "harbor",
-        runtimeSessionId: "s_harbor",
+        session: "integrator",
+        runtimeSessionId: "s_integrator",
         op: "queue_snapshot",
         commands: reorderCommands,
         queueSequence: 1,
       });
-      const before = ui.sessionStream.getSnapshot("harbor");
+      const before = ui.sessionStream.getSnapshot("integrator");
       const error = await ui
-        .mutateQueue("harbor", "reorder", { commandIds: ["B", "A"] })
+        .mutateQueue("integrator", "reorder", { commandIds: ["B", "A"] })
         .catch((error: unknown) => error);
       expect(error).toBeInstanceOf(Error);
       if (foreign === "snapshot") {
@@ -3180,7 +3180,7 @@ describe("NexusUi session runtime contract", () => {
         );
         expect(String(error)).not.toMatch(/accepted/iu);
       }
-      expect(ui.sessionStream.getSnapshot("harbor")).toBe(before);
+      expect(ui.sessionStream.getSnapshot("integrator")).toBe(before);
       expect(
         invoke.mock.calls.filter(([verb]) => verb === "queue_mutate"),
       ).toHaveLength(1);
@@ -3205,14 +3205,14 @@ describe("NexusUi session runtime contract", () => {
       });
       const ui = new NexusUi(ctx);
       await ui.store.refresh();
-      ui.sessionStream.bindRuntimeSession("harbor", "s_harbor");
-      const result = ui.mutateQueue("harbor", "reorder", {
+      ui.sessionStream.bindRuntimeSession("integrator", "s_integrator");
+      const result = ui.mutateQueue("integrator", "reorder", {
         commandIds: ["B", "A"],
       });
       if (phase === "read") {
         mutation.resolve({
           commandId: null,
-          sessionId: "s_harbor",
+          sessionId: "s_integrator",
           state: "queued",
           steerCapability: "none",
           seq: 5,
@@ -3223,18 +3223,18 @@ describe("NexusUi session runtime contract", () => {
           ).toHaveLength(1),
         );
       }
-      ui.sessionStream.bindRuntimeSession("harbor", "s_replacement");
-      const replacement = ui.sessionStream.getSnapshot("harbor");
+      ui.sessionStream.bindRuntimeSession("integrator", "s_replacement");
+      const replacement = ui.sessionStream.getSnapshot("integrator");
       mutation.resolve({
         commandId: null,
-        sessionId: "s_harbor",
+        sessionId: "s_integrator",
         state: "queued",
         steerCapability: "none",
         seq: 5,
       });
-      read.resolve({ sessionId: "s_harbor", seq: 5, commands: reorderCommands });
+      read.resolve({ sessionId: "s_integrator", seq: 5, commands: reorderCommands });
       await result;
-      expect(ui.sessionStream.getSnapshot("harbor")).toBe(replacement);
+      expect(ui.sessionStream.getSnapshot("integrator")).toBe(replacement);
       expect(
         invoke.mock.calls.filter(([verb]) => verb === "queue_snapshot"),
       ).toHaveLength(phase === "read" ? 1 : 0);
@@ -3246,19 +3246,19 @@ describe("NexusUi session runtime contract", () => {
     (op) => {
       const { ctx, invoke } = fakeCtx(CONNECTED);
       const ui = new NexusUi(ctx);
-      ui.sessionStream.bindRuntimeSession("harbor", "s_harbor");
+      ui.sessionStream.bindRuntimeSession("integrator", "s_integrator");
       ui.markQueueFailed(
-        "harbor",
+        "integrator",
         "same text",
         "client-A",
         new Error("local failure"),
       );
-      ui.markQueueSaving("harbor", "same text", "client-B");
-      ui.dismissQueueMessage("harbor", "client-A");
+      ui.markQueueSaving("integrator", "same text", "client-B");
+      ui.dismissQueueMessage("integrator", "client-A");
       const command = {
         commandId: "durable-A",
         clientMessageId: "client-A",
-        sessionId: "s_harbor",
+        sessionId: "s_integrator",
         correlationOwned: true,
         text: "same text",
         state: "claimed" as const,
@@ -3267,23 +3267,23 @@ describe("NexusUi session runtime contract", () => {
         revision: 3,
       };
       ui.sessionStream.apply({
-        session: "harbor",
+        session: "integrator",
         op,
-        runtimeSessionId: "s_harbor",
+        runtimeSessionId: "s_integrator",
         correlationCurrent: true,
         command,
         commands: [command],
         queueSequence: 3,
       });
       expect(
-        ui.queueProjection("harbor").messages.map((message) => message.id),
+        ui.queueProjection("integrator").messages.map((message) => message.id),
       ).toEqual(["client-B"]);
       expect(
-        ui.sessionStream.getSnapshot("harbor").queueCommands.get("durable-A")
+        ui.sessionStream.getSnapshot("integrator").queueCommands.get("durable-A")
           ?.state,
       ).toBe("claimed");
       expect(
-        ui.sessionStream.getSnapshot("harbor").queueCommands.has("client-A"),
+        ui.sessionStream.getSnapshot("integrator").queueCommands.has("client-A"),
       ).toBe(false);
       expect(invoke).not.toHaveBeenCalled();
     },
@@ -3294,7 +3294,7 @@ describe("NexusUi session runtime contract", () => {
     (owned) => {
       const { ctx } = fakeCtx(CONNECTED);
       const ui = new NexusUi(ctx);
-      ui.sessionStream.bindRuntimeSession("harbor", "s_harbor");
+      ui.sessionStream.bindRuntimeSession("integrator", "s_integrator");
       const command = {
         commandId: "local-A",
         text: "same",
@@ -3302,32 +3302,32 @@ describe("NexusUi session runtime contract", () => {
         createdAt: 1,
       };
       ui.sessionStream.apply({
-        session: "harbor",
+        session: "integrator",
         op: "queue_transition",
         command,
       });
-      ui.dismissQueueMessage("harbor", "local-A");
+      ui.dismissQueueMessage("integrator", "local-A");
       ui.sessionStream.apply({
-        session: "harbor",
+        session: "integrator",
         op: "queue_transition",
         command: { ...command, clientMessageId: "client-A" },
       });
       ui.sessionStream.apply({
-        session: "harbor",
+        session: "integrator",
         op: "queue_transition",
-        runtimeSessionId: "s_harbor",
+        runtimeSessionId: "s_integrator",
         correlationCurrent: true,
         command: {
           ...command,
           commandId: "durable-A",
           clientMessageId: "client-A",
-          sessionId: "s_harbor",
+          sessionId: "s_integrator",
           correlationOwned: owned,
           sequence: 2,
           state: "claimed",
         },
       });
-      expect(ui.queueProjection("harbor").messages).toEqual(
+      expect(ui.queueProjection("integrator").messages).toEqual(
         owned
           ? []
           : [
@@ -3338,7 +3338,7 @@ describe("NexusUi session runtime contract", () => {
             ],
       );
       expect(
-        ui.sessionStream.getSnapshot("harbor").queueCommands.get("durable-A")
+        ui.sessionStream.getSnapshot("integrator").queueCommands.get("durable-A")
           ?.state,
       ).toBe("claimed");
     },
@@ -3347,8 +3347,8 @@ describe("NexusUi session runtime contract", () => {
   it("isolates queue dismissal by exact lane and resets it with the runtime binding", () => {
     const { ctx } = fakeCtx(CONNECTED);
     const ui = new NexusUi(ctx);
-    const old = { agentId: "a_harbor", sessionId: "old" };
-    const next = { agentId: "a_harbor", sessionId: "new" };
+    const old = { agentId: "a_integrator", sessionId: "old" };
+    const next = { agentId: "a_integrator", sessionId: "new" };
     const command = {
       commandId: "A",
       clientMessageId: "client-A",
@@ -3358,17 +3358,17 @@ describe("NexusUi session runtime contract", () => {
       sequence: 1,
     };
     for (const authority of [old, next]) {
-      const key = ui.sessionLaneKey("harbor", authority);
+      const key = ui.sessionLaneKey("integrator", authority);
       ui.sessionStream.bindRuntimeSession(key, authority.sessionId);
       ui.sessionStream.apply({ session: key, op: "queue_transition", command });
     }
-    ui.dismissQueueMessage("harbor", "A", old);
-    expect(ui.queueProjection("harbor", old).messages).toEqual([]);
-    expect(ui.queueProjection("harbor", next).messages).toHaveLength(1);
-    const key = ui.sessionLaneKey("harbor", old);
+    ui.dismissQueueMessage("integrator", "A", old);
+    expect(ui.queueProjection("integrator", old).messages).toEqual([]);
+    expect(ui.queueProjection("integrator", next).messages).toHaveLength(1);
+    const key = ui.sessionLaneKey("integrator", old);
     ui.sessionStream.bindRuntimeSession(key, "replacement");
     ui.sessionStream.apply({ session: key, op: "queue_transition", command });
-    expect(ui.queueProjection("harbor", old).messages).toHaveLength(1);
+    expect(ui.queueProjection("integrator", old).messages).toHaveLength(1);
   });
 
   describe("activity read freshness", () => {
@@ -3389,8 +3389,8 @@ describe("NexusUi session runtime contract", () => {
       const responses = {
         ...CONNECTED,
         queue_snapshot: {
-          target: "harbor",
-          sessionId: "s_harbor",
+          target: "integrator",
+          sessionId: "s_integrator",
           sourceGeneration: "z-old",
           seq: 1,
           commands: [],
@@ -3403,18 +3403,18 @@ describe("NexusUi session runtime contract", () => {
       const { ctx, emit } = fakeCtx(responses);
       const ui = new NexusUi(ctx);
       await ui.store.refresh();
-      await ui.refreshQueueProjection("harbor");
+      await ui.refreshQueueProjection("integrator");
       const old = {
-        session: "harbor",
+        session: "integrator",
         gateway: "http://g",
-        agentId: "a_harbor",
-        runtimeSessionId: "s_harbor",
+        agentId: "a_integrator",
+        runtimeSessionId: "s_integrator",
         sourceGeneration: "z-old",
         op: "queue_transition",
         command: {
           commandId: "old-command",
           clientMessageId: "same",
-          sessionId: "s_harbor",
+          sessionId: "s_integrator",
           state: "failed",
           text: "old caller",
           seq: 2,
@@ -3426,13 +3426,13 @@ describe("NexusUi session runtime contract", () => {
       };
       emit("session-stream", old); // emitted, but still in the 16 ms batch
       const login = ui.completeFirstBoot("new human", "fixture");
-      ui.markQueueSaving("harbor", "new caller original", "same");
+      ui.markQueueSaving("integrator", "new caller original", "same");
       emit("session-stream", old); // ingress during login
       finishLogin({ sourceGeneration: "a-new" });
       await login;
       emit("session-stream", old); // saved old callback after login
       await vi.advanceTimersByTimeAsync(16);
-      expect(ui.queueProjection("harbor").messages).toEqual([
+      expect(ui.queueProjection("integrator").messages).toEqual([
         expect.objectContaining({
           content: "new caller original",
           state: "saving",
@@ -3454,20 +3454,20 @@ describe("NexusUi session runtime contract", () => {
       });
       const ui = new NexusUi(ctx);
       await ui.store.refresh();
-      const oldRead = ui.refreshQueueProjection("harbor");
+      const oldRead = ui.refreshQueueProjection("integrator");
       const rejected = expect(oldRead).rejects.toThrow(/authentication source/);
       await ui.completeFirstBoot("new human", "fixture");
-      ui.markQueueSaving("harbor", "new original", "same");
+      ui.markQueueSaving("integrator", "new original", "same");
       finishRead({
-        target: "harbor",
-        sessionId: "s_harbor",
+        target: "integrator",
+        sessionId: "s_integrator",
         sourceGeneration: "old",
         seq: 2,
         commands: [
           {
             commandId: "old",
             clientMessageId: "same",
-            sessionId: "s_harbor",
+            sessionId: "s_integrator",
             state: "failed",
             seq: 2,
             revision: 2,
@@ -3476,7 +3476,7 @@ describe("NexusUi session runtime contract", () => {
         ],
       });
       await rejected;
-      expect(ui.queueProjection("harbor").messages[0]).toMatchObject({
+      expect(ui.queueProjection("integrator").messages[0]).toMatchObject({
         state: "saving",
         content: "new original",
       });
@@ -3495,7 +3495,7 @@ describe("NexusUi session runtime contract", () => {
       ui: NexusUi,
       cached: boolean,
       turnActive: boolean,
-      key = "harbor",
+      key = "integrator",
     ) {
       ui.sessionStream.seed(
         key,
@@ -3555,21 +3555,21 @@ describe("NexusUi session runtime contract", () => {
         await ui.store.refresh();
         const live = !observed;
         seedActivity(ui, cached, sameValue ? live : observed);
-        const read = ui.bootstrapSession("harbor", null, false);
+        const read = ui.bootstrapSession("integrator", null, false);
         expect(invoke).toHaveBeenCalledWith("observe_tail", expect.anything(), { read: true });
         await Promise.resolve();
         emit("session-stream", {
-          session: "harbor",
+          session: "integrator",
           op: "turn_active",
           turnActive: live,
         });
         await vi.advanceTimersByTimeAsync(16);
-        expect(ui.turnActive("harbor")).toBe(live);
+        expect(ui.turnActive("integrator")).toBe(live);
         releaseHistory(historyPage);
         await read;
-        expect(ui.turnActive("harbor")).toBe(live);
+        expect(ui.turnActive("integrator")).toBe(live);
         expect(
-          ui.sessionStream.getSnapshot("harbor").queueCommands.has("queued"),
+          ui.sessionStream.getSnapshot("integrator").queueCommands.has("queued"),
         ).toBe(true);
         ui.dispose();
       },
@@ -3590,12 +3590,12 @@ describe("NexusUi session runtime contract", () => {
         const ui = new NexusUi(ctx);
         await ui.store.refresh();
         seedActivity(ui, cached, false);
-        const read = ui.bootstrapSession("harbor", null, false);
-        ui.sessionStream.discard("harbor");
-        ui.sessionStream.bindRuntimeSession("harbor", "replacement");
+        const read = ui.bootstrapSession("integrator", null, false);
+        ui.sessionStream.discard("integrator");
+        ui.sessionStream.bindRuntimeSession("integrator", "replacement");
         releaseHistory(historyPage);
         await read;
-        expect(ui.turnActive("harbor")).toBe(false);
+        expect(ui.turnActive("integrator")).toBe(false);
         ui.dispose();
       },
     );
@@ -3615,8 +3615,8 @@ describe("NexusUi session runtime contract", () => {
         const { ctx } = fakeCtx(responses);
         const ui = new NexusUi(ctx);
         await ui.store.refresh();
-        const oldAuthority = { agentId: "a_harbor", sessionId: "s_harbor" };
-        const read = ui.bootstrapSession("harbor", "s_harbor", false, oldAuthority);
+        const oldAuthority = { agentId: "a_integrator", sessionId: "s_integrator" };
+        const read = ui.bootstrapSession("integrator", "s_integrator", false, oldAuthority);
         if (changed === "gateway")
           responses.status = {
             ...CONNECTED.status,
@@ -3629,14 +3629,14 @@ describe("NexusUi session runtime contract", () => {
         await ui.store.refresh();
         const currentAuthority = {
           ...oldAuthority,
-          sessionId: changed === "session" ? "s_new" : "s_harbor",
+          sessionId: changed === "session" ? "s_new" : "s_integrator",
         };
-        const key = ui.sessionLaneKey("harbor", currentAuthority);
+        const key = ui.sessionLaneKey("integrator", currentAuthority);
         ui.sessionStream.bindRuntimeSession(key, currentAuthority.sessionId);
         seedActivity(ui, false, false, key);
         releaseHistory(historyPage);
         await read;
-        expect(ui.turnActive("harbor", currentAuthority)).toBe(false);
+        expect(ui.turnActive("integrator", currentAuthority)).toBe(false);
         ui.dispose();
       },
     );
@@ -3655,8 +3655,8 @@ describe("NexusUi session runtime contract", () => {
         const ui = new NexusUi(ctx);
         await ui.store.refresh();
         seedActivity(ui, cached, true);
-        await ui.bootstrapSession("harbor", null, false);
-        expect(ui.turnActive("harbor")).toBe(true);
+        await ui.bootstrapSession("integrator", null, false);
+        expect(ui.turnActive("integrator")).toBe(true);
         ui.dispose();
       },
     );
@@ -3676,16 +3676,16 @@ describe("NexusUi session runtime contract", () => {
         const ui = new NexusUi(ctx);
         await ui.store.refresh();
         seedActivity(ui, cached, false);
-        const read = ui.bootstrapSession("harbor", null, false);
+        const read = ui.bootstrapSession("integrator", null, false);
         emit("session-stream", {
-          session: "harbor",
+          session: "integrator",
           op: "upsert",
           row: { id: "live-row", role: "agent", when: 1, text: "new row" },
         });
         await vi.advanceTimersByTimeAsync(16);
         releaseHistory(historyPage);
         await read;
-        expect(ui.turnActive("harbor")).toBe(true);
+        expect(ui.turnActive("integrator")).toBe(true);
         ui.dispose();
       },
     );
@@ -3695,19 +3695,19 @@ describe("NexusUi session runtime contract", () => {
     const { ctx, invoke } = fakeCtx({
       ...CONNECTED,
       rename_agent: {
-        agentId: "a_harbor",
-        sessionId: "s_harbor",
+        agentId: "a_integrator",
+        sessionId: "s_integrator",
         name: "apollo",
-        previous: "harbor",
+        previous: "integrator",
       },
     });
     const ui = new NexusUi(ctx);
 
-    const renamed = await ui.renameAgent("a_harbor", "harbor", "apollo");
+    const renamed = await ui.renameAgent("a_integrator", "integrator", "apollo");
 
     expect(renamed).toBe("apollo");
     expect(invoke).toHaveBeenCalledWith("rename_agent", {
-      source: "a_harbor",
+      source: "a_integrator",
       newName: "apollo",
     });
   });
@@ -3716,24 +3716,24 @@ describe("NexusUi session runtime contract", () => {
     const { ctx } = fakeCtx({
       ...CONNECTED,
       rename_agent: {
-        agentId: "a_harbor",
-        sessionId: "s_harbor",
+        agentId: "a_integrator",
+        sessionId: "s_integrator",
         name: "apollo",
-        previous: "harbor",
+        previous: "integrator",
       },
     });
     const ui = new NexusUi(ctx);
-    ui.openConversation("session", "harbor");
+    ui.openConversation("session", "integrator");
     const openRenamed = vi
       .spyOn(ui, "openAgentSession")
       .mockImplementation(() => {});
 
-    await ui.renameAgent("a_harbor", "harbor", "apollo");
+    await ui.renameAgent("a_integrator", "integrator", "apollo");
 
     expect(openRenamed).toHaveBeenCalledOnce();
     expect(openRenamed).toHaveBeenCalledWith("apollo", {
-      agentId: "a_harbor",
-      sessionId: "s_harbor",
+      agentId: "a_integrator",
+      sessionId: "s_integrator",
     });
   });
 
@@ -3753,9 +3753,9 @@ describe("NexusUi session runtime contract", () => {
     });
     const ui = new NexusUi(ctx);
 
-    await ui.killAgent("a_harbor");
+    await ui.killAgent("a_integrator");
 
-    expect(invoke).toHaveBeenCalledWith("kill_agent", { name: "a_harbor" });
+    expect(invoke).toHaveBeenCalledWith("kill_agent", { name: "a_integrator" });
     expect(membersRead).toBe(2);
     expect(ctx.nav.openSurface).not.toHaveBeenCalled();
   });
@@ -3768,15 +3768,15 @@ describe("NexusUi session runtime contract", () => {
       members: { members: [] },
     });
     const ui = new NexusUi(ctx);
-    ui.openConversation("session", "harbor");
+    ui.openConversation("session", "integrator");
     vi.mocked(ctx.nav.openSurface).mockClear();
 
-    await ui.deleteAgent("a_harbor", "harbor");
+    await ui.deleteAgent("a_integrator", "integrator");
 
-    expect(invoke).toHaveBeenCalledWith("delete_agent", { name: "a_harbor" });
+    expect(invoke).toHaveBeenCalledWith("delete_agent", { name: "a_integrator" });
     expect(invoke).toHaveBeenCalledWith("observe_stop", {
-      name: "harbor",
-      agentId: "a_harbor",
+      name: "integrator",
+      agentId: "a_integrator",
     }, { cleanup: expect.anything() });
     expect(ui.activeLane()).toBeNull();
     expect(ctx.nav.openSurface).toHaveBeenCalledWith(
@@ -3788,7 +3788,7 @@ describe("NexusUi session runtime contract", () => {
 
   it("delayed deletion does not stop a replacement's same-name reader", async () => {
     const original = CONNECTED.members.members[0]!;
-    const replacement = { ...original, agentId: "a_harbor_new", sessionId: "s_harbor_new" };
+    const replacement = { ...original, agentId: "a_integrator_new", sessionId: "s_integrator_new" };
     let roster = [original];
     let replacementReaderRunning = false;
     let resolveDelete!: () => void;
@@ -3851,7 +3851,7 @@ describe("NexusUi session runtime contract", () => {
 
   it("successful durable deletion hides the same agent across stale session rollover", async () => {
     const original = CONNECTED.members.members[0]!;
-    const advanced = { ...original, sessionId: "s_harbor_new" };
+    const advanced = { ...original, sessionId: "s_integrator_new" };
     let roster = [original];
     const { ctx } = fakeCtx({
       ...CONNECTED,
@@ -3879,7 +3879,7 @@ describe("NexusUi session runtime contract", () => {
       status: {
         ...CONNECTED.status,
         writeAuthenticated: true,
-        localOperatorName: "owner",
+        localOperatorName: "supervisor",
         localOperatorProject: "default",
       },
       runtimes: { runtimes: [] },
@@ -3889,19 +3889,19 @@ describe("NexusUi session runtime contract", () => {
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
     try {
-      await ui.deleteAgent("a_harbor", "harbor");
+      await ui.deleteAgent("a_integrator", "integrator");
       expect(invoke).toHaveBeenCalledWith("delete_agent", {
-        name: "a_harbor",
+        name: "a_integrator",
         expectedGatewayUrl: "http://g",
         expectedOperator: {
-          localOperatorName: "owner",
+          localOperatorName: "supervisor",
           localOperatorProject: "default",
         },
       });
       expect(invoke).toHaveBeenCalledWith("observe_stop", {
-        name: "harbor",
-        agentId: "a_harbor",
-        sessionId: "s_harbor",
+        name: "integrator",
+        agentId: "a_integrator",
+        sessionId: "s_integrator",
         gateway: "http://g",
       }, { cleanup: expect.anything() });
     } finally {
@@ -3936,7 +3936,7 @@ describe("NexusUi session runtime contract", () => {
     const login = ui.completeFirstBoot("new", "fake-password");
     try {
       expect(installedPrincipal).toBe("new");
-      await ui.deleteAgent("a_harbor", "harbor").catch(() => undefined);
+      await ui.deleteAgent("a_integrator", "integrator").catch(() => undefined);
       expect(destructiveDispatches).toEqual([]);
     } finally {
       releaseLogin();
@@ -3970,7 +3970,7 @@ describe("NexusUi session runtime contract", () => {
 
   it("a durable deletion also retires the active rolled-over session of that same agent", async () => {
     const original = CONNECTED.members.members[0]!;
-    const advanced = { ...original, sessionId: "s_harbor_advanced" };
+    const advanced = { ...original, sessionId: "s_integrator_advanced" };
     let roster = [original];
     let finishDelete!: () => void;
     const pendingDelete = new Promise<{ ok: true }>((resolve) => {
@@ -4024,9 +4024,9 @@ describe("NexusUi session runtime contract", () => {
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
     try {
-      await ui.deleteAgent("a_harbor", "harbor");
+      await ui.deleteAgent("a_integrator", "integrator");
       expect(invoke).toHaveBeenCalledWith("delete_agent", {
-        name: "a_harbor",
+        name: "a_integrator",
         expectedGatewayUrl: "http://g",
         expectedSourceGeneration: "gen-witness-1",
       });
@@ -4044,7 +4044,7 @@ describe("NexusUi session runtime contract", () => {
       status: () => ({
         ...CONNECTED.status,
         writeAuthenticated: true,
-        localOperatorName: "owner",
+        localOperatorName: "supervisor",
         localOperatorProject: "default",
         sourceGeneration,
       }),
@@ -4073,12 +4073,12 @@ describe("NexusUi session runtime contract", () => {
         sourceEpoch: before.sourceEpoch ?? 0,
         rosterEpoch: before.rosterEpoch ?? null,
         sourceGeneration: before.status?.sourceGeneration ?? null,
-        agentId: "a_harbor",
-        sessionId: "s_harbor",
+        agentId: "a_integrator",
+        sessionId: "s_integrator",
       };
 
       holdMembers = true;
-      const loginPromise = ui.completeFirstBoot("owner", "password");
+      const loginPromise = ui.completeFirstBoot("supervisor", "password");
       await vi.waitFor(() => {
         expect(ui.store.getSnapshot().sourceEpoch).toBeGreaterThan(
           capturedConsent.sourceEpoch,
@@ -4088,7 +4088,7 @@ describe("NexusUi session runtime contract", () => {
       // and prior consent cannot dispatch delete_agent.
       expect(ui.store.getSnapshot().rosterEpoch).toBeNull();
       await expect(
-        ui.deleteAgentConfirmed("a_harbor", "harbor", capturedConsent),
+        ui.deleteAgentConfirmed("a_integrator", "integrator", capturedConsent),
       ).rejects.toThrow(/Sign-in is in progress|Roster is refreshing|authority changed|authentication changed/i);
 
       pendingMembers.release?.();
@@ -4101,7 +4101,7 @@ describe("NexusUi session runtime contract", () => {
       // Even after the new-generation roster finishes, the prior confirmation's
       // consent cannot silently capture "gen-2".
       await expect(
-        ui.deleteAgentConfirmed("a_harbor", "harbor", capturedConsent),
+        ui.deleteAgentConfirmed("a_integrator", "integrator", capturedConsent),
       ).rejects.toThrow(/authority changed|authentication changed/i);
       expect(invoke).not.toHaveBeenCalledWith("delete_agent", expect.anything());
     } finally {
@@ -4128,13 +4128,13 @@ describe("NexusUi session runtime contract", () => {
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
     try {
-      await ui.deleteAgent("a_harbor", "harbor");
+      await ui.deleteAgent("a_integrator", "integrator");
       const deleteCallsAfterFirst = invoke.mock.calls.filter(
         ([verb]) => verb === "delete_agent",
       ).length;
       expect(deleteCallsAfterFirst).toBe(1);
 
-      await expect(ui.deleteAgent("a_harbor", "harbor")).rejects.toThrow(
+      await expect(ui.deleteAgent("a_integrator", "integrator")).rejects.toThrow(
         /already been deleted/i,
       );
       expect(
@@ -4148,11 +4148,11 @@ describe("NexusUi session runtime contract", () => {
   it("retires an older mounted side-pane observer in sessionObserverRefs on delete without touching a distinct same-name agent", async () => {
     vi.useFakeTimers();
     const original = CONNECTED.members.members[0]!;
-    const currentDeleted = { ...original, sessionId: "s_harbor_current" };
+    const currentDeleted = { ...original, sessionId: "s_integrator_current" };
     const distinctSameName = {
       ...original,
-      agentId: "a_harbor_other",
-      sessionId: "s_harbor_other",
+      agentId: "a_integrator_other",
+      sessionId: "s_integrator_other",
     };
     let serverMembers = [currentDeleted, distinctSameName];
     const transcriptRequests: string[] = [];
@@ -4184,28 +4184,28 @@ describe("NexusUi session runtime contract", () => {
     await ui.store.refresh();
 
     const oldSidePaneAuthority = {
-      agentId: "a_harbor",
-      sessionId: "s_harbor_old",
+      agentId: "a_integrator",
+      sessionId: "s_integrator_old",
       gatewayUrl: "http://g",
     };
     const otherSidePaneAuthority = {
-      agentId: "a_harbor_other",
-      sessionId: "s_harbor_other",
+      agentId: "a_integrator_other",
+      sessionId: "s_integrator_other",
       gatewayUrl: "http://g",
     };
     const releaseOld = ui.retainSessionObserver(
-      "harbor",
-      "s_harbor_old",
+      "integrator",
+      "s_integrator_old",
       oldSidePaneAuthority,
     );
     const releaseOther = ui.retainSessionObserver(
-      "harbor",
-      "s_harbor_other",
+      "integrator",
+      "s_integrator_other",
       otherSidePaneAuthority,
     );
-    const releaseOldLegacy = ui.retainSessionObserver("harbor", "s_harbor_old");
-    const oldLaneKey = ui.sessionLaneKey("harbor", oldSidePaneAuthority);
-    const otherLaneKey = ui.sessionLaneKey("harbor", otherSidePaneAuthority);
+    const releaseOldLegacy = ui.retainSessionObserver("integrator", "s_integrator_old");
+    const oldLaneKey = ui.sessionLaneKey("integrator", oldSidePaneAuthority);
+    const otherLaneKey = ui.sessionLaneKey("integrator", otherSidePaneAuthority);
     ui.sessionStream.seed(
       oldLaneKey,
       [{ id: "m_old", role: "agent", when: 1, text: "old pane" }],
@@ -4217,54 +4217,54 @@ describe("NexusUi session runtime contract", () => {
       true,
     );
     ui.sessionStream.seed(
-      "harbor",
+      "integrator",
       [{ id: "m_other_legacy", role: "agent", when: 3, text: "replacement name lane" }],
       true,
     );
 
     try {
-      await ui.deleteAgent("a_harbor", "harbor");
+      await ui.deleteAgent("a_integrator", "integrator");
 
       expect(invoke).toHaveBeenCalledWith("observe_stop", {
-        name: "harbor",
-        agentId: "a_harbor",
-        sessionId: "s_harbor_old",
+        name: "integrator",
+        agentId: "a_integrator",
+        sessionId: "s_integrator_old",
         gateway: "http://g",
       }, { cleanup: expect.anything() });
       expect(invoke).toHaveBeenCalledWith("observe_stop", {
-        name: "harbor",
-        agentId: "a_harbor",
-        sessionId: "s_harbor_current",
+        name: "integrator",
+        agentId: "a_integrator",
+        sessionId: "s_integrator_current",
         gateway: "http://g",
       }, { cleanup: expect.anything() });
       expect(invoke).not.toHaveBeenCalledWith(
         "observe_stop",
-        expect.objectContaining({ agentId: "a_harbor_other" }), { cleanup: expect.anything() },
+        expect.objectContaining({ agentId: "a_integrator_other" }), { cleanup: expect.anything() },
       );
       expect(ui.sessionStream.getSnapshot(oldLaneKey).rows.size).toBe(0);
       expect(ui.sessionStream.getSnapshot(otherLaneKey).rows.size).toBe(1);
-      expect(ui.sessionStream.getSnapshot("harbor").rows.size).toBe(1);
+      expect(ui.sessionStream.getSnapshot("integrator").rows.size).toBe(1);
 
       transcriptRequests.length = 0;
       emit("session-stream", {
-        session: "harbor",
+        session: "integrator",
         gateway: "http://g",
-        agentId: "a_harbor",
-        runtimeSessionId: "s_harbor_old",
+        agentId: "a_integrator",
+        runtimeSessionId: "s_integrator_old",
         op: "transcript_updated",
         latestSeq: 1,
       });
       emit("session-stream", {
-        session: "harbor",
+        session: "integrator",
         gateway: "http://g",
-        agentId: "a_harbor_other",
-        runtimeSessionId: "s_harbor_other",
+        agentId: "a_integrator_other",
+        runtimeSessionId: "s_integrator_other",
         op: "transcript_updated",
         latestSeq: 1,
       });
       await vi.advanceTimersByTimeAsync(32);
-      expect(transcriptRequests).not.toContain("s_harbor_old");
-      expect(transcriptRequests).toContain("s_harbor_other");
+      expect(transcriptRequests).not.toContain("s_integrator_old");
+      expect(transcriptRequests).toContain("s_integrator_other");
     } finally {
       releaseOld();
       releaseOther();
@@ -4285,7 +4285,7 @@ describe("NexusUi session runtime contract", () => {
     ui.openConversation("session", "other");
     vi.mocked(ctx.nav.openSurface).mockClear();
 
-    await ui.deleteAgent("a_harbor", "harbor");
+    await ui.deleteAgent("a_integrator", "integrator");
 
     expect(ui.activeLane()).toEqual({ mode: "session", target: "other" });
     expect(ctx.nav.openSurface).not.toHaveBeenCalled();
@@ -4307,7 +4307,7 @@ describe("NexusUi session runtime contract", () => {
     async (_label, gone) => {
       const ghostOrbit = {
         agentId: "a_orbit",
-        sessionId: "s_012345678667b818eb37376aa5a3c47f",
+        sessionId: "s_01234567008c29a1fce35b19805fb6d6",
         name: "orbit",
         agent: "codex",
         role: null,
@@ -4325,7 +4325,7 @@ describe("NexusUi session runtime contract", () => {
       await ui.store.refresh();
       expect(ui.store.getSnapshot().members.map((m) => m.name)).toEqual([
         "orbit",
-        "harbor",
+        "integrator",
       ]);
 
       ui.openConversation("session", "orbit", {
@@ -4341,7 +4341,7 @@ describe("NexusUi session runtime contract", () => {
       expect(invoke).toHaveBeenCalledWith("observe_stop", {
         name: "orbit",
         agentId: "a_orbit",
-        sessionId: "s_012345678667b818eb37376aa5a3c47f",
+        sessionId: "s_01234567008c29a1fce35b19805fb6d6",
         gateway: "http://g",
       }, { cleanup: expect.anything() });
       expect(ui.activeLane()).toBeNull();
@@ -4350,11 +4350,11 @@ describe("NexusUi session runtime contract", () => {
         {},
         { title: "Nexus" },
       );
-      expect(ui.store.getSnapshot().members.map((m) => m.name)).toEqual(["harbor"]);
+      expect(ui.store.getSnapshot().members.map((m) => m.name)).toEqual(["integrator"]);
 
       // A subsequent refresh that still returns the stale ghost row MUST NOT resurrect it.
       await ui.store.refresh();
-      expect(ui.store.getSnapshot().members.map((m) => m.name)).toEqual(["harbor"]);
+      expect(ui.store.getSnapshot().members.map((m) => m.name)).toEqual(["integrator"]);
 
       // A brand-new agent named "orbit" with new IDs MUST NOT be shadowed.
       const newOrbit = {
@@ -4370,7 +4370,7 @@ describe("NexusUi session runtime contract", () => {
       await ui.store.refresh();
       expect(
         ui.store.getSnapshot().members.map((m) => `${m.name}:${m.sessionId}`),
-      ).toEqual(["orbit:s_orbit_new", "harbor:s_harbor"]);
+      ).toEqual(["orbit:s_orbit_new", "integrator:s_integrator"]);
       ui.dispose();
     },
   );
@@ -4378,7 +4378,7 @@ describe("NexusUi session runtime contract", () => {
   it("fails closed without dispatching delete_agent for a ghost without agentId", async () => {
     const ghostOrbit = {
       agentId: null,
-      sessionId: "s_012345678667b818eb37376aa5a3c47f",
+      sessionId: "s_01234567008c29a1fce35b19805fb6d6",
       name: "orbit",
       agent: "codex",
       role: null,
@@ -4422,7 +4422,7 @@ describe("NexusUi session runtime contract", () => {
     async (_label, failure) => {
       const orbit = {
         agentId: "a_orbit",
-        sessionId: "s_012345678667b818eb37376aa5a3c47f",
+        sessionId: "s_01234567008c29a1fce35b19805fb6d6",
         name: "orbit",
         agent: "codex",
         role: null,
@@ -4448,7 +4448,7 @@ describe("NexusUi session runtime contract", () => {
         mode: "session",
         target: "orbit",
         agentId: "a_orbit",
-        sessionId: "s_012345678667b818eb37376aa5a3c47f",
+        sessionId: "s_01234567008c29a1fce35b19805fb6d6",
       });
       expect(ctx.nav.openSurface).not.toHaveBeenCalled();
       expect(ui.store.getSnapshot().members.map((m) => m.name)).toEqual(["orbit"]);
@@ -4475,15 +4475,15 @@ describe("NexusUi session runtime contract", () => {
     });
     const ui = new NexusUi(ctx);
     ui.sessionStream.seed(
-      "harbor",
+      "integrator",
       [{ id: "m1", role: "agent", when: 1, text: "stale" }],
       true,
     );
 
-    await ui.deleteAgent("a_harbor", "harbor");
+    await ui.deleteAgent("a_integrator", "integrator");
 
-    expect(ui.sessionStream.getSnapshot("harbor").rows.size).toBe(0);
-    expect(ui.sessionStream.getSnapshot("harbor").turnActive).toBe(false);
+    expect(ui.sessionStream.getSnapshot("integrator").rows.size).toBe(0);
+    expect(ui.sessionStream.getSnapshot("integrator").turnActive).toBe(false);
   });
 
   it("preserves same-content history rows with distinct canonical message ids", async () => {
@@ -4492,14 +4492,14 @@ describe("NexusUi session runtime contract", () => {
         entries: [
           {
             messageId: "m_1",
-            from: "harbor",
+            from: "integrator",
             when: 1,
             summary: "same",
             body: "Same body",
           },
           {
             messageId: "m_2",
-            from: "harbor",
+            from: "integrator",
             when: 1,
             summary: "same",
             body: "Same body",
@@ -4517,7 +4517,7 @@ describe("NexusUi session runtime contract", () => {
   it("dedupes replay carrying the same canonical message id", async () => {
     const entry = {
       messageId: "m_replayed",
-      from: "harbor",
+      from: "integrator",
       when: 1,
       summary: "same",
       body: "Same body",
@@ -4536,9 +4536,9 @@ describe("NexusUi session runtime contract", () => {
     const responses: Record<string, unknown> = {
       thread_history: {
         entries: [
-          { from: "harbor", when: 1, summary: "one", body: "First" },
-          { from: "harbor", when: 1, summary: "one", body: "First" },
-          { from: "harbor", when: 1, summary: "two", body: "Second" },
+          { from: "integrator", when: 1, summary: "one", body: "First" },
+          { from: "integrator", when: 1, summary: "one", body: "First" },
+          { from: "integrator", when: 1, summary: "two", body: "Second" },
         ],
       },
     };
@@ -4548,9 +4548,9 @@ describe("NexusUi session runtime contract", () => {
     const first = await ui.conversationRows("thread", "core-leads");
     responses.thread_history = {
       entries: [
-        { from: "harbor", when: 1, summary: "two", body: "Second" },
-        { from: "harbor", when: 1, summary: "one", body: "First" },
-        { from: "harbor", when: 1, summary: "one", body: "First" },
+        { from: "integrator", when: 1, summary: "two", body: "Second" },
+        { from: "integrator", when: 1, summary: "one", body: "First" },
+        { from: "integrator", when: 1, summary: "one", body: "First" },
       ],
     };
     const replay = await ui.conversationRows("thread", "core-leads");
@@ -4593,7 +4593,7 @@ describe("NexusUi session runtime contract", () => {
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
 
-    const rows = await ui.conversationRows("session", "harbor");
+    const rows = await ui.conversationRows("session", "integrator");
 
     expect(rows.map((row) => row.key)).toEqual([
       "cursor-1:m_aaaaaaaaaaaaaaaa",
@@ -4611,8 +4611,8 @@ describe("NexusUi session runtime contract", () => {
       observe_tail: {
         events: [
           {
-            id: "s_harbor:msg:1",
-            messageId: "s_harbor:msg:1",
+            id: "s_integrator:msg:1",
+            messageId: "s_integrator:msg:1",
             streamEventId: "cursor-shared",
             role: "agent",
             from: null,
@@ -4620,8 +4620,8 @@ describe("NexusUi session runtime contract", () => {
             text: "First response.",
           },
           {
-            id: "s_harbor:msg:2",
-            messageId: "s_harbor:msg:2",
+            id: "s_integrator:msg:2",
+            messageId: "s_integrator:msg:2",
             streamEventId: "cursor-shared",
             role: "agent",
             from: null,
@@ -4635,11 +4635,11 @@ describe("NexusUi session runtime contract", () => {
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
 
-    const rows = await ui.conversationRows("session", "harbor");
+    const rows = await ui.conversationRows("session", "integrator");
 
     expect(rows.map((row) => row.key)).toEqual([
-      "cursor-shared:s_harbor:msg:1",
-      "cursor-shared:s_harbor:msg:2",
+      "cursor-shared:s_integrator:msg:1",
+      "cursor-shared:s_integrator:msg:2",
     ]);
   });
 
@@ -4649,8 +4649,8 @@ describe("NexusUi session runtime contract", () => {
       observe_tail: {
         events: [
           {
-            id: "s_harbor:user:1",
-            messageId: "s_harbor:user:1",
+            id: "s_integrator:user:1",
+            messageId: "s_integrator:user:1",
             streamEventId: "cursor-input",
             role: "operator",
             from: null,
@@ -4658,8 +4658,8 @@ describe("NexusUi session runtime contract", () => {
             text: "tell me what was the hardest part and a postmortem",
           },
           {
-            id: "s_harbor:user:3",
-            messageId: "s_harbor:user:3",
+            id: "s_integrator:user:3",
+            messageId: "s_integrator:user:3",
             streamEventId: "cursor-input",
             role: "operator",
             from: null,
@@ -4667,8 +4667,8 @@ describe("NexusUi session runtime contract", () => {
             text: "tell me what was the hardest part and a postmortem",
           },
           {
-            id: "s_harbor:msg:2",
-            messageId: "s_harbor:msg:2",
+            id: "s_integrator:msg:2",
+            messageId: "s_integrator:msg:2",
             streamEventId: "cursor-answer",
             role: "agent",
             from: null,
@@ -4682,12 +4682,12 @@ describe("NexusUi session runtime contract", () => {
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
 
-    const rows = await ui.conversationRows("session", "harbor");
+    const rows = await ui.conversationRows("session", "integrator");
 
     expect(rows.map((row) => row.key)).toEqual([
-      "cursor-input:s_harbor:user:1",
-      "cursor-input:s_harbor:user:3",
-      "cursor-answer:s_harbor:msg:2",
+      "cursor-input:s_integrator:user:1",
+      "cursor-input:s_integrator:user:3",
+      "cursor-answer:s_integrator:msg:2",
     ]);
     expect(rows.filter((row) => row.mine)).toHaveLength(2);
   });
@@ -4737,8 +4737,8 @@ describe("NexusUi session runtime contract", () => {
         activityLive: true,
         turnActive: true,
         queue: {
-          target: "harbor",
-          sessionId: "s_harbor",
+          target: "integrator",
+          sessionId: "s_integrator",
           turnActive: false,
           steerCapability: "native_steer",
           seq: 1,
@@ -4750,15 +4750,15 @@ describe("NexusUi session runtime contract", () => {
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
 
-    await ui.bootstrapSession("harbor");
+    await ui.bootstrapSession("integrator");
 
-    expect(ui.sessionConversationRows("harbor").map((row) => row.body)).toEqual([
+    expect(ui.sessionConversationRows("integrator").map((row) => row.body)).toEqual([
       "durable history",
       "complete live redraw",
       "in flight",
     ]);
-    expect(ui.sessionStream.getSnapshot("harbor").turnActive).toBe(true);
-    expect(ui.sessionStream.getSnapshot("harbor").redirectMode).toBe(
+    expect(ui.sessionStream.getSnapshot("integrator").turnActive).toBe(true);
+    expect(ui.sessionStream.getSnapshot("integrator").redirectMode).toBe(
       "native_steer",
     );
   });
@@ -4797,10 +4797,10 @@ describe("NexusUi session runtime contract", () => {
       const ui = new NexusUi(ctx);
       await ui.store.refresh();
 
-      await ui.bootstrapSession("harbor", "s_harbor", false);
-      await ui.bootstrapSession("harbor", "s_harbor", false);
+      await ui.bootstrapSession("integrator", "s_integrator", false);
+      await ui.bootstrapSession("integrator", "s_integrator", false);
 
-      expect(ui.sessionConversationRows("harbor")).toEqual([
+      expect(ui.sessionConversationRows("integrator")).toEqual([
         expect.objectContaining({
           key: "occurrence:first",
           messageId: "native-reused",
@@ -4876,8 +4876,8 @@ describe("NexusUi session runtime contract", () => {
 
       try {
         for (let hydrate = 0; hydrate < 2; hydrate += 1) {
-          await ui.bootstrapSession("harbor", "s_harbor", false);
-          const rows = ui.sessionConversationRows("harbor");
+          await ui.bootstrapSession("integrator", "s_integrator", false);
+          const rows = ui.sessionConversationRows("integrator");
           expect(rows).toHaveLength(3);
           expect(rows.slice(1).map((row) => row.key)).toEqual([
             "occurrence:tool:first", "occurrence:tool:second",
@@ -4924,13 +4924,13 @@ describe("NexusUi session runtime contract", () => {
     });
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
-    ui.sessionStream.bindRuntimeSession("harbor", "s_harbor");
-    ui.sessionStream.apply({ session: "harbor", op: "upsert", row: partial });
-    const liveKey = ui.sessionConversationRows("harbor")[0].key;
+    ui.sessionStream.bindRuntimeSession("integrator", "s_integrator");
+    ui.sessionStream.apply({ session: "integrator", op: "upsert", row: partial });
+    const liveKey = ui.sessionConversationRows("integrator")[0].key;
 
-    await ui.bootstrapSession("harbor", "s_harbor", false);
+    await ui.bootstrapSession("integrator", "s_integrator", false);
 
-    expect(ui.sessionConversationRows("harbor")).toEqual([
+    expect(ui.sessionConversationRows("integrator")).toEqual([
       expect.objectContaining({ key: liveKey, body: "complete" }),
     ]);
     expect(liveKey).toBe("occurrence:first");
@@ -4980,9 +4980,9 @@ describe("NexusUi session runtime contract", () => {
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
 
-    await ui.bootstrapSession("harbor", "s_harbor", false);
+    await ui.bootstrapSession("integrator", "s_integrator", false);
 
-    expect(ui.sessionConversationRows("harbor").map((row) => row.body)).toEqual([
+    expect(ui.sessionConversationRows("integrator").map((row) => row.body)).toEqual([
       "complete canonical text",
       "newer live text",
       "third text",
@@ -5014,14 +5014,14 @@ describe("NexusUi session runtime contract", () => {
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
 
-    await expect(ui.bootstrapSession("harbor")).rejects.toThrow(
+    await expect(ui.bootstrapSession("integrator")).rejects.toThrow(
       "session.pact exceeds the temporary PACT safety limit",
     );
 
-    expect(ui.sessionConversationRows("harbor").map((row) => row.body)).toEqual([
+    expect(ui.sessionConversationRows("integrator").map((row) => row.body)).toEqual([
       "current live answer",
     ]);
-    expect(ui.sessionStream.getSnapshot("harbor").turnActive).toBe(true);
+    expect(ui.sessionStream.getSnapshot("integrator").turnActive).toBe(true);
   });
 
   it("retains the committed Gateway window and concurrent open rows across a latest page", async () => {
@@ -5037,7 +5037,7 @@ describe("NexusUi session runtime contract", () => {
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
     ui.sessionStream.seed(
-      "harbor",
+      "integrator",
       [
         {
           id: "stale-replay",
@@ -5058,14 +5058,14 @@ describe("NexusUi session runtime contract", () => {
       },
     );
 
-    const bootstrap = ui.bootstrapSession("harbor");
+    const bootstrap = ui.bootstrapSession("integrator");
     await vi.waitFor(() =>
       expect(
         invoke.mock.calls.filter(([verb]) => verb === "session_transcript"),
       ).toHaveLength(1),
     );
     ui.sessionStream.apply({
-      session: "harbor",
+      session: "integrator",
       op: "upsert",
       row: {
         id: "live-tool",
@@ -5105,20 +5105,20 @@ describe("NexusUi session runtime contract", () => {
     });
     await bootstrap;
 
-    expect(ui.sessionConversationRows("harbor").map((row) => row.body)).toEqual([
+    expect(ui.sessionConversationRows("integrator").map((row) => row.body)).toEqual([
       "historical replay",
       "canonical latest row",
       "",
     ]);
-    expect(ui.sessionStream.getSnapshot("harbor")).toMatchObject({
+    expect(ui.sessionStream.getSnapshot("integrator")).toMatchObject({
       pactRootId: "root-latest",
       hasBefore: false,
     });
-    expect(ui.sessionStream.getSnapshot("harbor").rows.has("stale-replay")).toBe(
+    expect(ui.sessionStream.getSnapshot("integrator").rows.has("stale-replay")).toBe(
       true,
     );
     expect(
-      ui.sessionStream.getSnapshot("harbor").openRowIds.has("live-tool"),
+      ui.sessionStream.getSnapshot("integrator").openRowIds.has("live-tool"),
     ).toBe(true);
   });
 
@@ -5142,7 +5142,7 @@ describe("NexusUi session runtime contract", () => {
       const { ctx } = fakeCtx(responses);
       const ui = new NexusUi(ctx);
       await ui.store.refresh();
-      if (cached) await ui.bootstrapSession("harbor", null, false);
+      if (cached) await ui.bootstrapSession("integrator", null, false);
       responses.session_transcript = new Error("durable history unavailable");
       responses.observe_tail = {
         events: [{ id: "live", role: "agent", when: 2, text: "live reply" }],
@@ -5151,13 +5151,13 @@ describe("NexusUi session runtime contract", () => {
         turnActive: true,
       };
 
-      await expect(ui.bootstrapSession("harbor", null, false)).rejects.toThrow(
+      await expect(ui.bootstrapSession("integrator", null, false)).rejects.toThrow(
         "durable history unavailable",
       );
-      expect(ui.sessionConversationRows("harbor").map((row) => row.body)).toEqual(
+      expect(ui.sessionConversationRows("integrator").map((row) => row.body)).toEqual(
         cached ? ["verified history", "live reply"] : ["live reply"],
       );
-      expect(ui.sessionStream.getSnapshot("harbor").turnActive).toBe(true);
+      expect(ui.sessionStream.getSnapshot("integrator").turnActive).toBe(true);
 
       responses.session_transcript = {
         events: [
@@ -5171,11 +5171,11 @@ describe("NexusUi session runtime contract", () => {
       };
       responses.observe_tail = { events: [], turnActive: false };
       await expect(
-        ui.bootstrapSession("harbor", null, false),
+        ui.bootstrapSession("integrator", null, false),
       ).resolves.toBeUndefined();
       // Absence from a recovered page is not commit or deletion evidence for
       // a visible live reply that has never appeared in canonical history.
-      expect(ui.sessionConversationRows("harbor").map((row) => row.body)).toEqual(
+      expect(ui.sessionConversationRows("integrator").map((row) => row.body)).toEqual(
         cached ? ["verified history", "recovered history", "live reply"] : ["recovered history", "live reply"],
       );
     },
@@ -5193,19 +5193,19 @@ describe("NexusUi session runtime contract", () => {
     const { ctx } = fakeCtx(responses);
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
-    await expect(ui.bootstrapSession("harbor", null, false)).resolves.toBeUndefined();
-    expect(ui.sessionConversationRows("harbor").map((row) => row.body)).toEqual(["saved history"]);
-    expect(ui.sessionRecordingWarning("harbor")).toBe("retained predecessor");
+    await expect(ui.bootstrapSession("integrator", null, false)).resolves.toBeUndefined();
+    expect(ui.sessionConversationRows("integrator").map((row) => row.body)).toEqual(["saved history"]);
+    expect(ui.sessionRecordingWarning("integrator")).toBe("retained predecessor");
     expect(ctx.fail).not.toHaveBeenCalled();
     responses.session_transcript = page;
-    await ui.bootstrapSession("harbor", null, false);
-    expect(ui.sessionRecordingWarning("harbor")).toBe("retained predecessor");
+    await ui.bootstrapSession("integrator", null, false);
+    expect(ui.sessionRecordingWarning("integrator")).toBe("retained predecessor");
     responses.session_transcript = new Error("native read failed");
-    await expect(ui.bootstrapSession("harbor", null, false)).rejects.toThrow("native read failed");
-    expect(ui.sessionRecordingWarning("harbor")).toBe("retained predecessor");
+    await expect(ui.bootstrapSession("integrator", null, false)).rejects.toThrow("native read failed");
+    expect(ui.sessionRecordingWarning("integrator")).toBe("retained predecessor");
     responses.session_transcript = { ...page, recording_warning: null };
-    await ui.bootstrapSession("harbor", null, false);
-    expect(ui.sessionRecordingWarning("harbor")).toBeNull();
+    await ui.bootstrapSession("integrator", null, false);
+    expect(ui.sessionRecordingWarning("integrator")).toBeNull();
     ui.dispose();
   });
 
@@ -5225,7 +5225,7 @@ describe("NexusUi session runtime contract", () => {
     const { ctx, invoke } = fakeCtx(responses);
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
-    await ui.bootstrapSession("harbor", null, false);
+    await ui.bootstrapSession("integrator", null, false);
     const seq = direction === "before" ? 1 : 3;
     responses.session_transcript = {
       events: [{ id: `m${seq}`, role: "agent", when: seq, text: String(seq) }],
@@ -5235,12 +5235,12 @@ describe("NexusUi session runtime contract", () => {
       head: { root_id: "root", revision: 1 },
       recording_warning: "recording stopped",
     };
-    if (direction === "before") await ui.loadEarlierSessionPage("harbor");
-    else await ui.refreshSessionDelta("harbor");
-    expect(ui.sessionConversationRows("harbor").map((row) => row.body)).toEqual(direction === "before" ? ["1", "two"] : ["two", "3"]);
-    expect(ui.sessionRecordingWarning("harbor")).toBe("recording stopped");
+    if (direction === "before") await ui.loadEarlierSessionPage("integrator");
+    else await ui.refreshSessionDelta("integrator");
+    expect(ui.sessionConversationRows("integrator").map((row) => row.body)).toEqual(direction === "before" ? ["1", "two"] : ["two", "3"]);
+    expect(ui.sessionRecordingWarning("integrator")).toBe("recording stopped");
     expect(invoke.mock.calls.filter(([verb]) => verb === "session_transcript").at(-1)?.[1]).toEqual({
-      name: "harbor", agentId: "a_harbor", sessionId: "s_harbor", expectedGatewayUrl: "http://g",
+      name: "integrator", agentId: "a_integrator", sessionId: "s_integrator", expectedGatewayUrl: "http://g",
       direction: direction === "before" ? "before" : "after", limit: 80,
       anchorRowId: "m2", anchorSeq: direction === "before" ? 2 : 1,
       ...(direction === "latest" ? { syncLatest: true, anchorRootId: "root" } : {}),
@@ -5254,11 +5254,11 @@ describe("NexusUi session runtime contract", () => {
     const { ctx } = fakeCtx({ ...CONNECTED, session_transcript: () => held.promise, observe_tail: { events: [] } });
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
-    const pending = ui.bootstrapSession("harbor", null, false);
+    const pending = ui.bootstrapSession("integrator", null, false);
     ui.dispose();
     held.resolve({ events: [], recording_warning: "late warning" });
     await pending;
-    expect(ui.sessionRecordingWarning("harbor")).toBeNull();
+    expect(ui.sessionRecordingWarning("integrator")).toBeNull();
   });
 
   it.each([null, "old warning"])("does not replace newer recording health with an older overlapping page (%s)", async (olderWarning) => {
@@ -5274,18 +5274,18 @@ describe("NexusUi session runtime contract", () => {
     const { ctx } = fakeCtx(responses);
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
-    await ui.bootstrapSession("harbor", null, false);
+    await ui.bootstrapSession("integrator", null, false);
     const older = deferred<unknown>();
     responses.session_transcript = () => older.promise;
-    const pending = ui.loadEarlierSessionPage("harbor");
+    const pending = ui.loadEarlierSessionPage("integrator");
     const newerWarning = olderWarning === null ? "new warning" : null;
     responses.session_transcript = page(3, newerWarning);
-    const latest = ui.refreshSessionDelta("harbor");
+    const latest = ui.refreshSessionDelta("integrator");
     older.resolve(page(1, olderWarning));
     await pending;
     await latest;
-    expect(ui.sessionRecordingWarning("harbor")).toBe(newerWarning);
-    expect(ui.sessionConversationRows("harbor").map((row) => row.body)).toEqual(["1", "2", "3"]);
+    expect(ui.sessionRecordingWarning("integrator")).toBe(newerWarning);
+    expect(ui.sessionConversationRows("integrator").map((row) => row.body)).toEqual(["1", "2", "3"]);
     ui.dispose();
   });
 
@@ -5301,19 +5301,19 @@ describe("NexusUi session runtime contract", () => {
     const { ctx } = fakeCtx(responses);
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
-    const authority = { agentId: "a_harbor", sessionId: "s_harbor" };
-    const oldKey = ui.sessionLaneKey("harbor", authority);
-    if (direction === "before") await ui.bootstrapSession("harbor", "s_harbor", false, authority);
+    const authority = { agentId: "a_integrator", sessionId: "s_integrator" };
+    const oldKey = ui.sessionLaneKey("integrator", authority);
+    if (direction === "before") await ui.bootstrapSession("integrator", "s_integrator", false, authority);
     const held = deferred<unknown>();
     responses.session_transcript = () => held.promise;
     const pending = direction === "before"
-      ? ui.loadEarlierSessionPage("harbor", authority)
-      : ui.bootstrapSession("harbor", "s_harbor", false, authority);
+      ? ui.loadEarlierSessionPage("integrator", authority)
+      : ui.bootstrapSession("integrator", "s_integrator", false, authority);
     responses.status = { ...CONNECTED.status, gatewayUrl: "http://new-gateway" };
     await ui.store.refresh();
-    const newKey = ui.sessionLaneKey("harbor", authority);
+    const newKey = ui.sessionLaneKey("integrator", authority);
     responses.session_transcript = { ...page, recording_warning: "new warning" };
-    await ui.bootstrapSession("harbor", "s_harbor", false, authority);
+    await ui.bootstrapSession("integrator", "s_integrator", false, authority);
     held.resolve({ ...page, recording_warning: null, events: [{ id: "m1", role: "agent", when: 1, text: "old page" }], cursors: { before: { row_id: "m1", seq: 1 }, after: { row_id: "m1", seq: 1 } } });
     await pending;
     expect(ui.sessionRecordingWarning(newKey)).toBe("new warning");
@@ -5334,13 +5334,13 @@ describe("NexusUi session runtime contract", () => {
     const { ctx } = fakeCtx(responses);
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
-    await ui.bootstrapSession("harbor", null, false);
+    await ui.bootstrapSession("integrator", null, false);
     const historyChanged = vi.fn();
-    ui.subscribeSessionHistory("harbor", historyChanged);
+    ui.subscribeSessionHistory("integrator", historyChanged);
     const failure = new Error("PACT recording stopped: uncertain seal");
     responses.session_transcript = failure;
-    await expect(ui.refreshSessionDelta("harbor")).rejects.toBe(failure);
-    expect(ui.sessionConversationRows("harbor").map((row) => row.body)).toEqual([
+    await expect(ui.refreshSessionDelta("integrator")).rejects.toBe(failure);
+    expect(ui.sessionConversationRows("integrator").map((row) => row.body)).toEqual([
       "saved history",
     ]);
     expect(historyChanged).toHaveBeenCalledWith(failure.message);
@@ -5382,23 +5382,23 @@ describe("NexusUi session runtime contract", () => {
     });
     const renderAndSettle = (ui: NexusUi) => {
       ui.sessionStream.apply({
-        session: "harbor",
+        session: "integrator",
         op: "upsert",
         row: liveFinal,
         sourceEventId: "retention-boot:20",
         sourceSeq: 20,
       });
       ui.sessionStream.apply({
-        session: "harbor",
+        session: "integrator",
         op: "settle",
         rowId: "retained:final",
         sourceEventId: "retention-boot:21",
         sourceSeq: 21,
       });
       expect(
-        ui.sessionConversationRows("harbor").map((row) => row.body),
+        ui.sessionConversationRows("integrator").map((row) => row.body),
       ).toEqual([saved.text, liveFinal.text]);
-      expect(ui.sessionStream.getSnapshot("harbor").openRowIds.size).toBe(0);
+      expect(ui.sessionStream.getSnapshot("integrator").openRowIds.size).toBe(0);
     };
 
     it.each(["empty", "rejected"] as const)(
@@ -5413,7 +5413,7 @@ describe("NexusUi session runtime contract", () => {
         const ui = new NexusUi(ctx);
         await ui.store.refresh();
         try {
-          await ui.bootstrapSession("harbor", "s_harbor", false);
+          await ui.bootstrapSession("integrator", "s_integrator", false);
           renderAndSettle(ui);
           responses.session_transcript = page([saved], 2);
           responses.observe_tail =
@@ -5421,13 +5421,13 @@ describe("NexusUi session runtime contract", () => {
               ? new Error("live observation unavailable")
               : { events: [], turnActive: false };
 
-          await ui.bootstrapSession("harbor", "s_harbor", false);
+          await ui.bootstrapSession("integrator", "s_integrator", false);
 
           expect(
-            ui.sessionConversationRows("harbor").map((row) => row.body),
+            ui.sessionConversationRows("integrator").map((row) => row.body),
           ).toEqual([saved.text, liveFinal.text]);
-          expect(ui.sessionRecordingWarning("harbor")).toBe("paused");
-          expect(ui.sessionStream.getSnapshot("harbor").openRowIds.size).toBe(0);
+          expect(ui.sessionRecordingWarning("integrator")).toBe("paused");
+          expect(ui.sessionStream.getSnapshot("integrator").openRowIds.size).toBe(0);
           expect(
             invoke.mock.calls
               .filter(([verb]) => verb === "session_transcript")
@@ -5435,23 +5435,23 @@ describe("NexusUi session runtime contract", () => {
           ).toEqual(["before", "after"]);
 
           responses.session_transcript = page([saved], 3);
-          ui.sessionStream.invalidatePactCursors("harbor");
-          await ui.bootstrapSession("harbor", "s_harbor", false);
+          ui.sessionStream.invalidatePactCursors("integrator");
+          await ui.bootstrapSession("integrator", "s_integrator", false);
           expect(
-            ui.sessionConversationRows("harbor").map((row) => row.body),
+            ui.sessionConversationRows("integrator").map((row) => row.body),
           ).toEqual([saved.text, liveFinal.text]);
 
           responses.session_transcript = page(
             [{ ...liveFinal, when: 0, sourceSeq: 21 }],
             4,
           );
-          await ui.bootstrapSession("harbor", "s_harbor", false);
+          await ui.bootstrapSession("integrator", "s_integrator", false);
 
           expect(
-            ui.sessionConversationRows("harbor").map((row) => row.body),
+            ui.sessionConversationRows("integrator").map((row) => row.body),
           ).toEqual([saved.text, liveFinal.text]);
           expect(
-            ui.sessionConversationRows("harbor").filter(
+            ui.sessionConversationRows("integrator").filter(
               (row) => row.key === liveFinal.id,
             ),
           ).toEqual([expect.objectContaining({ body: liveFinal.text, when: 0 })]);
@@ -5483,29 +5483,29 @@ describe("NexusUi session runtime contract", () => {
         const ui = new NexusUi(ctx);
         await ui.store.refresh();
         try {
-          await ui.bootstrapSession("harbor", "s_harbor", false);
+          await ui.bootstrapSession("integrator", "s_integrator", false);
           if (source === "live mutation") renderAndSettle(ui);
           expect(
-            ui.sessionConversationRows("harbor").map((row) => row.body),
+            ui.sessionConversationRows("integrator").map((row) => row.body),
           ).toEqual([saved.text, liveFinal.text]);
-          expect(ui.sessionStream.getSnapshot("harbor").openRowIds.size).toBe(0);
+          expect(ui.sessionStream.getSnapshot("integrator").openRowIds.size).toBe(0);
 
           responses.observe_tail = { events: [], turnActive: false };
           responses.session_transcript = page([saved], 3);
 
-          await ui.bootstrapSession("harbor", "s_harbor", false);
+          await ui.bootstrapSession("integrator", "s_integrator", false);
 
           // The saved partial proves this occurrence existed, not that the
           // newer final shown by either live path has been committed.
           expect(
-            ui.sessionConversationRows("harbor").map((row) => row.body),
+            ui.sessionConversationRows("integrator").map((row) => row.body),
           ).toEqual([saved.text, liveFinal.text]);
           expect(
-            ui.sessionConversationRows("harbor").filter(
+            ui.sessionConversationRows("integrator").filter(
               (row) => row.key === liveFinal.id,
             ),
           ).toEqual([expect.objectContaining({ body: liveFinal.text })]);
-          expect(ui.sessionRecordingWarning("harbor")).toBe("paused");
+          expect(ui.sessionRecordingWarning("integrator")).toBe("paused");
           expect(
             invoke.mock.calls
               .filter(([verb]) => verb === "session_transcript")
@@ -5528,7 +5528,7 @@ describe("NexusUi session runtime contract", () => {
       const ui = new NexusUi(ctx);
       await ui.store.refresh();
       try {
-        await ui.bootstrapSession("harbor", "s_harbor", false);
+        await ui.bootstrapSession("integrator", "s_integrator", false);
         renderAndSettle(ui);
         const replacement = {
           id: "replacement:row",
@@ -5539,14 +5539,14 @@ describe("NexusUi session runtime contract", () => {
         responses.session_transcript = page(
           [replacement], 1, "replacement-root",
         );
-        ui.sessionStream.invalidatePactCursors("harbor");
+        ui.sessionStream.invalidatePactCursors("integrator");
 
-        await ui.bootstrapSession("harbor", "s_harbor", false);
+        await ui.bootstrapSession("integrator", "s_integrator", false);
 
         expect(
-          ui.sessionConversationRows("harbor").map((row) => row.body),
+          ui.sessionConversationRows("integrator").map((row) => row.body),
         ).toEqual([replacement.text]);
-        expect(ui.sessionStream.getSnapshot("harbor").pactRootId).toBe(
+        expect(ui.sessionStream.getSnapshot("integrator").pactRootId).toBe(
           "replacement-root",
         );
       } finally {
@@ -5576,21 +5576,21 @@ describe("NexusUi session runtime contract", () => {
         await ui.store.refresh();
         invoke.mockClear();
         try {
-          await ui.bootstrapSession("harbor", "s_harbor", false);
+          await ui.bootstrapSession("integrator", "s_integrator", false);
           if (phase === "warm") {
             responses.session_transcript = page([], 201, 1);
             responses.observe_tail = { events: all, turnActive: false };
-            await ui.refreshSessionDelta("harbor");
+            await ui.refreshSessionDelta("integrator");
           }
-          expect(ui.sessionConversationRows("harbor").map((r) => r.key))
+          expect(ui.sessionConversationRows("integrator").map((r) => r.key))
             .toEqual(all.map((r) => r.id));
-          expect(ui.sessionConversationRows("harbor").at(-1)?.body)
+          expect(ui.sessionConversationRows("integrator").at(-1)?.body)
             .toBe(all[199].text);
           expect(invoke.mock.calls.every(([verb]) =>
             ["observe_tail", "session_transcript", "session_transcript_cached"].includes(verb))).toBe(true);
           responses.session_transcript = page([], 201, 1);
-          await ui.refreshSessionDelta("harbor");
-          expect(ui.sessionConversationRows("harbor").map((r) => r.key))
+          await ui.refreshSessionDelta("integrator");
+          expect(ui.sessionConversationRows("integrator").map((r) => r.key))
             .toEqual(all.map((r) => r.id));
         } finally { ui.dispose(); }
       },
@@ -5685,13 +5685,13 @@ describe("NexusUi session runtime contract", () => {
       const ui = new NexusUi(ctx);
       await ui.store.refresh();
       try {
-        await ui.bootstrapSession("harbor", "s_harbor", false);
+        await ui.bootstrapSession("integrator", "s_integrator", false);
 
         expect(
-          ui.sessionConversationRows("harbor").map((row) => row.key),
+          ui.sessionConversationRows("integrator").map((row) => row.key),
         ).toEqual(canonicalRows.map((row) => row.id));
-        expect(ui.sessionConversationRows("harbor")[2].body).toBe(finalText);
-        expect(ui.sessionConversationRows("harbor")[1].when).toBeGreaterThan(0);
+        expect(ui.sessionConversationRows("integrator")[2].body).toBe(finalText);
+        expect(ui.sessionConversationRows("integrator")[1].when).toBeGreaterThan(0);
       } finally {
         ui.dispose();
       }
@@ -5709,7 +5709,7 @@ describe("NexusUi session runtime contract", () => {
         const ui = new NexusUi(ctx);
         try {
           await ui.store.refresh();
-          await ui.bootstrapSession("harbor", "s_harbor", false);
+          await ui.bootstrapSession("integrator", "s_integrator", false);
           const liveRow =
             alreadyLive === "commentary"
               ? { ...commentary, when: Date.now(), sourceSeq: 35006 }
@@ -5717,8 +5717,8 @@ describe("NexusUi session runtime contract", () => {
           const liveNextUser = { ...nextUser, when: Date.now() + 1 };
           for (const row of [liveRow, liveNextUser]) {
             emit("session-stream", {
-              session: "harbor",
-              runtimeSessionId: "s_harbor",
+              session: "integrator",
+              runtimeSessionId: "s_integrator",
               op: "upsert",
               row,
               sourceEventId: `order-boot:${row.sourceSeq}`,
@@ -5727,7 +5727,7 @@ describe("NexusUi session runtime contract", () => {
           }
           await vi.advanceTimersByTimeAsync(16);
           expect(
-            ui.sessionConversationRows("harbor").map((row) => row.key),
+            ui.sessionConversationRows("integrator").map((row) => row.key),
           ).toEqual([initial.id, liveRow.id, nextUser.id]);
 
           responses.session_transcript = page([commentary, final], 2, 2);
@@ -5736,17 +5736,17 @@ describe("NexusUi session runtime contract", () => {
             turnActive: false,
           };
           const historyChanged = vi.fn();
-          ui.subscribeSessionHistory(ui.sessionLaneKey("harbor"), historyChanged);
-          await ui.refreshSessionDelta("harbor");
+          ui.subscribeSessionHistory(ui.sessionLaneKey("integrator"), historyChanged);
+          await ui.refreshSessionDelta("integrator");
           expect(historyChanged).toHaveBeenCalledWith(null);
 
           expect(
-            ui.sessionConversationRows("harbor").map((row) => row.key),
+            ui.sessionConversationRows("integrator").map((row) => row.key),
           ).toEqual(canonicalRows.map((row) => row.id));
-          expect(ui.sessionConversationRows("harbor")[2].body).toBe(finalText);
+          expect(ui.sessionConversationRows("integrator")[2].body).toBe(finalText);
           expect(invoke).toHaveBeenCalledWith("session_transcript", {
-            name: "harbor",
-            agentId: "a_harbor", sessionId: "s_harbor", expectedGatewayUrl: "http://g",
+            name: "integrator",
+            agentId: "a_integrator", sessionId: "s_integrator", expectedGatewayUrl: "http://g",
             direction: "before", syncLatest: true,
             limit: 40,
           }, { read: true });
@@ -5754,15 +5754,15 @@ describe("NexusUi session runtime contract", () => {
           responses.session_transcript = page([], 4, 2);
           for (let refresh = 0; refresh < 2; refresh += 1) {
             historyChanged.mockClear();
-            await ui.refreshSessionDelta("harbor");
+            await ui.refreshSessionDelta("integrator");
             expect(historyChanged).toHaveBeenCalledWith(null);
             expect(
-              ui.sessionConversationRows("harbor").map((row) => row.key),
+              ui.sessionConversationRows("integrator").map((row) => row.key),
             ).toEqual(canonicalRows.map((row) => row.id));
-            expect(ui.sessionConversationRows("harbor")[2].body).toBe(finalText);
+            expect(ui.sessionConversationRows("integrator")[2].body).toBe(finalText);
           }
           expect(
-            ui.sessionStream.getSnapshot(ui.sessionLaneKey("harbor")).rows.size,
+            ui.sessionStream.getSnapshot(ui.sessionLaneKey("integrator")).rows.size,
           ).toBe(4);
           expect(ctx.fail).not.toHaveBeenCalled();
         } finally {
@@ -5774,18 +5774,18 @@ describe("NexusUi session runtime contract", () => {
         const reopened = new NexusUi(ctx);
         try {
           await reopened.store.refresh();
-          await reopened.bootstrapSession("harbor", "s_harbor", false);
+          await reopened.bootstrapSession("integrator", "s_integrator", false);
           expect(
-            reopened.sessionConversationRows("harbor").map((row) => row.key),
+            reopened.sessionConversationRows("integrator").map((row) => row.key),
           ).toEqual(canonicalRows.map((row) => row.id));
-          expect(reopened.sessionConversationRows("harbor")[2].body).toBe(finalText);
+          expect(reopened.sessionConversationRows("integrator")[2].body).toBe(finalText);
           expect(
             invoke.mock.calls
               .filter(([verb]) => verb === "session_transcript")
               .at(-1),
           ).toEqual([
             "session_transcript",
-            { name: "harbor", agentId: "a_harbor", sessionId: "s_harbor", expectedGatewayUrl: "http://g", direction: "before", limit: 40, syncLatest: true },
+            { name: "integrator", agentId: "a_integrator", sessionId: "s_integrator", expectedGatewayUrl: "http://g", direction: "before", limit: 40, syncLatest: true },
             { read: true },
           ]);
         } finally {
@@ -5817,7 +5817,7 @@ describe("NexusUi session runtime contract", () => {
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
 
-    await ui.bootstrapSession("harbor");
+    await ui.bootstrapSession("integrator");
     responses.session_transcript = {
       mode: "append",
       total: 1,
@@ -5827,7 +5827,7 @@ describe("NexusUi session runtime contract", () => {
       cursors: {},
       head: { root_id: "root-1", revision: 1 },
     };
-    await ui.bootstrapSession("harbor");
+    await ui.bootstrapSession("integrator");
     expect(
       invoke.mock.calls.filter(([verb]) => verb === "session_transcript"),
     ).toHaveLength(2);
@@ -5838,8 +5838,8 @@ describe("NexusUi session runtime contract", () => {
     ).toEqual([
       "session_transcript",
       {
-        name: "harbor",
-        agentId: "a_harbor", sessionId: "s_harbor", expectedGatewayUrl: "http://g",
+        name: "integrator",
+        agentId: "a_integrator", sessionId: "s_integrator", expectedGatewayUrl: "http://g",
         direction: "after", syncLatest: true, anchorRowId: "turn-1", anchorSeq: 1,
         anchorRootId: "root-1",
         limit: 80,
@@ -5860,7 +5860,7 @@ describe("NexusUi session runtime contract", () => {
       },
       head: { root_id: "root-1", revision: 2 },
     };
-    await ui.refreshSessionDelta("harbor");
+    await ui.refreshSessionDelta("integrator");
     expect(invoke.mock.calls.filter(([verb]) => verb === "session_transcript")).toHaveLength(3);
     responses.session_transcript = {
       total: 2,
@@ -5870,7 +5870,7 @@ describe("NexusUi session runtime contract", () => {
       cursors: {},
       head: { root_id: "root-1", revision: 2 },
     };
-    await ui.bootstrapSession("harbor");
+    await ui.bootstrapSession("integrator");
 
     expect(
       invoke.mock.calls.filter(([verb]) => verb === "session_transcript"),
@@ -5880,7 +5880,7 @@ describe("NexusUi session runtime contract", () => {
         .filter(([verb]) => verb === "session_transcript")
         .map(([, args]) => (args as { direction?: string }).direction),
     ).toEqual(["before", "after", "after", "after"]);
-    expect(ui.sessionConversationRows("harbor").map((row) => row.body)).toEqual([
+    expect(ui.sessionConversationRows("integrator").map((row) => row.body)).toEqual([
       "one",
       "two",
     ]);
@@ -5919,22 +5919,22 @@ describe("NexusUi session runtime contract", () => {
     });
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
-    await ui.bootstrapSession("harbor");
+    await ui.bootstrapSession("integrator");
 
-    await expect(ui.bootstrapSession("harbor")).rejects.toThrow("HTTP 503");
+    await expect(ui.bootstrapSession("integrator")).rejects.toThrow("HTTP 503");
     expect(invoke.mock.calls.filter(([verb]) => verb === "session_transcript")).toHaveLength(2);
 
-    expect(ui.sessionConversationRows("harbor").map((row) => row.body)).toEqual([
+    expect(ui.sessionConversationRows("integrator").map((row) => row.body)).toEqual([
       "one",
     ]);
-    expect(ui.sessionStream.getSnapshot("harbor")).toMatchObject({
+    expect(ui.sessionStream.getSnapshot("integrator")).toMatchObject({
       beforeCursor: { rowId: "turn-1", seq: 1 },
       afterCursor: { rowId: "turn-1", seq: 1 },
     });
 
-    const refreshing = ui.bootstrapSession("harbor");
+    const refreshing = ui.bootstrapSession("integrator");
     await vi.waitFor(() => expect(invoke.mock.calls.filter(([verb]) => verb === "session_transcript")).toHaveLength(3));
-    expect(ui.sessionConversationRows("harbor").map((row) => row.body)).toEqual(["one"]);
+    expect(ui.sessionConversationRows("integrator").map((row) => row.body)).toEqual(["one"]);
     resolveLatest({
       total: 2,
       events: [
@@ -5962,11 +5962,11 @@ describe("NexusUi session runtime contract", () => {
       ["after", "turn-1"],
       ["after", "turn-1"],
     ]);
-    expect(ui.sessionConversationRows("harbor").map((row) => row.body)).toEqual([
+    expect(ui.sessionConversationRows("integrator").map((row) => row.body)).toEqual([
       "one",
       "two",
     ]);
-    expect(ui.sessionStream.getSnapshot("harbor")).toMatchObject({
+    expect(ui.sessionStream.getSnapshot("integrator")).toMatchObject({
       afterCursor: { rowId: "turn-2", seq: 2 },
       pactRevision: 2,
     });
@@ -6013,28 +6013,28 @@ describe("NexusUi session runtime contract", () => {
     });
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
-    await ui.bootstrapSession("harbor");
+    await ui.bootstrapSession("integrator");
 
-    await expect(ui.loadEarlierSessionPage("harbor")).rejects.toThrow("HTTP 503");
+    await expect(ui.loadEarlierSessionPage("integrator")).rejects.toThrow("HTTP 503");
     expect(invoke.mock.calls.filter(([verb]) => verb === "session_transcript")).toHaveLength(2);
-    expect(ui.sessionConversationRows("harbor").map((row) => row.body)).toEqual(["two"]);
-    expect(ui.sessionStream.getSnapshot("harbor")).toMatchObject({
+    expect(ui.sessionConversationRows("integrator").map((row) => row.body)).toEqual(["two"]);
+    expect(ui.sessionStream.getSnapshot("integrator")).toMatchObject({
       loadingBefore: false,
       pactRootId: "root-1",
       beforeCursor: { rowId: "turn-2", seq: 2 },
       afterCursor: { rowId: "turn-2", seq: 2 },
     });
-    await ui.refreshSessionDelta("harbor");
+    await ui.refreshSessionDelta("integrator");
 
     expect(
       invoke.mock.calls
         .filter(([verb]) => verb === "session_transcript")
         .map(([, args]) => (args as { direction?: string }).direction),
     ).toEqual(["before", "before", "after"]);
-    expect(ui.sessionConversationRows("harbor").map((row) => row.body)).toEqual([
+    expect(ui.sessionConversationRows("integrator").map((row) => row.body)).toEqual([
       "three",
     ]);
-    expect(ui.sessionStream.getSnapshot("harbor")).toMatchObject({
+    expect(ui.sessionStream.getSnapshot("integrator")).toMatchObject({
       loadingBefore: false,
       pactRootId: "root-2",
       afterCursor: { rowId: "turn-3", seq: 3 },
@@ -6084,10 +6084,10 @@ describe("NexusUi session runtime contract", () => {
     });
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
-    await ui.bootstrapSession("harbor");
+    await ui.bootstrapSession("integrator");
 
-    const oldHistory = ui.loadEarlierSessionPage("harbor");
-    const latest = ui.bootstrapSession("harbor");
+    const oldHistory = ui.loadEarlierSessionPage("integrator");
+    const latest = ui.bootstrapSession("integrator");
     expect(invoke.mock.calls.filter(([verb]) => verb === "session_transcript")).toHaveLength(2);
     resolveOlder({
       events: [
@@ -6102,16 +6102,16 @@ describe("NexusUi session runtime contract", () => {
       head: { root_id: "root-1", revision: 2 },
     });
     await oldHistory;
-    expect(ui.sessionConversationRows("harbor").map((row) => row.body)).toEqual(["old", "two"]);
+    expect(ui.sessionConversationRows("integrator").map((row) => row.body)).toEqual(["old", "two"]);
     await latest;
 
     expect(
       invoke.mock.calls.filter(([verb]) => verb === "session_transcript"),
     ).toHaveLength(3);
-    expect(ui.sessionConversationRows("harbor").map((row) => row.body)).toEqual([
+    expect(ui.sessionConversationRows("integrator").map((row) => row.body)).toEqual([
       "new",
     ]);
-    expect(ui.sessionStream.getSnapshot("harbor")).toMatchObject({
+    expect(ui.sessionStream.getSnapshot("integrator")).toMatchObject({
       pactRootId: "root-2",
       afterCursor: { rowId: "turn-3", seq: 3 },
     });
@@ -6145,22 +6145,22 @@ describe("NexusUi session runtime contract", () => {
     });
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
-    await ui.bootstrapSession("harbor");
+    await ui.bootstrapSession("integrator");
 
-    await expect(ui.bootstrapSession("harbor")).rejects.toThrow("HTTP 503");
+    await expect(ui.bootstrapSession("integrator")).rejects.toThrow("HTTP 503");
     expect(invoke.mock.calls.filter(([verb]) => verb === "session_transcript")).toHaveLength(2);
-    expect(ui.sessionConversationRows("harbor").map((row) => row.body)).toEqual(["one"]);
-    await expect(ui.bootstrapSession("harbor")).rejects.toThrow(
+    expect(ui.sessionConversationRows("integrator").map((row) => row.body)).toEqual(["one"]);
+    await expect(ui.bootstrapSession("integrator")).rejects.toThrow(
       "latest Gateway page unavailable",
     );
 
     expect(
       invoke.mock.calls.filter(([verb]) => verb === "session_transcript"),
     ).toHaveLength(3);
-    expect(ui.sessionConversationRows("harbor").map((row) => row.body)).toEqual([
+    expect(ui.sessionConversationRows("integrator").map((row) => row.body)).toEqual([
       "one",
     ]);
-    expect(ui.sessionStream.getSnapshot("harbor")).toMatchObject({
+    expect(ui.sessionStream.getSnapshot("integrator")).toMatchObject({
       beforeCursor: { rowId: "turn-1", seq: 1 },
       afterCursor: { rowId: "turn-1", seq: 1 },
     });
@@ -6192,18 +6192,18 @@ describe("NexusUi session runtime contract", () => {
     const { ctx, invoke } = fakeCtx(responses);
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
-    await ui.bootstrapSession("harbor");
+    await ui.bootstrapSession("integrator");
     responses.session_transcript = older;
 
-    const first = ui.loadEarlierSessionPage("harbor");
-    const second = ui.loadEarlierSessionPage("harbor");
+    const first = ui.loadEarlierSessionPage("integrator");
+    const second = ui.loadEarlierSessionPage("integrator");
     expect(first).toBe(second);
     expect(
       invoke.mock.calls.filter(([verb]) => verb === "session_transcript"),
     ).toHaveLength(2);
     expect(invoke).toHaveBeenLastCalledWith("session_transcript", {
-      name: "harbor",
-      agentId: "a_harbor", sessionId: "s_harbor", expectedGatewayUrl: "http://g",
+      name: "integrator",
+      agentId: "a_integrator", sessionId: "s_integrator", expectedGatewayUrl: "http://g",
       anchorRowId: "turn-2",
       anchorSeq: 2,
       direction: "before",
@@ -6225,12 +6225,12 @@ describe("NexusUi session runtime contract", () => {
     });
     await first;
 
-    expect(ui.sessionConversationRows("harbor").map((row) => row.body)).toEqual([
+    expect(ui.sessionConversationRows("integrator").map((row) => row.body)).toEqual([
       "one",
       "two",
       "three",
     ]);
-    expect(ui.sessionStream.getSnapshot("harbor").hasBefore).toBe(false);
+    expect(ui.sessionStream.getSnapshot("integrator").hasBefore).toBe(false);
   });
 
   it("blocks a legacy before page whose cursor does not advance", async () => {
@@ -6254,7 +6254,7 @@ describe("NexusUi session runtime contract", () => {
     const { ctx, invoke } = fakeCtx(responses);
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
-    await ui.bootstrapSession("harbor");
+    await ui.bootstrapSession("integrator");
     responses.session_transcript = {
       total: 2,
       events: [
@@ -6269,10 +6269,10 @@ describe("NexusUi session runtime contract", () => {
       head: { root_id: "root-1", revision: 2 },
     };
 
-    await expect(ui.loadEarlierSessionPage("harbor")).rejects.toThrow(
+    await expect(ui.loadEarlierSessionPage("integrator")).rejects.toThrow(
       /before cursor did not advance/,
     );
-    await ui.loadEarlierSessionPage("harbor");
+    await ui.loadEarlierSessionPage("integrator");
 
     expect(
       invoke.mock.calls.filter(([verb]) => verb === "session_transcript"),
@@ -6285,7 +6285,7 @@ describe("NexusUi session runtime contract", () => {
       prompt: (args: Record<string, unknown>) => ({
         commandId: "cmd",
         clientMessageId: args.clientMessageId,
-        sessionId: "s_harbor",
+        sessionId: "s_integrator",
         state: "queued",
         revision: 1,
         seq: 1,
@@ -6294,15 +6294,15 @@ describe("NexusUi session runtime contract", () => {
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
 
-    await ui.send("session", "harbor", "carry on");
+    await ui.send("session", "integrator", "carry on");
 
     expect(invoke).toHaveBeenCalledWith("prompt", {
-      name: "harbor",
-      agentId: "a_harbor",
-      sessionId: "s_harbor",
+      name: "integrator",
+      agentId: "a_integrator",
+      sessionId: "s_integrator",
       expectedGatewayUrl: "http://g",
       message: "carry on",
-      clientMessageId: expect.stringMatching(/^lens:nexus:hugo:/),
+      clientMessageId: expect.stringMatching(/^lens:nexus:integrator:/),
     });
   });
 
@@ -6311,12 +6311,12 @@ describe("NexusUi session runtime contract", () => {
       ...CONNECTED,
       prompt: {
         disposition: "acknowledged",
-        sessionId: "s_harbor",
-        clientMessageId: "lens:nexus:harbor:pending-1",
+        sessionId: "s_integrator",
+        clientMessageId: "lens:nexus:integrator:pending-1",
         receipt: {
           commandId: "cmd-1",
-          clientMessageId: "lens:nexus:harbor:pending-1",
-          sessionId: "s_harbor",
+          clientMessageId: "lens:nexus:integrator:pending-1",
+          sessionId: "s_integrator",
           state: "queued",
           revision: 1,
           seq: 7,
@@ -6326,22 +6326,22 @@ describe("NexusUi session runtime contract", () => {
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
 
-    await ui.send("session", "harbor", "carry on", {
-      clientMessageId: "lens:nexus:harbor:pending-1",
+    await ui.send("session", "integrator", "carry on", {
+      clientMessageId: "lens:nexus:integrator:pending-1",
     });
 
     expect(invoke).toHaveBeenCalledWith("prompt", {
-      name: "harbor",
-      agentId: "a_harbor",
-      sessionId: "s_harbor",
+      name: "integrator",
+      agentId: "a_integrator",
+      sessionId: "s_integrator",
       expectedGatewayUrl: "http://g",
       message: "carry on",
-      clientMessageId: "lens:nexus:harbor:pending-1",
+      clientMessageId: "lens:nexus:integrator:pending-1",
     });
-    expect(ui.queueProjection("harbor").messages).toEqual([
+    expect(ui.queueProjection("integrator").messages).toEqual([
       expect.objectContaining({
         commandId: "cmd-1",
-        clientMessageId: "lens:nexus:harbor:pending-1",
+        clientMessageId: "lens:nexus:integrator:pending-1",
         state: "queued",
         content: "carry on",
       }),
@@ -6352,9 +6352,9 @@ describe("NexusUi session runtime contract", () => {
     const { ctx, invoke } = fakeCtx({
       ...CONNECTED,
       models: {
-        agentId: "a_harbor",
-        sessionId: "s_harbor",
-        runtimeId: "runtime-harbor",
+        agentId: "a_integrator",
+        sessionId: "s_integrator",
+        runtimeId: "runtime-integrator",
         adapterGeneration: "adapter-1",
         catalogRevision: "catalog-1",
         availability: "selectable",
@@ -6363,7 +6363,7 @@ describe("NexusUi session runtime contract", () => {
       prompt: {
         commandId: "cmd-configured-1",
         clientMessageId: "client-configured-1",
-        sessionId: "s_harbor",
+        sessionId: "s_integrator",
         state: "queued",
         revision: 1,
         seq: 1,
@@ -6371,38 +6371,38 @@ describe("NexusUi session runtime contract", () => {
     });
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
-    await ui.refreshSessionModelCatalog("harbor");
-    ui.setDesiredSessionModel("harbor", {
+    await ui.refreshSessionModelCatalog("integrator");
+    ui.setDesiredSessionModel("integrator", {
       catalogRevision: "catalog-1",
       modelId: "model-1",
     });
-    const frozen = ui.freezeSessionModelPrompt("harbor", {
+    const frozen = ui.freezeSessionModelPrompt("integrator", {
       clientMessageId: "client-configured-1",
       text: "configured once",
     });
     expect(frozen).not.toBeNull();
 
-    await ui.send("session", "harbor", "configured once", {
+    await ui.send("session", "integrator", "configured once", {
       clientMessageId: "client-configured-1",
       modelPrompt: frozen!,
     });
 
     expect(invoke).toHaveBeenCalledWith("prompt", {
-      name: "harbor",
-      agentId: "a_harbor",
-      sessionId: "s_harbor",
+      name: "integrator",
+      agentId: "a_integrator",
+      sessionId: "s_integrator",
       expectedGatewayUrl: "http://g",
       message: "configured once",
       clientMessageId: "client-configured-1",
       modelSelection: {
         catalogRevision: "catalog-1",
         modelId: "model-1",
-        expectedSessionId: "s_harbor",
-        expectedRuntimeId: "runtime-harbor",
+        expectedSessionId: "s_integrator",
+        expectedRuntimeId: "runtime-integrator",
         expectedAdapterGeneration: "adapter-1",
       },
     });
-    expect(ui.sessionModelSnapshot("harbor").reportedActive).toBeNull();
+    expect(ui.sessionModelSnapshot("integrator").reportedActive).toBeNull();
   });
 
   it("correlates same-text configured prompts to the selection frozen for each client id", async () => {
@@ -6410,9 +6410,9 @@ describe("NexusUi session runtime contract", () => {
     const { ctx } = fakeCtx({
       ...CONNECTED,
       models: {
-        agentId: "a_harbor",
-        sessionId: "s_harbor",
-        runtimeId: "runtime-harbor",
+        agentId: "a_integrator",
+        sessionId: "s_integrator",
+        runtimeId: "runtime-integrator",
         adapterGeneration: "adapter-1",
         catalogRevision: "catalog-1",
         availability: "selectable",
@@ -6427,7 +6427,7 @@ describe("NexusUi session runtime contract", () => {
         return {
           commandId: `cmd-${promptCalls.length}`,
           clientMessageId: prompt.clientMessageId,
-          sessionId: "s_harbor",
+          sessionId: "s_integrator",
           state: "queued",
           revision: promptCalls.length,
           seq: promptCalls.length,
@@ -6436,30 +6436,30 @@ describe("NexusUi session runtime contract", () => {
     });
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
-    await ui.refreshSessionModelCatalog("harbor");
+    await ui.refreshSessionModelCatalog("integrator");
 
-    ui.setDesiredSessionModel("harbor", {
+    ui.setDesiredSessionModel("integrator", {
       catalogRevision: "catalog-1",
       modelId: "model-one",
     });
-    const first = ui.freezeSessionModelPrompt("harbor", {
+    const first = ui.freezeSessionModelPrompt("integrator", {
       clientMessageId: "client-one",
       text: "same text",
     });
-    await ui.send("session", "harbor", "same text", {
+    await ui.send("session", "integrator", "same text", {
       clientMessageId: "client-one",
       modelPrompt: first!,
     });
 
-    ui.setDesiredSessionModel("harbor", {
+    ui.setDesiredSessionModel("integrator", {
       catalogRevision: "catalog-1",
       modelId: "model-two",
     });
-    const second = ui.freezeSessionModelPrompt("harbor", {
+    const second = ui.freezeSessionModelPrompt("integrator", {
       clientMessageId: "client-two",
       text: "same text",
     });
-    await ui.send("session", "harbor", "same text", {
+    await ui.send("session", "integrator", "same text", {
       clientMessageId: "client-two",
       modelPrompt: second!,
     });
@@ -6479,16 +6479,16 @@ describe("NexusUi session runtime contract", () => {
         modelSelection: expect.objectContaining({ modelId: "model-two" }),
       },
     ]);
-    expect(ui.sessionModelSnapshot("harbor").reportedActive).toBeNull();
+    expect(ui.sessionModelSnapshot("integrator").reportedActive).toBeNull();
   });
 
   it("rejects a configured prompt after catalog drift without invoking prompt", async () => {
     const { ctx, invoke } = fakeCtx({
       ...CONNECTED,
       models: {
-        agentId: "a_harbor",
-        sessionId: "s_harbor",
-        runtimeId: "runtime-harbor",
+        agentId: "a_integrator",
+        sessionId: "s_integrator",
+        runtimeId: "runtime-integrator",
         adapterGeneration: "adapter-1",
         catalogRevision: "catalog-1",
         availability: "selectable",
@@ -6497,21 +6497,21 @@ describe("NexusUi session runtime contract", () => {
     });
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
-    await ui.refreshSessionModelCatalog("harbor");
-    ui.setDesiredSessionModel("harbor", {
+    await ui.refreshSessionModelCatalog("integrator");
+    ui.setDesiredSessionModel("integrator", {
       catalogRevision: "catalog-1",
       modelId: "model-1",
     });
-    const frozen = ui.freezeSessionModelPrompt("harbor", {
+    const frozen = ui.freezeSessionModelPrompt("integrator", {
       clientMessageId: "client-stale",
       text: "stale configured",
     });
     ui.sessionModels.replaceCatalog(
-      { gateway: "http://g", agentId: "a_harbor", sessionId: "s_harbor" },
+      { gateway: "http://g", agentId: "a_integrator", sessionId: "s_integrator" },
       {
-        agentId: "a_harbor",
-        sessionId: "s_harbor",
-        runtimeId: "runtime-harbor",
+        agentId: "a_integrator",
+        sessionId: "s_integrator",
+        runtimeId: "runtime-integrator",
         adapterGeneration: "adapter-2",
         catalogRevision: "catalog-2",
         availability: "selectable",
@@ -6520,7 +6520,7 @@ describe("NexusUi session runtime contract", () => {
     );
 
     await expect(
-      ui.send("session", "harbor", "stale configured", {
+      ui.send("session", "integrator", "stale configured", {
         clientMessageId: "client-stale",
         modelPrompt: frozen!,
       }),
@@ -6532,9 +6532,9 @@ describe("NexusUi session runtime contract", () => {
     const { ctx } = fakeCtx({
       ...CONNECTED,
       models: {
-        agentId: "a_harbor",
-        sessionId: "s_harbor",
-        runtimeId: "runtime-harbor",
+        agentId: "a_integrator",
+        sessionId: "s_integrator",
+        runtimeId: "runtime-integrator",
         adapterGeneration: "adapter-1",
         catalogRevision: "catalog-1",
         availability: "selectable",
@@ -6544,22 +6544,22 @@ describe("NexusUi session runtime contract", () => {
     });
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
-    await ui.refreshSessionModelCatalog("harbor");
-    ui.setDesiredSessionModel("harbor", {
+    await ui.refreshSessionModelCatalog("integrator");
+    ui.setDesiredSessionModel("integrator", {
       catalogRevision: "catalog-1",
       modelId: "model-1",
     });
-    ui.freezeSessionModelPrompt("harbor", {
+    ui.freezeSessionModelPrompt("integrator", {
       clientMessageId: "client-failed",
       text: "retry exactly",
     });
     ui.sessionModels.acceptReceipt(
-      { gateway: "http://g", agentId: "a_harbor", sessionId: "s_harbor" },
+      { gateway: "http://g", agentId: "a_integrator", sessionId: "s_integrator" },
       {
         commandKind: "harness.prompt",
         commandId: "cmd-failed",
         clientId: "client-failed",
-        sessionId: "s_harbor",
+        sessionId: "s_integrator",
         state: "failed",
         revision: 2,
         seq: 2,
@@ -6570,12 +6570,12 @@ describe("NexusUi session runtime contract", () => {
         error: { code: -32001, message: "apply failed" },
       },
     );
-    const retryDraft = ui.sessionModelSnapshot("harbor").retryDraft;
-    const frozen = ui.freezeSessionModelRetry("harbor", "client-rejected");
+    const retryDraft = ui.sessionModelSnapshot("integrator").retryDraft;
+    const frozen = ui.freezeSessionModelRetry("integrator", "client-rejected");
 
     expect(retryDraft).toBeNull();
     expect(frozen).toBeNull();
-    expect(ui.sessionModelSnapshot("harbor").desired?.modelId).toBe("model-1");
+    expect(ui.sessionModelSnapshot("integrator").desired?.modelId).toBe("model-1");
   });
 
   it.each([
@@ -6604,7 +6604,7 @@ describe("NexusUi session runtime contract", () => {
       receipt: {
         commandId: "cmd-foreign-client",
         clientMessageId: "client-foreign",
-        sessionId: "s_harbor",
+        sessionId: "s_integrator",
         state: "queued",
         revision: 1,
         seq: 1,
@@ -6616,9 +6616,9 @@ describe("NexusUi session runtime contract", () => {
       const { ctx } = fakeCtx({
         ...CONNECTED,
         models: {
-          agentId: "a_harbor",
-          sessionId: "s_harbor",
-          runtimeId: "runtime-harbor",
+          agentId: "a_integrator",
+          sessionId: "s_integrator",
+          runtimeId: "runtime-integrator",
           adapterGeneration: "adapter-1",
           catalogRevision: "catalog-1",
           availability: "selectable",
@@ -6626,36 +6626,36 @@ describe("NexusUi session runtime contract", () => {
         },
         prompt: {
           disposition: "acknowledged",
-          sessionId: "s_harbor",
+          sessionId: "s_integrator",
           clientMessageId: "client-bound",
           receipt,
         },
       });
       const ui = new NexusUi(ctx);
       await ui.store.refresh();
-      await ui.refreshSessionModelCatalog("harbor");
-      ui.setDesiredSessionModel("harbor", {
+      await ui.refreshSessionModelCatalog("integrator");
+      ui.setDesiredSessionModel("integrator", {
         catalogRevision: "catalog-1",
         modelId: "model-1",
       });
-      const frozen = ui.freezeSessionModelPrompt("harbor", {
+      const frozen = ui.freezeSessionModelPrompt("integrator", {
         clientMessageId: "client-bound",
         text: "bound configured",
       });
 
       await expect(
-        ui.send("session", "harbor", "bound configured", {
+        ui.send("session", "integrator", "bound configured", {
           clientMessageId: "client-bound",
           modelPrompt: frozen!,
         }),
       ).resolves.toBeUndefined();
-      expect(ui.queueProjection("harbor").messages).toEqual([
+      expect(ui.queueProjection("integrator").messages).toEqual([
         expect.objectContaining({
           clientMessageId: "client-bound",
           deliveryEvidence: "ack_pending_uncertain",
         }),
       ]);
-      expect(ui.sessionModelSnapshot("harbor").retryDraft).toBeNull();
+      expect(ui.sessionModelSnapshot("integrator").retryDraft).toBeNull();
     },
   );
 
@@ -6663,9 +6663,9 @@ describe("NexusUi session runtime contract", () => {
     const { ctx, invoke } = fakeCtx({
       ...CONNECTED,
       models: {
-        agentId: "a_harbor",
-        sessionId: "s_harbor",
-        runtimeId: "runtime-harbor",
+        agentId: "a_integrator",
+        sessionId: "s_integrator",
+        runtimeId: "runtime-integrator",
         adapterGeneration: "adapter-1",
         catalogRevision: "catalog-1",
         availability: "selectable",
@@ -6675,17 +6675,17 @@ describe("NexusUi session runtime contract", () => {
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
 
-    await ui.refreshSessionModelCatalog("harbor");
+    await ui.refreshSessionModelCatalog("integrator");
 
     expect(invoke).toHaveBeenCalledWith("models", {
-      name: "harbor",
-      agentId: "a_harbor",
-      sessionId: "s_harbor",
+      name: "integrator",
+      agentId: "a_integrator",
+      sessionId: "s_integrator",
     }, { read: true });
-    expect(ui.sessionModelSnapshot("harbor").catalog).toEqual(
+    expect(ui.sessionModelSnapshot("integrator").catalog).toEqual(
       expect.objectContaining({
-        agentId: "a_harbor",
-        sessionId: "s_harbor",
+        agentId: "a_integrator",
+        sessionId: "s_integrator",
         catalogRevision: "catalog-1",
       }),
     );
@@ -7205,7 +7205,7 @@ describe("NexusUi session runtime contract", () => {
 
   it("invalidates exact-lane model authority across a connected Gateway switch", async () => {
     let gatewayUrl = "http://gateway-a";
-    const lane = { agentId: "a_harbor", sessionId: "s_harbor" };
+    const lane = { agentId: "a_integrator", sessionId: "s_integrator" };
     const { ctx, invoke } = fakeCtx({
       ...CONNECTED,
       status: () => ({
@@ -7213,9 +7213,9 @@ describe("NexusUi session runtime contract", () => {
         gatewayUrl,
       }),
       models: {
-        agentId: "a_harbor",
-        sessionId: "s_harbor",
-        runtimeId: "runtime-harbor",
+        agentId: "a_integrator",
+        sessionId: "s_integrator",
+        runtimeId: "runtime-integrator",
         adapterGeneration: "adapter-1",
         catalogRevision: "catalog-1",
         availability: "selectable",
@@ -7224,14 +7224,14 @@ describe("NexusUi session runtime contract", () => {
     });
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
-    await ui.refreshSessionModelCatalog("harbor", lane);
+    await ui.refreshSessionModelCatalog("integrator", lane);
     ui.setDesiredSessionModel(
-      "harbor",
+      "integrator",
       { catalogRevision: "catalog-1", modelId: "model-1" },
       lane,
     );
     const frozen = ui.freezeSessionModelPrompt(
-      "harbor",
+      "integrator",
       { clientMessageId: "client-old-gateway", text: "must not cross" },
       lane,
     );
@@ -7239,14 +7239,14 @@ describe("NexusUi session runtime contract", () => {
     gatewayUrl = "http://gateway-b";
     await ui.store.refresh();
 
-    expect(ui.sessionModelSnapshot("harbor", lane)).toMatchObject({
+    expect(ui.sessionModelSnapshot("integrator", lane)).toMatchObject({
       catalog: null,
       desired: null,
       reportedActive: null,
       retryDraft: null,
     });
     await expect(
-      ui.send("session", "harbor", "must not cross", {
+      ui.send("session", "integrator", "must not cross", {
         clientMessageId: "client-old-gateway",
         modelPrompt: frozen!,
         sessionAuthority: lane,
@@ -7257,7 +7257,7 @@ describe("NexusUi session runtime contract", () => {
 
   it("does not let delayed old-Gateway cleanup discard the new exact model binding", async () => {
     let gatewayUrl = "http://gateway-a";
-    const lane = { agentId: "a_harbor", sessionId: "s_harbor" };
+    const lane = { agentId: "a_integrator", sessionId: "s_integrator" };
     const { ctx, invoke } = fakeCtx({
       ...CONNECTED,
       status: () => ({
@@ -7266,8 +7266,8 @@ describe("NexusUi session runtime contract", () => {
       }),
       observe_stop: { ok: true },
       models: () => ({
-        agentId: "a_harbor",
-        sessionId: "s_harbor",
+        agentId: "a_integrator",
+        sessionId: "s_integrator",
         runtimeId: gatewayUrl.endsWith("-a") ? "runtime-a" : "runtime-b",
         adapterGeneration: gatewayUrl.endsWith("-a")
           ? "adapter-a"
@@ -7284,20 +7284,20 @@ describe("NexusUi session runtime contract", () => {
     });
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
-    const releaseOld = ui.retainSessionObserver("harbor", "s_harbor", lane);
-    await ui.refreshSessionModelCatalog("harbor", lane);
+    const releaseOld = ui.retainSessionObserver("integrator", "s_integrator", lane);
+    await ui.refreshSessionModelCatalog("integrator", lane);
 
     gatewayUrl = "http://gateway-b";
     await ui.store.refresh();
-    const releaseNew = ui.retainSessionObserver("harbor", "s_harbor", lane);
-    await ui.refreshSessionModelCatalog("harbor", lane);
+    const releaseNew = ui.retainSessionObserver("integrator", "s_integrator", lane);
+    await ui.refreshSessionModelCatalog("integrator", lane);
     ui.setDesiredSessionModel(
-      "harbor",
+      "integrator",
       { catalogRevision: "catalog-b", modelId: "model-b" },
       lane,
     );
     const frozen = ui.freezeSessionModelPrompt(
-      "harbor",
+      "integrator",
       { clientMessageId: "client-b", text: "stay on gateway b" },
       lane,
     );
@@ -7307,7 +7307,7 @@ describe("NexusUi session runtime contract", () => {
     await Promise.resolve();
     await Promise.resolve();
 
-    expect(ui.sessionModelSnapshot("harbor", lane)).toMatchObject({
+    expect(ui.sessionModelSnapshot("integrator", lane)).toMatchObject({
       catalog: { catalogRevision: "catalog-b" },
       desired: { catalogRevision: "catalog-b", modelId: "model-b" },
     });
@@ -7315,16 +7315,16 @@ describe("NexusUi session runtime contract", () => {
       ui.sessionModels.isFrozenPromptPending(
         {
           gateway: "http://gateway-b",
-          agentId: "a_harbor",
-          sessionId: "s_harbor",
+          agentId: "a_integrator",
+          sessionId: "s_integrator",
         },
         frozen!,
       ),
     ).toBe(true);
     expect(invoke).toHaveBeenCalledWith("observe_stop", {
-      name: "harbor",
-      agentId: "a_harbor",
-      sessionId: "s_harbor",
+      name: "integrator",
+      agentId: "a_integrator",
+      sessionId: "s_integrator",
       gateway: "http://gateway-a",
       observerEpoch: 1,
     }, { cleanup: expect.anything() });
@@ -7336,7 +7336,7 @@ describe("NexusUi session runtime contract", () => {
     await Promise.resolve();
   });
 
-  it("does not let an older catalog response overwrite a newer response", async () => {
+  it("shares one in-flight catalog read so an older response cannot overwrite a newer one", async () => {
     const resolvers: Array<(value: unknown) => void> = [];
     const { ctx } = fakeCtx({
       ...CONNECTED,
@@ -7348,35 +7348,28 @@ describe("NexusUi session runtime contract", () => {
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
 
-    const older = ui.refreshSessionModelCatalog("harbor");
-    const newer = ui.refreshSessionModelCatalog("harbor");
-    resolvers[1]({
-      agentId: "a_harbor",
-      sessionId: "s_harbor",
-      runtimeId: "runtime-harbor",
+    // Concurrent reads for one session share one request, so an older
+    // response can never land after a newer one for the same binding.
+    const first = ui.refreshSessionModelCatalog("integrator");
+    const second = ui.refreshSessionModelCatalog("integrator");
+    expect(resolvers).toHaveLength(1);
+    resolvers[0]({
+      agentId: "a_integrator",
+      sessionId: "s_integrator",
+      runtimeId: "runtime-integrator",
       adapterGeneration: "adapter-1",
       catalogRevision: "catalog-newer",
       availability: "selectable",
       models: [{ id: "model-1", displayName: "Model 1" }],
     });
-    await newer;
-    resolvers[0]({
-      agentId: "a_harbor",
-      sessionId: "s_harbor",
-      runtimeId: "runtime-harbor",
-      adapterGeneration: "adapter-1",
-      catalogRevision: "catalog-older",
-      availability: "selectable",
-      models: [{ id: "model-1", displayName: "Model 1" }],
-    });
-    await older;
+    await Promise.all([first, second]);
 
-    expect(ui.sessionModelSnapshot("harbor").catalog?.catalogRevision).toBe(
+    expect(ui.sessionModelSnapshot("integrator").catalog?.catalogRevision).toBe(
       "catalog-newer",
     );
   });
 
-  it("orders catalog responses by canonical binding across display aliases", async () => {
+  it("shares one in-flight catalog read by canonical binding across display aliases", async () => {
     const resolvers: Array<(value: unknown) => void> = [];
     const { ctx } = fakeCtx({
       ...CONNECTED,
@@ -7392,28 +7385,21 @@ describe("NexusUi session runtime contract", () => {
       name,
     }));
 
-    const older = ui.refreshSessionModelCatalog("harbor");
-    const newer = ui.refreshSessionModelCatalog("apollo");
-    resolvers[1]({
-      agentId: "a_harbor",
-      sessionId: "s_harbor",
-      runtimeId: "runtime-harbor",
+    // Concurrent reads for one session share one request, so an older
+    // response can never land after a newer one for the same binding.
+    const first = ui.refreshSessionModelCatalog("integrator");
+    const second = ui.refreshSessionModelCatalog("apollo");
+    expect(resolvers).toHaveLength(1);
+    resolvers[0]({
+      agentId: "a_integrator",
+      sessionId: "s_integrator",
+      runtimeId: "runtime-integrator",
       adapterGeneration: "adapter-1",
       catalogRevision: "catalog-newer",
       availability: "selectable",
       models: [{ id: "model-1", displayName: "Model 1" }],
     });
-    await newer;
-    resolvers[0]({
-      agentId: "a_harbor",
-      sessionId: "s_harbor",
-      runtimeId: "runtime-harbor",
-      adapterGeneration: "adapter-1",
-      catalogRevision: "catalog-older",
-      availability: "selectable",
-      models: [{ id: "model-1", displayName: "Model 1" }],
-    });
-    await older;
+    await Promise.all([first, second]);
 
     expect(ui.sessionModelSnapshot("apollo").catalog?.catalogRevision).toBe(
       "catalog-newer",
@@ -7428,14 +7414,14 @@ describe("NexusUi session runtime contract", () => {
         members: [
           {
             ...CONNECTED.members.members[0],
-            name: renamed ? "apollo" : "harbor",
+            name: renamed ? "apollo" : "integrator",
           },
         ],
       }),
       models: {
-        agentId: "a_harbor",
-        sessionId: "s_harbor",
-        runtimeId: "runtime-harbor",
+        agentId: "a_integrator",
+        sessionId: "s_integrator",
+        runtimeId: "runtime-integrator",
         adapterGeneration: "adapter-1",
         catalogRevision: "catalog-1",
         availability: "selectable",
@@ -7444,7 +7430,7 @@ describe("NexusUi session runtime contract", () => {
     });
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
-    await ui.refreshSessionModelCatalog("harbor");
+    await ui.refreshSessionModelCatalog("integrator");
 
     renamed = true;
     await ui.store.refresh();
@@ -7475,14 +7461,14 @@ describe("NexusUi session runtime contract", () => {
     });
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
-    const pending = ui.refreshSessionModelCatalog("harbor");
+    const pending = ui.refreshSessionModelCatalog("integrator");
 
     connected = false;
     await ui.store.refresh();
     resolveCatalog!({
-      agentId: "a_harbor",
-      sessionId: "s_harbor",
-      runtimeId: "runtime-harbor",
+      agentId: "a_integrator",
+      sessionId: "s_integrator",
+      runtimeId: "runtime-integrator",
       adapterGeneration: "adapter-1",
       catalogRevision: "catalog-stale",
       availability: "selectable",
@@ -7490,7 +7476,7 @@ describe("NexusUi session runtime contract", () => {
     });
     await pending;
 
-    expect(ui.sessionModelSnapshot("harbor")).toMatchObject({
+    expect(ui.sessionModelSnapshot("integrator")).toMatchObject({
       catalog: null,
       desired: null,
       reportedActive: null,
@@ -7503,8 +7489,8 @@ describe("NexusUi session runtime contract", () => {
       ...CONNECTED,
       queue_snapshot: {
         sourceGeneration: "fixture-source",
-        target: "harbor",
-        sessionId: "s_harbor",
+        target: "integrator",
+        sessionId: "s_integrator",
         turnActive: false,
         steerCapability: "none",
         seq: 1,
@@ -7515,7 +7501,7 @@ describe("NexusUi session runtime contract", () => {
             clientMessageId: "client-old",
             seq: 1,
             revision: 1,
-            sessionId: "s_harbor",
+            sessionId: "s_integrator",
             text: "old",
             state: "failed",
             createdAt: 1,
@@ -7527,16 +7513,16 @@ describe("NexusUi session runtime contract", () => {
     });
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
-    ui.sessionStream.bindRuntimeSession("harbor", "s_harbor");
-    await ui.refreshQueueProjection("harbor");
+    ui.sessionStream.bindRuntimeSession("integrator", "s_integrator");
+    await ui.refreshQueueProjection("integrator");
     expect(invoke).toHaveBeenCalledWith("queue_snapshot", {
-      name: "harbor",
-      agentId: "a_harbor",
-      sessionId: "s_harbor",
+      name: "integrator",
+      agentId: "a_integrator",
+      sessionId: "s_integrator",
       gateway: "http://g",
     }, { read: true });
     expect([
-      ...ui.sessionStream.getSnapshot("harbor").queueCommands.values(),
+      ...ui.sessionStream.getSnapshot("integrator").queueCommands.values(),
     ]).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -7549,20 +7535,20 @@ describe("NexusUi session runtime contract", () => {
   });
 
   it("invalidates model state when the same stable agent rebinds sessions", async () => {
-    let queueSessionId = "s_harbor";
+    let queueSessionId = "s_integrator";
     const responses = {
       ...CONNECTED,
       models: {
-        agentId: "a_harbor",
-        sessionId: "s_harbor",
-        runtimeId: "runtime-harbor",
+        agentId: "a_integrator",
+        sessionId: "s_integrator",
+        runtimeId: "runtime-integrator",
         adapterGeneration: "adapter-1",
         catalogRevision: "catalog-1",
         availability: "selectable",
         models: [{ id: "model-1", displayName: "Model 1" }],
       },
       queue_snapshot: () => ({
-        target: "harbor",
+        target: "integrator",
         sessionId: queueSessionId,
         turnActive: false,
         steerCapability: "none",
@@ -7574,15 +7560,15 @@ describe("NexusUi session runtime contract", () => {
     const { ctx } = fakeCtx(responses);
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
-    ui.sessionStream.bindRuntimeSession("harbor", "s_harbor");
-    await ui.refreshSessionModelCatalog("harbor");
-    expect(ui.sessionModelSnapshot("harbor").catalog).not.toBeNull();
+    ui.sessionStream.bindRuntimeSession("integrator", "s_integrator");
+    await ui.refreshSessionModelCatalog("integrator");
+    expect(ui.sessionModelSnapshot("integrator").catalog).not.toBeNull();
 
     queueSessionId = "s_rebound";
-    await expect(ui.refreshQueueProjection("harbor")).rejects.toThrow(
+    await expect(ui.refreshQueueProjection("integrator")).rejects.toThrow(
       /captured session/,
     );
-    expect(ui.sessionModelSnapshot("harbor").catalog).not.toBeNull();
+    expect(ui.sessionModelSnapshot("integrator").catalog).not.toBeNull();
     responses.members = {
       members: CONNECTED.members.members.map((member) => ({
         ...member,
@@ -7590,9 +7576,9 @@ describe("NexusUi session runtime contract", () => {
       })),
     };
     await ui.store.refresh();
-    await ui.refreshQueueProjection("harbor");
+    await ui.refreshQueueProjection("integrator");
 
-    expect(ui.sessionModelSnapshot("harbor")).toMatchObject({
+    expect(ui.sessionModelSnapshot("integrator")).toMatchObject({
       catalog: null,
       desired: null,
       reportedActive: null,
@@ -7604,9 +7590,9 @@ describe("NexusUi session runtime contract", () => {
     const { ctx } = fakeCtx({
       ...CONNECTED,
       models: {
-        agentId: "a_harbor",
-        sessionId: "s_harbor",
-        runtimeId: "runtime-harbor",
+        agentId: "a_integrator",
+        sessionId: "s_integrator",
+        runtimeId: "runtime-integrator",
         adapterGeneration: "adapter-1",
         catalogRevision: "catalog-1",
         availability: "selectable",
@@ -7615,25 +7601,25 @@ describe("NexusUi session runtime contract", () => {
     });
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
-    ui.sessionStream.bindRuntimeSession("harbor", "s_harbor");
-    await ui.refreshSessionModelCatalog("harbor");
-    ui.setDesiredSessionModel("harbor", {
+    ui.sessionStream.bindRuntimeSession("integrator", "s_integrator");
+    await ui.refreshSessionModelCatalog("integrator");
+    ui.setDesiredSessionModel("integrator", {
       catalogRevision: "catalog-1",
       modelId: "model-1",
     });
-    ui.freezeSessionModelPrompt("harbor", {
+    ui.freezeSessionModelPrompt("integrator", {
       clientMessageId: "client-1",
       text: "configured",
     });
     ui.sessionStream.apply({
-      session: "harbor",
-      runtimeSessionId: "s_harbor",
+      session: "integrator",
+      runtimeSessionId: "s_integrator",
       op: "queue_transition",
       correlationCurrent: true,
       command: {
         commandId: "cmd-1",
         clientMessageId: "client-1",
-        sessionId: "s_harbor",
+        sessionId: "s_integrator",
         text: "configured",
         state: "queued",
         createdAt: 1,
@@ -7644,13 +7630,13 @@ describe("NexusUi session runtime contract", () => {
     });
 
     ui.sessionStream.apply({
-      session: "harbor",
-      runtimeSessionId: "s_harbor",
+      session: "integrator",
+      runtimeSessionId: "s_integrator",
       op: "command_receipt",
       commandKind: "harness.prompt",
       commandId: "cmd-1",
       clientId: "client-1",
-      sessionId: "s_harbor",
+      sessionId: "s_integrator",
       state: "completed",
       revision: 2,
       seq: 3,
@@ -7663,17 +7649,17 @@ describe("NexusUi session runtime contract", () => {
         appliedModel: {
           catalogRevision: "catalog-1",
           modelId: "model-1",
-          runtimeId: "runtime-harbor",
+          runtimeId: "runtime-integrator",
           adapterGeneration: "adapter-1",
           nativeAckId: "native-1",
         },
       },
     });
 
-    expect(ui.sessionModelSnapshot("harbor").reportedActive).toEqual({
+    expect(ui.sessionModelSnapshot("integrator").reportedActive).toEqual({
       catalogRevision: "catalog-1",
       modelId: "model-1",
-      runtimeId: "runtime-harbor",
+      runtimeId: "runtime-integrator",
       adapterGeneration: "adapter-1",
       nativeAckId: "native-1",
     });
@@ -7684,9 +7670,9 @@ describe("NexusUi session runtime contract", () => {
       ...CONNECTED,
       observe_stop: { ok: true },
       models: {
-        agentId: "a_harbor",
-        sessionId: "s_harbor",
-        runtimeId: "runtime-harbor",
+        agentId: "a_integrator",
+        sessionId: "s_integrator",
+        runtimeId: "runtime-integrator",
         adapterGeneration: "adapter-1",
         catalogRevision: "catalog-1",
         availability: "selectable",
@@ -7695,22 +7681,22 @@ describe("NexusUi session runtime contract", () => {
     });
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
-    ui.sessionStream.bindRuntimeSession("harbor", "s_harbor");
-    await ui.refreshSessionModelCatalog("harbor");
-    const release = ui.retainSessionObserver("harbor", "s_harbor");
+    ui.sessionStream.bindRuntimeSession("integrator", "s_integrator");
+    await ui.refreshSessionModelCatalog("integrator");
+    const release = ui.retainSessionObserver("integrator", "s_integrator");
     release();
     await Promise.resolve();
     await Promise.resolve();
     const replaceBinding = vi.spyOn(ui.sessionModels, "replaceBinding");
 
     ui.sessionStream.apply({
-      session: "harbor",
-      runtimeSessionId: "s_harbor",
+      session: "integrator",
+      runtimeSessionId: "s_integrator",
       op: "command_receipt",
       commandKind: "harness.prompt",
       commandId: "cmd-late",
       clientId: "client-late",
-      sessionId: "s_harbor",
+      sessionId: "s_integrator",
       state: "completed",
       revision: 2,
       seq: 3,
@@ -7725,8 +7711,8 @@ describe("NexusUi session runtime contract", () => {
     expect(
       ui.sessionModels.getSnapshot({
         gateway: "http://g",
-        agentId: "a_harbor",
-        sessionId: "s_harbor",
+        agentId: "a_integrator",
+        sessionId: "s_integrator",
       }).catalog,
     ).toBeNull();
     expect(
@@ -7742,9 +7728,9 @@ describe("NexusUi session runtime contract", () => {
     const { ctx } = fakeCtx({
       ...CONNECTED,
       models: {
-        agentId: "a_harbor",
-        sessionId: "s_harbor",
-        runtimeId: "runtime-harbor",
+        agentId: "a_integrator",
+        sessionId: "s_integrator",
+        runtimeId: "runtime-integrator",
         adapterGeneration: "adapter-1",
         catalogRevision: "catalog-1",
         availability: "selectable",
@@ -7753,11 +7739,11 @@ describe("NexusUi session runtime contract", () => {
     });
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
-    await ui.refreshSessionModelCatalog("harbor");
-    ui.sessionStream.bindRuntimeSession("harbor", "s_stale");
+    await ui.refreshSessionModelCatalog("integrator");
+    ui.sessionStream.bindRuntimeSession("integrator", "s_stale");
 
     ui.sessionStream.apply({
-      session: "harbor",
+      session: "integrator",
       runtimeSessionId: "s_stale",
       op: "command_receipt",
       commandKind: "harness.prompt",
@@ -7776,20 +7762,20 @@ describe("NexusUi session runtime contract", () => {
         appliedModel: {
           catalogRevision: "catalog-1",
           modelId: "model-1",
-          runtimeId: "runtime-harbor",
+          runtimeId: "runtime-integrator",
           adapterGeneration: "adapter-1",
           nativeAckId: "native-stale",
         },
       },
     });
 
-    expect(ui.sessionModelSnapshot("harbor").catalog).toEqual(
+    expect(ui.sessionModelSnapshot("integrator").catalog).toEqual(
       expect.objectContaining({
-        sessionId: "s_harbor",
+        sessionId: "s_integrator",
         catalogRevision: "catalog-1",
       }),
     );
-    expect(ui.sessionModelSnapshot("harbor").reportedActive).toBeNull();
+    expect(ui.sessionModelSnapshot("integrator").reportedActive).toBeNull();
   });
 
   it("rebinds observation by runtime session and clears the previous queue projection", async () => {
@@ -7807,7 +7793,7 @@ describe("NexusUi session runtime contract", () => {
         live: true,
         activityLive: true,
         queue: {
-          target: "harbor",
+          target: "integrator",
           sessionId: (args as { sessionId?: string }).sessionId,
           turnActive: false,
           steerCapability: "native_steer",
@@ -7819,9 +7805,9 @@ describe("NexusUi session runtime contract", () => {
     });
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
-    ui.sessionStream.bindRuntimeSession("harbor", "s_previous");
+    ui.sessionStream.bindRuntimeSession("integrator", "s_previous");
     ui.sessionStream.apply({
-      session: "harbor",
+      session: "integrator",
       runtimeSessionId: "s_previous",
       op: "queue_snapshot",
       commands: [
@@ -7839,17 +7825,17 @@ describe("NexusUi session runtime contract", () => {
       queueSequence: 8,
     });
 
-    await ui.bootstrapSession("harbor", "s_current");
+    await ui.bootstrapSession("integrator", "s_current");
 
     expect(invoke).toHaveBeenCalledWith("observe_tail", {
-      name: "harbor",
-      agentId: "a_harbor",
+      name: "integrator",
+      agentId: "a_integrator",
       sessionId: "s_current",
     }, { read: true });
-    expect(ui.sessionStream.getSnapshot("harbor").runtimeSessionId).toBe(
+    expect(ui.sessionStream.getSnapshot("integrator").runtimeSessionId).toBe(
       "s_current",
     );
-    expect(ui.queueProjection("harbor").messages).toEqual([]);
+    expect(ui.queueProjection("integrator").messages).toEqual([]);
   });
 
   it("does not rebind an exact mounted session from a foreign snapshot header", async () => {
@@ -7858,7 +7844,7 @@ describe("NexusUi session runtime contract", () => {
       session_transcript: { events: [], total: 0 },
       observe_tail: { events: [], live: true },
       queue_snapshot: {
-        target: "harbor",
+        target: "integrator",
         sessionId: "s_current",
         turnActive: false,
         steerCapability: "native_steer",
@@ -7870,9 +7856,9 @@ describe("NexusUi session runtime contract", () => {
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
 
-    await ui.bootstrapSession("harbor", "s_stale_roster");
+    await ui.bootstrapSession("integrator", "s_stale_roster");
 
-    expect(ui.sessionStream.getSnapshot("harbor").runtimeSessionId).toBe(
+    expect(ui.sessionStream.getSnapshot("integrator").runtimeSessionId).toBe(
       "s_stale_roster",
     );
     expect(invoke).not.toHaveBeenCalledWith(
@@ -7887,12 +7873,12 @@ describe("NexusUi session runtime contract", () => {
       steer: {
         disposition: "rejected_before_submission",
         clientMessageId: "client-1",
-        sessionId: "s_harbor",
+        sessionId: "s_integrator",
         error: "nexus.steer: no active turn to steer",
       },
       queue_snapshot: {
-        target: "harbor",
-        sessionId: "s_harbor",
+        target: "integrator",
+        sessionId: "s_integrator",
         turnActive: true,
         steerCapability: "native_steer",
         seq: 9,
@@ -7904,7 +7890,7 @@ describe("NexusUi session runtime contract", () => {
         return {
           commandId: "cmd-fallback-1",
           clientMessageId: prompt.clientMessageId,
-          sessionId: "s_harbor",
+          sessionId: "s_integrator",
           state: "queued",
           revision: 10,
           seq: 10,
@@ -7913,43 +7899,43 @@ describe("NexusUi session runtime contract", () => {
     });
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
-    ui.sessionStream.bindRuntimeSession("harbor", "s_harbor");
+    ui.sessionStream.bindRuntimeSession("integrator", "s_integrator");
     ui.sessionStream.apply({
-      session: "harbor",
-      runtimeSessionId: "s_harbor",
+      session: "integrator",
+      runtimeSessionId: "s_integrator",
       op: "queue_snapshot",
       turnActive: true,
       redirectMode: "native_steer",
       queueRevision: 8,
       queueSequence: 8,
       observation: {
-        sessionId: "s_harbor",
+        sessionId: "s_integrator",
         state: "nativeOpen",
         owner: "acp-owner-1",
         revision: 2,
         steerCapability: "native_steer",
       },
     });
-    expect(ui.sessionStream.getSnapshot("harbor").turnActive).toBe(true);
+    expect(ui.sessionStream.getSnapshot("integrator").turnActive).toBe(true);
 
     await expect(
-      ui.steerSession("harbor", "follow the corrected direction", "client-1"),
+      ui.steerSession("integrator", "follow the corrected direction", "client-1"),
     ).resolves.toBeUndefined();
 
     expect(invoke).toHaveBeenCalledWith("queue_snapshot", {
-      name: "harbor",
-      agentId: "a_harbor",
-      sessionId: "s_harbor",
+      name: "integrator",
+      agentId: "a_integrator",
+      sessionId: "s_integrator",
       gateway: "http://g",
     }, { read: true });
-    expect(ui.sessionStream.getSnapshot("harbor").turnActive).toBe(false);
-    expect(ui.sessionStream.getSnapshot("harbor").observation?.state).toBe("verifiedIdle");
+    expect(ui.sessionStream.getSnapshot("integrator").turnActive).toBe(false);
+    expect(ui.sessionStream.getSnapshot("integrator").observation?.state).toBe("verifiedIdle");
     const promptCalls = invoke.mock.calls.filter(([verb]) => verb === "prompt");
     expect(promptCalls).toHaveLength(1);
     expect(promptCalls[0]?.[1]).toEqual(
       expect.objectContaining({
-        name: "harbor",
-        sessionId: "s_harbor",
+        name: "integrator",
+        sessionId: "s_integrator",
         message: "follow the corrected direction",
       }),
     );
@@ -7969,17 +7955,17 @@ describe("NexusUi session runtime contract", () => {
     });
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
-    ui.sessionStream.bindRuntimeSession("harbor", "s_harbor");
+    ui.sessionStream.bindRuntimeSession("integrator", "s_integrator");
     ui.sessionStream.apply({
-      session: "harbor",
-      runtimeSessionId: "s_harbor",
+      session: "integrator",
+      runtimeSessionId: "s_integrator",
       op: "queue_snapshot",
       turnActive: true,
       redirectMode: "native_steer",
       queueRevision: 3,
       queueSequence: 3,
       observation: {
-        sessionId: "s_harbor",
+        sessionId: "s_integrator",
         state: "unknown",
         owner: "acp-resumed",
         revision: 1,
@@ -7988,26 +7974,26 @@ describe("NexusUi session runtime contract", () => {
     });
     // Live TurnEnd on an Unknown observation also clears stale turnActive.
     ui.sessionStream.apply({
-      session: "harbor",
-      runtimeSessionId: "s_harbor",
+      session: "integrator",
+      runtimeSessionId: "s_integrator",
       op: "turn_active",
       turnActive: true,
       turnEndObserved: false,
     });
 
-    const p1 = ui.interruptSession("harbor", "cm_int_1");
-    const p2 = ui.interruptSession("harbor", "cm_int_2");
-    const p3 = ui.interruptSession("harbor", "cm_int_3");
+    const p1 = ui.interruptSession("integrator", "cm_int_1");
+    const p2 = ui.interruptSession("integrator", "cm_int_2");
+    const p3 = ui.interruptSession("integrator", "cm_int_3");
     await Promise.resolve();
     expect(invoke.mock.calls.filter(([verb]) => verb === "interrupt")).toHaveLength(1);
 
-    resolveInterrupt({ sessionId: "s_harbor", interrupted: false, held: true, reason: "idle" });
+    resolveInterrupt({ sessionId: "s_integrator", interrupted: false, held: true, reason: "idle" });
     const [r1, r2, r3] = await Promise.all([p1, p2, p3]);
     expect(r1.reason).toBe("idle");
     expect(r2.reason).toBe("idle");
     expect(r3.reason).toBe("idle");
-    expect(ui.sessionStream.getSnapshot("harbor").turnActive).toBe(false);
-    expect(ui.sessionStream.getSnapshot("harbor").observation?.state).toBe("verifiedIdle");
+    expect(ui.sessionStream.getSnapshot("integrator").turnActive).toBe(false);
+    expect(ui.sessionStream.getSnapshot("integrator").observation?.state).toBe("verifiedIdle");
   });
 
   it("stops a session observer only after its final mounted consumer releases it", async () => {
@@ -8015,9 +8001,9 @@ describe("NexusUi session runtime contract", () => {
       ...CONNECTED,
       observe_stop: { ok: true },
       models: {
-        agentId: "a_harbor",
-        sessionId: "s_harbor",
-        runtimeId: "runtime-harbor",
+        agentId: "a_integrator",
+        sessionId: "s_integrator",
+        runtimeId: "runtime-integrator",
         adapterGeneration: "adapter-1",
         catalogRevision: "catalog-1",
         availability: "selectable",
@@ -8026,9 +8012,9 @@ describe("NexusUi session runtime contract", () => {
     });
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
-    await ui.refreshSessionModelCatalog("harbor");
-    const releaseMain = ui.retainSessionObserver("harbor", "s_harbor");
-    const releaseSide = ui.retainSessionObserver("harbor", "s_harbor");
+    await ui.refreshSessionModelCatalog("integrator");
+    const releaseMain = ui.retainSessionObserver("integrator", "s_integrator");
+    const releaseSide = ui.retainSessionObserver("integrator", "s_integrator");
 
     releaseMain();
     await Promise.resolve();
@@ -8037,12 +8023,12 @@ describe("NexusUi session runtime contract", () => {
     releaseSide();
     await Promise.resolve();
     expect(invoke).toHaveBeenCalledWith("observe_stop", {
-      name: "harbor",
-      sessionId: "s_harbor",
+      name: "integrator",
+      sessionId: "s_integrator",
       gateway: "http://g",
       observerEpoch: 1,
     }, { cleanup: expect.anything() });
-    expect(ui.sessionModelSnapshot("harbor").catalog).toBeNull();
+    expect(ui.sessionModelSnapshot("integrator").catalog).toBeNull();
   });
 
   it("reconciles an already-settled cancel conflict from the authoritative queue", async () => {
@@ -8052,8 +8038,8 @@ describe("NexusUi session runtime contract", () => {
         throw new Error("one or more commands are no longer queued");
       },
       queue_snapshot: {
-        target: "harbor",
-        sessionId: "s_harbor",
+        target: "integrator",
+        sessionId: "s_integrator",
         turnActive: false,
         steerCapability: "native_steer",
         seq: 12,
@@ -8063,15 +8049,15 @@ describe("NexusUi session runtime contract", () => {
     });
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
-    ui.sessionStream.bindRuntimeSession("harbor", "s_harbor");
+    ui.sessionStream.bindRuntimeSession("integrator", "s_integrator");
     ui.sessionStream.apply({
-      session: "harbor",
-      runtimeSessionId: "s_harbor",
+      session: "integrator",
+      runtimeSessionId: "s_integrator",
       op: "queue_snapshot",
       commands: [
         {
           commandId: "stale-command",
-          sessionId: "s_harbor",
+          sessionId: "s_integrator",
           text: "already settled",
           state: "queued",
           createdAt: 1,
@@ -8084,19 +8070,19 @@ describe("NexusUi session runtime contract", () => {
     });
 
     await expect(
-      ui.mutateQueue("harbor", "cancel", {
+      ui.mutateQueue("integrator", "cancel", {
         commandId: "stale-command",
         expectedRevision: 7,
       }),
     ).resolves.toBeUndefined();
 
     expect(invoke).toHaveBeenCalledWith("queue_snapshot", {
-      name: "harbor",
-      agentId: "a_harbor",
-      sessionId: "s_harbor",
+      name: "integrator",
+      agentId: "a_integrator",
+      sessionId: "s_integrator",
       gateway: "http://g",
     }, { read: true });
-    expect(ui.queueProjection("harbor").messages).toEqual([]);
+    expect(ui.queueProjection("integrator").messages).toEqual([]);
   });
 
   it("reconciles a claim that wins the refreshed cancel retry", async () => {
@@ -8112,8 +8098,8 @@ describe("NexusUi session runtime contract", () => {
         snapshotReads += 1;
         const claimed = snapshotReads > 1;
         return {
-          target: "harbor",
-          sessionId: "s_harbor",
+          target: "integrator",
+          sessionId: "s_integrator",
           turnActive: claimed,
           steerCapability: "native_steer",
           seq: claimed ? 9 : 8,
@@ -8121,7 +8107,7 @@ describe("NexusUi session runtime contract", () => {
           commands: [
             {
               commandId: "racing-command",
-              sessionId: "s_harbor",
+              sessionId: "s_integrator",
               text: "claim wins",
               state: claimed ? "claimed" : "queued",
               createdAt: 1,
@@ -8134,15 +8120,15 @@ describe("NexusUi session runtime contract", () => {
     });
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
-    ui.sessionStream.bindRuntimeSession("harbor", "s_harbor");
+    ui.sessionStream.bindRuntimeSession("integrator", "s_integrator");
     ui.sessionStream.apply({
-      session: "harbor",
-      runtimeSessionId: "s_harbor",
+      session: "integrator",
+      runtimeSessionId: "s_integrator",
       op: "queue_snapshot",
       commands: [
         {
           commandId: "racing-command",
-          sessionId: "s_harbor",
+          sessionId: "s_integrator",
           text: "claim wins",
           state: "queued",
           createdAt: 1,
@@ -8155,14 +8141,14 @@ describe("NexusUi session runtime contract", () => {
     });
 
     await expect(
-      ui.mutateQueue("harbor", "cancel", {
+      ui.mutateQueue("integrator", "cancel", {
         commandId: "racing-command",
         expectedRevision: 7,
       }),
     ).resolves.toBeUndefined();
 
     expect(snapshotReads).toBe(2);
-    expect(ui.queueProjection("harbor").messages[0]).toMatchObject({
+    expect(ui.queueProjection("integrator").messages[0]).toMatchObject({
       commandId: "racing-command",
       state: "claimed",
       revision: 9,
@@ -8175,7 +8161,7 @@ describe("NexusUi session runtime contract", () => {
       queue_mutate: {
         clientMutationId: "mutation-1",
         commandId: "cmd-1",
-        sessionId: "s_harbor",
+        sessionId: "s_integrator",
         state: "queued",
         steerCapability: "native_steer",
         revision: 2,
@@ -8185,13 +8171,13 @@ describe("NexusUi session runtime contract", () => {
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
     ui.sessionStream.apply({
-      session: "harbor",
+      session: "integrator",
       op: "queue_snapshot",
       commands: [
         {
           commandId: "cmd-1",
           clientMessageId: "client-1",
-          sessionId: "s_harbor",
+          sessionId: "s_integrator",
           text: "redirect this",
           state: "queued",
           mode: "queue",
@@ -8205,7 +8191,7 @@ describe("NexusUi session runtime contract", () => {
       redirectMode: "native_steer",
     });
 
-    await ui.mutateQueue("harbor", "redirect_now", {
+    await ui.mutateQueue("integrator", "redirect_now", {
       commandId: "cmd-1",
       expectedRevision: 1,
     });
@@ -8213,14 +8199,14 @@ describe("NexusUi session runtime contract", () => {
     expect(invoke).toHaveBeenCalledWith(
       "queue_mutate",
       expect.objectContaining({
-        name: "harbor",
-        agentId: "a_harbor",
+        name: "integrator",
+        agentId: "a_integrator",
         action: "redirect_now",
         commandId: "cmd-1",
         expectedRevision: 1,
       }),
     );
-    expect(ui.queueProjection("harbor").messages[0]).toMatchObject({
+    expect(ui.queueProjection("integrator").messages[0]).toMatchObject({
       commandId: "cmd-1",
       mode: "redirect",
       state: "queued",
@@ -8281,10 +8267,10 @@ describe("NexusUi session runtime contract", () => {
     });
     const ui = new NexusUi(ctx);
 
-    ui.openConversation("session", "BuildboxCodex@remote-builder", {
+    ui.openConversation("session", "BuildboxCodex@buildbox-1", {
       agentId: "a_af48001a",
       sessionId: "s_af48001a",
-      node: "remote-builder",
+      node: "buildbox-1",
       gatewayUrl: "http://127.0.0.1:4100",
     });
 
@@ -8293,26 +8279,26 @@ describe("NexusUi session runtime contract", () => {
     const [, params, options, paneContextBinding] = openSurface.mock.calls[0];
     expect(params).toMatchObject({
       mode: "session",
-      target: "BuildboxCodex@remote-builder",
+      target: "BuildboxCodex@buildbox-1",
       agentId: "a_af48001a",
       sessionId: "s_af48001a",
-      node: "remote-builder",
+      node: "buildbox-1",
     });
-    expect(options.chatBinding.bindingRef.subject.id).toBe("a_af48001a@remote-builder");
+    expect(options.chatBinding.bindingRef.subject.id).toBe("a_af48001a@buildbox-1");
     expect(() =>
       assertPaneContextCompatible({
         paneContextBinding,
         chatBinding: options.chatBinding,
       }),
     ).not.toThrow();
-    expect(paneContextBinding.subject.id).toBe("a_af48001a@remote-builder");
+    expect(paneContextBinding.subject.id).toBe("a_af48001a@buildbox-1");
   });
 
   it("ignores whitespace-only target and omits empty/whitespace gatewayUrl in session mode", () => {
     const { ctx } = fakeCtx({
       status: { configured: true, connected: false, gatewayUrl: "   " },
       members: {
-        members: [{ name: "harbor", agentId: "a_harbor", sessionId: "s_harbor", agent: "claude", presence: "online" }],
+        members: [{ name: "integrator", agentId: "a_integrator", sessionId: "s_integrator", agent: "claude", presence: "online" }],
       },
     });
     const ui = new NexusUi(ctx);
@@ -8321,25 +8307,25 @@ describe("NexusUi session runtime contract", () => {
     ui.openSideChat("thread", "   ");
     expect(ctx.nav.openSurface).not.toHaveBeenCalled();
 
-    ui.openConversation("session", "  harbor  ", {
-      agentId: " a_harbor ",
-      sessionId: " s_harbor ",
+    ui.openConversation("session", "  integrator  ", {
+      agentId: " a_integrator ",
+      sessionId: " s_integrator ",
       gatewayUrl: "   ",
     });
     expect(ctx.nav.openSurface).toHaveBeenCalledTimes(1);
     const [, params, placement] = vi.mocked(ctx.nav.openSurface).mock.calls[0]!;
     expect(params).toEqual({
       mode: "session",
-      target: "harbor",
-      agentId: "a_harbor",
-      sessionId: "s_harbor",
+      target: "integrator",
+      agentId: "a_integrator",
+      sessionId: "s_integrator",
     });
     expect("gatewayUrl" in params!).toBe(false);
     expect((placement as { chatBinding?: { target?: Record<string, unknown> } }).chatBinding?.target).toEqual({
       mode: "session",
-      target: "harbor",
-      agentId: "a_harbor",
-      sessionId: "s_harbor",
+      target: "integrator",
+      agentId: "a_integrator",
+      sessionId: "s_integrator",
     });
   });
 
@@ -8374,9 +8360,9 @@ describe("NexusUi session runtime contract", () => {
       members: {
         members: [
           {
-            name: "harbor",
-            agentId: "a_harbor",
-            sessionId: "s_harbor",
+            name: "integrator",
+            agentId: "a_integrator",
+            sessionId: "s_integrator",
             agent: "claude",
             presence: "online",
           },
@@ -8428,9 +8414,9 @@ describe("NexusUi session runtime contract", () => {
         }),
       );
 
-      ui.openAgentSessionInRail("harbor", {
-        agentId: "a_harbor",
-        sessionId: "s_harbor",
+      ui.openAgentSessionInRail("integrator", {
+        agentId: "a_integrator",
+        sessionId: "s_integrator",
         gatewayUrl: "http://127.0.0.1:4281",
       });
       expect(ctx.nav.openSurface).toHaveBeenNthCalledWith(
@@ -8438,13 +8424,13 @@ describe("NexusUi session runtime contract", () => {
         "nexus-conversation",
         {
           mode: "session",
-          target: "harbor",
-          agentId: "a_harbor",
-          sessionId: "s_harbor",
+          target: "integrator",
+          agentId: "a_integrator",
+          sessionId: "s_integrator",
           gatewayUrl: "http://127.0.0.1:4281",
         },
         expect.objectContaining({
-          title: "harbor",
+          title: "integrator",
           regionAffinity: "right",
           moveToRegion: true,
         }),
@@ -8528,7 +8514,7 @@ describe("composer command routing (SPEC-ws-full-command-access v1)", () => {
       prompt: (args: Record<string, unknown>) => ({
         commandId: "cmd",
         clientMessageId: args.clientMessageId,
-        sessionId: "s_harbor",
+        sessionId: "s_integrator",
         state: "queued",
         revision: 1,
         seq: 1,
@@ -8536,21 +8522,21 @@ describe("composer command routing (SPEC-ws-full-command-access v1)", () => {
     });
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
-    ui.ensureCommandCatalog("harbor");
+    ui.ensureCommandCatalog("integrator");
     await vi.waitFor(() => {
-      expect(ui.commandCatalogFor("harbor")).not.toBeNull();
+      expect(ui.commandCatalogFor("integrator")).not.toBeNull();
     });
 
-    await ui.send("session", "harbor", "/model opus-4-8");
+    await ui.send("session", "integrator", "/model opus-4-8");
 
     expect(invoke).toHaveBeenCalledWith("command", {
-      name: "harbor",
-      agentId: "a_harbor",
-      sessionId: "s_harbor",
+      name: "integrator",
+      agentId: "a_integrator",
+      sessionId: "s_integrator",
       expectedGatewayUrl: "http://g",
       command: "model",
       args: { model: "opus-4-8" },
-      clientCommandId: expect.stringMatching(/^lens:nexuscmd:hugo:/),
+      clientCommandId: expect.stringMatching(/^lens:nexuscmd:integrator:/),
     });
     const promptCalls = invoke.mock.calls.filter(([verb]) => verb === "prompt");
     expect(promptCalls).toHaveLength(0);
@@ -8563,7 +8549,7 @@ describe("composer command routing (SPEC-ws-full-command-access v1)", () => {
       prompt: (args: Record<string, unknown>) => ({
         commandId: "cmd",
         clientMessageId: args.clientMessageId,
-        sessionId: "s_harbor",
+        sessionId: "s_integrator",
         state: "queued",
         revision: 1,
         seq: 1,
@@ -8572,12 +8558,12 @@ describe("composer command routing (SPEC-ws-full-command-access v1)", () => {
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
 
-    await ui.send("session", "harbor", "/model opus-4-8");
+    await ui.send("session", "integrator", "/model opus-4-8");
 
     expect(invoke).toHaveBeenCalledWith(
       "prompt",
       expect.objectContaining({
-        name: "harbor",
+        name: "integrator",
         message: "/model opus-4-8",
       }),
     );
@@ -8587,9 +8573,9 @@ describe("composer command routing (SPEC-ws-full-command-access v1)", () => {
     expect(commandCalls).toHaveLength(0);
     // Discovery WAS fired (fire-and-forget) even though routing stayed input.
     expect(invoke).toHaveBeenCalledWith("commands", {
-      name: "harbor",
-      agentId: "a_harbor",
-      sessionId: "s_harbor",
+      name: "integrator",
+      agentId: "a_integrator",
+      sessionId: "s_integrator",
     }, { read: true });
   });
 
@@ -8615,7 +8601,7 @@ describe("composer command routing (SPEC-ws-full-command-access v1)", () => {
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
 
-    ui.ensureSessionSkills("harbor", undefined, { harness: "claude", cwd: "/repo-a" });
+    ui.ensureSessionSkills("integrator", undefined, { harness: "claude", cwd: "/repo-a" });
     // Gateway switches -> retires in-flight read from old epoch
     gatewayUrl = "http://127.0.0.1:8888";
     await ui.store.refresh();
@@ -8625,18 +8611,18 @@ describe("composer command routing (SPEC-ws-full-command-access v1)", () => {
     });
     await Promise.resolve();
     expect(
-      ui.sessionSkillsFor("harbor", undefined, { harness: "claude", cwd: "/repo-a" }),
+      ui.sessionSkillsFor("integrator", undefined, { harness: "claude", cwd: "/repo-a" }),
     ).toEqual([]);
 
     // Fetch on current epoch populates cache
-    ui.ensureSessionSkills("harbor", undefined, { harness: "claude", cwd: "/repo-a" });
+    ui.ensureSessionSkills("integrator", undefined, { harness: "claude", cwd: "/repo-a" });
     await vi.waitFor(() => {
       expect(
-        ui.sessionSkillsFor("harbor", undefined, { harness: "claude", cwd: "/repo-a" }),
+        ui.sessionSkillsFor("integrator", undefined, { harness: "claude", cwd: "/repo-a" }),
       ).toEqual([{ name: "fresh-skill", description: "Fresh", source: "project" }]);
     });
     const callsBeforeRepeat = invoke.mock.calls.filter(([v]) => v === "session_skills").length;
-    ui.ensureSessionSkills("harbor", undefined, { harness: "claude", cwd: "/repo-a" });
+    ui.ensureSessionSkills("integrator", undefined, { harness: "claude", cwd: "/repo-a" });
     expect(invoke.mock.calls.filter(([v]) => v === "session_skills")).toHaveLength(
       callsBeforeRepeat,
     );
@@ -8648,7 +8634,7 @@ describe("composer command routing (SPEC-ws-full-command-access v1)", () => {
     });
     const failingUi = new NexusUi(failing.ctx);
     await failingUi.store.refresh();
-    failingUi.ensureSessionSkills("harbor", undefined, { harness: "codex", cwd: "/repo-b" });
+    failingUi.ensureSessionSkills("integrator", undefined, { harness: "codex", cwd: "/repo-b" });
     await vi.waitFor(() => {
       expect(failing.invoke).toHaveBeenCalledWith("session_skills", {
         harness: "codex",
@@ -8657,13 +8643,13 @@ describe("composer command routing (SPEC-ws-full-command-access v1)", () => {
       }, { read: true });
     });
     expect(
-      failingUi.sessionSkillsFor("harbor", undefined, { harness: "codex", cwd: "/repo-b" }),
+      failingUi.sessionSkillsFor("integrator", undefined, { harness: "codex", cwd: "/repo-b" }),
     ).toEqual([]);
   });
 });
 
 it.each(["addThreadMember", "removeThreadMember"] as const)("refuses a stale membership confirmation before %s dispatch", async (method) => {
-  const responses = { ...CONNECTED, threads: { threads: [{ name: "shared", members: ["harbor"], lastAt: null }] },
+  const responses = { ...CONNECTED, threads: { threads: [{ name: "shared", members: ["integrator"], lastAt: null }] },
     add_thread_member: {}, remove_thread_member: {} };
   const { ctx, invoke } = fakeCtx(responses);
   const ui = new NexusUi(ctx);
@@ -8675,7 +8661,7 @@ it.each(["addThreadMember", "removeThreadMember"] as const)("refuses a stale mem
     await ui.store.refresh();
     responses.status = CONNECTED.status;
     await ui.store.refresh();
-    await expect(ui[method]("shared", method === "addThreadMember" ? "liv" : "harbor", source)).rejects.toThrow(/source/i);
+    await expect(ui[method]("shared", method === "addThreadMember" ? "lookout" : "integrator", source)).rejects.toThrow(/source/i);
     expect(invoke.mock.calls.some(([verb]) => ["add_thread_member", "remove_thread_member"].includes(verb))).toBe(false);
   } finally {
     ui.dispose();
@@ -8688,12 +8674,12 @@ describe("exact native model configuration", () => {
     const {ctx,invoke}=fakeCtx({...CONNECTED,models:catalog,configure_model:()=>new Promise(r=>resolvers.push(r))});
     const ui=new NexusUi(ctx);
     try {
-      await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor",lane);
-      const choice=ui.sessionModelSnapshot("harbor",lane).acpCatalog!.choices[0]!;
-      const first=ui.configureSessionModel("harbor",choice,undefined,lane).catch(()=>{});
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("integrator",lane);
+      const choice=ui.sessionModelSnapshot("integrator",lane).acpCatalog!.choices[0]!;
+      const first=ui.configureSessionModel("integrator",choice,undefined,lane).catch(()=>{});
       ui.sessionModels.replaceCatalog({gateway:"http://g",agentId:lane.agentId,sessionId:lane.sessionId},
         {...catalog,modelSwitch:{rejected:{modelId:choice.id,observedAt:500,reason:"foreign caller"}}});
-      const second=ui.configureSessionModel("harbor",choice,undefined,lane).catch(()=>{});
+      const second=ui.configureSessionModel("integrator",choice,undefined,lane).catch(()=>{});
       const count=invoke.mock.calls.filter(([v])=>v==="configure_model").length;
       resolvers.forEach(r=>r({status:"unknown",method:"_nexus/session/queue_model_switch"}));
       await Promise.all([first,second]); expect(count).toBe(1);
@@ -8704,19 +8690,19 @@ describe("exact native model configuration", () => {
     const {ctx}=fakeCtx({...CONNECTED,models:catalog,configure_model:()=>new Promise(r=>{finish=r})});
     const ui=new NexusUi(ctx);
     try {
-      await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor",lane);
-      const choice=ui.sessionModelSnapshot("harbor",lane).acpCatalog!.choices[0]!;
-      const action=ui.configureSessionModel("harbor",choice,undefined,lane);
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("integrator",lane);
+      const choice=ui.sessionModelSnapshot("integrator",lane).acpCatalog!.choices[0]!;
+      const action=ui.configureSessionModel("integrator",choice,undefined,lane);
       const receipt={bindingId:"A",requestId:5,modelId:choice.id};
       ui.sessionModels.replaceCatalog({gateway:"http://g",agentId:lane.agentId,sessionId:lane.sessionId},
         {...catalog,revision:9,modelSwitch:{bindingId:"A",confirmed:{...receipt,observedAt:110,source:"native"}}});
-      expect(ui.sessionModelSnapshot("harbor",lane).nativeSwitch).toBeDefined();
+      expect(ui.sessionModelSnapshot("integrator",lane).nativeSwitch).toBeDefined();
       finish({method:"_nexus/session/queue_model_switch",status:"acknowledged",nativeRequest:receipt,catalog:null});
       await action;
-      expect(ui.sessionModelSnapshot("harbor",lane).nativeSwitch).toBeUndefined();
+      expect(ui.sessionModelSnapshot("integrator",lane).nativeSwitch).toBeUndefined();
     } finally {ui.dispose();}
   });
-  const lane = { agentId: "a_harbor", sessionId: "s_harbor", gatewayUrl: "http://g" };
+  const lane = { agentId: "a_integrator", sessionId: "s_integrator", gatewayUrl: "http://g" };
   const catalog = {
     version: 1, binding: { agentId: lane.agentId, sessionId: lane.sessionId, runtimeId: "runtime-native" },
     backend: "headed", revision: 7, availability: "available", reason: null,
@@ -8741,13 +8727,13 @@ describe("exact native model configuration", () => {
       configure_option: { status, method, errorCode: status === "rejected" ? -32602 : null, catalog: null } });
     const ui = new NexusUi(ctx);
     try {
-      await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor", lane);
-      const offer = ui.sessionModelSnapshot("harbor", lane).acpCatalog!.options[0]!;
-      const run = ui.configureSessionOption("harbor", offer, "low", lane);
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("integrator", lane);
+      const offer = ui.sessionModelSnapshot("integrator", lane).acpCatalog!.options[0]!;
+      const run = ui.configureSessionOption("integrator", offer, "low", lane);
       if (error) await expect(run).rejects.toThrow(error); else await run;
       const sent = invoke.mock.calls.filter(([verb]) => verb === "configure_option");
       expect(sent).toHaveLength(1);
-      expect(sent[0][1]).toMatchObject({ agentId: "a_harbor", sessionId: "s_harbor", runtimeId: "runtime-native",
+      expect(sent[0][1]).toMatchObject({ agentId: "a_integrator", sessionId: "s_integrator", runtimeId: "runtime-native",
         revision: 3, configId: "thought_level", value: "low" });
     } finally { ui.dispose(); }
   });
@@ -8758,11 +8744,11 @@ describe("exact native model configuration", () => {
     const ui = new NexusUi(ctx);
     try {
       await ui.store.refresh();
-      await ui.refreshSessionModelCatalog("harbor", lane);
-      const choice = ui.sessionModelSnapshot("harbor", lane).acpCatalog!.choices[0]!;
+      await ui.refreshSessionModelCatalog("integrator", lane);
+      const choice = ui.sessionModelSnapshot("integrator", lane).acpCatalog!.choices[0]!;
       responses.members = { members: [{ ...CONNECTED.members.members[0], presence }] };
       await ui.store.refresh();
-      await expect(ui.configureSessionModel("harbor", choice, undefined, lane)).rejects.toThrow(/live|ready|unavailable/i);
+      await expect(ui.configureSessionModel("integrator", choice, undefined, lane)).rejects.toThrow(/live|ready|unavailable/i);
       expect(invoke.mock.calls.filter(([verb]) => verb === "configure_model")).toEqual([]);
     } finally { ui.dispose(); }
   });
@@ -8778,20 +8764,20 @@ describe("exact native model configuration", () => {
     const ui = new NexusUi(ctx);
     try {
       await ui.store.refresh();
-      await ui.refreshSessionModelCatalog("harbor", lane);
-      const choice = ui.sessionModelSnapshot("harbor", lane).acpCatalog!.choices[0]!;
+      await ui.refreshSessionModelCatalog("integrator", lane);
+      const choice = ui.sessionModelSnapshot("integrator", lane).acpCatalog!.choices[0]!;
       const unhealthy = {
         ...createRuntimeSnapshotState({ gatewayUrl: lane.gatewayUrl, agentId: lane.agentId, runtimeId: "runtime-native" }),
         phase: "ready" as const,
         runtime: { runtimeId: "runtime-native", agentId: lane.agentId, harness: "claude", presence, active: true, startedAt: 1 },
       };
-      await expect(ui.configureSessionModel("harbor", choice, undefined, lane, unhealthy)).rejects.toThrow(/live/i);
+      await expect(ui.configureSessionModel("integrator", choice, undefined, lane, unhealthy)).rejects.toThrow(/live/i);
       expect(invoke.mock.calls.filter(([verb]) => verb === "configure_model")).toEqual([]);
 
       responses.models = acpOptions;
-      await ui.refreshSessionModelCatalog("harbor", lane);
-      const offer = ui.sessionModelSnapshot("harbor", lane).acpCatalog!.options[0]!;
-      await expect(ui.configureSessionOption("harbor", offer, "low", lane, unhealthy)).rejects.toThrow(/live/i);
+      await ui.refreshSessionModelCatalog("integrator", lane);
+      const offer = ui.sessionModelSnapshot("integrator", lane).acpCatalog!.options[0]!;
+      await expect(ui.configureSessionOption("integrator", offer, "low", lane, unhealthy)).rejects.toThrow(/live/i);
       expect(invoke.mock.calls.filter(([verb]) => verb === "configure_option")).toEqual([]);
     } finally { ui.dispose(); }
   });
@@ -8801,8 +8787,8 @@ describe("exact native model configuration", () => {
       configure_model: { status: "acknowledged", method: "_nexus/session/queue_model_switch" } });
     const ui = new NexusUi(ctx);
     try {
-      await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor", lane);
-      const choice = ui.sessionModelSnapshot("harbor", lane).acpCatalog!.choices[0]!;
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("integrator", lane);
+      const choice = ui.sessionModelSnapshot("integrator", lane).acpCatalog!.choices[0]!;
       const binding = { gatewayUrl: lane.gatewayUrl, agentId: lane.agentId, runtimeId: "runtime-native" };
       const common = { ...binding, subscriptionId: "one", connectionGeneration: 1 };
       const connected = reduceRuntimeSnapshotState(createRuntimeSnapshotState(binding), { ...common, kind: "connecting" });
@@ -8811,10 +8797,10 @@ describe("exact native model configuration", () => {
         runtimes: [{ ...binding, harness: "claude", presence: "needs_setup", active: true, startedAt: 1 }],
       } });
       expect(unhealthy.phase).toBe("ready");
-      await expect(ui.configureSessionModel("harbor", choice, undefined, lane, unhealthy)).rejects.toThrow(/live/i);
+      await expect(ui.configureSessionModel("integrator", choice, undefined, lane, unhealthy)).rejects.toThrow(/live/i);
       const pending = reduceRuntimeSnapshotState(unhealthy, { ...common, kind: "connecting", connectionGeneration: 2, subscriptionId: "two" });
       expect(pending.runtime?.presence).toBe("needs_setup");
-      await expect(ui.configureSessionModel("harbor", choice, undefined, lane, pending)).rejects.toThrow(/live/i);
+      await expect(ui.configureSessionModel("integrator", choice, undefined, lane, pending)).rejects.toThrow(/live/i);
       expect(invoke.mock.calls.filter(([verb]) => verb === "configure_model")).toEqual([]);
     } finally { ui.dispose(); }
   });
@@ -8824,8 +8810,8 @@ describe("exact native model configuration", () => {
       configure_option: { status: "acknowledged", method: "session/set_config_option" } });
     const ui = new NexusUi(ctx);
     try {
-      await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor", lane);
-      const offer = ui.sessionModelSnapshot("harbor", lane).acpCatalog!.options[0]!;
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("integrator", lane);
+      const offer = ui.sessionModelSnapshot("integrator", lane).acpCatalog!.options[0]!;
       const binding = { gatewayUrl: lane.gatewayUrl, agentId: lane.agentId, runtimeId: "runtime-native" };
       const common = { ...binding, subscriptionId: "one", connectionGeneration: 1 };
       const connected = reduceRuntimeSnapshotState(createRuntimeSnapshotState(binding), { ...common, kind: "connecting" });
@@ -8834,7 +8820,7 @@ describe("exact native model configuration", () => {
         runtimes: [{ ...binding, harness: "claude", presence, active: true, startedAt: 1 }],
       } });
       const pending = reduceRuntimeSnapshotState(unhealthy, { ...common, kind: "connecting", connectionGeneration: 2, subscriptionId: "two" });
-      await expect(ui.configureSessionOption("harbor", offer, "low", lane, pending)).rejects.toThrow(/live/i);
+      await expect(ui.configureSessionOption("integrator", offer, "low", lane, pending)).rejects.toThrow(/live/i);
       expect(invoke.mock.calls.filter(([verb]) => verb === "configure_option")).toEqual([]);
     } finally { ui.dispose(); }
   });
@@ -8843,9 +8829,9 @@ describe("exact native model configuration", () => {
     const { ctx, invoke } = fakeCtx({ ...CONNECTED, models: acpOptions });
     const ui = new NexusUi(ctx);
     try {
-      await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor", lane);
-      const offer = ui.sessionModelSnapshot("harbor", lane).acpCatalog!.options[0]!;
-      await expect(ui.configureSessionOption("harbor", offer, "max", lane)).rejects.toThrow(/no longer offered/);
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("integrator", lane);
+      const offer = ui.sessionModelSnapshot("integrator", lane).acpCatalog!.options[0]!;
+      await expect(ui.configureSessionOption("integrator", offer, "max", lane)).rejects.toThrow(/no longer offered/);
       expect(invoke.mock.calls.filter(([verb]) => verb === "configure_option")).toHaveLength(0);
     } finally { ui.dispose(); }
   });
@@ -8857,14 +8843,14 @@ describe("exact native model configuration", () => {
       configure_option: { status: "acknowledged", method: "session/set_config_option", errorCode: null, catalog: null } };
     const { ctx, invoke } = fakeCtx(responses);
     const ui = new NexusUi(ctx);
-    const snapshot = () => ui.sessionModelSnapshot("harbor", lane);
+    const snapshot = () => ui.sessionModelSnapshot("integrator", lane);
     const control = () => createNexusSessionModelProfile({
       snapshot: snapshot(), readSnapshot: snapshot, refreshCatalog: async () => snapshot(), setDesired: () => false,
-      configureOption: (offer, value) => ui.configureSessionOption("harbor", offer, value, lane),
+      configureOption: (offer, value) => ui.configureSessionOption("integrator", offer, value, lane),
     }).modelOptions!.controls[0]!;
     try {
       await ui.store.refresh();
-      await ui.refreshSessionModelCatalog("harbor", lane);
+      await ui.refreshSessionModelCatalog("integrator", lane);
       const old = control();
       const epoch = ui.store.getSnapshot().sourceEpoch!;
       responses.status = { ...CONNECTED.status, gatewayUrl: "http://other" };
@@ -8872,7 +8858,7 @@ describe("exact native model configuration", () => {
       responses.status = CONNECTED.status;
       await ui.store.refresh();
       expect(ui.store.getSnapshot().sourceEpoch!).toBeGreaterThan(epoch);
-      await ui.refreshSessionModelCatalog("harbor", lane);
+      await ui.refreshSessionModelCatalog("integrator", lane);
       // Same wire tuple as before, but a later load: the old control is refused.
       await expect(Promise.resolve().then(() => old.select("low"))).rejects.toThrow(/Reopen the menu/);
       expect(invoke.mock.calls.filter(([verb]) => verb === "configure_option")).toEqual([]);
@@ -8891,13 +8877,13 @@ describe("exact native model configuration", () => {
       configure_option: { status: "acknowledged", method: "session/set_config_option", errorCode: null, catalog: null } };
     const { ctx, invoke } = fakeCtx(responses);
     const ui = new NexusUi(ctx);
-    const snapshot = () => ui.sessionModelSnapshot("harbor", lane);
+    const snapshot = () => ui.sessionModelSnapshot("integrator", lane);
     const pick = () => createNexusSessionModelProfile({
       snapshot: snapshot(), readSnapshot: snapshot, refreshCatalog: async () => snapshot(), setDesired: () => false,
-      configureOption: (offer, value) => ui.configureSessionOption("harbor", offer, value, lane),
+      configureOption: (offer, value) => ui.configureSessionOption("integrator", offer, value, lane),
     }).modelOptions!.controls[0]!;
     try {
-      await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor", lane);
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("integrator", lane);
       const old = pick();
       const before = ui.store.getSnapshot().sourceEpoch!;
       responses.status = { ...operatorA, localOperatorName: "Operator B" };
@@ -8908,7 +8894,7 @@ describe("exact native model configuration", () => {
       await expect(Promise.resolve().then(() => old.select("low"))).rejects.toThrow(/Reopen the menu/);
       expect(invoke.mock.calls.filter(([verb]) => verb === "configure_option")).toEqual([]);
       // A fresh read under B gives a control that sends exactly once.
-      await ui.refreshSessionModelCatalog("harbor", lane);
+      await ui.refreshSessionModelCatalog("integrator", lane);
       await pick().select("low");
       expect(invoke.mock.calls.filter(([verb]) => verb === "configure_option")).toHaveLength(1);
     } finally { ui.dispose(); }
@@ -8923,16 +8909,16 @@ describe("exact native model configuration", () => {
     const { ctx } = fakeCtx(responses);
     const ui = new NexusUi(ctx);
     try {
-      await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor", lane);
-      const before = ui.sessionModelSnapshot("harbor", lane).acpCatalog!;
-      const sending = ui.configureSessionOption("harbor", before.options[0]!, "low", lane);
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("integrator", lane);
+      const before = ui.sessionModelSnapshot("integrator", lane).acpCatalog!;
+      const sending = ui.configureSessionOption("integrator", before.options[0]!, "low", lane);
       await Promise.resolve();
       responses.status = { ...operatorA, localOperatorName: "Operator B" };
       await ui.store.refresh();
       finish({ status: "acknowledged", method: "session/set_config_option", errorCode: null,
         catalog: { ...acpOptions, revision: 9 } });
       await expect(sending).rejects.toThrow(/unknown/);
-      expect(ui.sessionModelSnapshot("harbor", lane).acpCatalog!.revision).toBe(3);
+      expect(ui.sessionModelSnapshot("integrator", lane).acpCatalog!.revision).toBe(3);
     } finally { ui.dispose(); }
   });
 
@@ -8943,18 +8929,18 @@ describe("exact native model configuration", () => {
     const { ctx } = fakeCtx(responses);
     const ui = new NexusUi(ctx);
     try {
-      await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor", lane);
-      const before = ui.sessionModelSnapshot("harbor", lane);
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("integrator", lane);
+      const before = ui.sessionModelSnapshot("integrator", lane);
       let resolve!: (value: unknown) => void;
       let reject!: (reason: Error) => void;
       responses.models = () => new Promise((yes, no) => { resolve = yes; reject = no; });
-      const pending = ui.refreshSessionModelCatalog("harbor", lane).catch(() => {});
+      const pending = ui.refreshSessionModelCatalog("integrator", lane).catch(() => {});
       responses.status = { ...operatorA, localOperatorName: "Operator B" };
       await ui.store.refresh();
       if (ending === "success") resolve({ ...acpOptions, revision: 9 });
       else reject(new Error("Operator A catalog read failed"));
       await pending;
-      const after = ui.sessionModelSnapshot("harbor", lane);
+      const after = ui.sessionModelSnapshot("integrator", lane);
       expect(after.catalogError).toBeUndefined();
       expect(after.acpCatalog).toBe(before.acpCatalog);
     } finally { ui.dispose(); }
@@ -8974,21 +8960,21 @@ describe("exact native model configuration", () => {
     const { ctx, invoke } = fakeCtx(responses);
     const ui = new NexusUi(ctx);
     try {
-      await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor", lane);
-      const choice = ui.sessionModelSnapshot("harbor", lane).acpCatalog!.choices.find((value) => value.id === "m-b")!;
-      const switchA = ui.configureSessionModel("harbor", choice, undefined, lane);
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("integrator", lane);
+      const choice = ui.sessionModelSnapshot("integrator", lane).acpCatalog!.choices.find((value) => value.id === "m-b")!;
+      const switchA = ui.configureSessionModel("integrator", choice, undefined, lane);
       responses.status = { ...operatorA, localOperatorName: "Operator B" };
       responses.models = { ...mixed, revision: 8 };
-      await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor", lane);
-      const optionB = ui.sessionModelSnapshot("harbor", lane).acpCatalog!.options[0]!;
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("integrator", lane);
+      const optionB = ui.sessionModelSnapshot("integrator", lane).acpCatalog!.options[0]!;
       expect(optionB.writable).toBe(true);
       finish({ status: "acknowledged", method: "session/set_config_option", errorCode: null,
         catalog: { ...mixed, revision: 9 }, configured: { configId: "model", value: "m-b" } });
       await expect(switchA).rejects.toThrow(/viewer changed/);
-      const after = ui.sessionModelSnapshot("harbor", lane);
+      const after = ui.sessionModelSnapshot("integrator", lane);
       expect(after.acpCatalog?.revision).toBe(8);
       expect(after.nativeSwitch).toBeUndefined();
-      await ui.configureSessionOption("harbor", optionB, "low", lane);
+      await ui.configureSessionOption("integrator", optionB, "low", lane);
       expect(invoke.mock.calls.filter(([verb]) => verb === "configure_option")).toHaveLength(1);
     } finally { ui.dispose(); }
   });
@@ -9002,14 +8988,14 @@ describe("exact native model configuration", () => {
     const { ctx } = fakeCtx(responses);
     const ui = new NexusUi(ctx);
     try {
-      await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor", lane);
-      const switchA = ui.configureSessionModel("harbor", ui.sessionModelSnapshot("harbor", lane).acpCatalog!.choices[0]!, undefined, lane);
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("integrator", lane);
+      const switchA = ui.configureSessionModel("integrator", ui.sessionModelSnapshot("integrator", lane).acpCatalog!.choices[0]!, undefined, lane);
       responses.status = { ...operatorA, localOperatorName: "Operator B" };
       responses.models = { ...catalog, revision: 8 };
-      await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor", lane);
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("integrator", lane);
       fail(new Error("transport"));
       await expect(switchA).rejects.toThrow(/viewer changed/);
-      const after = ui.sessionModelSnapshot("harbor", lane);
+      const after = ui.sessionModelSnapshot("integrator", lane);
       expect(after.acpCatalog?.revision).toBe(8);
       expect(after.nativeSwitch).toBeUndefined();
     } finally { ui.dispose(); }
@@ -9023,15 +9009,15 @@ describe("exact native model configuration", () => {
     const { ctx, invoke } = fakeCtx(responses);
     const ui = new NexusUi(ctx);
     try {
-      await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor", lane);
-      const old = ui.sessionModelSnapshot("harbor", lane).acpCatalog!.choices[0]!;
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("integrator", lane);
+      const old = ui.sessionModelSnapshot("integrator", lane).acpCatalog!.choices[0]!;
       responses.status = { ...operatorA, localOperatorName: "Operator B" };
-      await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor", lane);
-      const fresh = ui.sessionModelSnapshot("harbor", lane).acpCatalog!.choices[0]!;
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("integrator", lane);
+      const fresh = ui.sessionModelSnapshot("integrator", lane).acpCatalog!.choices[0]!;
       expect(fresh.offerKey).not.toBe(old.offerKey);
-      await expect(ui.configureSessionModel("harbor", old, undefined, lane)).rejects.toThrow(/Reopen the menu/);
+      await expect(ui.configureSessionModel("integrator", old, undefined, lane)).rejects.toThrow(/Reopen the menu/);
       expect(invoke.mock.calls.filter(([verb]) => verb === "configure_model")).toHaveLength(0);
-      await ui.configureSessionModel("harbor", fresh, undefined, lane).catch(() => {});
+      await ui.configureSessionModel("integrator", fresh, undefined, lane).catch(() => {});
       expect(invoke.mock.calls.filter(([verb]) => verb === "configure_model")).toHaveLength(1);
     } finally { ui.dispose(); }
   });
@@ -9041,11 +9027,11 @@ describe("exact native model configuration", () => {
       configure_model: { status: "rejected", method: "_nexus/session/queue_model_switch" } });
     const ui = new NexusUi(ctx);
     try {
-      await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor", lane);
-      const first = ui.sessionModelSnapshot("harbor", lane).acpCatalog!.choices[0]!;
-      await ui.refreshSessionModelCatalog("harbor", lane);
-      await expect(ui.configureSessionModel("harbor", first, undefined, lane)).rejects.toThrow(/Reopen the menu/);
-      await expect(ui.configureSessionModel("harbor", { ...first, offerKey: undefined }, undefined, lane)).rejects.toThrow(/Reopen the menu/);
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("integrator", lane);
+      const first = ui.sessionModelSnapshot("integrator", lane).acpCatalog!.choices[0]!;
+      await ui.refreshSessionModelCatalog("integrator", lane);
+      await expect(ui.configureSessionModel("integrator", first, undefined, lane)).rejects.toThrow(/Reopen the menu/);
+      await expect(ui.configureSessionModel("integrator", { ...first, offerKey: undefined }, undefined, lane)).rejects.toThrow(/Reopen the menu/);
       expect(invoke.mock.calls.filter(([verb]) => verb === "configure_model")).toHaveLength(0);
     } finally { ui.dispose(); }
   });
@@ -9056,17 +9042,17 @@ describe("exact native model configuration", () => {
       const { ctx } = fakeCtx(responses);
       const ui = new NexusUi(ctx);
       try {
-        await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor", lane);
-        const before = ui.sessionModelSnapshot("harbor", lane).acpCatalog;
+        await ui.store.refresh(); await ui.refreshSessionModelCatalog("integrator", lane);
+        const before = ui.sessionModelSnapshot("integrator", lane).acpCatalog;
         let finish!: (value: unknown) => void;
         responses.models = () => new Promise((resolve) => { finish = resolve; });
         ui.store.noteAuthorityChange();
         expect(ui.store.getSnapshot().rosterEpoch).toBeNull();
-        const read = ui.refreshSessionModelCatalog("harbor", lane).catch(() => {});
+        const read = ui.refreshSessionModelCatalog("integrator", lane).catch(() => {});
         ui.store.noteAuthorityChange();
         finish({ ...acpOptions, revision: 9 });
         await read;
-        expect(ui.sessionModelSnapshot("harbor", lane).acpCatalog).toBe(before);
+        expect(ui.sessionModelSnapshot("integrator", lane).acpCatalog).toBe(before);
       } finally { ui.dispose(); }
     });
 
@@ -9075,16 +9061,16 @@ describe("exact native model configuration", () => {
       const { ctx } = fakeCtx(responses);
       const ui = new NexusUi(ctx);
       try {
-        await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor", lane);
-        const before = ui.sessionModelSnapshot("harbor", lane).acpCatalog;
+        await ui.store.refresh(); await ui.refreshSessionModelCatalog("integrator", lane);
+        const before = ui.sessionModelSnapshot("integrator", lane).acpCatalog;
         let finish!: (value: unknown) => void;
         responses.models = () => new Promise((resolve) => { finish = resolve; });
         ui.store.noteAuthorityChange();
-        const read = ui.refreshSessionModelCatalog("harbor", lane).catch(() => {});
+        const read = ui.refreshSessionModelCatalog("integrator", lane).catch(() => {});
         await ui.store.refresh(); // proof is positive again, under a new epoch
         finish({ ...acpOptions, revision: 9 });
         await read;
-        expect(ui.sessionModelSnapshot("harbor", lane).acpCatalog).toBe(before);
+        expect(ui.sessionModelSnapshot("integrator", lane).acpCatalog).toBe(before);
       } finally { ui.dispose(); }
     });
 
@@ -9093,10 +9079,10 @@ describe("exact native model configuration", () => {
         configure_option: { status: "acknowledged", method: "session/set_config_option", errorCode: null, catalog: null } });
       const ui = new NexusUi(ctx);
       try {
-        await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor", lane);
-        const option = ui.sessionModelSnapshot("harbor", lane).acpCatalog!.options[0]!;
+        await ui.store.refresh(); await ui.refreshSessionModelCatalog("integrator", lane);
+        const option = ui.sessionModelSnapshot("integrator", lane).acpCatalog!.options[0]!;
         ui.store.noteAuthorityChange();
-        await expect(ui.configureSessionOption("harbor", option, "low", lane)).rejects.toThrow(/Reopen the menu/);
+        await expect(ui.configureSessionOption("integrator", option, "low", lane)).rejects.toThrow(/Reopen the menu/);
         expect(invoke.mock.calls.filter(([verb]) => verb === "configure_option")).toHaveLength(0);
       } finally { ui.dispose(); }
     });
@@ -9109,15 +9095,15 @@ describe("exact native model configuration", () => {
       const { ctx, invoke } = fakeCtx(responses);
       const ui = new NexusUi(ctx);
       try {
-        await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor", lane);
-        const old = ui.sessionModelSnapshot("harbor", lane).acpCatalog!.choices[0]!;
+        await ui.store.refresh(); await ui.refreshSessionModelCatalog("integrator", lane);
+        const old = ui.sessionModelSnapshot("integrator", lane).acpCatalog!.choices[0]!;
         responses.status = { ...operatorA, localOperatorName: "Operator B" };
         await ui.store.refresh();
-        await expect(ui.configureSessionModel("harbor", old, undefined, lane)).rejects.toThrow(/Reopen the menu/);
+        await expect(ui.configureSessionModel("integrator", old, undefined, lane)).rejects.toThrow(/Reopen the menu/);
         expect(invoke.mock.calls.filter(([verb]) => verb === "configure_model")).toHaveLength(0);
-        await ui.refreshSessionModelCatalog("harbor", lane);
-        const fresh = ui.sessionModelSnapshot("harbor", lane).acpCatalog!.choices[0]!;
-        await ui.configureSessionModel("harbor", fresh, undefined, lane).catch(() => {});
+        await ui.refreshSessionModelCatalog("integrator", lane);
+        const fresh = ui.sessionModelSnapshot("integrator", lane).acpCatalog!.choices[0]!;
+        await ui.configureSessionModel("integrator", fresh, undefined, lane).catch(() => {});
         expect(invoke.mock.calls.filter(([verb]) => verb === "configure_model")).toHaveLength(1);
       } finally { ui.dispose(); }
     });
@@ -9128,10 +9114,10 @@ describe("exact native model configuration", () => {
       configure_option: { status: "acknowledged", method: "session/set_config_option", errorCode: null, catalog: null } });
     const ui = new NexusUi(ctx);
     try {
-      await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor", lane);
-      const first = ui.sessionModelSnapshot("harbor", lane).acpCatalog!.options[0]!;
-      await ui.refreshSessionModelCatalog("harbor", lane);
-      await expect(ui.configureSessionOption("harbor", first, "low", lane)).rejects.toThrow(/Reopen the menu/);
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("integrator", lane);
+      const first = ui.sessionModelSnapshot("integrator", lane).acpCatalog!.options[0]!;
+      await ui.refreshSessionModelCatalog("integrator", lane);
+      await expect(ui.configureSessionOption("integrator", first, "low", lane)).rejects.toThrow(/Reopen the menu/);
       expect(invoke.mock.calls.filter(([verb]) => verb === "configure_option")).toHaveLength(0);
     } finally { ui.dispose(); }
   });
@@ -9142,11 +9128,11 @@ describe("exact native model configuration", () => {
       configure_option: { status: "acknowledged", method: "session/set_config_option", errorCode: null, catalog: null } });
     const ui = new NexusUi(ctx);
     try {
-      await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor", lane);
-      const models = ui.sessionModelSnapshot("harbor", lane).acpCatalog!;
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("integrator", lane);
+      const models = ui.sessionModelSnapshot("integrator", lane).acpCatalog!;
       expect(models.choices).toEqual([]);
       expect(models.options).toMatchObject([{ configId: "thought_level", writable: true }]);
-      await ui.configureSessionOption("harbor", models.options[0]!, "low", lane);
+      await ui.configureSessionOption("integrator", models.options[0]!, "low", lane);
       expect(invoke.mock.calls.filter(([verb]) => verb === "configure_option")).toHaveLength(1);
     } finally { ui.dispose(); }
   });
@@ -9159,10 +9145,10 @@ describe("exact native model configuration", () => {
     const { ctx, invoke } = fakeCtx({ ...CONNECTED, models: { ...acpOptions, ...change } });
     const ui = new NexusUi(ctx);
     try {
-      await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor", lane);
-      const option = ui.sessionModelSnapshot("harbor", lane).acpCatalog!.options[0]!;
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("integrator", lane);
+      const option = ui.sessionModelSnapshot("integrator", lane).acpCatalog!.options[0]!;
       expect(option.writable).toBe(false);
-      await expect(ui.configureSessionOption("harbor", option, "low", lane)).rejects.toThrow(/no longer offered/);
+      await expect(ui.configureSessionOption("integrator", option, "low", lane)).rejects.toThrow(/no longer offered/);
       expect(invoke.mock.calls.filter(([verb]) => verb === "configure_option")).toHaveLength(0);
     } finally { ui.dispose(); }
   });
@@ -9176,21 +9162,21 @@ describe("exact native model configuration", () => {
     const { ctx, invoke } = fakeCtx(responses);
     const ui = new NexusUi(ctx);
     try {
-      await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor", lane);
-      const snapshot = () => ui.sessionModelSnapshot("harbor", lane);
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("integrator", lane);
+      const snapshot = () => ui.sessionModelSnapshot("integrator", lane);
       const profile = createNexusSessionModelProfile({
         snapshot: snapshot(), readSnapshot: snapshot, refreshCatalog: async () => snapshot(), setDesired: () => false,
-        configureOption: (offer, value) => ui.configureSessionOption("harbor", offer, value, lane),
+        configureOption: (offer, value) => ui.configureSessionOption("integrator", offer, value, lane),
       });
       const oldControl = profile.modelOptions!.controls[0]!;
       responses.models = { ...acpOptions, ...change };
-      await ui.refreshSessionModelCatalog("harbor", lane);
+      await ui.refreshSessionModelCatalog("integrator", lane);
       await expect(Promise.resolve().then(() => oldControl.select("low"))).rejects.toThrow(/Reopen the menu/);
       expect(invoke.mock.calls.filter(([verb]) => verb === "configure_option")).toEqual([]);
       // The control rendered for the current catalog still sends exactly once.
       const fresh = createNexusSessionModelProfile({
         snapshot: snapshot(), readSnapshot: snapshot, refreshCatalog: async () => snapshot(), setDesired: () => false,
-        configureOption: (offer, value) => ui.configureSessionOption("harbor", offer, value, lane),
+        configureOption: (offer, value) => ui.configureSessionOption("integrator", offer, value, lane),
       });
       await fresh.modelOptions!.controls[0]!.select("low");
       const sent = invoke.mock.calls.filter(([verb]) => verb === "configure_option");
@@ -9204,20 +9190,20 @@ describe("exact native model configuration", () => {
       configure_model: { status: "acknowledged", method: "_nexus/session/queue_model_switch" } });
     const ui = new NexusUi(ctx);
     try {
-      await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor", lane);
-      await ui.configureSessionModel("harbor", ui.sessionModelSnapshot("harbor",lane).acpCatalog!.choices[0]!, undefined, lane);
-      const id = ui.sessionModelSnapshot("harbor",lane).nativeSwitch!.id;
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("integrator", lane);
+      await ui.configureSessionModel("integrator", ui.sessionModelSnapshot("integrator",lane).acpCatalog!.choices[0]!, undefined, lane);
+      const id = ui.sessionModelSnapshot("integrator",lane).nativeSwitch!.id;
       const count = () => invoke.mock.calls.filter(([verb]) => verb === "models").length - 1;
       vi.useFakeTimers();
-      const release = ui.watchNativeModelConfirmation("harbor",id,lane);
+      const release = ui.watchNativeModelConfirmation("integrator",id,lane);
       await vi.advanceTimersByTimeAsync(7000); expect(count()).toBe(0);
       release(); release();
       await vi.advanceTimersByTimeAsync(5000); expect(count()).toBe(0);
-      const main = ui.watchNativeModelConfirmation("harbor",id,lane);
-      const side = ui.watchNativeModelConfirmation("harbor",id,lane);
+      const main = ui.watchNativeModelConfirmation("integrator",id,lane);
+      const side = ui.watchNativeModelConfirmation("integrator",id,lane);
       await vi.advanceTimersByTimeAsync(30000); expect(count()).toBe(0);
       main(); side();
-      const remount = ui.watchNativeModelConfirmation("harbor",id,lane);
+      const remount = ui.watchNativeModelConfirmation("integrator",id,lane);
       await vi.advanceTimersByTimeAsync(30000); expect(count()).toBe(0);
       remount();
       expect(invoke.mock.calls.filter(([verb]) => verb === "configure_model")).toHaveLength(1);
@@ -9241,18 +9227,18 @@ describe("exact native model configuration", () => {
     const ui = new NexusUi(ctx);
     try {
       await ui.store.refresh();
-      await ui.refreshSessionModelCatalog("harbor", lane);
-      const snapshot = () => ui.sessionModelSnapshot("harbor", lane);
-      await ui.configureSessionModel("harbor", snapshot().acpCatalog!.choices[0]!, undefined, lane);
+      await ui.refreshSessionModelCatalog("integrator", lane);
+      const snapshot = () => ui.sessionModelSnapshot("integrator", lane);
+      await ui.configureSessionModel("integrator", snapshot().acpCatalog!.choices[0]!, undefined, lane);
       expect(snapshot().nativeSwitch?.wait).toBe(wait);
       vi.useFakeTimers();
-      const release = ui.watchNativeModelConfirmation("harbor", snapshot().nativeSwitch!.id, lane);
+      const release = ui.watchNativeModelConfirmation("integrator", snapshot().nativeSwitch!.id, lane);
       await vi.advanceTimersByTimeAsync(125_000);
       expect(snapshot().nativeSwitch?.wait).toBe(wait);
       expect(invoke.mock.calls.filter(([verb]) => verb === "models")).toHaveLength(1);
       const confirmed = { ...requested, source: "antigravity.native.model_footer", observedAt: 101 };
       emit("session-stream", {
-        session: "harbor",
+        session: "integrator",
         gateway: "http://g",
         agentId: lane.agentId,
         runtimeSessionId: lane.sessionId,
@@ -9276,6 +9262,36 @@ describe("exact native model configuration", () => {
     } finally { ui.dispose(); vi.useRealTimers(); }
   });
 
+  it("explains that the catalog changed on a refused effort pick", async () => {
+    const { ctx } = fakeCtx({ ...CONNECTED, models: acpOptions,
+      configure_option: { method: null, status: "rejected", errorCode: -32602, refusalReason: "catalog_changed" } });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      await ui.refreshSessionModelCatalog("integrator", lane);
+      const option = ui.sessionModelSnapshot("integrator", lane).acpCatalog!.options[0]!;
+      await expect(ui.configureSessionOption("integrator", option, "low", lane))
+        .rejects.toMatchObject({ selectionFailure: "catalog_changed" });
+      expect(ui.sessionModelSnapshot("integrator", lane).acpCatalog!.options[0]!.current?.id).toBe("high");
+    } finally { ui.dispose(); }
+  });
+
+  it("explains that the catalog changed on an explicit pre-dispatch refusal", async () => {
+    const { ctx } = fakeCtx({ ...CONNECTED, models: catalog,
+      configure_model: { method: null, status: "rejected", errorCode: -32602, refusalReason: "catalog_changed" } });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      await ui.refreshSessionModelCatalog("integrator", lane);
+      const readSnapshot = () => ui.sessionModelSnapshot("integrator", lane);
+      await expect(ui.configureSessionModel("integrator", readSnapshot().acpCatalog!.choices[0]!, undefined, lane))
+        .rejects.toThrow(/not sent/);
+      const profile = createNexusSessionModelProfile({ snapshot: readSnapshot(), readSnapshot,
+        refreshCatalog: async () => readSnapshot(), setDesired: () => false, configureNative: async () => {} });
+      expect(profile.presentation?.selectionError).toMatch(/catalog changed/i);
+    } finally { ui.dispose(); }
+  });
+
   it.each(["acknowledged", "unknown", "local-refusal", "untyped-refusal"])("sends one exact-bound native RPC and distinguishes %s", async status => {
     const { ctx, invoke } = fakeCtx({ ...CONNECTED, models: catalog,
       configure_model: { status: status.endsWith("refusal") ? "rejected" : status,
@@ -9284,21 +9300,21 @@ describe("exact native model configuration", () => {
     const ui = new NexusUi(ctx);
     try {
       await ui.store.refresh();
-      await ui.refreshSessionModelCatalog("harbor", lane);
-      const choice = ui.sessionModelSnapshot("harbor", lane).acpCatalog!.choices[0]!;
-      const change = ui.configureSessionModel("harbor", choice, undefined, lane);
+      await ui.refreshSessionModelCatalog("integrator", lane);
+      const choice = ui.sessionModelSnapshot("integrator", lane).acpCatalog!.choices[0]!;
+      const change = ui.configureSessionModel("integrator", choice, undefined, lane);
       if (status === "acknowledged") await change;
       else await expect(change).rejects.toThrow(status === "local-refusal" ? /not sent/ : /unknown/);
       expect(invoke.mock.calls.filter(([verb]) => verb === "configure_model")).toEqual([["configure_model", {
-        name: "harbor", agentId: "a_harbor", sessionId: "s_harbor", expectedGatewayUrl: "http://g",
+        name: "integrator", agentId: "a_integrator", sessionId: "s_integrator", expectedGatewayUrl: "http://g",
         runtimeId: "runtime-native", revision: 7, modelId: "opaque-native",
       }]]);
-      expect(ui.sessionModelSnapshot("harbor", lane).nativeSwitch?.status)
+      expect(ui.sessionModelSnapshot("integrator", lane).nativeSwitch?.status)
         .toBe(status === "acknowledged" ? "pending" : status === "local-refusal" ? "not-sent" : "unknown");
-      expect(ui.sessionModelSnapshot("harbor", lane).reportedActive).toBeNull();
+      expect(ui.sessionModelSnapshot("integrator", lane).reportedActive).toBeNull();
       expect(invoke.mock.calls.filter(([verb]) => verb === "prompt")).toEqual([]);
       if (status !== "local-refusal") {
-        await expect(ui.configureSessionModel("harbor", choice, undefined, lane)).rejects.toThrow(/awaiting/);
+        await expect(ui.configureSessionModel("integrator", choice, undefined, lane)).rejects.toThrow(/awaiting/);
         expect(invoke.mock.calls.filter(([verb]) => verb === "configure_model")).toHaveLength(1);
       }
     } finally { ui.dispose(); }
@@ -9309,10 +9325,10 @@ describe("exact native model configuration", () => {
       configure_model: { status:"acknowledged", method:"_nexus/session/queue_model_switch" } });
     const ui = new NexusUi(ctx);
     try {
-      await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor", lane);
-      const snap = () => ui.sessionModelSnapshot("harbor", lane);
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("integrator", lane);
+      const snap = () => ui.sessionModelSnapshot("integrator", lane);
       const profile = createNexusSessionModelProfile({snapshot:snap(), refreshCatalog:async()=>snap(),
-        readSnapshot:snap, setDesired:()=>false, configureNative:(c,e)=>ui.configureSessionModel("harbor",c,e,lane)});
+        readSnapshot:snap, setDesired:()=>false, configureNative:(c,e)=>ui.configureSessionModel("integrator",c,e,lane)});
       const item = (await profile.listModelGroups!())[0]!.models[0]!;
       ui.sessionModels.replaceCatalog({gateway:"http://g",agentId:lane.agentId,sessionId:lane.sessionId},
         {...catalog, revision:8, binding:{...catalog.binding,runtimeId:"runtime-replacement"}});
@@ -9329,9 +9345,9 @@ describe("exact native model configuration", () => {
       configure_model: {status:"acknowledged",method:"_nexus/session/queue_model_switch",nativeRequest:receipt,catalog:rejectedCatalog}});
     const ui = new NexusUi(ctx);
     try {
-      await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor", lane);
-      try { await ui.configureSessionModel("harbor", ui.sessionModelSnapshot("harbor",lane).acpCatalog!.choices[0]!, undefined,lane); } catch {}
-      expect(ui.sessionModelSnapshot("harbor",lane).nativeSwitch?.status).toBe("rejected");
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("integrator", lane);
+      try { await ui.configureSessionModel("integrator", ui.sessionModelSnapshot("integrator",lane).acpCatalog!.choices[0]!, undefined,lane); } catch {}
+      expect(ui.sessionModelSnapshot("integrator",lane).nativeSwitch?.status).toBe("rejected");
     } finally { ui.dispose(); }
   });
   it("review: evidence for a different effort cannot confirm the requested effort", async () => {
@@ -9339,12 +9355,12 @@ describe("exact native model configuration", () => {
     const {ctx,invoke}=fakeCtx({...CONNECTED,models:withEfforts, configure_model:{status:"acknowledged",method:"_nexus/session/queue_model_switch"}});
     const ui=new NexusUi(ctx);
     try {
-      await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor",lane);
-      await ui.configureSessionModel("harbor",ui.sessionModelSnapshot("harbor",lane).acpCatalog!.choices[0]!,"high",lane);
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("integrator",lane);
+      await ui.configureSessionModel("integrator",ui.sessionModelSnapshot("integrator",lane).acpCatalog!.choices[0]!,"high",lane);
       expect(invoke.mock.calls.find(([v])=>v==="configure_model")?.[1]).toMatchObject({effort:"high"});
       ui.sessionModels.replaceCatalog({gateway:"http://g",agentId:lane.agentId,sessionId:lane.sessionId},
         {...withEfforts,modelSwitch:{confirmed:{modelId:"opaque-native",effort:"low",requestId:22,observedAt:99,source:"codex.appserver.thread/settings"}}});
-      expect(ui.sessionModelSnapshot("harbor",lane).nativeSwitch?.status).toBe("pending");
+      expect(ui.sessionModelSnapshot("integrator",lane).nativeSwitch?.status).toBe("pending");
     } finally { ui.dispose(); }
   });
   it("settles an acknowledged headed switch only with its direct native receipt", async () => {
@@ -9356,10 +9372,10 @@ describe("exact native model configuration", () => {
     } });
     const ui = new NexusUi(ctx);
     try {
-      await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor", lane);
-      await ui.configureSessionModel("harbor", ui.sessionModelSnapshot("harbor", lane).acpCatalog!.choices[0]!, undefined, lane);
-      expect(ui.sessionModelSnapshot("harbor", lane).nativeSwitch).toBeUndefined();
-      expect(ui.sessionModelSnapshot("harbor", lane).reportedActive).toBeNull();
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("integrator", lane);
+      await ui.configureSessionModel("integrator", ui.sessionModelSnapshot("integrator", lane).acpCatalog!.choices[0]!, undefined, lane);
+      expect(ui.sessionModelSnapshot("integrator", lane).nativeSwitch).toBeUndefined();
+      expect(ui.sessionModelSnapshot("integrator", lane).reportedActive).toBeNull();
     } finally { ui.dispose(); }
   });
 
@@ -9368,14 +9384,14 @@ describe("exact native model configuration", () => {
     const {ctx}=fakeCtx({...CONNECTED,models:catalog,configure_model:()=>new Promise(r=>{done=r})});
     const ui=new NexusUi(ctx);
     try {
-      await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor",lane);
-      const action=ui.configureSessionModel("harbor",ui.sessionModelSnapshot("harbor",lane).acpCatalog!.choices[0]!,undefined,lane);
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("integrator",lane);
+      const action=ui.configureSessionModel("integrator",ui.sessionModelSnapshot("integrator",lane).acpCatalog!.choices[0]!,undefined,lane);
       const foreign={modelId:"opaque-native",source:"codex.appserver.thread/settings/updated",requestId:8,observedAt:104};
       ui.sessionModels.replaceCatalog({gateway:"http://g",agentId:lane.agentId,sessionId:lane.sessionId},
         {...catalog,modelSwitch:{requested:foreign,confirmed:foreign}});
       done({method:null,status:"rejected",errorCode:-32602});
       await expect(action).rejects.toThrow(/not sent/);
-      expect(ui.sessionModelSnapshot("harbor",lane).nativeSwitch?.status).toBe("not-sent");
+      expect(ui.sessionModelSnapshot("integrator",lane).nativeSwitch?.status).toBe("not-sent");
     } finally {ui.dispose();}
   });
   it("review: transport failure cannot reverse an already established native rejection", async () => {
@@ -9383,11 +9399,11 @@ describe("exact native model configuration", () => {
     const {ctx}=fakeCtx({...CONNECTED,models:catalog,configure_model:()=>new Promise((_,r)=>{fail=r})});
     const ui=new NexusUi(ctx);
     try {
-      await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor",lane);
-      const choice=ui.sessionModelSnapshot("harbor",lane).acpCatalog!.choices[0]!;
-      const action=ui.configureSessionModel("harbor",choice,undefined,lane);
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("integrator",lane);
+      const choice=ui.sessionModelSnapshot("integrator",lane).acpCatalog!.choices[0]!;
+      const action=ui.configureSessionModel("integrator",choice,undefined,lane);
       const binding = {gateway:"http://g",agentId:lane.agentId,sessionId:lane.sessionId};
-      const request = ui.sessionModelSnapshot("harbor",lane).nativeSwitch!;
+      const request = ui.sessionModelSnapshot("integrator",lane).nativeSwitch!;
       const receipt = {bindingId:"owner-a",requestId:7,modelId:choice.id};
       // Establish ownership explicitly; a legacy shared rejection cannot do so.
       ui.sessionModels.bindNativeMutationReceipt(binding,request.id,receipt);
@@ -9395,9 +9411,9 @@ describe("exact native model configuration", () => {
         {...catalog,modelSwitch:{bindingId:"owner-a",rejected:{
           ...receipt,source:"codex.appserver.turn_error",reason:"model_not_found",observedAt:104,
         }}});
-      expect(ui.sessionModelSnapshot("harbor",lane).nativeSwitch?.status).toBe("rejected");
+      expect(ui.sessionModelSnapshot("integrator",lane).nativeSwitch?.status).toBe("rejected");
       fail(new Error("late transport loss")); await action.catch(()=>{});
-      expect(ui.sessionModelSnapshot("harbor",lane).nativeSwitch?.status).toBe("rejected");
+      expect(ui.sessionModelSnapshot("integrator",lane).nativeSwitch?.status).toBe("rejected");
     } finally {ui.dispose();}
   });
   it("does not apply a late mutation response to a replacement runtime", async () => {
@@ -9407,14 +9423,14 @@ describe("exact native model configuration", () => {
     const ui = new NexusUi(ctx);
     try {
       await ui.store.refresh();
-      await ui.refreshSessionModelCatalog("harbor", lane);
-      const change = ui.configureSessionModel("harbor", ui.sessionModelSnapshot("harbor", lane).acpCatalog!.choices[0]!, undefined, lane);
+      await ui.refreshSessionModelCatalog("integrator", lane);
+      const change = ui.configureSessionModel("integrator", ui.sessionModelSnapshot("integrator", lane).acpCatalog!.choices[0]!, undefined, lane);
       ui.sessionModels.replaceCatalog({ gateway: "http://g", agentId: lane.agentId, sessionId: lane.sessionId },
         { ...catalog, binding: { ...catalog.binding, runtimeId: "replacement" } });
       finish({ status: "acknowledged", method: "_nexus/session/queue_model_switch", catalog });
       await change;
-      expect(ui.sessionModelSnapshot("harbor", lane).acpCatalog?.runtimeId).toBe("replacement");
-      expect(ui.sessionModelSnapshot("harbor", lane).nativeSwitch).toBeUndefined();
+      expect(ui.sessionModelSnapshot("integrator", lane).acpCatalog?.runtimeId).toBe("replacement");
+      expect(ui.sessionModelSnapshot("integrator", lane).nativeSwitch).toBeUndefined();
     } finally { ui.dispose(); }
   });
 
@@ -9557,51 +9573,51 @@ describe("exact native model configuration", () => {
   it.each([true, false])("captures clientClickedAtMs and emits truthful stop_diag on clear (interrupted=%s)", async (interrupted) => {
     const { ctx, invoke } = fakeCtx({
       ...CONNECTED,
-      interrupt: { interrupted, sessionId: "s_harbor" },
+      interrupt: { interrupted, sessionId: "s_integrator" },
       stop_diag: new Error("diag disk read-only"),
     });
     const ui = new NexusUi(ctx);
     try {
       await ui.store.refresh();
-      ui.sessionStream.bindRuntimeSession("harbor", "s_harbor");
+      ui.sessionStream.bindRuntimeSession("integrator", "s_integrator");
       ui.sessionStream.apply({
-        session: "harbor",
-        runtimeSessionId: "s_harbor",
+        session: "integrator",
+        runtimeSessionId: "s_integrator",
         op: "queue_snapshot",
         turnActive: true,
         observation: {
-          sessionId: "s_harbor",
+          sessionId: "s_integrator",
           state: "nativeOpen",
           owner: "A",
           revision: 5,
           steerCapability: "interrupt_and_send",
         },
       } as any);
-      expect(ui.sessionStream.getSnapshot("harbor").turnActive).toBe(true);
+      expect(ui.sessionStream.getSnapshot("integrator").turnActive).toBe(true);
 
       const clickedAtMs = Date.now() - 25;
-      await ui.interruptSession("harbor", "stop-ui-1", undefined, {
+      await ui.interruptSession("integrator", "stop-ui-1", undefined, {
         clientClickedAtMs: clickedAtMs,
       });
 
       expect(invoke).toHaveBeenCalledWith(
         "interrupt",
         expect.objectContaining({
-          name: "harbor",
-          agentId: "a_harbor",
-          sessionId: "s_harbor",
+          name: "integrator",
+          agentId: "a_integrator",
+          sessionId: "s_integrator",
           clientMessageId: "stop-ui-1",
           clientClickedAtMs: clickedAtMs,
         }),
       );
 
       ui.sessionStream.apply({
-        session: "harbor",
-        runtimeSessionId: "s_harbor",
+        session: "integrator",
+        runtimeSessionId: "s_integrator",
         op: "queue_snapshot",
         turnActive: false,
         observation: {
-          sessionId: "s_harbor",
+          sessionId: "s_integrator",
           state: "verifiedIdle",
           owner: "A",
           revision: 6,
@@ -9609,14 +9625,14 @@ describe("exact native model configuration", () => {
         },
       } as any);
 
-      expect(ui.sessionStream.getSnapshot("harbor").turnActive).toBe(false);
+      expect(ui.sessionStream.getSnapshot("integrator").turnActive).toBe(false);
       await Promise.resolve();
       const stopDiagCalls = invoke.mock.calls.filter(([verb]) => verb === "stop_diag");
       expect(stopDiagCalls).toHaveLength(1);
       expect(stopDiagCalls[0]?.[1]).toEqual(
         expect.objectContaining({
           clientMessageId: "stop-ui-1",
-          sessionId: "s_harbor",
+          sessionId: "s_integrator",
           isRemote: false,
           hasObservationOwner: true,
           observationRevision: 6,
@@ -9645,20 +9661,20 @@ describe("exact native model configuration", () => {
   it("emits observation attribution without interrupted when interrupt RPC omits interrupted", async () => {
     const { ctx, invoke } = fakeCtx({
       ...CONNECTED,
-      interrupt: { sessionId: "s_harbor" },
+      interrupt: { sessionId: "s_integrator" },
       stop_diag: { recorded: true },
     });
     const ui = new NexusUi(ctx);
     try {
       await ui.store.refresh();
-      ui.sessionStream.bindRuntimeSession("harbor", "s_harbor");
+      ui.sessionStream.bindRuntimeSession("integrator", "s_integrator");
       ui.sessionStream.apply({
-        session: "harbor",
-        runtimeSessionId: "s_harbor",
+        session: "integrator",
+        runtimeSessionId: "s_integrator",
         op: "queue_snapshot",
         turnActive: true,
         observation: {
-          sessionId: "s_harbor",
+          sessionId: "s_integrator",
           state: "nativeOpen",
           owner: "A",
           revision: 5,
@@ -9666,14 +9682,14 @@ describe("exact native model configuration", () => {
         },
       } as any);
 
-      await ui.interruptSession("harbor", "stop-omit-ui");
+      await ui.interruptSession("integrator", "stop-omit-ui");
       ui.sessionStream.apply({
-        session: "harbor",
-        runtimeSessionId: "s_harbor",
+        session: "integrator",
+        runtimeSessionId: "s_integrator",
         op: "queue_snapshot",
         turnActive: false,
         observation: {
-          sessionId: "s_harbor",
+          sessionId: "s_integrator",
           state: "verifiedIdle",
           owner: "A",
           revision: 6,
@@ -9686,7 +9702,7 @@ describe("exact native model configuration", () => {
       expect(stopDiagCalls[0]?.[1]).toEqual(
         expect.objectContaining({
           clientMessageId: "stop-omit-ui",
-          sessionId: "s_harbor",
+          sessionId: "s_integrator",
           attribution: "observation",
         }),
       );
@@ -9709,14 +9725,14 @@ describe("exact native model configuration", () => {
     const ui = new NexusUi(ctx);
     try {
       await ui.store.refresh();
-      ui.sessionStream.bindRuntimeSession("harbor", "s_harbor");
+      ui.sessionStream.bindRuntimeSession("integrator", "s_integrator");
       ui.sessionStream.apply({
-        session: "harbor",
-        runtimeSessionId: "s_harbor",
+        session: "integrator",
+        runtimeSessionId: "s_integrator",
         op: "queue_snapshot",
         turnActive: true,
         observation: {
-          sessionId: "s_harbor",
+          sessionId: "s_integrator",
           state: "nativeOpen",
           owner: "A",
           revision: 5,
@@ -9724,15 +9740,15 @@ describe("exact native model configuration", () => {
         },
       } as any);
 
-      const pendingRpc = ui.interruptSession("harbor", "stop-race-1");
+      const pendingRpc = ui.interruptSession("integrator", "stop-race-1");
       // turnActive clears to verifiedIdle BEFORE interrupt RPC returns.
       ui.sessionStream.apply({
-        session: "harbor",
-        runtimeSessionId: "s_harbor",
+        session: "integrator",
+        runtimeSessionId: "s_integrator",
         op: "queue_snapshot",
         turnActive: false,
         observation: {
-          sessionId: "s_harbor",
+          sessionId: "s_integrator",
           state: "verifiedIdle",
           owner: "A",
           revision: 6,
@@ -9742,7 +9758,7 @@ describe("exact native model configuration", () => {
       await Promise.resolve();
       expect(invoke.mock.calls.filter(([verb]) => verb === "stop_diag")).toHaveLength(0);
 
-      settleInterrupt({ interrupted, sessionId: "s_harbor" });
+      settleInterrupt({ interrupted, sessionId: "s_integrator" });
       await pendingRpc;
       await Promise.resolve();
 
@@ -9751,7 +9767,7 @@ describe("exact native model configuration", () => {
       expect(stopDiagCalls[0]?.[1]).toEqual(
         expect.objectContaining({
           clientMessageId: "stop-race-1",
-          sessionId: "s_harbor",
+          sessionId: "s_integrator",
           hasObservationOwner: true,
           observationRevision: 6,
           attribution: interrupted ? "effect" : "observation",
@@ -9766,19 +9782,19 @@ describe("exact native model configuration", () => {
   it("tracks working-to-idle on one captured lane key and ignores stream/cache loss", async () => {
     const { ctx, invoke } = fakeCtx({
       ...CONNECTED,
-      interrupt: { interrupted: true, sessionId: "s_harbor" },
+      interrupt: { interrupted: true, sessionId: "s_integrator" },
     });
     const ui = new NexusUi(ctx);
     try {
       await ui.store.refresh();
-      ui.sessionStream.bindRuntimeSession("harbor", "s_harbor");
+      ui.sessionStream.bindRuntimeSession("integrator", "s_integrator");
       ui.sessionStream.apply({
-        session: "harbor",
-        runtimeSessionId: "s_harbor",
+        session: "integrator",
+        runtimeSessionId: "s_integrator",
         op: "queue_snapshot",
         turnActive: true,
         observation: {
-          sessionId: "s_harbor",
+          sessionId: "s_integrator",
           state: "nativeOpen",
           owner: "A",
           revision: 5,
@@ -9786,12 +9802,12 @@ describe("exact native model configuration", () => {
         },
       } as any);
 
-      await ui.interruptSession("harbor", "stop-alias-1");
-      // Unrelated mutation triggers subscription while "harbor" is still active and
+      await ui.interruptSession("integrator", "stop-alias-1");
+      // Unrelated mutation triggers subscription while "integrator" is still active and
       // the exact-authority alias key is empty: must NOT false-fire stop_diag.
       ui.sessionStream.apply({
-        session: "osprey",
-        runtimeSessionId: "s_osprey",
+        session: "organizer",
+        runtimeSessionId: "s_organizer",
         op: "turn_active",
         turnActive: false,
       } as any);
@@ -9800,19 +9816,19 @@ describe("exact native model configuration", () => {
 
       // Observation loss ("unavailable") or lane cache discard must NOT emit stop_diag.
       ui.sessionStream.apply({
-        session: "harbor",
-        runtimeSessionId: "s_harbor",
+        session: "integrator",
+        runtimeSessionId: "s_integrator",
         op: "queue_snapshot",
         turnActive: false,
         observation: {
-          sessionId: "s_harbor",
+          sessionId: "s_integrator",
           state: "unavailable",
           owner: "A",
           revision: 6,
           steerCapability: "none",
         },
       } as any);
-      ui.sessionStream.discard("harbor");
+      ui.sessionStream.discard("integrator");
       await Promise.resolve();
       expect(invoke.mock.calls.filter(([verb]) => verb === "stop_diag")).toHaveLength(0);
     } finally {
@@ -9820,26 +9836,26 @@ describe("exact native model configuration", () => {
     }
   });
 
-  it("clears stale turnActive immediately when interrupt RPC reports reason='idle", async () => {
+  it("clears stale turnActive immediately when interrupt RPC reports reason='idle'", async () => {
     const { ctx } = fakeCtx({
       ...CONNECTED,
-      interrupt: { interrupted: false, held: true, reason: "idle", sessionId: "s_harbor" },
+      interrupt: { interrupted: false, held: true, reason: "idle", sessionId: "s_integrator" },
     });
     const ui = new NexusUi(ctx);
     try {
       await ui.store.refresh();
-      ui.sessionStream.bindRuntimeSession("harbor", "s_harbor");
+      ui.sessionStream.bindRuntimeSession("integrator", "s_integrator");
       ui.sessionStream.apply({
-        session: "harbor",
-        runtimeSessionId: "s_harbor",
+        session: "integrator",
+        runtimeSessionId: "s_integrator",
         op: "turn_active",
         turnActive: true,
       } as any);
-      expect(ui.sessionStream.getSnapshot("harbor").turnActive).toBe(true);
+      expect(ui.sessionStream.getSnapshot("integrator").turnActive).toBe(true);
 
-      const res = await ui.interruptSession("harbor", "stop-already-idle");
+      const res = await ui.interruptSession("integrator", "stop-already-idle");
       expect(res).toEqual({ interrupted: false, held: true, reason: "idle" });
-      expect(ui.sessionStream.getSnapshot("harbor").turnActive).toBe(false);
+      expect(ui.sessionStream.getSnapshot("integrator").turnActive).toBe(false);
     } finally {
       ui.dispose();
     }
@@ -9853,7 +9869,7 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       members: {
         members: [
           { agentId: "a_alias_owner", name: "a_target", sessionId: "s1", agent: "codex", role: "build", presence: "online" },
-          { agentId: "a_target", name: "nel", sessionId: "s2", agent: "codex", role: "build", presence: "online" },
+          { agentId: "a_target", name: "mentor", sessionId: "s2", agent: "codex", role: "build", presence: "online" },
         ],
       },
       set_agent_job_role: () => ({ ok: true, agentRef: "a_target", jobRole: "builder-ui" }),
@@ -9882,7 +9898,7 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       status: {
         ...CONNECTED.status,
         writeAuthenticated: true,
-        localOperatorName: "Owner",
+        localOperatorName: "Supervisor",
         localOperatorProject: "default",
       },
       dm_agent: () => {
@@ -9894,10 +9910,10 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
     try {
       await ui.store.refresh();
       Object.defineProperty(ui.store, "cacheAuthority", { get: () => viewer });
-      const recipient = { target: "harbor", agentId: "a_harbor", gatewayUrl: "http://g" };
+      const recipient = { target: "integrator", agentId: "a_integrator", gatewayUrl: "http://g" };
 
       // Empty-reason unknown surfaces honest uncertain wording, never "Sending again is safe".
-      await expect(ui.send("dm", "harbor", "hello retry", { dmRecipient: recipient })).rejects.toThrow(
+      await expect(ui.send("dm", "integrator", "hello retry", { dmRecipient: recipient })).rejects.toThrow(
         /Couldn't confirm delivery.*Check before resending\./,
       );
       const dmCalls = () =>
@@ -9909,50 +9925,50 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
 
       // Post-dispatch throw also keeps the same idempotencyKey for the next retry.
       outcome = new Error("transport dropped");
-      await expect(ui.send("dm", "harbor", "hello retry", { dmRecipient: recipient })).rejects.toThrow("transport dropped");
+      await expect(ui.send("dm", "integrator", "hello retry", { dmRecipient: recipient })).rejects.toThrow("transport dropped");
       expect(dmCalls()).toHaveLength(2);
       expect(dmCalls()[1]!.idempotencyKey).toBe(k1);
 
       // Viewer change isolates retry keys.
       viewer = "viewer-b";
       outcome = { status: "accepted", messageId: "m_viewer_b" };
-      await ui.send("dm", "harbor", "hello retry", { dmRecipient: recipient });
+      await ui.send("dm", "integrator", "hello retry", { dmRecipient: recipient });
       expect(dmCalls()).toHaveLength(3);
       expect(dmCalls()[2]!.idempotencyKey).not.toBe(k1);
 
       // Switching back to viewer-a still retries with k1; acceptance consumes k1.
       viewer = "viewer-a";
-      await ui.send("dm", "harbor", "hello retry", { dmRecipient: recipient });
+      await ui.send("dm", "integrator", "hello retry", { dmRecipient: recipient });
       expect(dmCalls()).toHaveLength(4);
       expect(dmCalls()[3]!.idempotencyKey).toBe(k1);
 
       // Subsequent send of same text mints a fresh key.
-      await ui.send("dm", "harbor", "hello retry", { dmRecipient: recipient });
+      await ui.send("dm", "integrator", "hello retry", { dmRecipient: recipient });
       expect(dmCalls()).toHaveLength(5);
       expect(dmCalls()[4]!.idempotencyKey).not.toBe(k1);
 
       // First-attempt definite refusal mints a fresh key, whereas a refusal after unknown keeps the uncertain key.
       outcome = { status: "refused", reason: "Gateway refused DM delivery" };
-      await expect(ui.send("dm", "harbor", "sticky uncertain", { dmRecipient: recipient })).rejects.toThrow("Gateway refused DM delivery");
+      await expect(ui.send("dm", "integrator", "sticky uncertain", { dmRecipient: recipient })).rejects.toThrow("Gateway refused DM delivery");
       const kRefusedFirst = dmCalls()[5]!.idempotencyKey;
       outcome = { status: "unknown", messageId: null, reason: "timeout" };
-      await expect(ui.send("dm", "harbor", "sticky uncertain", { dmRecipient: recipient })).rejects.toThrow("timeout");
+      await expect(ui.send("dm", "integrator", "sticky uncertain", { dmRecipient: recipient })).rejects.toThrow("timeout");
       const kUncertain = dmCalls()[6]!.idempotencyKey;
       expect(kUncertain).not.toBe(kRefusedFirst);
       outcome = { status: "refused", reason: "Nexus is not connected; nothing was sent" };
-      await expect(ui.send("dm", "harbor", "sticky uncertain", { dmRecipient: recipient })).rejects.toThrow("Nexus is not connected");
+      await expect(ui.send("dm", "integrator", "sticky uncertain", { dmRecipient: recipient })).rejects.toThrow("Nexus is not connected");
       expect(dmCalls()[7]!.idempotencyKey).toBe(kUncertain);
       outcome = { status: "accepted", messageId: "m_sticky_ok" };
-      await ui.send("dm", "harbor", "sticky uncertain", { dmRecipient: recipient });
+      await ui.send("dm", "integrator", "sticky uncertain", { dmRecipient: recipient });
       expect(dmCalls()[8]!.idempotencyKey).toBe(kUncertain);
 
       // dispose() clears any pending retry key.
       outcome = { status: "unknown", messageId: null, reason: "timeout" };
-      await expect(ui.send("dm", "harbor", "after dispose", { dmRecipient: recipient })).rejects.toThrow("timeout");
+      await expect(ui.send("dm", "integrator", "after dispose", { dmRecipient: recipient })).rejects.toThrow("timeout");
       const kBeforeDispose = dmCalls()[9]!.idempotencyKey;
       ui.dispose();
       outcome = { status: "accepted", messageId: "m_after_dispose" };
-      await ui.send("dm", "harbor", "after dispose", { dmRecipient: recipient });
+      await ui.send("dm", "integrator", "after dispose", { dmRecipient: recipient });
       expect(dmCalls()).toHaveLength(11);
       expect(dmCalls()[10]!.idempotencyKey).not.toBe(kBeforeDispose);
     } finally {
@@ -9961,13 +9977,13 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
   });
 
   it("Control (4): gates remount observation baseline on activityRevision until fresh observation settles", async () => {
-    const lane = { agentId: "a_harbor", sessionId: "s_harbor", gatewayUrl: "http://g" };
+    const lane = { agentId: "a_integrator", sessionId: "s_integrator", gatewayUrl: "http://g" };
     let nextQueueSnapshot: () => Promise<unknown> = async () => ({
-      sessionId: "s_harbor",
+      sessionId: "s_integrator",
       sourceGeneration: "gen-1",
       turnActive: true,
       observation: {
-        sessionId: "s_harbor",
+        sessionId: "s_integrator",
         state: "nativeOpen",
         owner: "boot-1",
         revision: 5,
@@ -9995,14 +10011,14 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
     const ui = new NexusUi(ctx);
     try {
       await ui.store.refresh();
-      const laneKey = ui.sessionLaneKey("harbor", lane);
+      const laneKey = ui.sessionLaneKey("integrator", lane);
       expect(ui.sessionLaneObservationBaseline(laneKey)).toBeNull();
 
       // 1. Initial mount: open working lane (nativeOpen + turnActive).
-      const release1 = ui.retainSessionObserver("harbor", "s_harbor", lane);
+      const release1 = ui.retainSessionObserver("integrator", "s_integrator", lane);
       const baseline1 = ui.sessionLaneObservationBaseline(laneKey);
       expect(baseline1).toBe(0);
-      await ui.bootstrapSession("harbor", "s_harbor", true, lane);
+      await ui.bootstrapSession("integrator", "s_integrator", true, lane);
       const activeSnap = ui.sessionStream.getSnapshot(laneKey);
       expect(activeSnap.observation?.state).toBe("nativeOpen");
       expect(activeSnap.turnActive).toBe(true);
@@ -10028,11 +10044,11 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       nextObserveTail = () => new Promise((resolve) => { resolveObserve = resolve; });
       nextPactPage = () => new Promise((resolve) => { resolvePact = resolve; });
 
-      const release2 = ui.retainSessionObserver("harbor", "s_harbor", lane);
+      const release2 = ui.retainSessionObserver("integrator", "s_integrator", lane);
       const baseline2 = ui.sessionLaneObservationBaseline(laneKey);
       expect(baseline2).toBe(revBeforeEvict);
 
-      const reopenBootstrap = ui.bootstrapSession("harbor", "s_harbor", true, lane);
+      const reopenBootstrap = ui.bootstrapSession("integrator", "s_integrator", true, lane);
       await Promise.resolve();
       await Promise.resolve();
 
@@ -10045,7 +10061,7 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
             when: 100,
             text: "saved row",
             evidence: {
-              binding: { gateway: "http://g", agentId: "a_harbor", sessionId: "s_harbor" },
+              binding: { gateway: "http://g", agentId: "a_integrator", sessionId: "s_integrator" },
               nativeVersion: { fileIdentity: "f1", branchId: "main", generation: 1, revision: 1 },
               entry: { branch_id: "main", revision: 1, ordinal: 0, record: { schema: "nexus.recording.hook.v1", payload: {} } },
             },
@@ -10059,7 +10075,7 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       await Promise.resolve();
       await Promise.resolve();
       ui.sessionStream.apply({
-        session: "harbor",
+        session: "integrator",
         laneKey,
         op: "compaction_state",
         state: "active",
@@ -10073,11 +10089,11 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
 
       // 4. Settle fresh observation -> activityRevision advances past baseline2.
       resolveQueue({
-        sessionId: "s_harbor",
+        sessionId: "s_integrator",
         sourceGeneration: "gen-1",
         turnActive: false,
         observation: {
-          sessionId: "s_harbor",
+          sessionId: "s_integrator",
           state: "verifiedIdle",
           owner: "boot-1",
           revision: 6,
@@ -10099,12 +10115,12 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       const baseline3Trigger = settledIdleSnap.activityRevision;
       // Set back to nativeOpen before close to verify stale nativeOpen stays unarmed until confirmed.
       ui.sessionStream.apply({
-        session: "harbor",
+        session: "integrator",
         laneKey,
         op: "queue_snapshot",
         observationReadCurrent: true,
         observation: {
-          sessionId: "s_harbor",
+          sessionId: "s_integrator",
           state: "nativeOpen",
           owner: "boot-1",
           revision: 7,
@@ -10118,20 +10134,20 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       nextQueueSnapshot = () => new Promise((resolve) => { resolveQueue = resolve; });
       nextObserveTail = () => new Promise((resolve) => { resolveObserve = resolve; });
       nextPactPage = async () => ({ events: [], total: 0 });
-      const release3 = ui.retainSessionObserver("harbor", "s_harbor", lane);
+      const release3 = ui.retainSessionObserver("integrator", "s_integrator", lane);
       const baseline3 = ui.sessionLaneObservationBaseline(laneKey);
       expect(baseline3).toBe(workingRevBeforeClose);
-      const reopenWorkingBootstrap = ui.bootstrapSession("harbor", "s_harbor", true, lane);
+      const reopenWorkingBootstrap = ui.bootstrapSession("integrator", "s_integrator", true, lane);
       await Promise.resolve();
       await Promise.resolve();
       expect(ui.sessionStream.getSnapshot(laneKey).activityRevision).toBeLessThanOrEqual(baseline3!);
 
       resolveQueue({
-        sessionId: "s_harbor",
+        sessionId: "s_integrator",
         sourceGeneration: "gen-1",
         turnActive: true,
         observation: {
-          sessionId: "s_harbor",
+          sessionId: "s_integrator",
           state: "nativeOpen",
           owner: "boot-1",
           revision: 7,
@@ -10150,7 +10166,7 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
   });
 
   it("drops stale Mount 1 queue_snapshot and observe hydration after same-lane close/remount", async () => {
-    const lane = { agentId: "a_harbor", sessionId: "s_harbor", gatewayUrl: "http://g" };
+    const lane = { agentId: "a_integrator", sessionId: "s_integrator", gatewayUrl: "http://g" };
     const queueDeferreds: Array<(value: unknown) => void> = [];
     const observeDeferreds: Array<(value: unknown) => void> = [];
     const pactDeferreds: Array<(value: unknown) => void> = [];
@@ -10175,11 +10191,11 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
     const ui = new NexusUi(ctx);
     try {
       await ui.store.refresh();
-      const laneKey = ui.sessionLaneKey("harbor", lane);
+      const laneKey = ui.sessionLaneKey("integrator", lane);
 
       // 1. Mount 1 opens and starts bootstrap with Mount 1 reads held.
-      const release1 = ui.retainSessionObserver("harbor", "s_harbor", lane);
-      const mount1Bootstrap = ui.bootstrapSession("harbor", "s_harbor", true, lane);
+      const release1 = ui.retainSessionObserver("integrator", "s_integrator", lane);
+      const mount1Bootstrap = ui.bootstrapSession("integrator", "s_integrator", true, lane);
       await vi.waitFor(() => {
         expect(queueDeferreds).toHaveLength(1);
         expect(observeDeferreds).toHaveLength(1);
@@ -10188,11 +10204,11 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
 
       // 2. Mount 1 closes and Mount 2 opens synchronously (before microtask runs!) with Mount 2 reads held.
       release1();
-      const release2 = ui.retainSessionObserver("harbor", "s_harbor", lane);
+      const release2 = ui.retainSessionObserver("integrator", "s_integrator", lane);
       const baseline2 = ui.sessionLaneObservationBaseline(laneKey);
       expect(baseline2).not.toBeNull();
 
-      const mount2Bootstrap = ui.bootstrapSession("harbor", "s_harbor", true, lane);
+      const mount2Bootstrap = ui.bootstrapSession("integrator", "s_integrator", true, lane);
       await vi.waitFor(() => {
         expect(queueDeferreds).toHaveLength(2);
         expect(observeDeferreds).toHaveLength(2);
@@ -10202,11 +10218,11 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       // 3. Mount 1's held nativeOpen queue_snapshot AND Mount 1's held live observe_tail resolve ->
       //    both MUST be ignored on Mount 2 (never arm activityRevision past baseline2).
       queueDeferreds[0]!({
-        sessionId: "s_harbor",
+        sessionId: "s_integrator",
         sourceGeneration: "gen-1",
         turnActive: true,
         observation: {
-          sessionId: "s_harbor",
+          sessionId: "s_integrator",
           state: "nativeOpen",
           owner: "boot-1",
           revision: 9,
@@ -10230,11 +10246,11 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
 
       // 4. Only Mount 2's fresh queue_snapshot + observe_tail advance activityRevision past baseline2.
       queueDeferreds[1]!({
-        sessionId: "s_harbor",
+        sessionId: "s_integrator",
         sourceGeneration: "gen-1",
         turnActive: true,
         observation: {
-          sessionId: "s_harbor",
+          sessionId: "s_integrator",
           state: "nativeOpen",
           owner: "boot-1",
           revision: 10,
@@ -10256,7 +10272,7 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
   });
 
   it("fences disconnected observe_tail warm cache (live: false) from bumping activityRevision while preserving transcript rows", async () => {
-    const lane = { agentId: "a_harbor", sessionId: "s_harbor", gatewayUrl: "http://g" };
+    const lane = { agentId: "a_integrator", sessionId: "s_integrator", gatewayUrl: "http://g" };
     let resolveQueue!: (value: unknown) => void;
     let nextQueueSnapshot: () => Promise<unknown> = () =>
       new Promise((resolve) => {
@@ -10267,10 +10283,10 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       live: false,
       turnActive: true,
       queue: {
-        sessionId: "s_harbor",
+        sessionId: "s_integrator",
         turnActive: true,
         observation: {
-          sessionId: "s_harbor",
+          sessionId: "s_integrator",
           state: "nativeOpen",
           owner: "boot-1",
           revision: 99,
@@ -10292,13 +10308,13 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
     const ui = new NexusUi(ctx);
     try {
       await ui.store.refresh();
-      const laneKey = ui.sessionLaneKey("harbor", lane);
-      const release = ui.retainSessionObserver("harbor", "s_harbor", lane);
+      const laneKey = ui.sessionLaneKey("integrator", lane);
+      const release = ui.retainSessionObserver("integrator", "s_integrator", lane);
       const baseline = ui.sessionLaneObservationBaseline(laneKey);
       expect(baseline).toBe(0);
 
       // Kick off bootstrap while native queue_snapshot is held; disconnected observe_tail (live: false, turnActive: true) resolves.
-      const bootstrap = ui.bootstrapSession("harbor", "s_harbor", true, lane);
+      const bootstrap = ui.bootstrapSession("integrator", "s_integrator", true, lane);
       await vi.waitFor(() => {
         expect(ui.sessionStream.getSnapshot(laneKey).rows.get("warm-1")?.text).toBe("warm cached row");
       });
@@ -10316,17 +10332,17 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
         turnActive: true,
         sourceGeneration: "gen-1",
       });
-      await ui.refreshSessionDelta("harbor", lane);
+      await ui.refreshSessionDelta("integrator", lane);
       const afterLiveTail = ui.sessionStream.getSnapshot(laneKey);
       expect(afterLiveTail.activityRevision).toBeGreaterThan(baseline!);
       expect(afterLiveTail.turnActive).toBe(true);
 
       resolveQueue({
-        sessionId: "s_harbor",
+        sessionId: "s_integrator",
         sourceGeneration: "gen-1",
         turnActive: false,
         observation: {
-          sessionId: "s_harbor",
+          sessionId: "s_integrator",
           state: "verifiedIdle",
           owner: "boot-1",
           revision: 11,
@@ -10342,7 +10358,7 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
   });
 
   it("gates reconnected observe_tail (live: true, activityLive: false) with held native queue_snapshot until fresh activityLive: true arrives", async () => {
-    const lane = { agentId: "a_harbor", sessionId: "s_harbor", gatewayUrl: "http://g" };
+    const lane = { agentId: "a_integrator", sessionId: "s_integrator", gatewayUrl: "http://g" };
     let resolveQueue!: (value: unknown) => void;
     let nextQueueSnapshot: () => Promise<unknown> = () =>
       new Promise((resolve) => {
@@ -10354,10 +10370,10 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       activityLive: false,
       turnActive: true,
       queue: {
-        sessionId: "s_harbor",
+        sessionId: "s_integrator",
         turnActive: true,
         observation: {
-          sessionId: "s_harbor",
+          sessionId: "s_integrator",
           state: "nativeOpen",
           owner: "boot-1",
           revision: 99,
@@ -10379,14 +10395,14 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
     const ui = new NexusUi(ctx);
     try {
       await ui.store.refresh();
-      const laneKey = ui.sessionLaneKey("harbor", lane);
-      const release = ui.retainSessionObserver("harbor", "s_harbor", lane);
+      const laneKey = ui.sessionLaneKey("integrator", lane);
+      const release = ui.retainSessionObserver("integrator", "s_integrator", lane);
       const baseline = ui.sessionLaneObservationBaseline(laneKey);
       expect(baseline).toBe(0);
 
       // Socket reconnected (live: true) while binding/hydration witness is still held (activityLive: false)
       // and independent native queue_snapshot read is held on Mount 2.
-      const bootstrap = ui.bootstrapSession("harbor", "s_harbor", true, lane);
+      const bootstrap = ui.bootstrapSession("integrator", "s_integrator", true, lane);
       await vi.waitFor(() => {
         expect(ui.sessionStream.getSnapshot(laneKey).rows.get("cached-row")?.text).toBe("cached transcript row");
       });
@@ -10403,10 +10419,10 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
         activityLive: true,
         turnActive: true,
         queue: {
-          sessionId: "s_harbor",
+          sessionId: "s_integrator",
           turnActive: true,
           observation: {
-            sessionId: "s_harbor",
+            sessionId: "s_integrator",
             state: "nativeOpen",
             owner: "boot-1",
             revision: 100,
@@ -10416,18 +10432,18 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
         },
         sourceGeneration: "gen-1",
       });
-      await ui.refreshSessionDelta("harbor", lane);
+      await ui.refreshSessionDelta("integrator", lane);
       const afterWitness = ui.sessionStream.getSnapshot(laneKey);
       expect(afterWitness.activityRevision).toBeGreaterThan(baseline!);
       expect(afterWitness.turnActive).toBe(true);
       expect(afterWitness.observation?.state).toBe("nativeOpen");
 
       resolveQueue({
-        sessionId: "s_harbor",
+        sessionId: "s_integrator",
         sourceGeneration: "gen-1",
         turnActive: true,
         observation: {
-          sessionId: "s_harbor",
+          sessionId: "s_integrator",
           state: "nativeOpen",
           owner: "boot-1",
           revision: 100,
@@ -10443,13 +10459,13 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
   });
 
   it("Control (1): preserves reorder-confirmation minimumSequence validation and 410 retirement across remount without letting stale Mount 1 activity arm Mount 2", async () => {
-    const lane = { agentId: "a_harbor", sessionId: "s_harbor", gatewayUrl: "http://g" };
+    const lane = { agentId: "a_integrator", sessionId: "s_integrator", gatewayUrl: "http://g" };
     const queueDeferreds: Array<(value: unknown) => void> = [];
     const { ctx } = fakeCtx({
       ...CONNECTED,
       status: { ...CONNECTED.status, sourceGeneration: "gen-1" },
       queue_mutate: async () => ({
-        sessionId: "s_harbor",
+        sessionId: "s_integrator",
         state: "queued",
         steerCapability: "interrupt_and_send",
         revision: 50,
@@ -10467,27 +10483,27 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
     const ui = new NexusUi(ctx);
     try {
       await ui.store.refresh();
-      const laneKey = ui.sessionLaneKey("harbor", lane);
+      const laneKey = ui.sessionLaneKey("integrator", lane);
 
       // 1. Mount 1 triggers reorder (expects minimumSequence = 50), and remounts to Mount 2 while queue_snapshot is in flight.
-      const release1 = ui.retainSessionObserver("harbor", "s_harbor", lane);
-      const reorderPromise = ui.mutateQueue("harbor", "reorder", { commandIds: ["c2", "c1"] }, lane);
+      const release1 = ui.retainSessionObserver("integrator", "s_integrator", lane);
+      const reorderPromise = ui.mutateQueue("integrator", "reorder", { commandIds: ["c2", "c1"] }, lane);
       await vi.waitFor(() => expect(queueDeferreds).toHaveLength(1));
 
       release1();
-      const release2 = ui.retainSessionObserver("harbor", "s_harbor", lane);
+      const release2 = ui.retainSessionObserver("integrator", "s_integrator", lane);
       const baseline2 = ui.sessionLaneObservationBaseline(laneKey);
       expect(baseline2).not.toBeNull();
 
       // A stale snapshot (< minimumSequence 50) after remount must NOT silently resolve as success!
       queueDeferreds[0]!({
-        sessionId: "s_harbor",
+        sessionId: "s_integrator",
         sourceGeneration: "gen-1",
         turnActive: true,
         seq: 49,
         revision: 49,
         observation: {
-          sessionId: "s_harbor",
+          sessionId: "s_integrator",
           state: "nativeOpen",
           owner: "boot-1",
           revision: 99,
@@ -10502,30 +10518,30 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       // 2. Now Mount 2 triggers a reorder; remounts to Mount 3 while queue_snapshot is in flight;
       //    snapshot satisfies minimumSequence=50 AND carries stale nativeOpen + turnActive=true.
       //    It must apply the accepted queue commands/seq while NOT arming Mount 3's activityRevision or turnActive!
-      const reorder2Promise = ui.mutateQueue("harbor", "reorder", { commandIds: ["c2", "c1"] }, lane);
+      const reorder2Promise = ui.mutateQueue("integrator", "reorder", { commandIds: ["c2", "c1"] }, lane);
       await vi.waitFor(() => expect(queueDeferreds).toHaveLength(2));
 
       release2();
-      const release3 = ui.retainSessionObserver("harbor", "s_harbor", lane);
+      const release3 = ui.retainSessionObserver("integrator", "s_integrator", lane);
       const baseline3 = ui.sessionLaneObservationBaseline(laneKey);
       expect(baseline3).not.toBeNull();
 
       queueDeferreds[1]!({
-        sessionId: "s_harbor",
+        sessionId: "s_integrator",
         sourceGeneration: "gen-1",
         turnActive: true,
         seq: 50,
         revision: 50,
         observation: {
-          sessionId: "s_harbor",
+          sessionId: "s_integrator",
           state: "nativeOpen",
           owner: "boot-1",
           revision: 100,
           steerCapability: "interrupt_and_send",
         },
         commands: [
-          { commandId: "c2", sessionId: "s_harbor", text: "second", state: "queued", seq: 50, revision: 50, createdAt: 1 },
-          { commandId: "c1", sessionId: "s_harbor", text: "first", state: "queued", seq: 50, revision: 50, createdAt: 2 },
+          { commandId: "c2", sessionId: "s_integrator", text: "second", state: "queued", seq: 50, revision: 50, createdAt: 1 },
+          { commandId: "c1", sessionId: "s_integrator", text: "first", state: "queued", seq: 50, revision: 50, createdAt: 2 },
         ],
       });
       await expect(reorder2Promise).resolves.toBeUndefined();
@@ -10538,19 +10554,19 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       expect(afterAcceptedReorder.observation).toBeUndefined();
 
       // 3. A 410 sessionNotRetained queue_snapshot across remount still retires the unretained session!
-      const refresh410Promise = ui.refreshQueueProjection("harbor", lane);
+      const refresh410Promise = ui.refreshQueueProjection("integrator", lane);
       await vi.waitFor(() => expect(queueDeferreds).toHaveLength(3));
       release3();
-      const release4 = ui.retainSessionObserver("harbor", "s_harbor", lane);
+      const release4 = ui.retainSessionObserver("integrator", "s_integrator", lane);
       queueDeferreds[2]!({
-        sessionId: "s_harbor",
+        sessionId: "s_integrator",
         sourceGeneration: "gen-1",
         sessionNotRetained: true,
         retiredReason: "session_not_retained",
         commands: [],
       });
       await refresh410Promise;
-      expect(ui.isSessionUnretained("harbor", lane)).toBe(true);
+      expect(ui.isSessionUnretained("integrator", lane)).toBe(true);
       release4();
     } finally {
       ui.dispose();
@@ -10559,26 +10575,26 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
 
   it("keeps memberForAgent strictly exact while liveSuccessorMemberForAgent and intentional opens rebind unambiguous live successors", async () => {
     const remoteOld = {
-      agentId: "a_vertex",
-      sessionId: "s_vertex_acp",
-      name: "Vertex@agent-box",
+      agentId: "a_visitor",
+      sessionId: "s_visitor_acp",
+      name: "Visitor@agent-box",
       agent: "claude",
       role: null,
       presence: "offline",
       currentWork: null,
       remote: true,
       node: "agent-box",
-      remoteName: "Vertex",
+      remoteName: "Visitor",
     };
     const remoteLive = {
       ...remoteOld,
-      sessionId: "s_vertex_pty",
+      sessionId: "s_visitor_pty",
       presence: "online",
     };
     const localSameAgentId = {
-      agentId: "a_vertex",
-      sessionId: "s_vertex_local",
-      name: "vertex",
+      agentId: "a_visitor",
+      sessionId: "s_visitor_local",
+      name: "visitor",
       agent: "claude",
       role: null,
       presence: "online",
@@ -10586,9 +10602,9 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
     };
     const otherNodeSameAgentId = {
       ...remoteLive,
-      name: "Vertex@studio",
+      name: "Visitor@studio",
       node: "studio",
-      sessionId: "s_vertex_studio",
+      sessionId: "s_visitor_studio",
     };
     const differentAgentSameNode = {
       ...remoteLive,
@@ -10611,9 +10627,9 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
 
       // Strict memberForAgent NEVER returns successor B when authority pins absent session A.
       expect(
-        ui.memberForAgent("Vertex@agent-box", {
-          agentId: "a_vertex",
-          sessionId: "s_vertex_acp",
+        ui.memberForAgent("Visitor@agent-box", {
+          agentId: "a_visitor",
+          sessionId: "s_visitor_acp",
           node: "agent-box",
           gatewayUrl: "http://g",
         }),
@@ -10621,19 +10637,19 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
 
       // liveSuccessorMemberForAgent resolves the unambiguous live successor on the same (agentId, node).
       expect(
-        ui.liveSuccessorMemberForAgent("Vertex@agent-box", {
-          agentId: "a_vertex",
-          sessionId: "s_vertex_acp",
+        ui.liveSuccessorMemberForAgent("Visitor@agent-box", {
+          agentId: "a_visitor",
+          sessionId: "s_visitor_acp",
           node: "agent-box",
           gatewayUrl: "http://g",
         }),
-      ).toEqual(expect.objectContaining({ sessionId: "s_vertex_pty", node: "agent-box", presence: "online" }));
+      ).toEqual(expect.objectContaining({ sessionId: "s_visitor_pty", node: "agent-box", presence: "online" }));
 
       // Intentional open surfaces (openAgentSession / openAgentSessionInRail) open the live successor B.
       openSurface.mockClear();
-      ui.openAgentSession("Vertex@agent-box", {
-        agentId: "a_vertex",
-        sessionId: "s_vertex_acp",
+      ui.openAgentSession("Visitor@agent-box", {
+        agentId: "a_visitor",
+        sessionId: "s_visitor_acp",
         node: "agent-box",
         gatewayUrl: "http://g",
       });
@@ -10641,9 +10657,9 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
         "nexus-conversation",
         expect.objectContaining({
           mode: "dm",
-          target: "Vertex@agent-box",
-          agentId: "a_vertex",
-          sessionId: "s_vertex_pty",
+          target: "Visitor@agent-box",
+          agentId: "a_visitor",
+          sessionId: "s_visitor_pty",
           node: "agent-box",
         }),
         expect.anything(),
@@ -10654,70 +10670,70 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       members = [remoteOld, remoteLive, localSameAgentId, otherNodeSameAgentId, differentAgentSameNode];
       await ui.store.refresh();
       expect(
-        ui.memberForAgent("Vertex@agent-box", {
-          agentId: "a_vertex",
-          sessionId: "s_vertex_acp",
+        ui.memberForAgent("Visitor@agent-box", {
+          agentId: "a_visitor",
+          sessionId: "s_visitor_acp",
           node: "agent-box",
         }),
-      ).toEqual(expect.objectContaining({ sessionId: "s_vertex_acp", presence: "offline" }));
+      ).toEqual(expect.objectContaining({ sessionId: "s_visitor_acp", presence: "offline" }));
       expect(
-        ui.liveSuccessorMemberForAgent("Vertex@agent-box", {
-          agentId: "a_vertex",
-          sessionId: "s_vertex_acp",
+        ui.liveSuccessorMemberForAgent("Visitor@agent-box", {
+          agentId: "a_visitor",
+          sessionId: "s_visitor_acp",
           node: "agent-box",
         }),
-      ).toEqual(expect.objectContaining({ sessionId: "s_vertex_pty", presence: "online" }));
+      ).toEqual(expect.objectContaining({ sessionId: "s_visitor_pty", presence: "online" }));
 
       // Stopped runtime for exact old sessionId (even if member.presence still says online) keeps memberForAgent exact on A while liveSuccessorMemberForAgent returns B.
       members = [{ ...remoteOld, presence: "online" }, remoteLive];
       runtimes = [
-        { agentId: "a_vertex", runtimeId: "s_vertex_acp", active: false, stoppedAt: 100, presence: "offline", harness: "claude", remote: true, node: "agent-box" },
-        { agentId: "a_vertex", runtimeId: "s_vertex_pty", active: true, presence: "online", harness: "claude", remote: true, node: "agent-box" },
+        { agentId: "a_visitor", runtimeId: "s_visitor_acp", active: false, stoppedAt: 100, presence: "offline", harness: "claude", remote: true, node: "agent-box" },
+        { agentId: "a_visitor", runtimeId: "s_visitor_pty", active: true, presence: "online", harness: "claude", remote: true, node: "agent-box" },
       ];
       await ui.store.refresh();
       expect(
-        ui.memberForAgent("Vertex@agent-box", {
-          agentId: "a_vertex",
-          sessionId: "s_vertex_acp",
+        ui.memberForAgent("Visitor@agent-box", {
+          agentId: "a_visitor",
+          sessionId: "s_visitor_acp",
           node: "agent-box",
         }),
-      ).toEqual(expect.objectContaining({ sessionId: "s_vertex_acp" }));
+      ).toEqual(expect.objectContaining({ sessionId: "s_visitor_acp" }));
       expect(
-        ui.liveSuccessorMemberForAgent("Vertex@agent-box", {
-          agentId: "a_vertex",
-          sessionId: "s_vertex_acp",
+        ui.liveSuccessorMemberForAgent("Visitor@agent-box", {
+          agentId: "a_visitor",
+          sessionId: "s_visitor_acp",
           node: "agent-box",
         }),
-      ).toEqual(expect.objectContaining({ sessionId: "s_vertex_pty" }));
+      ).toEqual(expect.objectContaining({ sessionId: "s_visitor_pty" }));
 
       // Local agent relaunch: memberForAgent stays strict null, liveSuccessorMemberForAgent & openAgentSessionInRail resolve local B without crossing to remote.
       members = [remoteLive, localSameAgentId];
       runtimes = [];
       await ui.store.refresh();
       expect(
-        ui.memberForAgent("vertex", {
-          agentId: "a_vertex",
-          sessionId: "s_vertex_local_old",
+        ui.memberForAgent("visitor", {
+          agentId: "a_visitor",
+          sessionId: "s_visitor_local_old",
         }),
       ).toBeNull();
-      const localRebound = ui.liveSuccessorMemberForAgent("vertex", {
-        agentId: "a_vertex",
-        sessionId: "s_vertex_local_old",
+      const localRebound = ui.liveSuccessorMemberForAgent("visitor", {
+        agentId: "a_visitor",
+        sessionId: "s_visitor_local_old",
       });
-      expect(localRebound).toEqual(expect.objectContaining({ sessionId: "s_vertex_local" }));
+      expect(localRebound).toEqual(expect.objectContaining({ sessionId: "s_visitor_local" }));
       expect(localRebound?.remote).toBeUndefined();
       openSurface.mockClear();
-      ui.openAgentSessionInRail("vertex", {
-        agentId: "a_vertex",
-        sessionId: "s_vertex_local_old",
+      ui.openAgentSessionInRail("visitor", {
+        agentId: "a_visitor",
+        sessionId: "s_visitor_local_old",
       });
       expect(openSurface).toHaveBeenCalledWith(
         "nexus-conversation",
         expect.objectContaining({
           mode: "session",
-          target: "vertex",
-          agentId: "a_vertex",
-          sessionId: "s_vertex_local",
+          target: "visitor",
+          agentId: "a_visitor",
+          sessionId: "s_visitor_local",
         }),
         expect.anything(),
       );
@@ -10726,9 +10742,9 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       members = [otherNodeSameAgentId, localSameAgentId];
       await ui.store.refresh();
       expect(
-        ui.liveSuccessorMemberForAgent("Vertex@agent-box", {
-          agentId: "a_vertex",
-          sessionId: "s_vertex_acp",
+        ui.liveSuccessorMemberForAgent("Visitor@agent-box", {
+          agentId: "a_visitor",
+          sessionId: "s_visitor_acp",
           node: "agent-box",
         }),
       ).toBeNull();
@@ -10737,20 +10753,20 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       members = [differentAgentSameNode];
       await ui.store.refresh();
       expect(
-        ui.liveSuccessorMemberForAgent("Vertex@agent-box", {
-          agentId: "a_vertex",
-          sessionId: "s_vertex_acp",
+        ui.liveSuccessorMemberForAgent("Visitor@agent-box", {
+          agentId: "a_visitor",
+          sessionId: "s_visitor_acp",
           node: "agent-box",
         }),
       ).toBeNull();
 
       // Negative: ambiguous multiple live sessions for the same (agentId, node) fail closed.
-      members = [remoteLive, { ...remoteLive, sessionId: "s_vertex_pty_2" }];
+      members = [remoteLive, { ...remoteLive, sessionId: "s_visitor_pty_2" }];
       await ui.store.refresh();
       expect(
-        ui.liveSuccessorMemberForAgent("Vertex@agent-box", {
-          agentId: "a_vertex",
-          sessionId: "s_vertex_acp",
+        ui.liveSuccessorMemberForAgent("Visitor@agent-box", {
+          agentId: "a_visitor",
+          sessionId: "s_visitor_acp",
           node: "agent-box",
         }),
       ).toBeNull();
@@ -10759,9 +10775,9 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       members = [remoteLive];
       await ui.store.refresh();
       expect(
-        ui.liveSuccessorMemberForAgent("Vertex@agent-box", {
-          agentId: "a_vertex",
-          sessionId: "s_vertex_acp",
+        ui.liveSuccessorMemberForAgent("Visitor@agent-box", {
+          agentId: "a_visitor",
+          sessionId: "s_visitor_acp",
           node: "agent-box",
           gatewayUrl: "http://other-gateway",
         }),
@@ -10773,23 +10789,23 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
 
   it("keeps pinned old session A isolated from successor B across fast and retry local queue bootstrap and preserves kept/retired A state", async () => {
     const authorityA = {
-      agentId: "a_vertex",
-      sessionId: "s_vertex_old",
+      agentId: "a_visitor",
+      sessionId: "s_visitor_old",
       gatewayUrl: "http://g",
     };
     const memberAOffline = {
-      agentId: "a_vertex",
-      sessionId: "s_vertex_old",
-      name: "vertex",
+      agentId: "a_visitor",
+      sessionId: "s_visitor_old",
+      name: "visitor",
       agent: "claude",
       role: null,
       presence: "offline",
       currentWork: null,
     };
     const memberBLive = {
-      agentId: "a_vertex",
-      sessionId: "s_vertex_new",
-      name: "vertex",
+      agentId: "a_visitor",
+      sessionId: "s_visitor_new",
+      name: "visitor",
       agent: "claude",
       role: null,
       presence: "online",
@@ -10804,7 +10820,7 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
         configured: true,
         connected: true,
         writeAuthenticated: true,
-        localOperatorName: "Owner",
+        localOperatorName: "Supervisor",
         localOperatorProject: "default",
         gatewayUrl: "http://g",
         ...(recordingMode ? { recordingMode } : {}),
@@ -10813,7 +10829,7 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       members: () => ({ members }),
       runtimes: { runtimes: [] },
       session_transcript_cached: (args: { sessionId?: string }) => ({
-        viewer: { gatewayUrl: "http://g", localOperatorName: "Owner", localOperatorProject: "default" },
+        viewer: { gatewayUrl: "http://g", localOperatorName: "Supervisor", localOperatorProject: "default" },
         events: [],
         liveEvents: [
           {
@@ -10827,7 +10843,7 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
         tailRevision: "rev-a",
       }),
       queue_snapshot: (args: { sessionId?: string }) => {
-        if (args.sessionId === "s_vertex_new") {
+        if (args.sessionId === "s_visitor_new") {
           throw new Error("must never read successor B queue for pinned A");
         }
         return notRetainedA
@@ -10855,20 +10871,20 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       await ui.store.refresh();
 
       // 1. Offline A in roster + live B in roster: memberForAgent returns A only, never B.
-      expect(ui.memberForAgent("vertex", authorityA)).toEqual(
-        expect.objectContaining({ sessionId: "s_vertex_old" }),
+      expect(ui.memberForAgent("visitor", authorityA)).toEqual(
+        expect.objectContaining({ sessionId: "s_visitor_old" }),
       );
 
       // Fast local queue bootstrap path: reads queue_snapshot with A's sessionId, never B's.
       invoke.mockClear();
-      await ui.bootstrapSession("vertex", "s_vertex_old", true, authorityA);
+      await ui.bootstrapSession("visitor", "s_visitor_old", true, authorityA);
       const fastQueueCalls = invoke.mock.calls
         .filter(([verb]) => verb === "queue_snapshot")
         .map(([, args]) => args as { sessionId?: string });
-      expect(fastQueueCalls).toEqual([expect.objectContaining({ sessionId: "s_vertex_old" })]);
-      expect(fastQueueCalls.some((args) => args.sessionId === "s_vertex_new")).toBe(false);
-      expect(ui.sessionConversationRows("vertex", "me", authorityA).map((r) => r.body)).toEqual([
-        "Kept reply from s_vertex_old",
+      expect(fastQueueCalls).toEqual([expect.objectContaining({ sessionId: "s_visitor_old" })]);
+      expect(fastQueueCalls.some((args) => args.sessionId === "s_visitor_new")).toBe(false);
+      expect(ui.sessionConversationRows("visitor", "me", authorityA).map((r) => r.body)).toEqual([
+        "Kept reply from s_visitor_old",
       ]);
 
       // Retry local queue bootstrap path (forced via !alreadyVerified when recordingMode starts unset):
@@ -10876,29 +10892,29 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       await ui.store.refresh();
       recordingMode = "gateway";
       invoke.mockClear();
-      await ui.bootstrapSession("vertex", "s_vertex_old", true, authorityA);
+      await ui.bootstrapSession("visitor", "s_visitor_old", true, authorityA);
       const retryQueueCalls = invoke.mock.calls
         .filter(([verb]) => verb === "queue_snapshot")
         .map(([, args]) => args as { sessionId?: string });
-      expect(retryQueueCalls).toEqual([expect.objectContaining({ sessionId: "s_vertex_old" })]);
-      expect(retryQueueCalls.some((args) => args.sessionId === "s_vertex_new")).toBe(false);
+      expect(retryQueueCalls).toEqual([expect.objectContaining({ sessionId: "s_visitor_old" })]);
+      expect(retryQueueCalls.some((args) => args.sessionId === "s_visitor_new")).toBe(false);
 
       // 2. A absent from roster, only live B in roster: memberForAgent returns null;
       //    A restores kept history and retires on exact A probe without ever reading B's queue.
       members = [memberBLive];
       notRetainedA = true;
       await ui.store.refresh();
-      expect(ui.memberForAgent("vertex", authorityA)).toBeNull();
+      expect(ui.memberForAgent("visitor", authorityA)).toBeNull();
       invoke.mockClear();
-      await ui.bootstrapSession("vertex", "s_vertex_old", true, authorityA);
+      await ui.bootstrapSession("visitor", "s_visitor_old", true, authorityA);
       const absentQueueCalls = invoke.mock.calls
         .filter(([verb]) => verb === "queue_snapshot")
         .map(([, args]) => args as { sessionId?: string });
-      expect(absentQueueCalls).toEqual([expect.objectContaining({ sessionId: "s_vertex_old" })]);
-      expect(absentQueueCalls.some((args) => args.sessionId === "s_vertex_new")).toBe(false);
-      expect(ui.isSessionUnretained("vertex", authorityA)).toBe(true);
-      expect(ui.sessionConversationRows("vertex", "me", authorityA).map((r) => r.body)).toEqual([
-        "Kept reply from s_vertex_old",
+      expect(absentQueueCalls).toEqual([expect.objectContaining({ sessionId: "s_visitor_old" })]);
+      expect(absentQueueCalls.some((args) => args.sessionId === "s_visitor_new")).toBe(false);
+      expect(ui.isSessionUnretained("visitor", authorityA)).toBe(true);
+      expect(ui.sessionConversationRows("visitor", "me", authorityA).map((r) => r.body)).toEqual([
+        "Kept reply from s_visitor_old",
       ]);
     } finally {
       ui.dispose();
@@ -10915,12 +10931,12 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
         connected,
         gatewayUrl: "http://g",
         writeAuthenticated: true,
-        localOperatorName: "Owner",
+        localOperatorName: "Supervisor",
         localOperatorProject: "default",
         sourceGeneration,
       }),
-      members: () => ({ members: [{ name: "harbor", agentId: "a_harbor", sessionId: "s_harbor", agent: "claude", presence: "online" }] }),
-      runtimes: () => ({ runtimes: [{ agentId: "a_harbor", runtimeId: "s_harbor", active: true, harness: "claude", transport: "pty", presence: "online" }] }),
+      members: () => ({ members: [{ name: "integrator", agentId: "a_integrator", sessionId: "s_integrator", agent: "claude", presence: "online" }] }),
+      runtimes: () => ({ runtimes: [{ agentId: "a_integrator", runtimeId: "s_integrator", active: true, harness: "claude", transport: "pty", presence: "online" }] }),
       compact: (args: Record<string, unknown>) => {
         allocatedCid = String(args.clientCommandId ?? "");
         return { ok: true, status: "pending", clientCommandId: allocatedCid, timeoutMs: 125000 };
@@ -10935,10 +10951,10 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
     const ui = new NexusUi(ctx);
     try {
       await ui.store.refresh();
-      const authority = { agentId: "a_harbor", sessionId: "s_harbor", gatewayUrl: "http://g" };
-      const laneKey = ui.sessionLaneKey("harbor", authority);
+      const authority = { agentId: "a_integrator", sessionId: "s_integrator", gatewayUrl: "http://g" };
+      const laneKey = ui.sessionLaneKey("integrator", authority);
 
-      const pendingOutcome = ui.runComposerCompact("harbor", authority, {}, "full", {
+      const pendingOutcome = ui.runComposerCompact("integrator", authority, {}, "full", {
         text: "/compact",
         draftKey: 1,
         draftRevision: 1,
@@ -10955,14 +10971,14 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       // Unrelated manual compaction episode without matching clientCommandId must NOT release reservation.
       ui.sessionStream.apply({
         session: laneKey,
-        runtimeSessionId: "s_harbor",
+        runtimeSessionId: "s_integrator",
         op: "compaction_state",
         state: "active",
         compaction: { operationId: "unrelated-op", phase: "started", source: "claude", trigger: "manual" },
       });
       ui.sessionStream.apply({
         session: laneKey,
-        runtimeSessionId: "s_harbor",
+        runtimeSessionId: "s_integrator",
         op: "compaction_state",
         state: "completed",
         compaction: { operationId: "unrelated-op", phase: "ended", source: "claude", trigger: "manual" },
@@ -10985,7 +11001,7 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       });
       // Subsequent compact attempt on the exact lane stays fenced (no fresh ID!).
       expect(
-        ui.runComposerCompact("harbor", authority, {}, "full", {
+        ui.runComposerCompact("integrator", authority, {}, "full", {
           text: "/compact",
           draftKey: 1,
           draftRevision: 2,
@@ -10996,7 +11012,7 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       // Seed runtimeSessionId on the exact lane stream just like observe.py does on connect.
       ui.sessionStream.apply({
         session: laneKey,
-        runtimeSessionId: "s_harbor",
+        runtimeSessionId: "s_integrator",
         op: "queue_snapshot",
         seq: 0,
         revision: 0,
@@ -11006,9 +11022,9 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       // Foreign clientId receipt must NOT release the reservation.
       ui.sessionStream.apply({
         session: laneKey,
-        runtimeSessionId: "s_harbor",
+        runtimeSessionId: "s_integrator",
         op: "command_receipt",
-        sessionId: "s_harbor",
+        sessionId: "s_integrator",
         commandId: "cmd_other",
         clientId: "foreign-cid",
         commandKind: "harness.compact",
@@ -11025,9 +11041,9 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       // Correlated terminal receipt for the original clientCommandId releases the reservation.
       ui.sessionStream.apply({
         session: laneKey,
-        runtimeSessionId: "s_harbor",
+        runtimeSessionId: "s_integrator",
         op: "command_receipt",
-        sessionId: "s_harbor",
+        sessionId: "s_integrator",
         commandId: "cmd_own",
         clientId: allocatedCid,
         commandKind: "harness.compact",
@@ -11061,12 +11077,12 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
         connected,
         gatewayUrl: "http://g",
         writeAuthenticated: true,
-        localOperatorName: "Owner",
+        localOperatorName: "Supervisor",
         localOperatorProject: "default",
         sourceGeneration,
       }),
-      members: () => ({ members: [{ name: "harbor", agentId: "a_harbor", sessionId: "s_harbor", agent: "claude", presence: "online" }] }),
-      runtimes: () => ({ runtimes: [{ agentId: "a_harbor", runtimeId: "s_harbor", active: true, harness: "claude", transport: "pty", presence: "online" }] }),
+      members: () => ({ members: [{ name: "integrator", agentId: "a_integrator", sessionId: "s_integrator", agent: "claude", presence: "online" }] }),
+      runtimes: () => ({ runtimes: [{ agentId: "a_integrator", runtimeId: "s_integrator", active: true, harness: "claude", transport: "pty", presence: "online" }] }),
       compact: (args: Record<string, unknown>) => {
         const cid = String(args.clientCommandId ?? "");
         compactCids.push(cid);
@@ -11092,7 +11108,7 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
             ok: false,
             status: "refused",
             clientCommandId: cid,
-            error: "nexus command /compact: observe websocket disconnected for harbor",
+            error: "nexus command /compact: observe websocket disconnected for integrator",
           };
         }
         return { ok: true, status: "done", clientCommandId: cid, timeoutMs: 125000 };
@@ -11101,13 +11117,13 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
     const ui = new NexusUi(ctx);
     try {
       await ui.store.refresh();
-      const authority = { agentId: "a_harbor", sessionId: "s_harbor", gatewayUrl: "http://g" };
-      const laneKey = ui.sessionLaneKey("harbor", authority);
-      const member = { agentId: "a_harbor", sessionId: "s_harbor" };
+      const authority = { agentId: "a_integrator", sessionId: "s_integrator", gatewayUrl: "http://g" };
+      const laneKey = ui.sessionLaneKey("integrator", authority);
+      const member = { agentId: "a_integrator", sessionId: "s_integrator" };
 
       // 1. Held initial invoke("compact") from Composer: reservation exists immediately BEFORE
       //    invoke resolves, blocking Brief from overlapping on the same lane.
-      const heldSubmitPromise = ui.runComposerCompact("harbor", authority, {}, "full", {
+      const heldSubmitPromise = ui.runComposerCompact("integrator", authority, {}, "full", {
         text: "/compact",
         draftKey: 1,
         draftRevision: 1,
@@ -11122,7 +11138,7 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
 
       // Overlapping Brief call while initial invoke is still held MUST fail closed with zero 2nd invoke.
       await expect(
-        compactLane(ui, "harbor", member, "http://g"),
+        compactLane(ui, "integrator", member, "http://g"),
       ).rejects.toBeInstanceOf(CompactUncertainError);
       expect(compactCids).toHaveLength(1);
 
@@ -11147,21 +11163,21 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
 
       // Neither Composer nor Brief can dispatch a fresh ID after reconnect.
       expect(
-        ui.runComposerCompact("harbor", authority, {}, "full", {
+        ui.runComposerCompact("integrator", authority, {}, "full", {
           text: "/compact",
           draftKey: 1,
           draftRevision: 2,
         }),
       ).toBeNull();
       await expect(
-        compactLane(ui, "harbor", member, "http://g"),
+        compactLane(ui, "integrator", member, "http://g"),
       ).rejects.toBeInstanceOf(CompactUncertainError);
       expect(compactCids).toHaveLength(1);
 
       // Correlated terminal receipt releases the reservation cleanly.
       ui.sessionStream.apply({
         session: laneKey,
-        runtimeSessionId: "s_harbor",
+        runtimeSessionId: "s_integrator",
         op: "queue_snapshot",
         seq: 0,
         revision: 0,
@@ -11169,9 +11185,9 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       });
       ui.sessionStream.apply({
         session: laneKey,
-        runtimeSessionId: "s_harbor",
+        runtimeSessionId: "s_integrator",
         op: "command_receipt",
-        sessionId: "s_harbor",
+        sessionId: "s_integrator",
         commandId: "cmd_r5_1",
         clientId: cidHeldSubmit,
         commandKind: "harness.compact",
@@ -11190,7 +11206,7 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       //    blocks overlapping Composer AND retains reservation across reconnect for both seats.
       compactBehavior = "pending";
       statusBehavior = "hold";
-      const briefHeldPoll = compactLane(ui, "harbor", member, "http://g", undefined, {
+      const briefHeldPoll = compactLane(ui, "integrator", member, "http://g", undefined, {
         pollIntervalMs: 1,
       });
       await new Promise((resolve) => setTimeout(resolve, 15));
@@ -11199,7 +11215,7 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       expect(ui.unresolvedCompactReservation(authority)?.clientCommandId).toBe(cidHeldPoll);
       // Overlapping Composer call while Brief's status poll is held is blocked immediately.
       expect(
-        ui.runComposerCompact("harbor", authority, {}, "full", {
+        ui.runComposerCompact("integrator", authority, {}, "full", {
           text: "/compact",
           draftKey: 1,
           draftRevision: 3,
@@ -11221,23 +11237,23 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       const snapAfterPollDrop2 = ui.composerCompactRequest(laneKey);
       expect(Object.is(snapAfterPollDrop1, snapAfterPollDrop2)).toBe(true);
       expect(
-        ui.runComposerCompact("harbor", authority, {}, "full", {
+        ui.runComposerCompact("integrator", authority, {}, "full", {
           text: "/compact",
           draftKey: 1,
           draftRevision: 4,
         }),
       ).toBeNull();
       await expect(
-        compactLane(ui, "harbor", member, "http://g"),
+        compactLane(ui, "integrator", member, "http://g"),
       ).rejects.toBeInstanceOf(CompactUncertainError);
       expect(compactCids).toHaveLength(2);
 
       // Release via correlated terminal receipt.
       ui.sessionStream.apply({
         session: laneKey,
-        runtimeSessionId: "s_harbor",
+        runtimeSessionId: "s_integrator",
         op: "command_receipt",
-        sessionId: "s_harbor",
+        sessionId: "s_integrator",
         commandId: "cmd_r5_2",
         clientId: cidHeldPoll,
         commandKind: "harness.compact",
@@ -11256,14 +11272,14 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       compactBehavior = "pending";
       statusBehavior = "refused";
       await expect(
-        compactLane(ui, "harbor", member, "http://g", undefined, { pollIntervalMs: 1 }),
-      ).rejects.toThrow("observe websocket disconnected for harbor");
+        compactLane(ui, "integrator", member, "http://g", undefined, { pollIntervalMs: 1 }),
+      ).rejects.toThrow("observe websocket disconnected for integrator");
       expect(compactCids).toHaveLength(3);
       expect(ui.unresolvedCompactReservation(authority)).toBeNull();
       expect(ui.composerCompactRequest(laneKey)).toBeNull();
 
       compactBehavior = "done";
-      await compactLane(ui, "harbor", member, "http://g", undefined, { pollIntervalMs: 1 });
+      await compactLane(ui, "integrator", member, "http://g", undefined, { pollIntervalMs: 1 });
       expect(compactCids).toHaveLength(4);
       expect(compactCids[3]).not.toBe(compactCids[2]);
       expect(ui.unresolvedCompactReservation(authority)).toBeNull();
@@ -11285,12 +11301,12 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
         connected,
         gatewayUrl: "http://g",
         writeAuthenticated: true,
-        localOperatorName: "Owner",
+        localOperatorName: "Supervisor",
         localOperatorProject: "default",
         sourceGeneration,
       }),
-      members: () => ({ members: [{ name: "harbor", agentId: "a_harbor", sessionId: "s_harbor", agent: "claude", presence: "online" }] }),
-      runtimes: () => ({ runtimes: [{ agentId: "a_harbor", runtimeId: "s_harbor", active: true, harness: "claude", transport: "pty", presence: "online" }] }),
+      members: () => ({ members: [{ name: "integrator", agentId: "a_integrator", sessionId: "s_integrator", agent: "claude", presence: "online" }] }),
+      runtimes: () => ({ runtimes: [{ agentId: "a_integrator", runtimeId: "s_integrator", active: true, harness: "claude", transport: "pty", presence: "online" }] }),
       prompt: (args: Record<string, unknown>) => {
         promptCalls.push(String(args.clientMessageId ?? ""));
         return new Promise((resolve) => {
@@ -11305,12 +11321,12 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
     const ui = new NexusUi(ctx);
     try {
       await ui.store.refresh();
-      const authority = { agentId: "a_harbor", sessionId: "s_harbor", gatewayUrl: "http://g" };
-      const laneKey = ui.sessionLaneKey("harbor", authority);
-      const member = { agentId: "a_harbor", sessionId: "s_harbor" };
+      const authority = { agentId: "a_integrator", sessionId: "s_integrator", gatewayUrl: "http://g" };
+      const laneKey = ui.sessionLaneKey("integrator", authority);
+      const member = { agentId: "a_integrator", sessionId: "s_integrator" };
 
       // Hold a noted `/compact keep plan` prompt in flight.
-      const notedPromise = ui.runComposerCompact("harbor", authority, { note: "keep plan" }, "full", {
+      const notedPromise = ui.runComposerCompact("integrator", authority, { note: "keep plan" }, "full", {
         text: "/compact keep plan",
         draftKey: 1,
         draftRevision: 1,
@@ -11323,7 +11339,7 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
 
       // Clicking Brief Compact while noted prompt is held MUST be fenced (zero compact invoke!).
       await expect(
-        compactLane(ui, "harbor", member, "http://g"),
+        compactLane(ui, "integrator", member, "http://g"),
       ).rejects.toBeInstanceOf(CompactUncertainError);
       expect(compactCalls).toHaveLength(0);
 
@@ -11341,14 +11357,14 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       expect(resAfterDrop?.status).toBe("uncertain");
       expect(resAfterDrop?.clientCommandId).toBe(promptCalls[0]);
       await expect(
-        compactLane(ui, "harbor", member, "http://g"),
+        compactLane(ui, "integrator", member, "http://g"),
       ).rejects.toBeInstanceOf(CompactUncertainError);
       expect(compactCalls).toHaveLength(0);
 
       // Unrelated manual compaction BEFORE caller-owned prompt admission MUST NOT bind or release.
       ui.sessionStream.apply({
         session: laneKey,
-        runtimeSessionId: "s_harbor",
+        runtimeSessionId: "s_integrator",
         op: "compaction_state",
         state: "active",
         compaction: {
@@ -11360,7 +11376,7 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       });
       ui.sessionStream.apply({
         session: laneKey,
-        runtimeSessionId: "s_harbor",
+        runtimeSessionId: "s_integrator",
         op: "compaction_state",
         state: "completed",
         compaction: {
@@ -11377,7 +11393,7 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       // NOT that native compaction ended. Both seats MUST remain fenced!
       ui.sessionStream.apply({
         session: laneKey,
-        runtimeSessionId: "s_harbor",
+        runtimeSessionId: "s_integrator",
         op: "queue_snapshot",
         correlationCurrent: true,
         queueSequence: 1,
@@ -11386,7 +11402,7 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
           {
             commandId: "cmd_noted_1",
             clientMessageId: promptCalls[0]!,
-            sessionId: "s_harbor",
+            sessionId: "s_integrator",
             text: "/compact keep plan",
             state: "queued",
             createdAt: 1000,
@@ -11398,9 +11414,9 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       });
       ui.sessionStream.apply({
         session: laneKey,
-        runtimeSessionId: "s_harbor",
+        runtimeSessionId: "s_integrator",
         op: "command_receipt",
-        sessionId: "s_harbor",
+        sessionId: "s_integrator",
         commandId: "cmd_noted_1",
         clientId: promptCalls[0]!,
         commandKind: "harness.prompt",
@@ -11417,7 +11433,7 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       // still preserves fence AND remembers caller-owned prompt admission.
       ui.sessionStream.apply({
         session: laneKey,
-        runtimeSessionId: "s_harbor",
+        runtimeSessionId: "s_integrator",
         op: "queue_snapshot",
         correlationCurrent: true,
         queueSequence: 3,
@@ -11426,7 +11442,7 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       });
       expect(ui.unresolvedCompactReservation(authority)?.status).toBe("uncertain");
       await expect(
-        compactLane(ui, "harbor", member, "http://g"),
+        compactLane(ui, "integrator", member, "http://g"),
       ).rejects.toBeInstanceOf(CompactUncertainError);
       expect(compactCalls).toHaveLength(0);
 
@@ -11434,7 +11450,7 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       // episodes (real observe.py shape — NO clientCommandId) MUST NOT bind or release.
       ui.sessionStream.apply({
         session: laneKey,
-        runtimeSessionId: "s_harbor",
+        runtimeSessionId: "s_integrator",
         op: "compaction_state",
         state: "completed",
         compaction: {
@@ -11446,7 +11462,7 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       });
       ui.sessionStream.apply({
         session: laneKey,
-        runtimeSessionId: "s_harbor",
+        runtimeSessionId: "s_integrator",
         op: "compaction_state",
         state: "active",
         compactionStartObserved: false,
@@ -11459,7 +11475,7 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       });
       ui.sessionStream.apply({
         session: laneKey,
-        runtimeSessionId: "s_harbor",
+        runtimeSessionId: "s_integrator",
         op: "compaction_state",
         state: "completed",
         compaction: {
@@ -11471,7 +11487,7 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       });
       ui.sessionStream.apply({
         session: laneKey,
-        runtimeSessionId: "s_harbor",
+        runtimeSessionId: "s_integrator",
         op: "compaction_state",
         state: "active",
         compaction: {
@@ -11483,7 +11499,7 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       });
       ui.sessionStream.apply({
         session: laneKey,
-        runtimeSessionId: "s_harbor",
+        runtimeSessionId: "s_integrator",
         op: "compaction_state",
         state: "completed",
         compaction: {
@@ -11495,13 +11511,13 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       });
       expect(ui.unresolvedCompactReservation(authority)?.status).toBe("uncertain");
 
-      // Bravo R8 HOLD control: delivery is NOT command-to-episode ownership.
+      // Reviewer R8 HOLD control: delivery is NOT command-to-episode ownership.
       // An unbound noted-compact reservation after reconnect MUST NOT guess/adopt
       // an arbitrary manual compaction episode without explicit command-to-episode proof,
       // even after caller-owned prompt admission/delivery.
       ui.sessionStream.apply({
         session: laneKey,
-        runtimeSessionId: "s_harbor",
+        runtimeSessionId: "s_integrator",
         op: "compaction_state",
         state: "active",
         compaction: {
@@ -11515,7 +11531,7 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       expect(ui.unresolvedCompactReservation(authority)?.episode).toBeUndefined();
       ui.sessionStream.apply({
         session: laneKey,
-        runtimeSessionId: "s_harbor",
+        runtimeSessionId: "s_integrator",
         op: "compaction_state",
         state: "completed",
         compaction: {
@@ -11528,10 +11544,10 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       // Unrelated native B ending MUST leave A fenced on BOTH Composer and Brief!
       expect(ui.unresolvedCompactReservation(authority)?.status).toBe("uncertain");
       await expect(
-        compactLane(ui, "harbor", member, "http://g"),
+        compactLane(ui, "integrator", member, "http://g"),
       ).rejects.toBeInstanceOf(CompactUncertainError);
       expect(
-        ui.runComposerCompact("harbor", authority, { note: "second" }, "full", {
+        ui.runComposerCompact("integrator", authority, { note: "second" }, "full", {
           text: "/compact second",
           draftKey: 2,
           draftRevision: 1,
@@ -11551,12 +11567,12 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
         connected,
         gatewayUrl: "http://g",
         writeAuthenticated: true,
-        localOperatorName: "Owner",
+        localOperatorName: "Supervisor",
         localOperatorProject: "default",
         sourceGeneration,
       }),
-      members: () => ({ members: [{ name: "harbor", agentId: "a_harbor", sessionId: "s_harbor", agent: "claude", presence: "online" }] }),
-      runtimes: () => ({ runtimes: [{ agentId: "a_harbor", runtimeId: "s_harbor", active: true, harness: "claude", transport: "pty", presence: "online" }] }),
+      members: () => ({ members: [{ name: "integrator", agentId: "a_integrator", sessionId: "s_integrator", agent: "claude", presence: "online" }] }),
+      runtimes: () => ({ runtimes: [{ agentId: "a_integrator", runtimeId: "s_integrator", active: true, harness: "claude", transport: "pty", presence: "online" }] }),
       prompt: (args: Record<string, unknown>) => {
         promptCalls.push(String(args.clientMessageId ?? ""));
         return { ok: true };
@@ -11565,11 +11581,11 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
     const ui = new NexusUi(ctx);
     try {
       await ui.store.refresh();
-      const authority = { agentId: "a_harbor", sessionId: "s_harbor", gatewayUrl: "http://g" };
-      const laneKey = ui.sessionLaneKey("harbor", authority);
-      const member = { agentId: "a_harbor", sessionId: "s_harbor" };
+      const authority = { agentId: "a_integrator", sessionId: "s_integrator", gatewayUrl: "http://g" };
+      const laneKey = ui.sessionLaneKey("integrator", authority);
+      const member = { agentId: "a_integrator", sessionId: "s_integrator" };
 
-      const noted = ui.runComposerCompact("harbor", authority, { note: "keep summary" }, "full", {
+      const noted = ui.runComposerCompact("integrator", authority, { note: "keep summary" }, "full", {
         text: "/compact keep summary",
         draftKey: 1,
         draftRevision: 1,
@@ -11587,7 +11603,7 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
 
       ui.sessionStream.apply({
         session: laneKey,
-        runtimeSessionId: "s_harbor",
+        runtimeSessionId: "s_integrator",
         op: "queue_snapshot",
         correlationCurrent: true,
         queueSequence: 1,
@@ -11596,7 +11612,7 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
           {
             commandId: "cmd_queued_a",
             clientMessageId: promptCalls[0]!,
-            sessionId: "s_harbor",
+            sessionId: "s_integrator",
             text: "/compact keep summary",
             state: "queued",
             createdAt: 1000,
@@ -11610,7 +11626,7 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       // Separate native /compact B starts and finishes while A is still queued.
       ui.sessionStream.apply({
         session: laneKey,
-        runtimeSessionId: "s_harbor",
+        runtimeSessionId: "s_integrator",
         op: "compaction_state",
         state: "active",
         compaction: {
@@ -11622,7 +11638,7 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       });
       ui.sessionStream.apply({
         session: laneKey,
-        runtimeSessionId: "s_harbor",
+        runtimeSessionId: "s_integrator",
         op: "compaction_state",
         state: "completed",
         compaction: {
@@ -11637,7 +11653,7 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       expect(ui.unresolvedCompactReservation(authority)?.status).toBe("uncertain");
       expect(ui.unresolvedCompactReservation(authority)?.episode).toBeUndefined();
       await expect(
-        compactLane(ui, "harbor", member, "http://g"),
+        compactLane(ui, "integrator", member, "http://g"),
       ).rejects.toBeInstanceOf(CompactUncertainError);
     } finally {
       ui.dispose();
@@ -11653,12 +11669,12 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
         connected,
         gatewayUrl: "http://g",
         writeAuthenticated: true,
-        localOperatorName: "Owner",
+        localOperatorName: "Supervisor",
         localOperatorProject: "default",
         sourceGeneration,
       }),
-      members: () => ({ members: [{ name: "harbor", agentId: "a_harbor", sessionId: "s_harbor", agent: "claude", presence: "online" }] }),
-      runtimes: () => ({ runtimes: [{ agentId: "a_harbor", runtimeId: "s_harbor", active: true, harness: "claude", transport: "pty", presence: "online" }] }),
+      members: () => ({ members: [{ name: "integrator", agentId: "a_integrator", sessionId: "s_integrator", agent: "claude", presence: "online" }] }),
+      runtimes: () => ({ runtimes: [{ agentId: "a_integrator", runtimeId: "s_integrator", active: true, harness: "claude", transport: "pty", presence: "online" }] }),
       prompt: (args: Record<string, unknown>) => {
         promptCalls.push(String(args.clientMessageId ?? ""));
         return { ok: true };
@@ -11667,11 +11683,11 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
     const ui = new NexusUi(ctx);
     try {
       await ui.store.refresh();
-      const authority = { agentId: "a_harbor", sessionId: "s_harbor", gatewayUrl: "http://g" };
-      const laneKey = ui.sessionLaneKey("harbor", authority);
+      const authority = { agentId: "a_integrator", sessionId: "s_integrator", gatewayUrl: "http://g" };
+      const laneKey = ui.sessionLaneKey("integrator", authority);
 
       // 1. Episode bound BEFORE disconnect survives reconnect and releases on keyed refusal (not uncertain clear or unrelated).
-      const firstNoted = ui.runComposerCompact("harbor", authority, { note: "keep types" }, "full", {
+      const firstNoted = ui.runComposerCompact("integrator", authority, { note: "keep types" }, "full", {
         text: "/compact keep types",
         draftKey: 1,
         draftRevision: 1,
@@ -11681,13 +11697,13 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       expect(promptCalls).toHaveLength(1);
       ui.sessionStream.apply({
         session: laneKey,
-        runtimeSessionId: "s_harbor",
+        runtimeSessionId: "s_integrator",
         op: "queue_transition",
         correlationCurrent: true,
         command: {
           commandId: "cmd_bound_1",
           clientMessageId: promptCalls[0]!,
-          sessionId: "s_harbor",
+          sessionId: "s_integrator",
           text: "/compact keep types",
           state: "queued",
           createdAt: 1000,
@@ -11698,7 +11714,7 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       });
       ui.sessionStream.apply({
         session: laneKey,
-        runtimeSessionId: "s_harbor",
+        runtimeSessionId: "s_integrator",
         op: "compaction_state",
         state: "active",
         compaction: {
@@ -11728,7 +11744,7 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       // Unrelated episode clear and uncertain clear on bound episode both keep fence intact.
       ui.sessionStream.apply({
         session: laneKey,
-        runtimeSessionId: "s_harbor",
+        runtimeSessionId: "s_integrator",
         op: "compaction_state",
         state: "cleared",
         reason: "cleared",
@@ -11737,7 +11753,7 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       });
       ui.sessionStream.apply({
         session: laneKey,
-        runtimeSessionId: "s_harbor",
+        runtimeSessionId: "s_integrator",
         op: "compaction_state",
         state: "cleared",
         reason: "cleared",
@@ -11749,7 +11765,7 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       // Non-uncertain keyed refusal for the bound episode (NO clientCommandId) releases!
       ui.sessionStream.apply({
         session: laneKey,
-        runtimeSessionId: "s_harbor",
+        runtimeSessionId: "s_integrator",
         op: "compaction_state",
         state: "cleared",
         reason: "cleared",
@@ -11761,7 +11777,7 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       // 2. Disconnect BEFORE compaction starts:
       //    (a) non-uncertain harness.prompt refusal releases cleanly;
       //    (b) uncertain (-32011) harness.prompt failure stays fenced.
-      const secondNoted = ui.runComposerCompact("harbor", authority, { note: "keep diff" }, "full", {
+      const secondNoted = ui.runComposerCompact("integrator", authority, { note: "keep diff" }, "full", {
         text: "/compact keep diff",
         draftKey: 1,
         draftRevision: 2,
@@ -11778,7 +11794,7 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
 
       ui.sessionStream.apply({
         session: laneKey,
-        runtimeSessionId: "s_harbor",
+        runtimeSessionId: "s_integrator",
         op: "queue_snapshot",
         correlationCurrent: true,
         queueSequence: 2,
@@ -11787,7 +11803,7 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
           {
             commandId: "cmd_refused_2",
             clientMessageId: promptCalls[1]!,
-            sessionId: "s_harbor",
+            sessionId: "s_integrator",
             text: "/compact keep diff",
             state: "queued",
             createdAt: 2000,
@@ -11799,9 +11815,9 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       });
       ui.sessionStream.apply({
         session: laneKey,
-        runtimeSessionId: "s_harbor",
+        runtimeSessionId: "s_integrator",
         op: "command_receipt",
-        sessionId: "s_harbor",
+        sessionId: "s_integrator",
         commandId: "cmd_refused_2",
         clientId: promptCalls[1]!,
         commandKind: "harness.prompt",
@@ -11816,7 +11832,7 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       });
       expect(ui.unresolvedCompactReservation(authority)).toBeNull();
 
-      const thirdNoted = ui.runComposerCompact("harbor", authority, { note: "keep tests" }, "full", {
+      const thirdNoted = ui.runComposerCompact("integrator", authority, { note: "keep tests" }, "full", {
         text: "/compact keep tests",
         draftKey: 1,
         draftRevision: 3,
@@ -11833,7 +11849,7 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
 
       ui.sessionStream.apply({
         session: laneKey,
-        runtimeSessionId: "s_harbor",
+        runtimeSessionId: "s_integrator",
         op: "queue_snapshot",
         correlationCurrent: true,
         queueSequence: 3,
@@ -11842,7 +11858,7 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
           {
             commandId: "cmd_uncertain_3",
             clientMessageId: promptCalls[2]!,
-            sessionId: "s_harbor",
+            sessionId: "s_integrator",
             text: "/compact keep tests",
             state: "queued",
             createdAt: 3000,
@@ -11854,9 +11870,9 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       });
       ui.sessionStream.apply({
         session: laneKey,
-        runtimeSessionId: "s_harbor",
+        runtimeSessionId: "s_integrator",
         op: "command_receipt",
-        sessionId: "s_harbor",
+        sessionId: "s_integrator",
         commandId: "cmd_uncertain_3",
         clientId: promptCalls[2]!,
         commandKind: "harness.prompt",

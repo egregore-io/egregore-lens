@@ -2,7 +2,7 @@ import { resolveAgentActivity } from "./agentActivity";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import { AgentTools, type AgentToolsSource } from "./AgentTools";
 // The Nexus conversation's INDIVIDUAL header (docs/contracts/surface-frame.md;
-// surface header v2, screens 2, 6 and 7). The frame draws identity, items and
+// surface header revision 2, screens 2, 6 and 7). The frame draws identity, items and
 // the general controls in every placement; this file only DECLARES them:
 //
 //   agent lane: avatar · name (details card, no attach) · harness mark ·
@@ -13,8 +13,8 @@ import { AgentTools, type AgentToolsSource } from "./AgentTools";
 //
 // The Terminal face flips the lane IN PLACE onto the agent's daemon pty, the
 // same endpoint as the brief's "Open terminal" (openAgentTerminal): "it is
-// just a facet of the terminal, like if I did nexus attach triage inside a
-// terminal" (Owner 2026-11-25).
+// just a facet of the terminal, like if I did nexus attach manager inside a
+// terminal".
 import {
   createContext,
   lazy,
@@ -232,11 +232,11 @@ export function buildLaneHeader({
   onInterrupt: () => void;
   onOpenShell?: () => void;
   shellOpen?: boolean;
-  /** T-970: the project folder is still being read; the Shell opens once it is known. */
+  /** the project folder is still being read; the Shell opens once it is known. */
   shellWaiting?: boolean;
   gatewayOffline?: boolean;
   avatarSeed: string;
-  /** Accepted for caller compatibility; current model lives in the composer (v23 A-163). */
+  /** Accepted for caller compatibility; current model lives in the composer (A-163). */
   model?: string | null;
   card?: ReactNode;
   /** Keys the header's inbox seat to this tile (two tiles of one agent differ). */
@@ -247,8 +247,8 @@ export function buildLaneHeader({
   /** Active remote peer viewers watching this local agent session ("Dana is here"). */
   sessionPresence?: readonly PeerActiveSessionPresence[] | null;
   onOpenMachines?: (node?: string) => void;
-  /** T-1303: quiet status chip shown in the agent header only when auto-approve is enabled. */
-  /** T-795: operator-only Restart/Stop/Resume/Kill actions placed in the header overflow menu. */
+  /** quiet status chip shown in the agent header only when auto-approve is enabled. */
+  /** operator-only Restart/Stop/Resume/Kill actions placed in the header overflow menu. */
   lifecycleActions?: LaneLifecycleMenuActions | null;
 }): SurfaceHeaderDeclaration & { items: SurfaceHeaderItem[] } {
   const name = member?.name ?? avatarSeed;
@@ -332,7 +332,7 @@ export function buildLaneHeader({
       ),
     });
   }
-  // v23 A-001: at rest the header is the agent's avatar and name. The harness
+  // A-001: at rest the header is the agent's avatar and name. The harness
   // and the compaction warning stay one step away in ⋯; the state is a quiet
   // dot after the name (active turn elapsed lives only in the working strip: A-167).
   if (harness) {
@@ -351,7 +351,7 @@ export function buildLaneHeader({
     label: state.label,
     display: "icon",
     tone: state.tone,
-    // T-910 story 2 (main-v4 "Timber ●"): the chat tab shows this same dot.
+    // story 2 (main design "Sender ●"): the chat tab shows this same dot.
     tab: true,
     icon: state.id === "held" ? <SquareTerminal aria-hidden="true" /> : <StateDot />,
   });
@@ -512,7 +512,7 @@ function CopyRow({ label, value }: { label: string; value: string }) {
   );
 }
 
-/** Details only (v23 A-163 / A-166: model and folder live in the composer, not duplicated here). */
+/** Details only (A-163 / A-166: model and folder live in the composer, not duplicated here). */
 export function AgentAutoContinueToggle({
   ui,
   agentKey,
@@ -646,7 +646,7 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
     (params.me === undefined || params.me === "") && rosterFromCapturedSource(snapshot, connectedGateway)
     ? ui.memberForAgent(target, exactSelectorAuthority)
     : null;
-  // T-1651 / T-1659: Keep the pane header pinned to the unambiguous live
+  // Keep the pane header pinned to the unambiguous live
   // successor on the same (agentId, locality/node, gateway) if the bound
   // sessionId is stopped, offline, or replaced.
   const successorLiveMember =
@@ -1056,7 +1056,7 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
   }, [agentMenu, lifecycleAvail, member, requestRestart, ui]);
 
   const phone = usePhoneLayout();
-  // T-1750: the phone header switches agents. Keyed by agent, not by render.
+  // the phone header switches agents. Keyed by agent, not by render.
   const switcherName = member?.name ?? "";
   const switcherAgentId = authority?.agentId;
   const switcherSessionId = authority?.sessionId;
@@ -1151,7 +1151,7 @@ function LaneTerminal({ endpoint, onDetach }: {
     [endpoint, endpointId, name],
   );
 
-  // v23 A-062 / B-120: Escape returns to chat ONLY when focus/event originates
+  // A-062 / B-120: Escape returns to chat ONLY when focus/event originates
   // inside THIS Monitor terminal frame (never stealing Escape from another pane,
   // modal/menu, IME composition, or plain Escape destined for xterm's PTY;
   // Shift+Escape always exits from inside the terminal engine).
@@ -1255,7 +1255,7 @@ export function makeFramedConversation(
     const dmDecl = useMemo<SurfaceHeaderDeclaration | null>(() =>
       mode === "dm" && target ? { identity: { title: target }, link: `@${target}` } : null,
     [mode, target]);
-    // T-1758: a silenced status banner leaves its dot in this frame's header.
+    // a silenced status banner leaves its dot in this frame's header.
     const silencedItem = useSilencedBannerHeaderItem(useSurfaceFrameKey());
     const ownDecl = mode === "session" ? lane.decl : dmDecl;
     const framedDecl = useMemo(

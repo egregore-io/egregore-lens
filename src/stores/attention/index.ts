@@ -100,7 +100,7 @@ export function useWaitingAgentRequests(): readonly WaitingAgentRequest[] {
   return useSyncExternalStore(subscribe, () => snapshot, () => EMPTY);
 }
 
-// ---- Agent health alerts (T-480 item 4): a second, read-only attention lane.
+// ---- Agent health alerts (item 4): a second, read-only attention lane.
 const NO_ALERTS: readonly AgentHealthAlert[] = [];
 const healthRegistrations = new Set<{ rows: readonly AgentHealthAlert[] }>();
 const healthListeners = new Set<() => void>();

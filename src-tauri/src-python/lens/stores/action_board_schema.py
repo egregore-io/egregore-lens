@@ -333,7 +333,7 @@ _COLUMN_OBJECTS: tuple[tuple[str, str, str], ...] = (
     ),
 )
 
-# Ticket updates (T-278): append-only progress log per action item, apart from
+# Ticket updates: append-only progress log per action item, apart from
 # Discussion. ``bus_message_id`` has a partial unique index for idempotent
 # Nexus bus ingestion.
 _UPDATE_OBJECTS: tuple[tuple[str, str, str], ...] = (
@@ -453,7 +453,7 @@ _ASSOCIATION_OBJECTS: tuple[tuple[str, str, str], ...] = (
 )
 
 _ARCHIVE_AND_DEDUPE_OBJECTS: tuple[tuple[str, str, str], ...] = (
-    # T-1335 (D-112a): non-destructive archive metadata on action_items (never delete).
+    # (D-112a): non-destructive archive metadata on action_items (never delete).
     (
         "column",
         "action_items.archived_at",
@@ -482,7 +482,7 @@ _ARCHIVE_AND_DEDUPE_OBJECTS: tuple[tuple[str, str, str], ...] = (
         ON action_items (archived_at)
         """,
     ),
-    # T-1335 (D-113a): duplicate sweep cluster proposals and decided-pair memory.
+    # (D-113a): duplicate sweep cluster proposals and decided-pair memory.
     (
         "table",
         "action_dedupe_sweep_decisions",
@@ -519,7 +519,7 @@ _ACTION_BOARD_OBJECTS = (
     *_COLUMN_OBJECTS,
     *_UPDATE_OBJECTS,
     *_ASSOCIATION_OBJECTS,
-    # T-1170 B3: the seq of the last lens.action-board/items event that changed the row.
+    # B3: the seq of the last lens.action-board/items event that changed the row.
     *(
         ("column", f"{table}.last_seq", f"ALTER TABLE {table} ADD COLUMN last_seq INTEGER")
         for table in (
@@ -546,5 +546,5 @@ def ensure_action_board_schema(conn: Any) -> None:
     """
     ensure_steps(conn, _ACTION_BOARD_OBJECTS)
     if _ACTION_BOARD_OBJECTS:
-        from lens.stores.board_schema import ensure_board_v2_schema
-        ensure_board_v2_schema(conn)
+        from lens.stores.board_schema import ensure_board_schema
+        ensure_board_schema(conn)

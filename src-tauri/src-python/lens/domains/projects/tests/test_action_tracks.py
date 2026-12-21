@@ -42,7 +42,7 @@ def _run(coro: Any) -> Any:
 def events(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, Any], int]]:
     """Wire the store to tmp_path and record the board's lane events.
 
-    T-1170 B3: track writes go on ``lens.action-board/items`` (the old
+    B3: track writes go on ``lens.action-board/items`` (the old
     ``action_items_changed`` notice is gone). Each record is (key, payload,
     committed track count seen by a separate connection at delivery), so
     delivery-after-commit stays observable.
@@ -519,7 +519,7 @@ def test_track_writes_go_on_the_board_lane_after_commit(tmp_path, events):
 
 
 # ---------------------------------------------------------------------------
-# T-1170 B3: lens.action-board/items
+# B3: lens.action-board/items
 # ---------------------------------------------------------------------------
 
 @pytest.fixture

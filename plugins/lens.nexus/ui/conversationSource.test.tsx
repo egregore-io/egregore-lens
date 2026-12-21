@@ -124,7 +124,7 @@ describe("linked session pane on its captured Gateway", () => {
       const id = ui.sessionModelSnapshot("one", LINKED).nativeSwitch!.id;
       const count = () => calls(invoke, "models").length;
       const start = count();
-      // Model-switch confirmation is push-driven (T-1159 / T-1161); advancing timers must not poll models.
+      // Model-switch confirmation is push-driven; advancing timers must not poll models.
       await act(async () => { await vi.advanceTimersByTimeAsync(7000); });
       expect(count() - start).toBe(0);
       first.unmount();

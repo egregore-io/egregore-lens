@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-1772: on the phone the Note hint says "Tap", and it steps aside once a note card opens.
+// on the phone the Note hint says "Tap", and it steps aside once a note card opens.
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
@@ -49,7 +49,7 @@ it("says Tap on the phone and hides the hint once the note card is open", async 
   await act(async () => {});
   expect(document.querySelector(".review-floating-card-slot")).toBeTruthy();
   expect(document.querySelector(hideRule!)).toBe(hint);
-  // T-1773: Edit text became Edit (an element); a tap selects one.
+  // Edit text became Edit (an element); a tap selects one.
   fireEvent.click(screen.getByRole("button", { name: "Edit" }));
   expect(screen.getByText("Tap an element to edit it")).toBeTruthy();
 });

@@ -20,9 +20,9 @@ export type LoopDraft = {
   allowed_actors?: string[];
   working_dir?: string | null;
   adopted_from?: string | null;
-  /** IANA zone the schedule runs in (T-1528); unset runs in the machine's zone. */
+  /** IANA zone the schedule runs in; unset runs in the machine's zone. */
   timeZone?: string | null;
-  /** mon..sun when the schedule repeats on chosen days (T-1528); null clears them. */
+  /** mon..sun when the schedule repeats on chosen days; null clears them. */
   weekdays?: string[] | null;
 };
 
@@ -78,7 +78,7 @@ function isLoopsList(value: unknown): value is LoopsList {
 const loopsChanged = createChangeSignal();
 const loopsScopeCache = new Map<string, { data: LoopsList; globalData: LoopsList | null }>();
 
-/** Push signal from the Nexus plugin backend when local jobs/loops change (T-1159). */
+/** Push signal from the Nexus plugin backend when local jobs/loops change. */
 export function notifyLoopsChanged(): void {
   loopsChanged.notify();
 }
@@ -207,7 +207,7 @@ export function useLoopsList(backend: LoopsBackend, projectId?: string, targets:
     }
   }, [backend, scope, includeGlobal]);
 
-  // T-1159: Event-driven refresh (no 30 s background polling timer). Loads once
+  // Event-driven refresh (no 30 s background polling timer). Loads once
   // on mount/scope change, then refreshes on pushed `loops_changed` events or
   // when the window returns to visible.
   useEffect(() => {

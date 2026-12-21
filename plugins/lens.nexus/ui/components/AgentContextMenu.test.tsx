@@ -82,7 +82,7 @@ describe("AgentContextMenu + NexusUi ghost delete", () => {
   it("treats 'That agent no longer exists' as success, removes the row, and prevents resurrection", async () => {
     const ghostOrbit = {
       agentId: "a_orbit",
-      sessionId: "s_012345678667b818eb37376aa5a3c47f",
+      sessionId: "s_01234567008c29a1fce35b19805fb6d6",
       name: "orbit",
       agent: "codex",
       role: null,
@@ -100,7 +100,7 @@ describe("AgentContextMenu + NexusUi ghost delete", () => {
 
     render(<AgentRailHarness ui={ui} />);
     expect(
-      screen.getByText("orbit:s_012345678667b818eb37376aa5a3c47f"),
+      screen.getByText("orbit:s_01234567008c29a1fce35b19805fb6d6"),
     ).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Delete orbit" }));
@@ -108,7 +108,7 @@ describe("AgentContextMenu + NexusUi ghost delete", () => {
 
     await vi.waitFor(() => {
       expect(
-        screen.queryByText("orbit:s_012345678667b818eb37376aa5a3c47f"),
+        screen.queryByText("orbit:s_01234567008c29a1fce35b19805fb6d6"),
       ).toBeNull();
     });
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -118,7 +118,7 @@ describe("AgentContextMenu + NexusUi ghost delete", () => {
       await ui.store.refresh();
     });
     expect(
-      screen.queryByText("orbit:s_012345678667b818eb37376aa5a3c47f"),
+      screen.queryByText("orbit:s_01234567008c29a1fce35b19805fb6d6"),
     ).toBeNull();
 
     serverMembers = [
@@ -138,7 +138,7 @@ describe("AgentContextMenu + NexusUi ghost delete", () => {
     });
     expect(screen.getByText("orbit:s_orbit_new")).toBeTruthy();
     expect(
-      screen.queryByText("orbit:s_012345678667b818eb37376aa5a3c47f"),
+      screen.queryByText("orbit:s_01234567008c29a1fce35b19805fb6d6"),
     ).toBeNull();
     ui.dispose();
   });
@@ -146,7 +146,7 @@ describe("AgentContextMenu + NexusUi ghost delete", () => {
   it("shows the error and keeps the row on 403 forbidden or 502 bad gateway", async () => {
     const orbit = {
       agentId: "a_orbit",
-      sessionId: "s_012345678667b818eb37376aa5a3c47f",
+      sessionId: "s_01234567008c29a1fce35b19805fb6d6",
       name: "orbit",
       agent: "codex",
       role: null,
@@ -169,7 +169,7 @@ describe("AgentContextMenu + NexusUi ghost delete", () => {
       await screen.findByText(/Nexus rejected the action:.*403/i),
     ).toBeTruthy();
     expect(
-      screen.getByText("orbit:s_012345678667b818eb37376aa5a3c47f"),
+      screen.getByText("orbit:s_01234567008c29a1fce35b19805fb6d6"),
     ).toBeTruthy();
     expect(fail).toHaveBeenCalledOnce();
     ui.dispose();

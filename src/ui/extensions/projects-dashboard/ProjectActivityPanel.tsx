@@ -51,7 +51,7 @@ export type WorkingNowMember = Readonly<{
   kind: "session" | "link";
   name: string;
   state: "working" | "waiting";
-  stateLabel: "working" | "waiting on Earl";
+  stateLabel: "working" | "waiting on the operator";
   subagent: boolean;
   what: string;
   updatedAt: number | null;
@@ -195,7 +195,7 @@ export function resolveWorkingNowMembers(
         kind: "session",
         name: member.agentLabel,
         state,
-        stateLabel: state === "waiting" ? "waiting on Earl" : "working",
+        stateLabel: state === "waiting" ? "waiting on the operator" : "working",
         subagent: isSessionSubagent(member),
         what,
         updatedAt: member.updatedAt || null,
@@ -231,7 +231,7 @@ export function resolveWorkingNowMembers(
         kind: "link",
         name: member.label,
         state,
-        stateLabel: state === "waiting" ? "waiting on Earl" : "working",
+        stateLabel: state === "waiting" ? "waiting on the operator" : "working",
         subagent: false,
         what: ticket?.title ?? member.detail ?? member.kindLabel,
         updatedAt: null,

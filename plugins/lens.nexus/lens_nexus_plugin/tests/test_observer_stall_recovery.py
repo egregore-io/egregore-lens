@@ -1,4 +1,4 @@
-"""T-1082 failing repros on Lens main (f6db13a3f) Python backend & TopicEventReader."""
+"""failing repros on Lens main (f6db13a3f) Python backend & TopicEventReader."""
 from __future__ import annotations
 
 import asyncio
@@ -191,7 +191,7 @@ def test_topic_event_reader_transient_vs_permanent_subscribe_err():
     permanent topic-local refusal (e.g. fleet status unavailable on this gateway)
     must NOT tear down the multiplexed socket."""
     reader = observe_mod.TopicEventReader.__new__(observe_mod.TopicEventReader)
-    reader.topics = (observe_mod.FLEET_STATUS_TOPIC, "sys.dm.triage")
+    reader.topics = (observe_mod.FLEET_STATUS_TOPIC, "sys.dm.coordinator")
     reader._after_seq = {t: 0 for t in reader.topics}
     emitted: list[dict] = []
 
@@ -213,7 +213,7 @@ def test_topic_event_reader_transient_vs_permanent_subscribe_err():
 
     # Transient SQLITE_BUSY without an active socket raises for reconnect recovery.
     transient_payload = json.dumps(
-        {"t": "subscribe.err", "topic": "sys.dm.triage", "error": "SQLITE_BUSY"}
+        {"t": "subscribe.err", "topic": "sys.dm.coordinator", "error": "SQLITE_BUSY"}
     )
     with pytest.raises(RuntimeError, match="SQLITE_BUSY"):
         asyncio.run(reader._consume(transient_payload))
@@ -223,7 +223,7 @@ def test_topic_event_reader_transient_vs_permanent_subscribe_err():
 def test_real_socket_permanent_topic_refusal_keeps_dm_live_and_recovers_transient_sqlite_busy(
     monkeypatch,
 ):
-    """Real loopback WebSocket control (Bravo T-1082 R1 hold):
+    """Real loopback WebSocket control (Reviewer hold):
     - Permanent topic refusal on sys.fleet.status does NOT close the socket or retry.
     - Healthy sys.messages.dm event delivers uninterrupted on connection #1.
     - Transient SQLITE_BUSY on sys.messages.thread recovers via in-place resubscribe
@@ -417,7 +417,7 @@ def test_delayed_observe_stop_cannot_kill_reopened_chat_reader(tmp_path):
 def test_resolve_client_snapshot_token_rotation_updates_observers_and_fleet_headers(
     monkeypatch, tmp_path
 ):
-    """T-1202 reopened: when _resolve_client_snapshot() triggers a 14.5m local-operator
+    """reopened: when _resolve_client_snapshot triggers a 14.5m local-operator
     bearer rotation (without _nexus() running first), active ObserveReaders and
     TopicEventReader (_fleet) must receive the rotated Authorization header too."""
     monkeypatch.delenv("LENS_NEXUS_BEARER", raising=False)
@@ -527,7 +527,7 @@ def test_resolve_client_snapshot_token_rotation_updates_observers_and_fleet_head
         assert bearer == "access-token-1"
         assert headers.get("Authorization") == "Bearer access-token-1"
         backend._ensure_fleet_reader(url, SimpleNamespace(emit=lambda *a, **kw: None))
-        backend._observers._readers[("local", GATEWAY, "s_orbit")] = fake_observer
+        backend._observers._readers[("local", GATEWAY, "s_designer")] = fake_observer
 
         clock[0] += 875_000
         _url2, headers2, bearer2, _scope2, _gen2 = await backend._resolve_client_snapshot()
@@ -645,7 +645,7 @@ def test_observer_auth_error_forces_local_operator_refresh_and_fences_stale_gene
     async def exercise():
         await backend._resolve_client_snapshot()
         gen = backend._session_source_generation
-        backend._observers._readers[("local", GATEWAY, "s_orbit")] = fake_observer
+        backend._observers._readers[("local", GATEWAY, "s_designer")] = fake_observer
 
         # Stale generation is ignored and does not trigger refresh.
         await backend._refresh_local_operator_auth_after_reject(

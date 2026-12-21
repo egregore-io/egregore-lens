@@ -1,4 +1,4 @@
-"""Regression tests for T-1775: read-only Codex harness usage source & proxy dedupe."""
+"""Regression tests for read-only Codex harness usage source & proxy dedupe."""
 
 from __future__ import annotations
 
@@ -205,9 +205,9 @@ def test_pinned_codex_rollout_attributed_and_deduped_for_repeated_token_counts(t
         gw_db,
         descriptors=[
             (
-                "rt_timber",
-                "a_s_timber",
-                "s_timber",
+                "rt_tester",
+                "a_s_tester",
+                "s_tester",
                 "codex",
                 "headless",
                 "/tmp/work",
@@ -216,7 +216,7 @@ def test_pinned_codex_rollout_attributed_and_deduped_for_repeated_token_counts(t
                 now_ms,
             )
         ],
-        identities=[("a_s_timber", "Timber")],
+        identities=[("a_s_tester", "Tester")],
     )
 
     logs_db = tmp_path / "logs.db"
@@ -226,8 +226,8 @@ def test_pinned_codex_rollout_attributed_and_deduped_for_repeated_token_counts(t
             (
                 now_ms - 90_000,
                 "proxy.usage.observed",
-                "a_s_kernel",
-                "s_kernel",
+                "a_s_engineer",
+                "s_engineer",
                 1200,
                 json.dumps(
                     {
@@ -393,9 +393,9 @@ def test_pinned_codex_rollout_attributed_and_deduped_for_repeated_token_counts(t
     assert m63.price_source == "unpriced"
 
     by_agent = {row.agent_id: row for row in summary.by_agent}
-    assert "a_s_timber" in by_agent
-    codex_row = by_agent["a_s_timber"]
-    assert codex_row.agent_name == "Timber"
+    assert "a_s_tester" in by_agent
+    codex_row = by_agent["a_s_tester"]
+    assert codex_row.agent_name == "Tester"
     assert codex_row.harnesses == ["codex"]
     assert codex_row.models == ["gpt-5.3-codex", "gpt-6.3-astra"]
     assert codex_row.totals.requests == 2
@@ -403,7 +403,7 @@ def test_pinned_codex_rollout_attributed_and_deduped_for_repeated_token_counts(t
 
     # Agent usage lookup by friendly name works even without Action Board DB.
     agent_res = compute_agent_usage(
-        agent_name="Timber",
+        agent_name="Tester",
         window="24h",
         now_ms=now_ms,
         logs_db_path=logs_db,
@@ -414,8 +414,8 @@ def test_pinned_codex_rollout_attributed_and_deduped_for_repeated_token_counts(t
         gateway_db_path=gw_db,
         nexus_db_path=tmp_path / "missing_nexus.db",
     )
-    assert agent_res.agent_id == "a_s_timber"
-    assert agent_res.agent_name == "Timber"
+    assert agent_res.agent_id == "a_s_tester"
+    assert agent_res.agent_name == "Tester"
     assert agent_res.totals.requests == 2
 
     # Request log exposes `source="harness"` vs `source="proxy"` and never leaks prompt body.
@@ -446,9 +446,9 @@ def test_codex_subagent_chain_and_nexus_db_fallback(tmp_path: Path) -> None:
     _create_nexus_db(
         nx_db,
         bindings=[
-            ("codex", "root-thread-1", "a_s_timber", "s_timber_1", "s_timber_2", now_ms),
+            ("codex", "root-thread-1", "a_s_tester", "s_tester_1", "s_tester_2", now_ms),
         ],
-        agents=[("a_s_timber", "Timber")],
+        agents=[("a_s_tester", "Tester")],
     )
 
     codex_home = tmp_path / "codex_home"
@@ -502,9 +502,9 @@ def test_codex_subagent_chain_and_nexus_db_fallback(tmp_path: Path) -> None:
     assert avail is True
     assert truncated is False
     assert len(records) == 2
-    assert all(r.event.agent_id == "a_s_timber" for r in records)
-    assert all(r.event.session_id == "s_timber_2" for r in records)
-    assert all(r.event.agent_name_hint == "Timber" for r in records)
+    assert all(r.event.agent_id == "a_s_tester" for r in records)
+    assert all(r.event.session_id == "s_tester_2" for r in records)
+    assert all(r.event.agent_name_hint == "Tester" for r in records)
     assert sum(r.event.input_tokens + r.event.cache_read_tokens + r.event.output_tokens for r in records) == 8_300
 
 
@@ -518,9 +518,9 @@ def test_dedupes_proxy_routed_and_overlapping_codex_events(tmp_path: Path) -> No
         gw_db,
         descriptors=[
             ("rt_proxied", "a_s_codex_new", "s_codex_new", "codex", "headless", "/tmp", "thr-proxied", "online", now_ms),
-            ("rt_mixed", "a_s_timber", "s_timber", "codex", "headless", "/tmp", "thr-mixed", "busy", now_ms),
+            ("rt_mixed", "a_s_tester", "s_tester", "codex", "headless", "/tmp", "thr-mixed", "busy", now_ms),
         ],
-        identities=[("a_s_codex_new", "CodexNew"), ("a_s_timber", "Timber")],
+        identities=[("a_s_codex_new", "CodexNew"), ("a_s_tester", "Tester")],
     )
 
     codex_home = tmp_path / "codex_home"
@@ -580,8 +580,8 @@ def test_dedupes_proxy_routed_and_overlapping_codex_events(tmp_path: Path) -> No
         RawUsageEvent(
             id="nexus-usage:2",
             ts_ms=t_proxy,
-            agent_id="a_s_timber",
-            session_id="s_timber",
+            agent_id="a_s_tester",
+            session_id="s_tester",
             provider="openai",
             harness="codex",
             account_ref="acc_1",
@@ -600,7 +600,7 @@ def test_dedupes_proxy_routed_and_overlapping_codex_events(tmp_path: Path) -> No
     # Exactly 2 proxy events + 1 non-overlapping direct harness event = 3 total (zero double-counts).
     assert len(merged) == 3
     assert [e.source for e in merged] == ["proxy", "proxy", "harness"]
-    assert merged[2].agent_id == "a_s_timber"
+    assert merged[2].agent_id == "a_s_tester"
     assert merged[2].ts_ms == t_direct
     assert merged[2].input_tokens == 2_000
     assert merged[2].cache_read_tokens == 14_000
@@ -615,8 +615,8 @@ def test_refuses_symlinks_and_preserves_historical_rollups_and_isolation(tmp_pat
     gw_db = tmp_path / "gateway.db"
     _create_gateway_db(
         gw_db,
-        descriptors=[("rt_timber", "a_s_timber", "s_timber", "codex", "headless", "/tmp", "thr-sym", "busy", now_ms)],
-        identities=[("a_s_timber", "Timber")],
+        descriptors=[("rt_tester", "a_s_tester", "s_tester", "codex", "headless", "/tmp", "thr-sym", "busy", now_ms)],
+        identities=[("a_s_tester", "Tester")],
     )
     outside = tmp_path / "outside.jsonl"
     outside.write_text(
@@ -649,8 +649,8 @@ def test_refuses_symlinks_and_preserves_historical_rollups_and_isolation(tmp_pat
             (
                 old_day_ms,
                 "proxy.usage.observed",
-                "a_s_kernel",
-                "s_kernel",
+                "a_s_engineer",
+                "s_engineer",
                 500,
                 json.dumps(
                     {
@@ -678,8 +678,8 @@ def test_refuses_symlinks_and_preserves_historical_rollups_and_isolation(tmp_pat
             (
                 recent_ms,
                 "proxy.usage.observed",
-                "a_s_kernel",
-                "s_kernel",
+                "a_s_engineer",
+                "s_engineer",
                 500,
                 json.dumps(
                     {
@@ -745,8 +745,8 @@ def test_forked_subagent_drops_copied_parent_history_and_keeps_own_turns(tmp_pat
     gw_db = tmp_path / "gateway.db"
     _create_gateway_db(
         gw_db,
-        descriptors=[("rt_timber", "a_s_timber", "s_timber", "codex", "headless", "/tmp", "root-thr", "busy", now_ms)],
-        identities=[("a_s_timber", "Timber")],
+        descriptors=[("rt_tester", "a_s_tester", "s_tester", "codex", "headless", "/tmp", "root-thr", "busy", now_ms)],
+        identities=[("a_s_tester", "Tester")],
     )
 
     codex_home = tmp_path / "codex_home"

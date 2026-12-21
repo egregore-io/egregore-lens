@@ -1101,7 +1101,7 @@ def test_new_session_bind_as_current_false_does_not_update_current(
 
 
 # ---------------------------------------------------------------------------
-# T-969: a detached first send never moves the backend's current session
+# a detached first send never moves the backend's current session
 # ---------------------------------------------------------------------------
 
 def test_detached_first_send_delivers_by_id_and_leaves_current_session_alone(
@@ -1177,7 +1177,7 @@ def test_detached_first_send_delivers_by_id_and_leaves_current_session_alone(
 
 
 # ---------------------------------------------------------------------------
-# T-969: a refusal before admission is provable; anything later is not
+# a refusal before admission is provable; anything later is not
 # ---------------------------------------------------------------------------
 
 def test_send_and_inject_refusals_before_admission_are_typed_not_admitted(

@@ -56,7 +56,7 @@ const TABS: Array<{ id: AnalyticsTab; label: string }> = [
 ];
 
 // Nexus is the broker: its analytics groups by model and agent only. Usage by
-// ticket, role, episode and review round is Projects analytics (T-1776).
+// ticket, role, episode and review round is Projects analytics.
 type SpendDim = "Model" | "Agent";
 const SPEND_DIMS: SpendDim[] = ["Model", "Agent"];
 

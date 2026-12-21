@@ -24,8 +24,8 @@ describe("ContextScopeBinding", () => {
     expect(
       isContextRef({
         kind: "lens.plugins.nexus.agent",
-        id: "indigo",
-        label: "indigo",
+        id: "inspector",
+        label: "inspector",
       }),
     ).toBe(true);
   });

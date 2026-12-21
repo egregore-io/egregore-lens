@@ -15,15 +15,15 @@ function target(name: string): CommentDeliveryTarget {
 
 const ASKER = target("triage");
 const PM = target("ray");
-const ASSIGNEE = target("bravo");
-const OTHER = target("nimbus");
+const ASSIGNEE = target("bot");
+const OTHER = target("navigator");
 
 function delivery(overrides: Partial<CommentDelivery> = {}): CommentDelivery {
   return {
     loading: false,
     targets: [ASKER, PM, ASSIGNEE, OTHER],
     projectManagerLinkId: PM.linkId,
-    // A task's owner is its assignee (Owner 12-10).
+    // A task's owner is its assignee.
     ownerLinkId: ASSIGNEE.linkId,
     unavailableReason: null,
     send: vi.fn(async () => ({ status: "accepted" as const, providerId: "lens.nexus", messageId: "m1" })),
@@ -31,7 +31,7 @@ function delivery(overrides: Partial<CommentDelivery> = {}): CommentDelivery {
   };
 }
 
-// Owner's rule (2026-12-10): a comment goes ONLY to the agents it @mentions plus the owner,
+// the rule: a comment goes ONLY to the agents it @mentions plus the owner,
 // who comes first. The asker and the project manager are no defaults, nor is anyone on
 // the thread (registered or removed): no sticky membership. The composer's preview reads the
 // typed text; the send resolves it again from live data at the click.
@@ -42,25 +42,25 @@ describe("recipientsDecision: the owner plus this comment's mentions, from its t
     expect(recipientsDecision(delivery({ ownerLinkId: null, projectManagerLinkId: PM.linkId }), "hello")).toEqual(SAVE_ONLY);
     // The asker and the PM get it only when mentioned; the owner leads, once.
     expect(recipientsDecision(delivery(), "@ray @triage look")).toEqual({ targets: [ASSIGNEE, PM, ASKER], note: null });
-    expect(recipientsDecision(delivery(), "@bravo @ray")).toEqual({ targets: [ASSIGNEE, PM], note: null });
+    expect(recipientsDecision(delivery(), "@bot @ray")).toEqual({ targets: [ASSIGNEE, PM], note: null });
     expect(recipientsDecision(delivery({ ownerLinkId: null }), "@triage")).toEqual({ targets: [ASKER], note: null });
   });
 
   it("shows only live agents: a mention or owner that is not live is not previewed as a recipient", () => {
     const gone = { ...OTHER, state: "unresolved" as const };
-    expect(recipientsDecision(delivery({ targets: [ASKER, PM, ASSIGNEE, gone] }), "@nimbus @ghost")).toEqual({
+    expect(recipientsDecision(delivery({ targets: [ASKER, PM, ASSIGNEE, gone] }), "@navigator @ghost")).toEqual({
       targets: [ASSIGNEE],
       note: null,
     });
     const ownerGone = { ...ASSIGNEE, state: "unavailable" as const };
-    expect(recipientsDecision(delivery({ targets: [ASKER, PM, ownerGone, OTHER] }), "@nimbus")).toEqual({
+    expect(recipientsDecision(delivery({ targets: [ASKER, PM, ownerGone, OTHER] }), "@navigator")).toEqual({
       targets: [OTHER],
       note: null,
     });
   });
 
   it("waits only while the delivery loads; with no delivery it is Save only", () => {
-    expect(recipientsDecision(delivery({ loading: true }), "@nimbus")).toEqual(WAITING);
-    expect(recipientsDecision(null, "@nimbus")).toEqual(SAVE_ONLY);
+    expect(recipientsDecision(delivery({ loading: true }), "@navigator")).toEqual(WAITING);
+    expect(recipientsDecision(null, "@navigator")).toEqual(SAVE_ONLY);
   });
 });

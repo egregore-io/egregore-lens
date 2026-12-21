@@ -1,5 +1,5 @@
 // Placement of the composer's "/" command list, which is drawn on
-// document.body (T-522). Collision-aware: it keeps the list inside the
+// document.body. Collision-aware: it keeps the list inside the
 // window horizontally and flips below the input when the space above is
 // too short. Pure, so the edges are testable without layout.
 

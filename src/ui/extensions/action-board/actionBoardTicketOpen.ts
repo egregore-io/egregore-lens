@@ -1,9 +1,9 @@
 import { readTicketPopup, readTicketPopupVersion, resetPopupStateForTests, setPopup, subscribeTicketPopup } from "./ticketPopupState";
 export { readTicketPopup, readTicketPopupVersion, subscribeTicketPopup } from "./ticketPopupState";
-// Opening a ticket (Owner 2026-11-25, mock-ups v3 and v4): ONE action,
+// Opening a ticket (mock-ups revision 3 and revision 4): ONE action,
 // `openTicket(id, target)`, called by the list, the board and the Overview
 // widget. The default target is the right rail (fixed, as ruled: no
-// remembered preference); Ctrl+click, a middle click or a double-click (v27,
+// remembered preference); Ctrl+click, a middle click or a double-click (
 // C-118) asks for the pop-up.
 // In the rail, the board keeps one ticket tab and swaps it as another ticket
 // is clicked; a ticket's row or card stays collapsed and is outlined as the
@@ -45,7 +45,7 @@ export function isRepeatTicketClick(event: Pick<ReactMouseEvent, "detail">): boo
 let doubleClickTicket: string | null = null;
 
 /**
- * A double-click on a ticket row or card (v27, C-118): open the ticket as the
+ * A double-click on a ticket row or card (C-118): open the ticket as the
  * pop-up dialog. The single click before it opened the ticket's rail tab; the
  * pop-up takes that tab as its origin, so Close, Esc or Dock return to it.
  */
@@ -253,7 +253,7 @@ export function canDockTicketPopup(current: TicketPopupState): boolean {
 }
 
 /**
- * Dock in right rail (v27, C-119): a pop-up opened from a rail tab goes back
+ * Dock in right rail (C-119): a pop-up opened from a rail tab goes back
  * to it; one with no tab of its own opens in the board's rail tab (swapping
  * it, as a click does) and the pop-up closes. False when there is no rail.
  */

@@ -22,8 +22,8 @@ afterEach(async () => {
 });
 
 const MEMBERS = [
-  { agentId: "a1", name: "harbor", sessionId: "s_1", agent: "claude", role: null, presence: "online", currentWork: null },
-  { agentId: "a2", name: "liv", sessionId: "s_2", agent: "codex", role: null, presence: "online", currentWork: null },
+  { agentId: "a1", name: "integrator", sessionId: "s_1", agent: "claude", role: null, presence: "online", currentWork: null },
+  { agentId: "a2", name: "lookout", sessionId: "s_2", agent: "codex", role: null, presence: "online", currentWork: null },
 ];
 
 function fakeUi(threadMembers: string[], lastAt: number | null = Date.now()) {
@@ -67,7 +67,7 @@ function openMembers(count: number) {
     fireEvent.keyDown(inlineTrigger, { key: "ArrowDown" });
     return screen.getByRole("menu");
   }
-  // v23 B-130: in framed channel headers, Members folds into the ⋯ More menu.
+  // B-130: in framed channel headers, Members folds into the ⋯ More menu.
   const more = screen.getByRole("button", { name: /More for core-leads/i });
   fireEvent.keyDown(more, { key: "ArrowDown" });
   const subTrigger = screen.getByRole("menuitem", { name: "Members" });
@@ -78,18 +78,18 @@ function openMembers(count: number) {
 
 describe("channel header", () => {
   it("is one line: a status dot with its word on hover, then one members button", () => {
-    renderHeader(fakeUi(["owner", "harbor"]));
+    renderHeader(fakeUi(["principal", "integrator"]));
     const status = screen.getByRole("img", { name: "Active in the last day" });
     expect(status.getAttribute("title")).toBe("active");
     expect(status.textContent).toBe("");
     const members = screen.getByRole("button", { name: "Members (2)" });
-    expect(members.getAttribute("title")).toBe("owner, harbor");
+    expect(members.getAttribute("title")).toBe("principal, integrator");
     expect(screen.queryByRole("button", { name: /Add member|Remove member/ })).toBeNull();
     expect(document.querySelector("[data-nxw-topic]")).toBeNull();
   });
 
   it("shows three avatars, then +N", () => {
-    renderHeader(fakeUi(["owner", "harbor", "liv", "ray", "beacon"]));
+    renderHeader(fakeUi(["principal", "integrator", "lookout", "relayer", "helper"]));
     const avatars = document.querySelector("[data-nxw-avatars]")!;
     expect(avatars.querySelectorAll(".nxw-hdr-avatar")).toHaveLength(3);
     expect(avatars.textContent).toContain("+2");
@@ -104,33 +104,33 @@ describe("channel header", () => {
     expect(tight).toMatch(/\.nxw-hdr-avatars \{ display: none; \}/);
     expect(tight).toMatch(/\.nxw-hdr-count \{ display: inline; \}/);
     // The count is its own element beside the avatars, so hiding them leaves it.
-    renderHeader(fakeUi(["owner", "harbor", "liv", "ray"]));
+    renderHeader(fakeUi(["principal", "integrator", "lookout", "relayer"]));
     const button = screen.getByRole("button", { name: "Members (4)" });
     const count = within(button).getByText("4");
     expect(count.closest("[data-nxw-avatars]")).toBeNull();
   });
 
   it("lists members in one menu: Remove opens the remove dialog with that member chosen", async () => {
-    const ui = fakeUi(["owner", "harbor"]);
+    const ui = fakeUi(["principal", "integrator"]);
     renderHeader(ui);
     const menu = openMembers(2);
-    expect(within(menu).getByRole("menuitem", { name: "Remove owner" })).toBeTruthy();
-    fireEvent.click(within(menu).getByRole("menuitem", { name: "Remove harbor" }));
+    expect(within(menu).getByRole("menuitem", { name: "Remove principal" })).toBeTruthy();
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Remove integrator" }));
     const dialog = await screen.findByRole("dialog", { name: "Remove members" });
-    expect(within(dialog).getByRole("option", { name: "harbor" }).getAttribute("aria-selected")).toBe("true");
+    expect(within(dialog).getByRole("option", { name: "integrator" }).getAttribute("aria-selected")).toBe("true");
     fireEvent.click(within(dialog).getByRole("button", { name: "Remove members" }));
-    await waitFor(() => expect(ui.removeThreadMember).toHaveBeenCalledWith("core-leads", "harbor", { gatewayUrl: "http://g", sourceEpoch: 1 }));
+    await waitFor(() => expect(ui.removeThreadMember).toHaveBeenCalledWith("core-leads", "integrator", { gatewayUrl: "http://g", sourceEpoch: 1 }));
     expect(ui.removeThreadMember).toHaveBeenCalledTimes(1);
   });
 
   it("adds a member from the same menu through the add dialog", async () => {
-    const ui = fakeUi(["owner", "harbor"]);
+    const ui = fakeUi(["principal", "integrator"]);
     renderHeader(ui);
     fireEvent.click(within(openMembers(2)).getByRole("menuitem", { name: "Add member" }));
     const dialog = await screen.findByRole("dialog", { name: "Add members" });
-    fireEvent.click(within(dialog).getByRole("option", { name: "liv" }));
+    fireEvent.click(within(dialog).getByRole("option", { name: "lookout" }));
     fireEvent.click(within(dialog).getByRole("button", { name: "Add members" }));
-    await waitFor(() => expect(ui.addThreadMember).toHaveBeenCalledWith("core-leads", "liv", { gatewayUrl: "http://g", sourceEpoch: 1 }));
+    await waitFor(() => expect(ui.addThreadMember).toHaveBeenCalledWith("core-leads", "lookout", { gatewayUrl: "http://g", sourceEpoch: 1 }));
   });
 
   it.each([360, 300])("keeps the roster and membership actions in More at %i px", async (width) => {
@@ -140,7 +140,7 @@ describe("channel header", () => {
       const rect = measure.call(this);
       return this.hasAttribute("data-surface-frame-row") ? { ...rect, width } : rect;
     });
-    const ui = fakeUi(["owner", "harbor"]);
+    const ui = fakeUi(["principal", "integrator"]);
     const nexusUi = ui as unknown as NexusUi;
     const Channel = makeFramedConversation(nexusUi, () => null);
     render(
@@ -164,7 +164,7 @@ describe("channel header", () => {
     const more = document.querySelector<HTMLButtonElement>('[data-frame-action="more"]')!;
     more.focus();
     expect(addDialog.contains(document.activeElement)).toBe(true);
-    fireEvent.click(within(addDialog).getByRole("option", { name: "liv" }));
+    fireEvent.click(within(addDialog).getByRole("option", { name: "lookout" }));
     const confirm = within(addDialog).getByRole("button", { name: "Add members" });
     confirm.focus();
     fireEvent.keyDown(confirm, { key: "Tab" });
@@ -172,15 +172,15 @@ describe("channel header", () => {
     fireEvent.keyDown(document.activeElement!, { key: "Tab", shiftKey: true });
     expect(document.activeElement).toBe(confirm);
     fireEvent.click(within(addDialog).getByRole("button", { name: "Add members" }));
-    await waitFor(() => expect(ui.addThreadMember).toHaveBeenCalledWith("core-leads", "liv", { gatewayUrl: "http://g", sourceEpoch: 1 }));
+    await waitFor(() => expect(ui.addThreadMember).toHaveBeenCalledWith("core-leads", "lookout", { gatewayUrl: "http://g", sourceEpoch: 1 }));
     await waitFor(() => expect(document.activeElement).toBe(more));
 
     openRoster();
-    fireEvent.click(screen.getByRole("menuitem", { name: "Remove harbor" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Remove integrator" }));
     const removeDialog = await screen.findByRole("dialog", { name: "Remove members" });
-    expect(within(removeDialog).getByRole("option", { name: "harbor" }).getAttribute("aria-selected")).toBe("true");
+    expect(within(removeDialog).getByRole("option", { name: "integrator" }).getAttribute("aria-selected")).toBe("true");
     fireEvent.click(within(removeDialog).getByRole("button", { name: "Remove members" }));
-    await waitFor(() => expect(ui.removeThreadMember).toHaveBeenCalledWith("core-leads", "harbor", { gatewayUrl: "http://g", sourceEpoch: 1 }));
+    await waitFor(() => expect(ui.removeThreadMember).toHaveBeenCalledWith("core-leads", "integrator", { gatewayUrl: "http://g", sourceEpoch: 1 }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
@@ -212,20 +212,20 @@ it.each([
 });
 
 it("adds a registered member on the linked channel's matching Gateway", async () => {
-  const ui = fakeUi(["harbor"]);
+  const ui = fakeUi(["integrator"]);
   renderLinkedChannel(ui, "http://g");
   fireEvent.click(within(openMembers(1)).getByRole("menuitem", { name: "Add member" }));
   const dialog = await screen.findByRole("dialog", { name: "Add members" });
-  fireEvent.click(await within(dialog).findByRole("option", { name: "liv" }));
+  fireEvent.click(await within(dialog).findByRole("option", { name: "lookout" }));
   fireEvent.click(within(dialog).getByRole("button", { name: "Add members" }));
-  await waitFor(() => expect(ui.addThreadMember).toHaveBeenCalledWith("core-leads", "liv", {
+  await waitFor(() => expect(ui.addThreadMember).toHaveBeenCalledWith("core-leads", "lookout", {
     gatewayUrl: "http://g", sourceEpoch: 1,
   }));
   expect(ui.channelRoster).toHaveBeenCalledWith("http://g");
 });
 
-it.each(["Remove harbor", "Add member"])("retires the linked channel %s dialog on a source switch", async (action) => {
-  const ui = fakeUi(["harbor"]);
+it.each(["Remove integrator", "Add member"])("retires the linked channel %s dialog on a source switch", async (action) => {
+  const ui = fakeUi(["integrator"]);
   renderLinkedChannel(ui, "http://g");
   fireEvent.click(within(openMembers(1)).getByRole("menuitem", { name: action }));
   await screen.findByRole("dialog");
@@ -245,17 +245,17 @@ async function openAdd(count: number) {
 }
 
 it("waits for this opening's roster before selecting or submitting Add on the same channel", async () => {
-  const ui = fakeUi(["harbor"]);
+  const ui = fakeUi(["integrator"]);
   let finishRead!: (rows: typeof MEMBERS) => void;
   const secondRead = new Promise<typeof MEMBERS>(resolve => { finishRead = resolve; });
   ui.channelRoster.mockResolvedValueOnce(MEMBERS).mockReturnValueOnce(secondRead);
   renderLinkedChannel(ui, "http://g");
   const first = await openAdd(1);
-  fireEvent.click(await within(first).findByRole("option", { name: "liv" }));
+  fireEvent.click(await within(first).findByRole("option", { name: "lookout" }));
   fireEvent.click(within(first).getByRole("button", { name: "Cancel" }));
 
   const second = await openAdd(1);
-  const stale = within(second).queryByRole("option", { name: "liv" });
+  const stale = within(second).queryByRole("option", { name: "lookout" });
   if (stale) fireEvent.click(stale);
   fireEvent.submit(second);
   expect(ui.addThreadMember).not.toHaveBeenCalled();
@@ -263,7 +263,7 @@ it("waits for this opening's roster before selecting or submitting Add on the sa
   expect(within(second).getByRole("button", { name: "Add members" }).hasAttribute("disabled")).toBe(true);
 
   await act(async () => { finishRead([{ ...MEMBERS[1], name: "mei" }]); });
-  expect(within(second).queryByRole("option", { name: "liv" })).toBeNull();
+  expect(within(second).queryByRole("option", { name: "lookout" })).toBeNull();
   fireEvent.click(within(second).getByRole("option", { name: "mei" }));
   fireEvent.click(within(second).getByRole("button", { name: "Add members" }));
   expect(ui.addThreadMember).toHaveBeenCalledExactlyOnceWith("core-leads", "mei", {
@@ -277,8 +277,8 @@ it("retiring an Add dialog stops the rest of its batch and preserves the reopene
   ui.addThreadMember.mockReturnValueOnce(new Promise<void>(resolve => { finishWrite = resolve; }));
   renderLinkedChannel(ui, "http://g");
   const first = await openAdd(0);
-  fireEvent.click(await within(first).findByRole("option", { name: "harbor" }));
-  fireEvent.click(within(first).getByRole("option", { name: "liv" }));
+  fireEvent.click(await within(first).findByRole("option", { name: "integrator" }));
+  fireEvent.click(within(first).getByRole("option", { name: "lookout" }));
   fireEvent.click(within(first).getByRole("button", { name: "Add members" }));
   expect(ui.addThreadMember).toHaveBeenCalledTimes(1);
   fireEvent.click(within(first).getByRole("button", { name: "Cancel" }));
@@ -291,10 +291,10 @@ it("retiring an Add dialog stops the rest of its batch and preserves the reopene
 
 it("rejects a submit callback captured from the cancelled Add dialog", async () => {
   const modal = vi.spyOn(frames, "ModalDialog");
-  const ui = fakeUi(["harbor"]);
+  const ui = fakeUi(["integrator"]);
   renderLinkedChannel(ui, "http://g");
   const first = await openAdd(1);
-  fireEvent.click(await within(first).findByRole("option", { name: "liv" }));
+  fireEvent.click(await within(first).findByRole("option", { name: "lookout" }));
   const submit = modal.mock.lastCall![0].formProps!.onSubmit!;
   fireEvent.click(within(first).getByRole("button", { name: "Cancel" }));
   const second = await openAdd(1);

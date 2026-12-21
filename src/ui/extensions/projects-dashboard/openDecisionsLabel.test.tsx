@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// One source of truth (hand check 2026-11-25: the panel beside Actionables
+// One source of truth (hand check the panel beside Actionables
 // read "Needs you 0" while Actionables showed 2). The decisions panel counts
 // open decisions only, so it says so: "Open decisions". "Needs you" means
 // everything waiting on the person, which is the Actionables' count.

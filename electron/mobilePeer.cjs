@@ -148,7 +148,7 @@ function createMobilePeer(ws, options, budget) {
   const pending = new Map();
   const attachments = new Map();
   const desktop = createMobileDesktop(options, publish);
-  // T-1840: Each mobile peer gets a trusted observer ownership ID so desktop
+  // Each mobile peer gets a trusted observer ownership ID so desktop
   // tab switches/observe_stop cannot kill a chat's live observer while the
   // phone has it open, and disconnecting the phone cleanly releases its claim.
   const observerClientId = "mobile-" + randomUUID();

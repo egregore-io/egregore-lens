@@ -74,7 +74,9 @@ function mount(draftStore: ComposerDraft, readonly = false) {
 
 const sendButton = () => document.querySelector<HTMLButtonElement>("button.lens-composer-send")!;
 
-describe("a send made while the phone reconnects goes out exactly once", () => {
+const queuedTexts = (draft: ComposerDraft) => draft.getSnapshot().queued.map(item => item.text);
+
+describe("A send made while the phone reconnects goes out exactly once", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     document.documentElement.dataset.lensMobile = "true";
@@ -86,7 +88,7 @@ describe("a send made while the phone reconnects goes out exactly once", () => {
     delete document.documentElement.dataset.lensMobile;
   });
 
-  it("holds the draft while reconnecting and sends it once on reconnect", async () => {
+  it("queues sends while reconnecting without holding the composer, and sends each once, in order, on reconnect", async () => {
     const draft = new ComposerDraft();
     draft.setText("sent while down");
     mount(draft);
@@ -94,21 +96,27 @@ describe("a send made while the phone reconnects goes out exactly once", () => {
     expect(sendButton().disabled).toBe(false);
     await act(async () => { fireEvent.click(sendButton()); });
     expect(mockSendMessage).not.toHaveBeenCalled();
-    expect(draft.getSnapshot()).toMatchObject({ held: true, text: "sent while down" });
+    // the rule: the box clears and Send is free for the next message.
+    expect(draft.getSnapshot()).toMatchObject({ held: true, text: "" });
+    expect(queuedTexts(draft)).toEqual(["sent while down"]);
     expect(screen.getByTestId("composer-held-send").textContent).toContain("Sends when reconnected");
-    // Tapping again while held does nothing more.
-    expect(sendButton().disabled).toBe(true);
+    expect(screen.getByTestId("composer-queued-sends").textContent).toContain("sent while down");
+    act(() => draft.setText("and another"));
+    expect(sendButton().disabled).toBe(false);
+    await act(async () => { fireEvent.click(sendButton()); });
+    expect(queuedTexts(draft)).toEqual(["sent while down", "and another"]);
+    expect(mockSendMessage).not.toHaveBeenCalled();
 
     await act(async () => { mobile.set("connected"); });
-    expect(mockSendMessage).toHaveBeenCalledTimes(1);
-    expect(mockSendMessage.mock.calls[0][0]).toMatchObject({ text: "sent while down" });
+    expect(mockSendMessage).toHaveBeenCalledTimes(2);
+    expect(mockSendMessage.mock.calls.map(call => call[0].text)).toEqual(["sent while down", "and another"]);
     expect(draft.getSnapshot()).toMatchObject({ held: false, text: "" });
     expect(screen.queryByTestId("composer-held-send")).toBeNull();
 
     // Later status churn never resends it.
     await act(async () => { mobile.set("reconnecting"); });
     await act(async () => { mobile.set("connected"); });
-    expect(mockSendMessage).toHaveBeenCalledTimes(1);
+    expect(mockSendMessage).toHaveBeenCalledTimes(2);
   });
 
   it("survives the swap from the read-only offline chat to the live chat and still sends once", async () => {
@@ -144,7 +152,8 @@ describe("a send made while the phone reconnects goes out exactly once", () => {
       throw new MobileDisconnect(false);
     });
     await act(async () => { fireEvent.click(sendButton()); });
-    expect(draft.getSnapshot()).toMatchObject({ held: true, text: "raced the drop" });
+    expect(draft.getSnapshot()).toMatchObject({ held: true, text: "" });
+    expect(queuedTexts(draft)).toEqual(["raced the drop"]);
     expect(mockSurfaceUserActionError).not.toHaveBeenCalled();
 
     await act(async () => { mobile.set("connected"); });
@@ -152,7 +161,9 @@ describe("a send made while the phone reconnects goes out exactly once", () => {
     expect(draft.getSnapshot()).toMatchObject({ held: false, text: "" });
   });
 
-  it("never re-holds a send whose outcome is unknown (it may have arrived)", async () => {
+  // The transport has already resent an in-flight prompt once (same clientMessageId)
+  // before this error reaches the composer, so the composer itself never re-sends it.
+  it("never re-holds a send whose outcome is still unknown (it may have arrived)", async () => {
     const draft = new ComposerDraft();
     draft.setText("in flight at the drop");
     mount(draft);
@@ -178,7 +189,7 @@ describe("a send made while the phone reconnects goes out exactly once", () => {
     act(() => mobile.set("reconnecting"));
     await act(async () => { fireEvent.click(sendButton()); });
     expect(draft.getSnapshot().held).toBe(true);
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Cancel" })); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /^Cancel queued message/ })); });
     expect(draft.getSnapshot().held).toBe(false);
     await act(async () => { mobile.set("connected"); });
     expect(mockSendMessage).not.toHaveBeenCalled();

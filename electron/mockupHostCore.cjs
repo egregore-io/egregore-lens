@@ -3,13 +3,13 @@ const fsp = require("node:fs/promises");
 const path = require("node:path");
 const { contentTypes, scriptTypes, htmlPolicy, inside } = require("./reviewHtmlPolicy.cjs");
 
-// T-332: Lens itself serves mock-ups to the Mock-ups pane, in-process, through its own protocol on a
+// Lens itself serves mock-ups to the Mock-ups pane, in-process, through its own protocol on a
 // private session. There is no server and no port. This module holds the rules and the request
 // handler; mockupHost.cjs binds them to Electron. No Electron imports, so it tests under plain Node.
 
 const MOCKUP_ORIGIN = "https://lens-mockups.invalid";
 const MOCKUP_PARTITION = "lens-mockups";
-// The single switch for a mock-up's own scripts (Operator, 2026-12-06: on). On: the page's own inline
+// The single switch for a mock-up's own scripts (on). On: the page's own inline
 // and same-root scripts run, still sealed: no network (CSP connect-src 'none' and the session's
 // request filter), no frames, workers, navigation, windows, dialogs or permissions, and no Lens
 // access (no preload, node or bridge in the guest). Off: the CSP forbids every script and .js/.mjs

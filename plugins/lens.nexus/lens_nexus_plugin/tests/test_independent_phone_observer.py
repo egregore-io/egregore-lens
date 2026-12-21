@@ -1,4 +1,4 @@
-"""Regression tests for T-1840: independent phone observer ownership, send observer
+"""Regression tests for independent phone observer ownership, send observer
 revival, and idempotent clientMessageId submission across desktop/phone clients."""
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ def _make_backend(monkeypatch, tmp_path: Path, *, max_readers: int = 4) -> backe
 
 
 def test_desktop_park_and_stop_cannot_kill_phone_held_observer(monkeypatch, tmp_path):
-    """Desktop leaving triage (observe_park / observe_stop, even with a higher mountEpoch)
+    """Desktop leaving translator (observe_park / observe_stop, even with a higher mountEpoch)
     must never park, evict, or stop the ObserveReader while Phone still holds it open."""
     be = _make_backend(monkeypatch, tmp_path, max_readers=2)
     gw = "http://127.0.0.1:4100"
@@ -36,11 +36,11 @@ def test_desktop_park_and_stop_cannot_kill_phone_held_observer(monkeypatch, tmp_
     reader = be._observers.ensure(
         gw,
         {"Authorization": "Bearer tok"},
-        "triage",
-        expected_session_id="s_triage",
-        expected_agent_id="a_triage",
+        "coordinator",
+        expected_session_id="s_coordinator",
+        expected_agent_id="a_coordinator",
     )
-    # Phone opens triage with its own epoch=1; Desktop opens triage with epoch=17.
+    # Phone opens manager with its own epoch=1; Desktop opens manager with epoch=17.
     reader.mark_active(mount_epoch=1, client_id="mobile-phone-1")
     reader.mark_active(mount_epoch=17, client_id="desktop-1")
     assert not reader.parked
@@ -49,9 +49,9 @@ def test_desktop_park_and_stop_cannot_kill_phone_held_observer(monkeypatch, tmp_
         # Desktop switches away to Nexus plugin page -> observe_park(epoch=17)
         await be.observe_park(
             NexusObserveArgs(
-                name="triage",
-                agentId="a_triage",
-                sessionId="s_triage",
+                name="coordinator",
+                agentId="a_coordinator",
+                sessionId="s_coordinator",
                 gateway=gw,
                 sourceGeneration=gen,
                 observerEpoch=17,
@@ -66,9 +66,9 @@ def test_desktop_park_and_stop_cannot_kill_phone_held_observer(monkeypatch, tmp_
         # Desktop warm timer expires or oversized lane triggers immediate observe_stop(epoch=17)
         await be.observe_stop(
             NexusObserveArgs(
-                name="triage",
-                agentId="a_triage",
-                sessionId="s_triage",
+                name="coordinator",
+                agentId="a_coordinator",
+                sessionId="s_coordinator",
                 gateway=gw,
                 sourceGeneration=gen,
                 observerEpoch=17,
@@ -76,7 +76,7 @@ def test_desktop_park_and_stop_cannot_kill_phone_held_observer(monkeypatch, tmp_
             ),
             SimpleNamespace(emit=lambda *a, **k: None),
         )
-        assert be._observers.lookup(gw, "a_triage", "s_triage") is reader
+        assert be._observers.lookup(gw, "a_coordinator", "s_coordinator") is reader
         assert not reader.parked
         assert not reader._stop.is_set()
 
@@ -92,7 +92,7 @@ def test_desktop_park_and_stop_cannot_kill_phone_held_observer(monkeypatch, tmp_
             other.mark_active(mount_epoch=1, client_id="desktop-1")
             other.mark_parked(expected_mount_epoch=1, client_id="desktop-1")
             be._observers.reap_parked()
-        assert be._observers.lookup(gw, "a_triage", "s_triage") is reader
+        assert be._observers.lookup(gw, "a_coordinator", "s_coordinator") is reader
         assert not reader._stop.is_set()
 
         # When Phone finally disconnects, observe_release_client cleanly releases its claim,
@@ -117,9 +117,9 @@ def test_phone_disconnect_does_not_disturb_desktop_active_observer(monkeypatch, 
     reader = be._observers.ensure(
         gw,
         {"Authorization": "Bearer tok"},
-        "triage",
-        expected_session_id="s_triage",
-        expected_agent_id="a_triage",
+        "coordinator",
+        expected_session_id="s_coordinator",
+        expected_agent_id="a_coordinator",
     )
     reader.mark_active(mount_epoch=1, client_id="desktop-1")
     reader.mark_active(mount_epoch=1, client_id="mobile-phone-1")
@@ -130,7 +130,7 @@ def test_phone_disconnect_does_not_disturb_desktop_active_observer(monkeypatch, 
             SimpleNamespace(emit=lambda *a, **k: None),
         )
     )
-    assert be._observers.lookup(gw, "a_triage", "s_triage") is reader
+    assert be._observers.lookup(gw, "a_coordinator", "s_coordinator") is reader
     assert not reader.parked
     assert not reader._stop.is_set()
     be._observers.stop_all()
@@ -139,7 +139,7 @@ def test_phone_disconnect_does_not_disturb_desktop_active_observer(monkeypatch, 
 def test_phone_prompt_ensures_active_observer_and_dedups_same_client_message_id(
     monkeypatch, tmp_path
 ):
-    """When desktop is on another page / minimized / locked (no ObserveReader for triage),
+    """When desktop is on another page / minimized / locked (no ObserveReader for translator),
     a phone nexus.prompt immediately delivers, revives/activates an ObserveReader for
     mobile-phone-1, and suppresses any duplicate prompt with the same clientMessageId."""
     be = _make_backend(monkeypatch, tmp_path, max_readers=4)
@@ -152,12 +152,12 @@ def test_phone_prompt_ensures_active_observer_and_dedups_same_client_message_id(
             bound_calls.append({"message": message, "client_message_id": client_message_id})
             return {
                 "disposition": "acknowledged",
-                "sessionId": "s_triage",
+                "sessionId": "s_coordinator",
                 "clientMessageId": client_message_id,
                 "receipt": {
                     "commandId": "cmd_1",
                     "clientMessageId": client_message_id,
-                    "sessionId": "s_triage",
+                    "sessionId": "s_coordinator",
                     "state": "queued",
                     "revision": 1,
                     "seq": 1,
@@ -200,14 +200,14 @@ def test_phone_prompt_ensures_active_observer_and_dedups_same_client_message_id(
     async def scenario():
         app_handle = SimpleNamespace(emit=lambda *a, **k: None)
         args = NexusPromptArgs(
-            name="triage",
-            agentId="a_triage",
-            sessionId="s_triage",
+            name="coordinator",
+            agentId="a_coordinator",
+            sessionId="s_coordinator",
             expectedGatewayUrl=gw,
             message="hello from phone",
-            clientMessageId="lens:nexus:triage:t1840:abc123",
+            clientMessageId="lens:nexus:coordinator:phone:abc123",
         )
-        # First send succeeds even with zero desktop tabs open on triage.
+        # First send succeeds even with zero desktop tabs open on manager.
         first = await be.prompt(args, app_handle)
         assert first.disposition == "acknowledged"
         assert len(bound_calls) == 1
@@ -215,7 +215,7 @@ def test_phone_prompt_ensures_active_observer_and_dedups_same_client_message_id(
         # Let background observer ensure run.
         await asyncio.sleep(0)
         await asyncio.sleep(0)
-        reader = be._observers.lookup(gw, "a_triage", "s_triage")
+        reader = be._observers.lookup(gw, "a_coordinator", "s_coordinator")
         assert reader is not None
         assert not reader.parked
         assert not reader.is_evictable()
@@ -224,9 +224,9 @@ def test_phone_prompt_ensures_active_observer_and_dedups_same_client_message_id(
         # desktop park/stop cannot kill the freshly sent reader during send grace.
         await be.observe_park(
             NexusObserveArgs(
-                name="triage",
-                agentId="a_triage",
-                sessionId="s_triage",
+                name="coordinator",
+                agentId="a_coordinator",
+                sessionId="s_coordinator",
                 gateway=gw,
                 sourceGeneration=gen,
                 observerEpoch=1,
@@ -236,9 +236,9 @@ def test_phone_prompt_ensures_active_observer_and_dedups_same_client_message_id(
         )
         await be.observe_stop(
             NexusObserveArgs(
-                name="triage",
-                agentId="a_triage",
-                sessionId="s_triage",
+                name="coordinator",
+                agentId="a_coordinator",
+                sessionId="s_coordinator",
                 gateway=gw,
                 sourceGeneration=gen,
                 observerEpoch=1,
@@ -246,11 +246,11 @@ def test_phone_prompt_ensures_active_observer_and_dedups_same_client_message_id(
             ),
             app_handle,
         )
-        assert be._observers.lookup(gw, "a_triage", "s_triage") is reader
+        assert be._observers.lookup(gw, "a_coordinator", "s_coordinator") is reader
         assert not reader.parked
         assert not reader._stop.is_set()
 
-        # Once send grace expires and no active clients remain, the reader can be parked/evicted (no T-662 leak).
+        # Once send grace expires and no active clients remain, the reader can be parked/evicted (no leak).
         reader._send_grace_until = 0.0
         assert reader.mark_parked(client_id="desktop-1")
         assert reader.is_evictable()
@@ -261,7 +261,7 @@ def test_phone_prompt_ensures_active_observer_and_dedups_same_client_message_id(
         assert len(bound_calls) == 1
 
         # Genuine retry with a fresh clientMessageId (after delivery check proved absent) dispatches cleanly once.
-        retry_args = args.model_copy(update={"client_message_id": "lens:nexus:triage:t1840:retry-2"})
+        retry_args = args.model_copy(update={"client_message_id": "lens:nexus:coordinator:phone:retry-2"})
         third = await be.prompt(retry_args, app_handle)
         assert third.disposition == "acknowledged"
         assert len(bound_calls) == 2

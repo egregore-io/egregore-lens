@@ -45,11 +45,11 @@ it("picks any online agent, persists pending send before dispatch, and never res
   let dispatches = 0;
   const invoke = vi.fn(async ({ operation, args }) => {
     if (operation === "editors") {
-      return { editors: [{ agentId: "a_v", sessionId: "s_v", name: "vector", harness: "antigravity" }] };
+      return { editors: [{ agentId: "a_v", sessionId: "s_v", name: "verifier", harness: "antigravity" }] };
     }
     if (operation === "prepare") {
       expect(args.agentId).toBe("a_v");
-      return { agentId: "a_v", sessionId: "s_v", target: "one", name: "vector" };
+      return { agentId: "a_v", sessionId: "s_v", target: "one", name: "verifier" };
     }
     if (operation === "dispatch") {
       dispatches++;
@@ -61,17 +61,17 @@ it("picks any online agent, persists pending send before dispatch, and never res
   });
   const plugins = { invoke } as unknown as PluginInteropAPI;
   const view = render(<VideoEditor store={store} plugins={plugins} />);
-  fireEvent.click(await screen.findByText("Send to vector"));
+  fireEvent.click(await screen.findByText("Send to verifier"));
   await screen.findByText(/Text only/);
   expect(dispatches).toBe(0);
-  fireEvent.click(screen.getByText("Confirm send to vector"));
-  await screen.findByText("Queued for vector");
+  fireEvent.click(screen.getByText("Confirm send to verifier"));
+  await screen.findByText("Queued for verifier");
   expect(staged).toBe(true);
   expect(dispatches).toBe(1);
   view.unmount();
   await waitFor(() => expect(first()?.cut.notes[0].delivery?.messageId).toBe("m1"));
   render(<VideoEditor store={store} plugins={plugins} />);
-  await screen.findByText("Queued for vector");
+  await screen.findByText("Queued for verifier");
   expect(dispatches).toBe(1);
 });
 
@@ -127,14 +127,14 @@ it("surfaces inline Review access on denied interop, refreshes on focus, and hon
     if (operation === "editors") {
       return {
         editors: [
-          { agentId: "a_vector", sessionId: "s_vector", name: "vector", harness: "antigravity" },
-          { agentId: "a_timber", sessionId: "s_timber", name: "Timber", harness: "codex" },
+          { agentId: "a_verifier", sessionId: "s_verifier", name: "verifier", harness: "antigravity" },
+          { agentId: "a_tech", sessionId: "s_tech", name: "Tech", harness: "codex" },
         ],
       };
     }
     if (operation === "prepare") {
-      expect(args.agentId).toBe("a_timber");
-      return { agentId: "a_timber", sessionId: "s_timber", target: "tok-timber", name: "Timber" };
+      expect(args.agentId).toBe("a_tech");
+      return { agentId: "a_tech", sessionId: "s_tech", target: "tok-tech", name: "Tech" };
     }
     return { proposal: "" };
   });
@@ -143,16 +143,16 @@ it("surfaces inline Review access on denied interop, refreshes on focus, and hon
 
   // Initial editors call is denied: Review access button appears inline.
   const reviewBtn = await screen.findByRole("button", { name: "Review access" });
-  fireEvent.change(screen.getByLabelText("Range comment"), { target: { value: "@Timber add vibrate sound effect here" } });
+  fireEvent.change(screen.getByLabelText("Range comment"), { target: { value: "@Tech add vibrate sound effect here" } });
   fireEvent.click(screen.getByRole("button", { name: "Send to agent" }));
   await screen.findByText(/Video needs permission to reach Nexus agents/);
 
-  // Clicking Review access opens access review; returning focus reloads editors and targets @Timber.
+  // Clicking Review access opens access review; returning focus reloads editors and targets @sender.
   fireEvent.click(reviewBtn);
   await waitFor(() => expect(reviewAccess).toHaveBeenCalledWith({ pluginId: "lens.nexus" }));
   window.dispatchEvent(new Event("focus"));
-  fireEvent.click(await screen.findByRole("button", { name: "Send to Timber" }));
-  await screen.findByText(/Confirm send to Theo/);
+  fireEvent.click(await screen.findByRole("button", { name: "Send to Tech" }));
+  await screen.findByText(/Confirm send to Tech/);
 });
 
 it("offers shared Lens @mention autocomplete and resolves picked agent on send", async () => {
@@ -161,14 +161,14 @@ it("offers shared Lens @mention autocomplete and resolves picked agent on send",
     if (operation === "editors") {
       return {
         editors: [
-          { agentId: "a_vector", sessionId: "s_vector", name: "vector", harness: "antigravity" },
-          { agentId: "a_timber", sessionId: "s_timber", name: "Timber", harness: "codex" },
+          { agentId: "a_verifier", sessionId: "s_verifier", name: "verifier", harness: "antigravity" },
+          { agentId: "a_tech", sessionId: "s_tech", name: "Tech", harness: "codex" },
         ],
       };
     }
     if (operation === "prepare") {
-      expect(args.agentId).toBe("a_timber");
-      return { agentId: "a_timber", sessionId: "s_timber", target: "tok-timber", name: "Timber" };
+      expect(args.agentId).toBe("a_tech");
+      return { agentId: "a_tech", sessionId: "s_tech", target: "tok-tech", name: "Tech" };
     }
     return { proposal: "" };
   });
@@ -178,12 +178,12 @@ it("offers shared Lens @mention autocomplete and resolves picked agent on send",
   // Wait for editors to load so the @ button and autocomplete are active.
   await screen.findByRole("button", { name: "Mention an agent" });
   const field = screen.getByLabelText("Range comment") as HTMLTextAreaElement;
-  fireEvent.change(field, { target: { value: "@Th", selectionStart: 3 } });
+  fireEvent.change(field, { target: { value: "@Te", selectionStart: 3 } });
   const listbox = await screen.findByRole("listbox", { name: "Mention an agent" });
-  const option = within(listbox).getByRole("option", { name: /Theo/ });
+  const option = within(listbox).getByRole("option", { name: /Tech/ });
   fireEvent.click(option);
-  await waitFor(() => expect(field.value).toBe("@Timber "));
-  fireEvent.change(field, { target: { value: "@Timber add vibrate sound effect here" } });
-  fireEvent.click(await screen.findByRole("button", { name: "Send to Timber" }));
-  await screen.findByText(/Confirm send to Theo/);
+  await waitFor(() => expect(field.value).toBe("@Tech "));
+  fireEvent.change(field, { target: { value: "@Tech add vibrate sound effect here" } });
+  fireEvent.click(await screen.findByRole("button", { name: "Send to Tech" }));
+  await screen.findByText(/Confirm send to Tech/);
 });

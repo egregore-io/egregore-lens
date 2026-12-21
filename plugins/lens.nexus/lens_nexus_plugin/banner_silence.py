@@ -1,4 +1,4 @@
-"""T-1758: the Lens-wide banner silence record, kept by the Nexus plugin backend.
+"""the Lens-wide banner silence record, kept by the Nexus plugin backend.
 
 Every Lens client of this host (desktop windows and the phone, which reaches
 this backend through the mobile peer) reads and writes this one record, so a

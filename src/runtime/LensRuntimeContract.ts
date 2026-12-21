@@ -148,7 +148,7 @@ export interface LensProjectsRuntime {
   /** Single-copy global team rules `.md` file on disk (`team-rules.md`, D-115). */
   readTeamRulesFile?: typeof SkillFiles.readTeamRulesFile;
   saveTeamRulesFile?: typeof SkillFiles.saveTeamRulesFile;
-  /** A project's skill file (lens-projects or role-<role id>) with its versions (T-646). */
+  /** A project's skill file (lens-projects or role-<role id>) with its versions. */
   readSkillFile: typeof SkillFiles.readProjectSkillFile;
   /** The project's role policy (idle alerts per role). */
   readRolePolicy?: typeof SkillFiles.readProjectRolePolicy;
@@ -156,7 +156,7 @@ export interface LensProjectsRuntime {
   /** Saves a new version; a save from an old version is refused. */
   saveSkillFile: typeof SkillFiles.saveProjectSkillFile;
   openWorkspaceFolder: typeof Domain.openProjectWorkspaceFolder;
-  /** T-1747: the project's own mock-ups folder, read-only (optional: older hosts lack it). */
+  /** the project's own mock-ups folder, read-only (optional: older hosts lack it). */
   mockupsPath?: typeof Domain.readProjectMockupsPath;
   gitChanges: typeof Domain.projectGitChanges;
   statusDigest: typeof Domain.projectStatusDigest;
@@ -224,7 +224,7 @@ export interface LensActionItemsRuntime {
   setSyncConfig?: typeof Domain.setSyncConfig;
   getClosePolicy?: typeof Domain.getClosePolicy;
   setClosePolicy?: typeof Domain.setClosePolicy;
-  /** T-1733 / T-1754 board-level Jira connections & per-project routing. Optional: web/mobile runtimes without it read as unavailable. */
+  /** board-level Jira connections & per-project routing. Optional: web/mobile runtimes without it read as unavailable. */
   jiraConnections?: typeof Domain.listJiraConnections;
   jiraStatus?: typeof Domain.getJiraStatus;
   jiraConnect?: typeof Domain.connectJira;
@@ -277,7 +277,8 @@ export interface LensActionItemsRuntime {
   reopenDecision: typeof Domain.reopenActionDecision;
   withdrawDecision: typeof Domain.withdrawActionDecision;
   listDecisionEvents: typeof Domain.listActionDecisionEvents;
-  /** Cross-project Needs-you attention queue (T-1638) and phone Web Push (T-1252). */
+  /** Cross-project Needs-you attention queue, pushed badge count, and phone Web Push. */
+  getNeedsBadgeCount?: typeof Domain.getProjectsNeedsBadgeCount;
   listNeedsYou?: typeof Domain.listNeedsYou;
   requestNeedsYou?: typeof Domain.requestNeedsYou;
   resolveNeedsYou?: typeof Domain.resolveNeedsYou;
@@ -306,7 +307,7 @@ export interface LensCommentsRuntime {
   listRecipients: typeof Domain.listCommentRecipients;
   addRecipient: typeof Domain.addCommentRecipient;
   removeRecipient: typeof Domain.removeCommentRecipient;
-  /** The user's Send: record who a saved comment goes to and get each one's message (T-981). */
+  /** The user's Send: record who a saved comment goes to and get each one's message. */
   address: typeof Domain.addressComment;
   /** Record Nexus's answer for one addressed recipient. */
   recordReceipt: typeof Domain.recordCommentReceipt;

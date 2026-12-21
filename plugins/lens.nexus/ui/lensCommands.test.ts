@@ -14,7 +14,7 @@ function command(type: unknown, source: unknown, payload: unknown) {
 describe("Lens command envelope", () => {
   it("reads the common shape: one object with exactly type, source and payload.id", () => {
     expect(parseLensCommandEnvelope(fixture.envelope)).toMatchObject({
-      type: "ask-user", source: "triage", id: "ask_fixture1", trailingText: null,
+      type: "ask-user", source: "translator", id: "ask_fixture1", trailingText: null,
     });
     expect(parseLensCommandEnvelope(`  ${thread}\n`)?.type).toBe("message-thread");
   });
@@ -55,7 +55,7 @@ describe("Lens command registry", () => {
       type: "message-thread", value: { taskRef: "T-63", threadRef: "TH-1", content: "Can you check?" },
     });
     expect(readLensCommand(fixture.envelope, { when: 1 })?.type).toBe("ask-user");
-    expect(readLensCommand(command("file-report", "beacon", { id: "R-1" }), { when: 1 })).toBeNull();
+    expect(readLensCommand(command("file-report", "helper", { id: "R-1" }), { when: 1 })).toBeNull();
   });
 
   it("draws the same card from the envelope as from the tool call with the same questions", () => {
@@ -73,9 +73,9 @@ describe("Lens command registry", () => {
     const payload = JSON.parse(fixture.envelope).payload;
     const withOther = { ...payload, questions: [{ ...payload.questions[0], options: [{ label: "Other" }, { label: "B" }] }] };
     for (const body of [
-      command("ask-user", "triage", withOther),
-      command("ask-user", "triage", { ...payload, id: "has/slash" }),
-      command("ask-user", "triage", { ...payload, extra: true }),
+      command("ask-user", "coordinator", withOther),
+      command("ask-user", "coordinator", { ...payload, id: "has/slash" }),
+      command("ask-user", "coordinator", { ...payload, extra: true }),
       `${fixture.envelope}\nAnd one more thing`,
     ]) {
       expect(readLensCommandOfType(ASK_USER_COMMAND, body, { when: 5 })).toBeNull();

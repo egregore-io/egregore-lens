@@ -34,7 +34,8 @@ export type RuntimeEvent =
   | { kind: "sessions.changed"; payload: Record<string, unknown> }
   | { kind: "projects.changed"; payload: Record<string, unknown> }
   | { kind: "action_items.changed"; payload: Record<string, unknown> }
-  | { kind: "comment_threads.changed"; payload: Record<string, unknown> };
+  | { kind: "comment_threads.changed"; payload: Record<string, unknown> }
+  | { kind: "projects.needs_badge_changed"; payload: Record<string, unknown> };
 
 function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value)
@@ -82,6 +83,8 @@ export function decodeRuntimeEvent(event: BaseEvent): RuntimeEvent | null {
       return { kind: "action_items.changed", payload: asRecord(e.value) };
     case "comment_threads_changed":
       return { kind: "comment_threads.changed", payload: asRecord(e.value) };
+    case "projects_needs_badge_changed":
+      return { kind: "projects.needs_badge_changed", payload: asRecord(e.value) };
     default:
       return null;
   }

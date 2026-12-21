@@ -1,4 +1,4 @@
-"""T-1170 B3: the Action Board's change feed, ``lens.action-board/items``.
+"""B3: the Action Board's change feed, ``lens.action-board/items``.
 
 The board's tables in ``ui-cache.sqlite3`` stay the truth. Every board write
 stages its change on the lane INSIDE its own write transaction, so the event
@@ -6,7 +6,7 @@ and the data commit together or not at all (plan section 6.1). The changed
 row's ``last_seq`` is the event's seq; a deleted row leaves a tombstone. A
 window resumes by ``changes_since(seq)`` instead of re-reading on a notice.
 
-Envelope contract (for T-1125 and T-1133, which adopt it later unchanged):
+Envelope contract (for and which adopt it later unchanged):
 * lane ``lens.action-board/items``, publisher ``lens.action-board``;
 * key ``<kind>:<id>`` with kind in item, track, column, decision,
   document, link, update, thread; a column's id is ``<project scope>|<id>``
@@ -16,10 +16,10 @@ Envelope contract (for T-1125 and T-1133, which adopt it later unchanged):
   flags, never titles or bodies); ``thread.changed`` carries the comment
   threads change payload for ticket and decision subjects;
 * the bus event id (``ev_…``), ``seq``, ``hlc``, ``origin`` and ``cause``
-  are the identity a T-1125 ``Event`` row takes; ``last_seq`` on a record is
+  are the identity a ``Event`` row takes; ``last_seq`` on a record is
   the seq of the last event that changed it.
 
-The kernel publishes on the plugin's lane on its behalf until T-1133 moves
+The kernel publishes on the plugin's lane on its behalf until moves
 board writes behind the host data API.
 """
 from __future__ import annotations
@@ -48,7 +48,7 @@ SEQ_TABLES = {
     "update": "action_item_updates",
 }
 # Comment threads are not in SEQ_TABLES: the comment store accepts only its
-# exact v2 schema, so a new column would refuse comments. Thread changes ride
+# exact revision 2 schema, so a new column would refuse comments. Thread changes ride
 # the lane (thread.changed) and a resume past a gap re-reads the threads.
 
 _local = threading.local()

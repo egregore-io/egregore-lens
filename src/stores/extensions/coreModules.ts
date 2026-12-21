@@ -1,5 +1,5 @@
 /**
- * Core Lens modules (T-1895): always present, bundled with Lens, never listed
+ * Core Lens modules: always present, bundled with Lens, never listed
  * as optional plugins in the Plugin Store, and never user-disableable.
  *
  * Nexus runs as Lens's event transport and is shipped/supervised with the Lens

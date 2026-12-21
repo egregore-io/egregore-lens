@@ -1,7 +1,7 @@
 import type { JiraIssueLink } from "@/runtime/types/projects";
 
 /**
- * T-1733: a ticket's Jira link from `item.metadata.jira`, or null.
+ * a ticket's Jira link from `item.metadata.jira`, or null.
  *
  * Fails closed: anything that is not exactly the wire shape (wrong types, an
  * unknown sync state, a non-http(s) URL, a key that is not `ABC-123`) reads as

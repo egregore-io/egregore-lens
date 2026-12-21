@@ -1,4 +1,4 @@
-"""Phone Web Push delivery for Needs-you attention items (T-1252).
+"""Phone Web Push delivery for Needs-you attention items.
 
 Sends RFC 8291 (``aes128gcm``) encrypted, RFC 8292 (VAPID ES256) authenticated
 Web Push messages directly from the desktop Lens host to subscribed phone PWA
@@ -17,7 +17,7 @@ Security & privacy invariants:
 - Delivery is deduplicated per ``(endpoint_hash, item_id:r<revision>)`` in
   SQLite; HTTP 404/410 responses automatically prune expired subscriptions.
 - Subscribe/unsubscribe commands are served only over the desktop/mobile owner
-  bridge (protected by Owner's passkey over ``/lens/socket``) and are never
+  bridge (protected by Operator's passkey over ``/lens/socket``) and are never
   exposed to agents via CLI or reply ingress.
 """
 from __future__ import annotations

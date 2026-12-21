@@ -1,4 +1,4 @@
-"""Regression tests for T-373 backend performance & parity optimizations."""
+"""Regression tests for backend performance & parity optimizations."""
 from __future__ import annotations
 
 import json
@@ -11,7 +11,7 @@ from lens.domains.board import store as board_store
 from lens.domains.board.service import _hydrate_single_lens_item_sync, _project_lens_items
 from lens.domains.projects.docs import _project_doc_summaries
 from lens.domains.workspace.tree import workspace_tree_payload
-from lens.stores.board_schema import ensure_board_v2_schema
+from lens.stores.board_schema import ensure_board_schema
 from lens.stores.scaffold_cache import _connect_ui_cache_db
 
 
@@ -19,7 +19,7 @@ def test_rows_to_items_batch_exact_parity_with_row_to_item(tmp_path: Path, monke
     db_path = tmp_path / "ui-cache.sqlite3"
     conn = sqlite3.connect(str(db_path))
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         now = time.time()
         conn.execute(
             """
@@ -28,9 +28,9 @@ def test_rows_to_items_batch_exact_parity_with_row_to_item(tmp_path: Path, monke
                 decision_json, item_json, status_changed_at, completed_at, revision, last_seq,
                 created_at, updated_at)
             VALUES
-                ('item-parent', 'ticket', '', 'Parent ticket', 'desc p', 'in_progress', 'high', 'vector',
+                ('item-parent', 'ticket', '', 'Parent ticket', 'desc p', 'in_progress', 'high', 'validator',
                  'eng', 'proj-1', NULL, '[]', '["perf"]', '{"sortOrder": 1}', NULL, '{}', ?, NULL, 1, 1, ?, ?),
-                ('item-child', 'ticket', '', 'Child ticket', 'desc c', 'todo', 'medium', 'orbit',
+                ('item-child', 'ticket', '', 'Child ticket', 'desc c', 'todo', 'medium', 'maintainer',
                  'eng', 'proj-1', NULL, '[]', '[]', '{}', NULL, '{}', ?, NULL, 1, 2, ?, ?)
             """,
             (now, now, now, now, now, now),
@@ -51,7 +51,7 @@ def test_rows_to_items_batch_exact_parity_with_row_to_item(tmp_path: Path, monke
                 ('lnk-1', 'item-parent', 'parent_of', 'item', 'item-child', NULL, 'active', '{}', ?, ?),
                 ('lnk-2', 'item-parent', 'documented_by', 'doc', 'plans/perf.md', NULL, 'active', '{"docKind":"plan"}', ?, ?),
                 ('lnk-3', 'item-parent', 'review_round', 'round', 'r1', 'abc123', 'active', '{"round":1}', ?, ?),
-                ('lnk-4', 'item-parent', 'reviewed_by', 'agent', 'runner', NULL, 'active', '{"roundRef":"r1"}', ?, ?),
+                ('lnk-4', 'item-parent', 'reviewed_by', 'agent', 'reviewer', NULL, 'active', '{"roundRef":"r1"}', ?, ?),
                 ('lnk-5', 'item-parent', 'verdict', 'verdict', 'PASS', NULL, 'active', '{"roundRef":"r1","verdict":"PASS"}', ?, ?)
             """,
             (now, now, now, now, now, now, now, now, now, now),
@@ -80,7 +80,7 @@ def test_rows_to_items_batch_exact_parity_with_row_to_item(tmp_path: Path, monke
         assert parent["childIds"] == ["item-child"]
         assert child["parentId"] == "item-parent"
         assert parent["activeReview"]["verdict"] == "PASS"
-        assert parent["activeReview"]["reviewerId"] == "runner"
+        assert parent["activeReview"]["reviewerId"] == "reviewer"
         assert len(parent["linkedDocs"]) == 1
     finally:
         conn.close()
@@ -90,9 +90,9 @@ def test_board_perf_indexes_migration_idempotent(tmp_path: Path) -> None:
     db_path = tmp_path / "perf-idx.sqlite3"
     conn = sqlite3.connect(str(db_path))
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         # Re-running hits in-process cache cleanly and remains idempotent.
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         idx_names = {
             str(r[0])
             for r in conn.execute(
@@ -115,7 +115,7 @@ def test_board_perf_indexes_migration_idempotent(tmp_path: Path) -> None:
 def test_single_lens_item_hydration_matches_full_list_projection() -> None:
     conn = _connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
     finally:
         conn.close()
 
@@ -124,7 +124,7 @@ def test_single_lens_item_hydration_matches_full_list_projection() -> None:
         description="Ensures single-item lookup matches full list projection.",
         status="todo",
         priority="high",
-        owner="vector",
+        owner="validator",
     )
     single = _hydrate_single_lens_item_sync(created["id"])
     full = _project_lens_items([])

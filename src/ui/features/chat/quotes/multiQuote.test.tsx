@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-1798: a message with several quotes draws every quoted message as its own
+// a message with several quotes draws every quoted message as its own
 // card, in place, with the author's words between them in order; the quoted
 // words render as Markdown with reference chips.
 import { cleanup, render, waitFor } from "@testing-library/react";
@@ -45,12 +45,12 @@ function coordinator(text: string, id: string): ChatQuote {
   };
 }
 
-// Owner's shape: three quotes from triage with bold and bullets, text between.
+// Operator's shape: three quotes from manager with bold and bullets, text between.
 const OPERATOR = [
   "> Quoting triage, 2026-12-17 14:50 UTC, message m_1:",
   "> **The board is green.** Three tickets moved:",
   "> - T-1798 is in progress",
-  "> - **@Orbit** owns it",
+  "> - **@Observer** owns it",
   "",
   "ok, and the second point?",
   "",
@@ -87,7 +87,7 @@ describe("parseMessageSegments", () => {
     ]);
     const first = segments[0]!;
     expect(first.kind === "quote" && first.quote.text).toBe(
-      "**The board is green.** Three tickets moved:\n- T-1798 is in progress\n- **@Orbit** owns it",
+      "**The board is green.** Three tickets moved:\n- T-1798 is in progress\n- **@Observer** owns it",
     );
     expect(first.kind === "quote" && first.quote.timestamp).toBe(AT);
   });
@@ -125,7 +125,7 @@ describe("parseMessageSegments", () => {
       "> Quoting triage, 2026-12-17 14:50 UTC:",
       "> first paragraph",
       ">",
-      "> > what Owner said",
+      "> > what Host said",
       ">",
       "> second paragraph",
       "",
@@ -133,7 +133,7 @@ describe("parseMessageSegments", () => {
     ].join("\n");
     const [quote, text] = parseMessageSegments(content);
     expect(quote!.kind === "quote" && quote!.quote.text).toBe(
-      "first paragraph\n\n> what Owner said\n\nsecond paragraph",
+      "first paragraph\n\n> what Host said\n\nsecond paragraph",
     );
     expect(text).toEqual({ kind: "text", text: "reply" });
   });
@@ -214,7 +214,7 @@ describe("multi-quote rendering", () => {
     expect(cards[0]!.querySelector("strong")!.textContent).toBe("The board is green.");
     expect([...cards[0]!.querySelectorAll("li")].map((li) => li.textContent!.trim())).toEqual([
       "T-1798 is in progress",
-      "@Orbit owns it",
+      "@Observer owns it",
     ]);
     expect(cards[1]!.querySelector("li strong")!.textContent).toBe("The terminal");
     expect(cards[2]!.querySelector("strong")!.textContent).toBe("Last:");
@@ -226,7 +226,7 @@ describe("multi-quote rendering", () => {
       id: "test.t1798/agent",
       grammar: { type: "sigil-name", sigil: "@" },
       provider: {
-        index: (scope) => (scope.gateway === SOURCE ? new Map([["Orbit", { id: "a_orbit", label: "Orbit" }]]) : null),
+        index: (scope) => (scope.gateway === SOURCE ? new Map([["Observer", { id: "a_observer", label: "Observer" }]]) : null),
         confirm: (token) => ({ target: token }),
       },
       open: () => true,
@@ -247,7 +247,7 @@ describe("multi-quote rendering", () => {
       expect(ticket).toBeTruthy();
       const mentions = [...card.querySelectorAll('[data-kind="test.t1798/agent"]')];
       expect(mentions).toHaveLength(1);
-      expect(mentions[0]!.textContent).toContain("Orbit");
+      expect(mentions[0]!.textContent).toContain("Observer");
       // Bold around a chip still renders as bold.
       expect(mentions[0]!.closest("strong")).not.toBeNull();
     } finally {
@@ -271,14 +271,14 @@ describe("multi-quote rendering", () => {
       "> Quoting triage, 2026-12-17 14:50 UTC:",
       "> first",
       ">",
-      "> > what Owner said",
+      "> > what Host said",
       "",
       "reply",
     ].join("\n");
     const view = render(<ChatTurn role="user" content={content} timestamp={1} />);
     const card = view.container.querySelector("figure.lens-chat-quote blockquote.lens-chat-quote-text")!;
     await waitFor(() => expect(card.querySelector(".lens-chat-quote-markdown blockquote")).not.toBeNull());
-    expect(card.querySelector(".lens-chat-quote-markdown blockquote")!.textContent).toContain("what Owner said");
+    expect(card.querySelector(".lens-chat-quote-markdown blockquote")!.textContent).toContain("what Host said");
   });
 
   it("draws a quote at the very start and at the very end", () => {
@@ -308,7 +308,7 @@ describe("multi-quote rendering", () => {
       <ChannelMessageTurn
         content={OPERATOR}
         role="user"
-        metadata={{ author: { id: "owner", name: "Owner", kind: "human" }, nexus: { mode: "dm", target: "triage", messageId: "m_9" } }}
+        metadata={{ author: { id: "host", name: "Host", kind: "human" }, nexus: { mode: "dm", target: "triage", messageId: "m_9" } }}
       />,
     );
     expect(cardsAndText(channel.container, ".lens-chat-segment-text")).toEqual([

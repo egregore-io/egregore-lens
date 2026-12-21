@@ -15,7 +15,7 @@ import type { RolesAgent } from "./RolesAgents";
  * The agents of one project that can hold a role: its linked agents, each
  * pinned to its project link's exact target id and Gateway (the link's
  * source). Effective role assignment follows three-state project semantics
- * (T-1770): explicit project assignment (including explicit `null`) overrides
+ *: explicit project assignment (including explicit `null`) overrides
  * legacy fleet `jobRole`; absent membership falls back to fleet `jobRole`.
  */
 export function rolesAgentsFromFleet(
@@ -50,7 +50,7 @@ export function rolesAgentsFromFleet(
 }
 
 /**
- * The Control Center's Roles tab (T-646). Mount it in the project page's tab
+ * The Control Center's Roles tab. Mount it in the project page's tab
  * panel with the project it shows.
  */
 export function ProjectRolesTab({ projectId, projectName }: { projectId: string; projectName?: string }) {

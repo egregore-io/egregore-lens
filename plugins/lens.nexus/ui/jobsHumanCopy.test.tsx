@@ -52,16 +52,16 @@ describe("Jobs and scheduled loops humanization", () => {
 
   it("humanizes agent/thread targets and cron/systemd job names", () => {
     const labels = new Map<string, string>([
-      ["agent:a_s_123456", "vector"],
+      ["agent:a_s_123456", "prober"],
       ["thread:ops", "#ops"],
     ]);
-    expect(humanTarget("agent:vector", labels).label).toBe("vector");
-    expect(humanTarget("agent:a_s_123456", labels).label).toBe("vector");
+    expect(humanTarget("agent:prober", labels).label).toBe("prober");
+    expect(humanTarget("agent:a_s_123456", labels).label).toBe("prober");
     expect(humanTarget("thread:ops", labels).label).toBe("#ops");
     expect(humanTarget(null).label).toBe("No agent");
 
     expect(humanJobName({ name: "nexus-daily-backup.sh", origin: "cron", kind: "script", target: null })).toBe("Daily backup");
-    expect(humanJobName({ name: "nexus-board-watcher", origin: "systemd", kind: "watcher", target: "agent:vector" })).toBe("Board");
+    expect(humanJobName({ name: "nexus-board-watcher", origin: "systemd", kind: "watcher", target: "agent:prober" })).toBe("Board");
   });
 
   it("hides raw unit IDs behind Technical details in LoopInspector, shows human results/schedules/targets, and resolves projectName in LoopEditor", async () => {
@@ -69,7 +69,7 @@ describe("Jobs and scheduled loops humanization", () => {
       id: "0123456789abcdef0123456789abcdef",
       name: "Board digest",
       kind: "reminder",
-      target: "agent:a_s_vega123",
+      target: "agent:a_s_prober123",
       delivery: "wake",
       schedule: "*/5 * * * *",
       command: "Check open tickets",
@@ -117,8 +117,8 @@ describe("Jobs and scheduled loops humanization", () => {
     });
 
     const targetLabels = new Map([
-      ["agent:a_s_vector123", "vector"],
-      ["agent:vector", "vector"],
+      ["agent:a_s_prober123", "prober"],
+      ["agent:prober", "prober"],
       ["thread:ops", "#ops"],
     ]);
 
@@ -127,7 +127,7 @@ describe("Jobs and scheduled loops humanization", () => {
         backend={{ invoke } as LoopsBackend}
         projectId="a1e99d5f62ff425297dff6ae99a220c3"
         projectName="Lens"
-        targets={["agent:vector", "agent:a_s_vector123", "thread:ops"]}
+        targets={["agent:prober", "agent:a_s_prober123", "thread:ops"]}
         targetLabels={targetLabels}
         onOpenAllJobs={() => {}}
       />,
@@ -140,14 +140,14 @@ describe("Jobs and scheduled loops humanization", () => {
     expect(screen.getByText("Every 5 min")).toBeTruthy();
     expect(screen.getByText("Daily at 03:00")).toBeTruthy();
     expect(screen.queryByText("nexus-nightly-sync.sh")).toBeNull();
-    expect(screen.queryByText("agent:a_s_vega123")).toBeNull();
+    expect(screen.queryByText("agent:a_s_prober123")).toBeNull();
 
     // Target dropdown uses human labels.
     const filter = screen.getByLabelText("Target agent") as HTMLSelectElement;
     const optionTexts = [...filter.options].map(o => o.textContent);
-    expect(optionTexts).toContain("vector");
+    expect(optionTexts).toContain("prober");
     expect(optionTexts).toContain("#ops");
-    expect(optionTexts).not.toContain("agent:a_s_vega123");
+    expect(optionTexts).not.toContain("agent:a_s_prober123");
 
     // The job page shows human title, project and kind, human scheduler, human log message, and collapsed Technical details.
     fireEvent.click(boardBtn);

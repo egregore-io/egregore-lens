@@ -1,4 +1,4 @@
-"""T-1335 end-to-end tests: hybrid semantic ticket dedupe (D-111a), non-destructive
+"""end-to-end tests: hybrid semantic ticket dedupe (D-111a), non-destructive
 archive & restore (D-112a), extended link kinds, and mechanical sweep + Decision executor (D-113a)."""
 from __future__ import annotations
 
@@ -145,7 +145,7 @@ def test_archive_restore_and_extended_links_preserve_all_history(env: dict[str, 
                 item_id=dup.id,
                 body="Reproduced audio drop on cellular handoff",
                 kind="note",
-                author="vector",
+                author="validator",
                 source="cli",
             ),
             _FakeHandle(),
@@ -157,7 +157,7 @@ def test_archive_restore_and_extended_links_preserve_all_history(env: dict[str, 
             ActionItemArchiveArgs(
                 id=dup.id,
                 reason="Duplicate workstream folded into canonical ticket",
-                actor="vector",
+                actor="validator",
                 canonical_item_id=canon.id,
                 link_kind="duplicates",
             ),
@@ -165,7 +165,7 @@ def test_archive_restore_and_extended_links_preserve_all_history(env: dict[str, 
         )
     )
     assert archived.archivedAt is not None
-    assert archived.archivedBy == "vector"
+    assert archived.archivedBy == "validator"
     assert archived.archiveReason == "Duplicate workstream folded into canonical ticket"
     assert archived.canonicalItemId == canon.id
     assert archived.canonicalItemRef == canon.ref
@@ -197,7 +197,7 @@ def test_archive_restore_and_extended_links_preserve_all_history(env: dict[str, 
     # Restore puts item back on active board.
     restored = _run(
         action_item_restore_impl(
-            ActionItemRestoreArgs(id=dup.id, actor="vector", note="Separate root cause"),
+            ActionItemRestoreArgs(id=dup.id, actor="validator", note="Separate root cause"),
             _FakeHandle(),
         )
     )
@@ -218,7 +218,7 @@ def test_archive_restore_and_extended_links_preserve_all_history(env: dict[str, 
                 source_item_id=third.id,
                 target_item_id=canon.id,
                 kind="regression_of",
-                created_by="vector",
+                created_by="validator",
             ),
             _FakeHandle(),
         )
@@ -396,7 +396,7 @@ def test_hybrid_semantic_paraphrase_and_archived_canonical_pointer(env: dict[str
             ActionItemArchiveArgs(
                 id=dup.id,
                 reason="Folded into canonical video render ticket",
-                actor="vector",
+                actor="validator",
                 canonical_item_id=canon_video.id,
             ),
             _FakeHandle(),
@@ -664,14 +664,14 @@ def test_cli_create_gate_archive_restore_and_sweep(env: dict[str, Any], capsys: 
 
     # --force bypass is rejected (D-111a)
     args_force = lens_cli.parser().parse_args([
-        "projects", "ticket", "create", "--who", "vector", "--title", "Fix login crash on desktop", "--force",
+        "projects", "ticket", "create", "--who", "validator", "--title", "Fix login crash on desktop", "--force",
     ])
     with pytest.raises(lens_cli.CliError, match="--force bypass is removed"):
         _run(lens_cli.execute(args_force, client, io.StringIO("Repro details")))
 
     # Strong match blocks with exit code 3
     args_block = lens_cli.parser().parse_args([
-        "projects", "ticket", "create", "--who", "vector", "--title", "Fix login crash on desktop",
+        "projects", "ticket", "create", "--who", "validator", "--title", "Fix login crash on desktop",
     ])
     with pytest.raises(lens_cli.CliError) as exc:
         _run(lens_cli.execute(args_block, client, io.StringIO("Repro details")))
@@ -679,7 +679,7 @@ def test_cli_create_gate_archive_restore_and_sweep(env: dict[str, Any], capsys: 
 
     # --distinct-reason sends structured dedupe_resolution
     args_distinct = lens_cli.parser().parse_args([
-        "projects", "ticket", "create", "--who", "vector", "--title", "Fix login crash on desktop",
+        "projects", "ticket", "create", "--who", "validator", "--title", "Fix login crash on desktop",
         "--distinct-reason", "Separate Wayland keyring path",
     ])
     _run(lens_cli.execute(args_distinct, client, io.StringIO("Repro details")))
@@ -688,7 +688,7 @@ def test_cli_create_gate_archive_restore_and_sweep(env: dict[str, Any], capsys: 
 
     # archive + restore + list --archived + dedupe-sweep (+ --status/--pause/--resume)
     args_arch = lens_cli.parser().parse_args([
-        "projects", "ticket", "archive", "T-10", "--who", "vector", "--reason", "Duplicate of T-5", "--canonical", "T-5",
+        "projects", "ticket", "archive", "T-10", "--who", "validator", "--reason", "Duplicate of T-5", "--canonical", "T-5",
     ])
     _run(lens_cli.execute(args_arch, client, io.StringIO("")))
     assert any(m == "projects.action_item_archive" and a["reason"] == "Duplicate of T-5" for m, a in calls)
@@ -697,7 +697,7 @@ def test_cli_create_gate_archive_restore_and_sweep(env: dict[str, Any], capsys: 
     _run(lens_cli.execute(args_list_arch, client, io.StringIO("")))
     assert "[ARCHIVED -> T-5]" in capsys.readouterr().out
 
-    args_sweep = lens_cli.parser().parse_args(["projects", "ticket", "dedupe-sweep", "--who", "vector", "--dry-run"])
+    args_sweep = lens_cli.parser().parse_args(["projects", "ticket", "dedupe-sweep", "--who", "validator", "--dry-run"])
     _run(lens_cli.execute(args_sweep, client, io.StringIO("")))
     assert any(m == "projects.action_dedupe_sweep" and a["dry_run"] is True for m, a in calls)
 
@@ -705,11 +705,11 @@ def test_cli_create_gate_archive_restore_and_sweep(env: dict[str, Any], capsys: 
     _run(lens_cli.execute(args_status, client, io.StringIO("")))
     assert '"paused": true' in capsys.readouterr().out
 
-    args_resume = lens_cli.parser().parse_args(["projects", "ticket", "dedupe-sweep", "--who", "vector", "--resume"])
+    args_resume = lens_cli.parser().parse_args(["projects", "ticket", "dedupe-sweep", "--who", "validator", "--resume"])
     _run(lens_cli.execute(args_resume, client, io.StringIO("")))
     assert any(m == "projects.action_dedupe_sweep_schedule_set" and a["paused"] is False for m, a in calls)
 
-    args_pause = lens_cli.parser().parse_args(["projects", "ticket", "dedupe-sweep", "--who", "vector", "--pause"])
+    args_pause = lens_cli.parser().parse_args(["projects", "ticket", "dedupe-sweep", "--who", "validator", "--pause"])
     _run(lens_cli.execute(args_pause, client, io.StringIO("")))
     assert any(m == "projects.action_dedupe_sweep_schedule_set" and a["paused"] is True for m, a in calls)
 

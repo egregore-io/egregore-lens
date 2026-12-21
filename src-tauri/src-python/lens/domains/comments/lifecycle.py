@@ -5,7 +5,7 @@ transition) call ``close_for_subject`` inside their write transaction and
 ``announce`` after commit. Closing also revokes the reply capabilities
 issued for those discussions, exactly as closing one by hand does.
 
-T-1170 B3: a ticket's or decision's closures are queued on the board lane
+B3: a ticket's or decision's closures are queued on the board lane
 (``thread.changed``) by ``close_for_subject`` itself, in the same
 transaction; ``announce`` emits ``comment_threads_changed`` only for any
 subject the lane does not carry.

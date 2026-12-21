@@ -552,7 +552,7 @@ describe("Action Board rail ticket open regression", () => {
         openTaskTab(result.current.layout, "T-301", "rail");
       });
 
-      // Unrelated exclusive occupant remains intact in right rail (preserving T-910 takeover contract).
+      // Unrelated exclusive occupant remains intact in right rail (preserving takeover contract).
       const rightIds = surfaceIdsInTree(result.current.layout.state.regions.right.tree);
       expect(
         rightIds.some(

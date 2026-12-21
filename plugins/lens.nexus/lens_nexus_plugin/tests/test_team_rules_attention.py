@@ -1,4 +1,4 @@
-"""T-1641 regression tests: default team-rules.md Needs-you rule and lens-commands skill doc."""
+"""regression tests: default team-rules.md Needs-you rule and lens-commands skill doc."""
 from __future__ import annotations
 
 from pathlib import Path

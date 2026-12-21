@@ -1,5 +1,5 @@
 /**
- * Nexus Manager (v5): Accounts, Allowance, Identities, Proxy and Secrets.
+ * Nexus Manager: Accounts, Allowance, Identities, Proxy and Secrets.
  *
  * Talks strictly to Gateway's neutral `/api/v1/accounts*` and
  * `/api/v1/identities/:agentId/accounts/*` contract through `lens.nexus`

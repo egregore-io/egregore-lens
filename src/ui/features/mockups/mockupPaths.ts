@@ -17,7 +17,7 @@ export function isMockupPath(path: string): boolean {
 }
 
 /**
- * T-1185: the nearest `<topic>-mockups` folder a file sits in (joined with "/", for comparing), or
+ * the nearest `<topic>-mockups` folder a file sits in (joined with "/", for comparing), or
  * null. A plain `mockups/` folder holds many topics, so it names none.
  */
 export function mockupTopicFolder(path: string): string | null {
@@ -29,7 +29,7 @@ export function mockupTopicFolder(path: string): string | null {
 }
 
 /**
- * T-1172: the path a link should open in the Mock-ups pane, or null for Files. A mock-up HTML file
+ * the path a link should open in the Mock-ups pane, or null for Files. A mock-up HTML file
  * opens as itself. A link to a `<topic>-mockups` folder (agents often link the folder) opens that
  * folder's index.html instead of failing as "a folder, not a file". Folders under internal-docs
  * (inside .git) are included: the host serves them from the mock-up folder as its root.

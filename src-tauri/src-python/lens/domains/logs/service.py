@@ -458,7 +458,7 @@ class LogsService(CommandService):
         body: LogAppendPerfMarksArgs,
         app_handle: "AppHandle",
     ) -> LogAppendPerfMarksResult:
-        """Persist T-1692 / T-586 / T-1888 client perf marks to 0600 JSONL and unified logs.db."""
+        """Persist client perf marks to 0600 JSONL and unified logs.db."""
         path = self.logs_root / PERF_MARKS_LOG_FILE
         appended = _append_perf_marks_jsonl(path, body.entries)
         for entry in body.entries[:200]:
@@ -755,7 +755,7 @@ def _append_ndjson(path: Path, entries: list[object], stream: str) -> int:
 
 
 def _append_perf_marks_jsonl(path: Path, entries: list[object]) -> int:
-    """Append T-1692 perf marks to 0600 JSONL (always active in dev & prod, symlink-safe)."""
+    """Append perf marks to 0600 JSONL (always active in dev & prod, symlink-safe)."""
     if not entries:
         return 0
     path.parent.mkdir(parents=True, exist_ok=True)

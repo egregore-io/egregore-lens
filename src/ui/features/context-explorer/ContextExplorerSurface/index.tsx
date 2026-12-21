@@ -114,7 +114,7 @@ function storedSource(): ContextSource {
   }
 }
 
-/** T-1632: the explorer reads either Analytics (Proxy + All) or the Egregore Context. */
+/** the explorer reads either Analytics (Proxy + All) or the Egregore Context. */
 function ContextExplorerView(props: {
   pane: PaneContributionRenderProps["pane"];
   runtime: ContextExplorerRuntime;

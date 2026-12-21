@@ -30,9 +30,9 @@ vi.mock("@/ui/workbench/routing", () => ({
 
 vi.mock("@/runtime/implementations/tauriCommands", () => ({
   openExternalEditor: vi.fn(async () => ({
-    command: ["xdg-open", "/home/developer/Projects/app/src/App.tsx"],
+    command: ["xdg-open", "/home/operator/Projects/app/src/App.tsx"],
     ok: true,
-    target: "/home/developer/Projects/app/src/App.tsx",
+    target: "/home/operator/Projects/app/src/App.tsx",
   })),
 }));
 
@@ -47,7 +47,7 @@ describe("StreamdownMarkdown local file links", () => {
     render(
       <StreamdownMarkdown
         content={
-          "See [docs](https://example.com/docs) and [/home/developer/Projects/app/src/App.tsx:90:](/home/developer/Projects/app/src/App.tsx:90:)"
+          "See [docs](https://example.com/docs) and [/home/operator/Projects/app/src/App.tsx:90:](/home/operator/Projects/app/src/App.tsx:90:)"
         }
       />,
     );
@@ -67,26 +67,26 @@ describe("StreamdownMarkdown local file links", () => {
   it("parses full path and file URL targets with line metadata", () => {
     expect(
       parseLocalFileLink({
-        href: "/home/developer/Projects/app/src/App.tsx:90:",
+        href: "/home/operator/Projects/app/src/App.tsx:90:",
         text: "",
       }),
     ).toEqual({
       column: undefined,
       line: 90,
-      path: "/home/developer/Projects/app/src/App.tsx",
-      raw: "/home/developer/Projects/app/src/App.tsx:90:",
+      path: "/home/operator/Projects/app/src/App.tsx",
+      raw: "/home/operator/Projects/app/src/App.tsx:90:",
     });
 
     expect(
       parseLocalFileLink({
-        href: "file:///home/developer/Projects/app/src/App.tsx#L12C4",
+        href: "file:///home/operator/Projects/app/src/App.tsx#L12C4",
         text: "",
       }),
     ).toEqual({
       column: 4,
       line: 12,
-      path: "/home/developer/Projects/app/src/App.tsx",
-      raw: "file:///home/developer/Projects/app/src/App.tsx#L12C4",
+      path: "/home/operator/Projects/app/src/App.tsx",
+      raw: "file:///home/operator/Projects/app/src/App.tsx#L12C4",
     });
 
     expect(
@@ -106,7 +106,7 @@ describe("StreamdownMarkdown local file links", () => {
     render(
       <StreamdownMarkdown
         content={
-          "See [/home/developer/Projects/app/src/App.tsx:90:](/home/developer/Projects/app/src/App.tsx:90:)"
+          "See [/home/operator/Projects/app/src/App.tsx:90:](/home/operator/Projects/app/src/App.tsx:90:)"
         }
       />,
     );
@@ -119,12 +119,12 @@ describe("StreamdownMarkdown local file links", () => {
     const peek = await screen.findByRole("tooltip", {}, { timeout: 3000 });
     await waitFor(() => expect(peek.textContent).toContain("App.tsx"));
     expect(peek.textContent).toContain(":90");
-    expect(peek.querySelector(".lens-peek-path")?.textContent).toBe("/home/developer/Projects/app/src/");
+    expect(peek.querySelector(".lens-peek-path")?.textContent).toBe("/home/operator/Projects/app/src/");
 
     fireEvent.click(chip);
     expect(requestPaneActivation).toHaveBeenCalledWith("files", { reveal: true, filesMode: "edit" });
     expect(requestExplorerFileOpen).toHaveBeenCalledWith(
-      "/home/developer/Projects/app/src/App.tsx",
+      "/home/operator/Projects/app/src/App.tsx",
     );
 
     // The redesigned file peek's Open in app opens the exact spelled path.
@@ -132,7 +132,7 @@ describe("StreamdownMarkdown local file links", () => {
     fireEvent.click(open);
     expect(requestExplorerFileOpen).toHaveBeenCalledTimes(2);
     expect(requestExplorerFileOpen).toHaveBeenLastCalledWith(
-      "/home/developer/Projects/app/src/App.tsx",
+      "/home/operator/Projects/app/src/App.tsx",
     );
   });
 
@@ -142,7 +142,7 @@ describe("StreamdownMarkdown local file links", () => {
     );
     const { requestPaneActivation } = await import("@/ui/workbench/routing");
     const path =
-      "/home/developer/.config/superpowers/worktrees/egregore-nexus/dexter-durable-codex-resume-intent";
+      "/home/operator/.config/superpowers/worktrees/egregore-nexus/dexter-durable-codex-resume-intent";
 
     render(<StreamdownMarkdown content={`Open ${path}`} />);
 
@@ -156,7 +156,7 @@ describe("StreamdownMarkdown local file links", () => {
 
   it("does not rewrite local paths inside code spans", () => {
     const path =
-      "/home/developer/.config/superpowers/worktrees/egregore-nexus/dexter-durable-codex-resume-intent";
+      "/home/operator/.config/superpowers/worktrees/egregore-nexus/dexter-durable-codex-resume-intent";
 
     render(<StreamdownMarkdown content={`Keep \`${path}\` literal`} />);
 
@@ -173,7 +173,7 @@ describe("StreamdownMarkdown local file links", () => {
 });
 
 describe("Markdown links to local files from any harness", () => {
-  const FILE = "/home/developer/.local/state/nexus/nightly-merge/gateway/src/server/api/router.ts";
+  const FILE = "/home/operator/.local/state/nexus/nightly-merge/gateway/src/server/api/router.ts";
 
   // agy writes file URLs with a #L fragment; Codex and Claude write absolute
   // paths with :line (or a #L fragment). All open the file like a bare path.
@@ -204,9 +204,9 @@ describe("Markdown links to local files from any harness", () => {
 
   it("decodes a percent-encoded file URL, keeping spaces in the path", async () => {
     const { requestExplorerFileOpen } = await import("@/stores/workbench/explorer");
-    render(<StreamdownMarkdown content="[notes](file:///home/developer/My%20Docs/notes.md#L3)" />);
+    render(<StreamdownMarkdown content="[notes](file:///home/operator/My%20Docs/notes.md#L3)" />);
     fireEvent.click(screen.getByRole("link", { name: "notes" }));
-    expect(requestExplorerFileOpen).toHaveBeenCalledWith("/home/developer/My Docs/notes.md");
+    expect(requestExplorerFileOpen).toHaveBeenCalledWith("/home/operator/My Docs/notes.md");
   });
 
   it.each([
@@ -229,24 +229,24 @@ describe("Markdown links to local files from any harness", () => {
 
 describe("trailing punctuation, bracket wrappers, and balanced internal brackets", () => {
   it("splits trailing punctuation while preserving balanced internal brackets", () => {
-    expect(splitTrailingPathPunctuation("/home/developer/Downloads/temp/x.md):")).toEqual([
-      "/home/developer/Downloads/temp/x.md",
+    expect(splitTrailingPathPunctuation("/home/operator/Downloads/temp/x.md):")).toEqual([
+      "/home/operator/Downloads/temp/x.md",
       "):",
     ]);
-    expect(splitTrailingPathPunctuation("/home/developer/Downloads/temp/report(1).pdf):")).toEqual([
-      "/home/developer/Downloads/temp/report(1).pdf",
+    expect(splitTrailingPathPunctuation("/home/operator/Downloads/temp/report(1).pdf):")).toEqual([
+      "/home/operator/Downloads/temp/report(1).pdf",
       "):",
     ]);
-    expect(splitTrailingPathPunctuation("/home/developer/Downloads/temp/dir(1))")).toEqual([
-      "/home/developer/Downloads/temp/dir(1)",
+    expect(splitTrailingPathPunctuation("/home/operator/Downloads/temp/dir(1))")).toEqual([
+      "/home/operator/Downloads/temp/dir(1)",
       ")",
     ]);
-    expect(splitTrailingPathPunctuation("/home/developer/Downloads/temp/x.md:42):")).toEqual([
-      "/home/developer/Downloads/temp/x.md:42",
+    expect(splitTrailingPathPunctuation("/home/operator/Downloads/temp/x.md:42):")).toEqual([
+      "/home/operator/Downloads/temp/x.md:42",
       "):",
     ]);
-    expect(splitTrailingPathPunctuation("/home/developer/Downloads/temp/x.md#L12):")).toEqual([
-      "/home/developer/Downloads/temp/x.md#L12",
+    expect(splitTrailingPathPunctuation("/home/operator/Downloads/temp/x.md#L12):")).toEqual([
+      "/home/operator/Downloads/temp/x.md#L12",
       "):",
     ]);
     expect(splitTrailingPathPunctuation("/tmp/x[1].md]:")).toEqual(["/tmp/x[1].md", "]:"]);
@@ -255,13 +255,13 @@ describe("trailing punctuation, bracket wrappers, and balanced internal brackets
   it("computes exactLocalFileCandidates only for stripped trailing punctuation and never for :line or #L", () => {
     expect(
       exactLocalFileCandidates(
-        "/home/developer/Downloads/temp/x.md",
-        "/home/developer/Downloads/temp/x.md",
+        "/home/operator/Downloads/temp/x.md",
+        "/home/operator/Downloads/temp/x.md",
         "):",
       ),
     ).toEqual([
-      "/home/developer/Downloads/temp/x.md):",
-      "/home/developer/Downloads/temp/x.md)",
+      "/home/operator/Downloads/temp/x.md):",
+      "/home/operator/Downloads/temp/x.md)",
     ]);
     expect(exactLocalFileCandidates("/tmp/notes.md!", "/tmp/notes.md")).toEqual([]);
     expect(exactLocalFileCandidates("/tmp/notes.md", "/tmp/notes.md", "!")).toEqual(["/tmp/notes.md!"]);
@@ -279,7 +279,7 @@ describe("trailing punctuation, bracket wrappers, and balanced internal brackets
   });
 
   it.each([
-    ["Owner's real case", "(note, /home/developer/Downloads/temp/x.md):", "(note, ", "/home/developer/Downloads/temp/x.md", "):"],
+    ["Host's real case", "(note, /home/operator/Downloads/temp/x.md):", "(note, ", "/home/operator/Downloads/temp/x.md", "):"],
     ["parens", "(/home/a/x.md)", "(", "/home/a/x.md", ")"],
     ["brackets", "[/home/a/x.md]", "[", "/home/a/x.md", "]"],
     ["braces", "{/home/a/x.md}", "{", "/home/a/x.md", "}"],
@@ -315,7 +315,7 @@ describe("trailing punctuation, bracket wrappers, and balanced internal brackets
 
   it("renders Operator's exact case '(note, /home/operator/Downloads/temp/x.md):' as a ready chip with): outside", async () => {
     const { requestExplorerFileOpen } = await import("@/stores/workbench/explorer");
-    const realPath = "/home/developer/Downloads/temp/x.md";
+    const realPath = "/home/operator/Downloads/temp/x.md";
     const readFile = vi.fn(async (path: string) => {
       if (path === realPath) {
         return { path, automatic_preview: true, contents: "# x", lines: 1, tokens: 0, size_bytes: 3, binary: false };
@@ -329,7 +329,7 @@ describe("trailing punctuation, bracket wrappers, and balanced internal brackets
     );
 
     const view = render(
-      <StreamdownMarkdown content="(note, /home/developer/Downloads/temp/x.md):" />,
+      <StreamdownMarkdown content="(note, /home/operator/Downloads/temp/x.md):" />,
     );
 
     const chip = await screen.findByRole("link", { name: realPath });

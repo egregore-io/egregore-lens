@@ -654,7 +654,7 @@ def test_guard_default_mode_requires_lo_down_even_without_inet_six():
     problems = guard.network_problems_from(netns_inode=11, outer_inode=10, links=_LO_UP, routes=inet_four_routes)
     assert any("lo is up" in p for p in problems)
     assert any("IPv4 route" in p for p in problems)  # local-table routes count in the default mode
-    outside_main = [_route("ipv4", "10.0.0.1", 8, table=100, rtype=_RTN_BLACKHOLE, oif=None)]
+    outside_main = [_route("ipv4", "10.0.0.0", 8, table=100, rtype=_RTN_BLACKHOLE, oif=None)]
     assert any("IPv4 route" in p for p in guard.network_problems_from(netns_inode=11, outer_inode=10, links=_LO_DOWN, routes=outside_main))
 
 
@@ -1297,7 +1297,7 @@ def test_guard_loopback_check_accepts_only_loopback():
     assert any("IPv4 route" in p for p in check(routes=_LOOPBACK_ROUTES + [_route("ipv4", "0.0.0.0", 0)]))
     # A non-loopback route outside the main IPv4 table, and a 127/8 route that
     # is not one of the kernel's local-table entries, both count.
-    assert any("IPv4 route" in p for p in check(routes=_LOOPBACK_ROUTES + [_route("ipv4", "10.0.0.1", 8, table=100)]))
+    assert any("IPv4 route" in p for p in check(routes=_LOOPBACK_ROUTES + [_route("ipv4", "10.0.0.0", 8, table=100)]))
     assert any("IPv4 route" in p for p in check(routes=_LOOPBACK_ROUTES + [_route("ipv4", "127.0.0.0", 8, table=100)]))
     assert any("IPv6 route" in p for p in check(routes=_LOOPBACK_ROUTES + [_route("ipv6", "2001:db8::", 32)]))
     assert any("same network namespace" in p for p in check(netns_inode=10))
@@ -1325,8 +1325,8 @@ _REAL_NAMESPACE_FAULTS = {
     "fresh-loopback": (f"{_REAL_IP} link set lo up", "loopback", None),
     "default-route": (f"{_REAL_IP} link set lo up && {_REAL_IP} route add default dev lo", "loopback", "IPv4 route"),
     "extra-interface": (f"{_REAL_IP} link set lo up && {_REAL_IP} link add d0 type dummy", "loopback", "d0"),
-    "route-outside-main-table": (f"{_REAL_IP} link set lo up && {_REAL_IP} route add 10.0.0.1/8 dev lo table 100", "loopback", "IPv4 route"),
-    "default-mode-route-outside-main-table": (f"{_REAL_IP} route add blackhole 10.0.0.1/8 table 100", "none", "IPv4 route"),
+    "route-outside-main-table": (f"{_REAL_IP} link set lo up && {_REAL_IP} route add 10.0.0.0/8 dev lo table 100", "loopback", "IPv4 route"),
+    "default-mode-route-outside-main-table": (f"{_REAL_IP} route add blackhole 10.0.0.0/8 table 100", "none", "IPv4 route"),
     "default-mode-lo-up-without-ipv6": (
         "echo 1 > /proc/sys/net/ipv6/conf/all/disable_ipv6 && echo 1 > /proc/sys/net/ipv6/conf/lo/disable_ipv6"
         f" && {_REAL_IP} link set lo up", "none", "lo is up"),

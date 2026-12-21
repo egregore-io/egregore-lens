@@ -5,7 +5,7 @@ import type { HeaderSwipe } from "../chrome/phoneHeaderSwipe";
 type Title = { title: string; mark?: ReactNode; onBrief?: () => void;
   agent?: {
     open(): void; close(): void; target: HTMLElement | null;
-    /** T-1750: the header's tap and swipe up open the agent switcher. */
+    /** the header's tap and swipe up open the agent switcher. */
     switcher?: { open(): void; swipe: HeaderSwipe };
   };
 };

@@ -208,7 +208,7 @@ def test_digest_excludes_concierge_sessions(tmp_path: Path, monkeypatch: pytest.
 
 
 def test_digest_sample_rows_carry_their_column_kind(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # Board feature successor (Bravo 2026-11-24, optional): a sample row in a
+    # Board feature successor (optional): a sample row in a
     # custom column says which KIND of column it is in, beside its id, so a
     # reader never has to guess what "col_..." means.
     handle = _FakeHandle()

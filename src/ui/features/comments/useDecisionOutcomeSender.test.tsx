@@ -37,17 +37,17 @@ it("keeps the click's original asker when metadata changes before the recorded c
 
 it("delivers outcome to an unlinked live headed agent in rosterTargets and reports unreachable askers", async () => {
   const reviewerDirect = {
-    linkId: '["direct-agent:lens.nexus","http://127.0.0.1:4100","[\\"agt_rover\\",null]"]',
-    label: "rover",
+    linkId: '["direct-agent:lens.nexus","http://127.0.0.1:4100","[\\"agt_scout\\",null]"]',
+    label: "scout",
     state: "online" as const,
     unlinked: true,
-    direct: { providerId: "lens.nexus", gatewayUrl: "http://127.0.0.1:4100", agentId: "agt_rover", node: null },
-    recipient: { projectId: "", kind: "direct-agent:lens.nexus", source: "http://127.0.0.1:4100", targetId: '["agt_rover",null]' },
+    direct: { providerId: "lens.nexus", gatewayUrl: "http://127.0.0.1:4100", agentId: "agt_scout", node: null },
+    recipient: { projectId: "", kind: "direct-agent:lens.nexus", source: "http://127.0.0.1:4100", targetId: '["agt_scout",null]' },
   };
   const message = {
     id: "out-direct",
     status: "pending",
-    recipient: { project_id: "", kind: "direct-agent:lens.nexus", source: "http://127.0.0.1:4100", target_id: '["agt_rover",null]' },
+    recipient: { project_id: "", kind: "direct-agent:lens.nexus", source: "http://127.0.0.1:4100", target_id: '["agt_scout",null]' },
     body: "Decided D-81: Yes",
     delivery_key: "out-direct-key",
   };
@@ -63,11 +63,11 @@ it("delivers outcome to an unlinked live headed agent in rosterTargets and repor
     send: vi.fn().mockResolvedValue({ status: "accepted", providerId: "lens.nexus", messageId: "m_direct" }),
   };
 
-  // Legacy name-only asker "rover" resolves to live unlinked headed roster target.
+  // Legacy name-only asker "reviewer" resolves to live unlinked headed roster target.
   const liveView = renderHook(() =>
-    useDecisionOutcomeSender({ id: "d81", projectId: "p1", asker: { kind: "agent", id: "rover" } }, delivery),
+    useDecisionOutcomeSender({ id: "d81", projectId: "p1", asker: { kind: "agent", id: "scout" } }, delivery),
   );
-  expect(liveView.result.current.recipientLabel).toBe("rover");
+  expect(liveView.result.current.recipientLabel).toBe("scout");
   expect(liveView.result.current.unreachableReason).toBeNull();
   expect((await liveView.result.current.notify(2)).ok).toBe(true);
   expect(delivery.send).toHaveBeenCalledWith(reviewerDirect, { text: message.body, key: message.delivery_key });

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-1806 (re-ported from T-910 story 4): startup restore must not burst. A restored pop-out mounts only the shown
+// (shared window handling): startup restore must not burst. A restored pop-out mounts only the shown
 // tab of each of its panes (the others mount when shown), its layout restore makes no
 // Python bridge call, and a pop-out runs none of the main window's app-wide background work.
 import { act, cleanup, render } from "@testing-library/react";
@@ -43,8 +43,8 @@ afterEach(() => {
 it("a restored pop-out with many tabs mounts one tab per pane and makes no bridge call to restore", async () => {
   const ids = createIdFactory();
   let saved = createPopoutLayout(ids);
-  for (const name of ["Timber", "Bravo", "Plank", "triage", "vector", "Indigo"]) {
-    // Tabbed in (a plain open replaces main's shown chat since T-910 r2).
+  for (const name of ["Tech", "Bot", "Planner", "triage", "verifier", "Inspector"]) {
+    // Tabbed in (a plain open replaces main's shown chat since the prior implementation r2).
     saved = openTab(saved, { kind: "chat", sessionId: `s-${name}`, title: name }, ids, { asTab: true }).state;
   }
   for (const folder of ["/a", "/b", "/c", "/d"]) {

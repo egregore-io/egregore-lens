@@ -53,7 +53,7 @@ def _refused(code: str, call: Any) -> None:
 
 def test_credentials_are_private_files_in_private_directories(store):
     s = scenario(store)
-    result = admit(store["db"], s["entry"].id, defaults(s, "prism"))
+    result = admit(store["db"], s["entry"].id, defaults(s, "planner"))
     folder = _credentials_dir(store["home"])
     for path in (folder.parent, folder):
         st = os.lstat(path)
@@ -79,7 +79,7 @@ def test_unsafe_directories_refuse_issuance(store, problem, tmp_path):
         folder.mkdir(mode=0o700, parents=True)
         os.chmod(folder, 0o750)
     with pytest.raises(RuntimeError, match="credential directory|data home"):
-        admit(store["db"], s["entry"].id, defaults(s, "prism"))
+        admit(store["db"], s["entry"].id, defaults(s, "planner"))
     assert db_rows(store["db"], "comment_reply_capabilities") == []
     os.chmod(store["home"], 0o700)
 
@@ -98,7 +98,7 @@ def test_crash_before_any_file_leaves_nothing(store, monkeypatch):
 
     monkeypatch.setattr(caps, "_write_credential_file", crash)
     with pytest.raises(OSError):
-        admit(store["db"], s["entry"].id, defaults(s, "prism"))
+        admit(store["db"], s["entry"].id, defaults(s, "planner"))
     assert db_rows(store["db"], "comment_reply_capabilities") == []
     folder = _credentials_dir(store["home"])
     assert not folder.exists() or os.listdir(folder) == []
@@ -117,7 +117,7 @@ def test_crash_after_files_before_commit_leaves_orphans_without_authority(store,
 
     monkeypatch.setattr(caps, "write_credentials", crash_after_fsync)
     with pytest.raises(RuntimeError, match="before commit"):
-        admit(store["db"], s["entry"].id, defaults(s, "prism"))
+        admit(store["db"], s["entry"].id, defaults(s, "planner"))
     monkeypatch.setattr(caps, "write_credentials", real)
     orphans = os.listdir(_credentials_dir(store["home"]))
     assert len(orphans) == 2 and db_rows(store["db"], "comment_reply_capabilities") == []
@@ -130,8 +130,8 @@ def test_crash_after_files_before_commit_leaves_orphans_without_authority(store,
 
 def test_crash_after_commit_before_return_is_recovered_by_an_identical_repeat(store, monkeypatch):
     s = scenario(store)
-    first = admit(store["db"], s["entry"].id, defaults(s, "prism"))  # the caller "never saw" this
-    again = admit(store["db"], s["entry"].id, defaults(s, "prism"))
+    first = admit(store["db"], s["entry"].id, defaults(s, "planner"))  # the caller "never saw" this
+    again = admit(store["db"], s["entry"].id, defaults(s, "planner"))
     assert sorted(r.request_id for r in again.recipients) == sorted(r.request_id for r in first.recipients)
     assert len(db_rows(store["db"], "comment_reply_capabilities")) == 2
 
@@ -139,8 +139,8 @@ def test_crash_after_commit_before_return_is_recovered_by_an_identical_repeat(st
 @pytest.mark.parametrize("damage", ["missing", "corrupt", "loose_mode", "symlink"])
 def test_a_damaged_credential_is_unavailable_never_reminted(store, damage, tmp_path):
     s = scenario(store)
-    first = admit(store["db"], s["entry"].id, defaults(s, "prism", "bravo"))
-    target = next(r for r in first.recipients if r.recipient.target_id == "prism")
+    first = admit(store["db"], s["entry"].id, defaults(s, "planner", "builder"))
+    target = next(r for r in first.recipients if r.recipient.target_id == "planner")
     token = read_token(target.credential_path)
     path = Path(target.credential_path)
     if damage == "missing":
@@ -156,10 +156,10 @@ def test_a_damaged_credential_is_unavailable_never_reminted(store, damage, tmp_p
         os.symlink(decoy, path)
     rows = db_rows(store["db"], "comment_reply_capabilities")
 
-    again = admit(store["db"], s["entry"].id, defaults(s, "prism", "bravo"))
+    again = admit(store["db"], s["entry"].id, defaults(s, "planner", "builder"))
 
     status = {r.recipient.target_id: r.credential for r in again.recipients}
-    assert status["prism"] == "unavailable" and status["bravo"] == "present"
+    assert status["planner"] == "unavailable" and status["builder"] == "present"
     assert db_rows(store["db"], "comment_reply_capabilities") == rows
     # Whoever already holds the true token may still reply.
     assert reply(store["db"], target.request_id, token).reply_entry_id
@@ -186,7 +186,7 @@ def test_reconciliation_waits_for_an_issuer_and_keeps_its_committed_credential(s
     outcome: dict[str, Any] = {}
 
     def issue() -> None:
-        outcome["result"] = admit(store["db"], s["entry"].id, defaults(s, "prism"))
+        outcome["result"] = admit(store["db"], s["entry"].id, defaults(s, "planner"))
 
     issuer = threading.Thread(target=issue)
     issuer.start()
@@ -220,7 +220,7 @@ def test_a_rolled_back_issuance_is_cleanable_after_the_lock_is_released(store, m
 
     monkeypatch.setattr(caps, "write_credentials", fail)
     with pytest.raises(RuntimeError):
-        admit(store["db"], s["entry"].id, defaults(s, "prism"))
+        admit(store["db"], s["entry"].id, defaults(s, "planner"))
     assert len(os.listdir(_credentials_dir(store["home"]))) == 2
     result = _reconcile()
     assert (result.removed, result.kept) == (2, 0)
@@ -228,7 +228,7 @@ def test_a_rolled_back_issuance_is_cleanable_after_the_lock_is_released(store, m
 
 def test_reconciliation_leaves_unsafe_entries_alone(store, tmp_path):
     s = scenario(store)
-    admit(store["db"], s["entry"].id, defaults(s, "prism"))
+    admit(store["db"], s["entry"].id, defaults(s, "planner"))
     folder = _credentials_dir(store["home"])
     stray = folder / ("f" * 32)
     stray.write_text("x")
@@ -247,9 +247,9 @@ def test_a_cloned_data_home_refuses_the_original_capability(store, monkeypatch, 
     from lens.domains.comments import availability, capabilities
 
     s = scenario(store)
-    result = admit(store["db"], s["entry"].id, defaults(s, "prism", "bravo"))
+    result = admit(store["db"], s["entry"].id, defaults(s, "planner", "builder"))
     peer_rec, bob, carol = (next(r for r in result.recipients if r.recipient.target_id == name)
-                        for name in ("prism", "bravo", "carol"))
+                        for name in ("planner", "builder", "carol"))
     paul_token, bob_token, carol_token = (read_token(r.credential_path) for r in (peer_rec, bob, carol))
     receipt = reply(store["db"], carol.request_id, carol_token, "Answered in A.")
     conn = sqlite3.connect(store["db"])
@@ -268,11 +268,11 @@ def test_a_cloned_data_home_refuses_the_original_capability(store, monkeypatch, 
     assert len(os.listdir(_credentials_dir(clone))) == 2
     _refused("invalid_capability", lambda: reply(clone_db, peer_rec.request_id, paul_token))
     _refused("invalid_capability", lambda: reply(clone_db, carol.request_id, carol_token, "Answered in A."))
-    # T-981: a Send in the clone (stale verdict: the old frozen-replay refusal) goes to the
+    # a Send in the clone (stale verdict: the old frozen-replay refusal) goes to the
     # same agents' rows and mints nothing.
     from lens.domains.comments.tests.test_comment_admission import address, identity
 
-    resent = address(s["entry"].id, [(identity(s["project"].id, "prism"), "Prism")])
+    resent = address(s["entry"].id, [(identity(s["project"].id, "planner"), "Planner")])
     assert resent.recipients[0].snapshot_id == peer_rec.snapshot_id
     # The first reply-door operation in the clone reconciled: the copied files
     # carry no authority here and were removed; no row changed.
@@ -358,9 +358,9 @@ def test_a_busy_reconciliation_is_skipped_until_the_next_start(store, monkeypatc
 
     monkeypatch.setattr(caps, "reconcile_reply_credentials", busy)
     with caplog.at_level(logging.WARNING):
-        first = admit(store["db"], s["entry"].id, defaults(s, "prism"))
+        first = admit(store["db"], s["entry"].id, defaults(s, "planner"))
     assert first.recipients and "credential reconciliation skipped: the store is busy" in caplog.text
-    second = admit(store["db"], _admit_again_entry(store, s).id, defaults(s, "prism"))
+    second = admit(store["db"], _admit_again_entry(store, s).id, defaults(s, "planner"))
     assert second.recipients
     assert calls == [1], "a busy skip waits for the next process start"
 
@@ -389,7 +389,7 @@ def test_a_failed_reconciliation_propagates_and_is_never_recorded_as_a_pass(stor
 
     monkeypatch.setattr(caps, "reconcile_reply_credentials", fail)
     with pytest.raises(cls):
-        admit(store["db"], s["entry"].id, defaults(s, "prism"))
+        admit(store["db"], s["entry"].id, defaults(s, "planner"))
     assert db_rows(store["db"], "comment_reply_capabilities") == []
     assert db_rows(store["db"], "comment_entry_admissions") == []
     assert caps._RECONCILED == set()
@@ -399,11 +399,11 @@ def test_a_failed_reconciliation_propagates_and_is_never_recorded_as_a_pass(stor
         return real(**kwargs)
 
     monkeypatch.setattr(caps, "reconcile_reply_credentials", passing)
-    result = admit(store["db"], s["entry"].id, defaults(s, "prism"))
+    result = admit(store["db"], s["entry"].id, defaults(s, "planner"))
     assert calls == ["fail", "pass"], "the next call reconciles again"
 
     # The reply door propagates the same failures before consuming anything.
-    peer_rec = next(r for r in result.recipients if r.recipient.target_id == "prism")
+    peer_rec = next(r for r in result.recipients if r.recipient.target_id == "planner")
     caps.reset_for_tests()
     monkeypatch.setattr(caps, "reconcile_reply_credentials", fail)
     with pytest.raises(cls):
@@ -467,7 +467,7 @@ def test_a_first_issuance_makes_every_new_directory_entry_durable_before_commit(
     before = sum(1 for row in db_rows(store["db"], "comment_reply_capabilities"))
     events = _record_durability(monkeypatch, store["db"])
 
-    result = admit(store["db"], s["entry"].id, defaults(s, "prism"))
+    result = admit(store["db"], s["entry"].id, defaults(s, "planner"))
 
     files = sorted(os.path.join(folder, r.request_id) for r in result.recipients)
     assert before == 0
@@ -489,12 +489,12 @@ def test_every_issuance_syncs_the_parent_entries_before_its_files(store, monkeyp
     # A directory that already exists may have been created by an attempt
     # whose parent fsync failed, or before a crash: its entry is synced again.
     s = scenario(store)
-    admit(store["db"], s["entry"].id, defaults(s, "prism"))
+    admit(store["db"], s["entry"].id, defaults(s, "planner"))
     home, parent, folder = _levels(store)
     entry = _admit_again_entry(store, s)
     events = _record_durability(monkeypatch, store["db"])
 
-    result = admit(store["db"], entry.id, defaults(s, "prism"))
+    result = admit(store["db"], entry.id, defaults(s, "planner"))
 
     committed = str(len(db_rows(store["db"], "comment_reply_capabilities")) - len(result.recipients))
     assert [e for e in events if e[0] == "mkdir"] == []
@@ -509,7 +509,7 @@ def test_a_missing_credentials_directory_is_synced_into_its_existing_parent(stor
     home, parent, folder = _levels(store)
     events = _record_durability(monkeypatch, store["db"])
 
-    admit(store["db"], s["entry"].id, defaults(s, "prism"))
+    admit(store["db"], s["entry"].id, defaults(s, "planner"))
 
     assert events[:3] == [("fsync", home, "0"), ("mkdir", folder), ("fsync", parent, "0")]
     assert events[-1] == ("fsync", folder, "0")
@@ -526,7 +526,7 @@ def test_a_failed_parent_fsync_is_repeated_before_a_retry_commits(store, monkeyp
     with monkeypatch.context() as first_attempt:
         events = _record_durability(first_attempt, store["db"], fail_once=failing_parent)
         with pytest.raises(OSError, match="simulated directory fsync failure"):
-            admit(store["db"], s["entry"].id, defaults(s, "prism"))
+            admit(store["db"], s["entry"].id, defaults(s, "planner"))
     assert ("mkdir", created) in events and ("fsync", failing_parent, "0") in events
     assert os.path.isdir(created), "the directory whose entry was not made durable remains"
     assert db_rows(store["db"], "comment_reply_capabilities") == []
@@ -535,7 +535,7 @@ def test_a_failed_parent_fsync_is_repeated_before_a_retry_commits(store, monkeyp
         availability.reset_for_tests()
     events = _record_durability(monkeypatch, store["db"])
 
-    result = admit(store["db"], s["entry"].id, defaults(s, "prism"))
+    result = admit(store["db"], s["entry"].id, defaults(s, "planner"))
 
     files = sorted(("fsync", os.path.join(folder, r.request_id), "0") for r in result.recipients)
     syncs = [e for e in events if e[0] == "fsync"]
@@ -567,7 +567,7 @@ def test_a_symlinked_data_home_is_refused_and_its_target_untouched(store, monkey
     from lens.domains.comments import capabilities
 
     s = scenario(store)
-    issued = admit(store["db"], s["entry"].id, defaults(s, "prism"))
+    issued = admit(store["db"], s["entry"].id, defaults(s, "planner"))
     victim = store["home"]
     alias = tmp_path / "home-alias"
     alias.symlink_to(victim, target_is_directory=True)
@@ -577,7 +577,7 @@ def test_a_symlinked_data_home_is_refused_and_its_target_untouched(store, monkey
     untouched = _tree(victim)
 
     with pytest.raises(RuntimeError, match="data home"):
-        admit(store["db"], entry.id, defaults(s, "prism"))
+        admit(store["db"], entry.id, defaults(s, "planner"))
     with pytest.raises(RuntimeError, match="data home"):
         _reconcile()
     with pytest.raises(RuntimeError, match="data home"):
@@ -593,7 +593,7 @@ def test_an_existing_unsafe_directory_is_neither_chmodded_nor_adopted(store):
     parent.mkdir(mode=0o700)
     os.chmod(parent, 0o755)
     with pytest.raises(RuntimeError, match="credential directory"):
-        admit(store["db"], s["entry"].id, defaults(s, "prism"))
+        admit(store["db"], s["entry"].id, defaults(s, "planner"))
     assert stat.S_IMODE(os.lstat(parent).st_mode) == 0o755
     assert os.listdir(parent) == []
     assert db_rows(store["db"], "comment_reply_capabilities") == []

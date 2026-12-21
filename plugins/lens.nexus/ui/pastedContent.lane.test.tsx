@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // An agent session lane draws real harness-wrapped user turns (captured from
 // a transcript): bus messages leave the conversation for the lane inbox and
-// leave one trace (T-248); a subagent's report is a quiet agent row; pasted
+// leave one trace; a subagent's report is a quiet agent row; pasted
 // text is the user's text. No envelope markup is ever drawn.
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { rowInboxItems } from "./laneInbox";
@@ -33,9 +33,9 @@ const SOURCES = [
 function projectRow(body: string, extra: Partial<NexusConversationRow> = {}) {
   const row: NexusConversationRow = {
     key: "r1",
-    author: "Operator",
+    author: "Principal One",
     authorKind: "human",
-    sessionId: "s_012345670fe458c16a759e6e76591338",
+    sessionId: "s_01234567000362983e6b3eff47989095",
     mine: true,
     when: 1,
     body,
@@ -44,8 +44,8 @@ function projectRow(body: string, extra: Partial<NexusConversationRow> = {}) {
   const contract = buildNexusChatContract({
     chatPlane: createChatPlaneContract(),
     mode: "session",
-    target: "triage",
-    operatorName: "Operator",
+    target: "coordinator",
+    operatorName: "Principal One",
     rows: [row],
     inFlight: false,
     onSubmit: async () => {},
@@ -60,9 +60,9 @@ function projectRows(body: string, extra: Partial<NexusConversationRow> = {}) {
   const contract = buildNexusChatContract({
     chatPlane: createChatPlaneContract(),
     mode: "session",
-    target: "triage",
-    operatorName: "Operator",
-    rows: [{ key: "r1", author: "Operator", authorKind: "human", sessionId: "s_012345670fe458c16a759e6e76591338", mine: true, when: 1, body, ...extra }],
+    target: "coordinator",
+    operatorName: "Principal One",
+    rows: [{ key: "r1", author: "Principal One", authorKind: "human", sessionId: "s_01234567000362983e6b3eff47989095", mine: true, when: 1, body, ...extra }],
     inFlight: false,
     onSubmit: async () => {},
   });
@@ -109,7 +109,7 @@ function expectNoEnvelope(container: HTMLElement) {
 }
 
 describe.each(SOURCES)("session lane, %s: a paste-wrapped bus turn", (_source, extra) => {
-  // T-248 (Owner, 2026-11-25): what Nexus delivered lives in the lane inbox
+  // what Nexus delivered lives in the lane inbox
   // and draws no row in the conversation (its quiet mark sits in the gutter,
   // an overlay of the inbox): no tile, no chip, no pill, no line.
   it("leaves the conversation: no row, no tile, no chip, no envelope", () => {
@@ -126,8 +126,8 @@ describe.each(SOURCES)("session lane, %s: a paste-wrapped bus turn", (_source, e
     const { container } = renderRows(rows);
     expectNoEnvelope(container);
     expect(container.querySelector(".nx-signal-tile")).toBeNull();
-    expect(container.textContent).not.toContain("Independent native-half SPEC PASS");
-    expect(container.querySelector(".lens-chat-user-text")!.textContent).toContain("can you run two subagents?");
+    expect(container.textContent).not.toContain("Example first-half CHECK PASS");
+    expect(container.querySelector(".lens-chat-user-text")!.textContent).toContain("can you start two helpers?");
   });
 
   it("shows pasted plain text as the user's own text", () => {
@@ -136,14 +136,14 @@ describe.each(SOURCES)("session lane, %s: a paste-wrapped bus turn", (_source, e
     const { container } = renderRow(row);
     expectNoEnvelope(container);
     const text = container.querySelector(".lens-chat-user-text")!;
-    expect(text.textContent).toContain("https://github.com/thesysdev/openui");
-    expect(text.textContent).toContain("I think we can use this? can we?");
+    expect(text.textContent).toContain("https://example.com/widgets");
+    expect(text.textContent).toContain("could this work for our page?");
   });
 
   it("draws a subagent's report as a quiet folded row; expanding shows its text; nothing is the user's (D-45)", () => {
     const row = projectRow(QUEUED_AGENT_MESSAGE_TURN, { ...extra, when: new Date(2026, 10, 25, 14, 39).getTime() });
     expect(row.renderKind).toBe(NEXUS_HARNESS_NOTICE_KIND);
-    expect(rowInboxItems({ key: "r1", author: "Operator", authorKind: "human", sessionId: null, mine: true, when: 1, body: row.content })).toEqual([]);
+    expect(rowInboxItems({ key: "r1", author: "Principal One", authorKind: "human", sessionId: null, mine: true, when: 1, body: row.content })).toEqual([]);
     disposers.push(registerChatRowRenderer(NEXUS_HARNESS_NOTICE_KIND, HarnessNoticeTurn));
     const { container } = render(
       <ChatTurn role={row.role} content={row.content} renderKind={row.renderKind} metadata={row.metadata}
@@ -156,13 +156,13 @@ describe.each(SOURCES)("session lane, %s: a paste-wrapped bus turn", (_source, e
     const head = tile.querySelector(".nx-signal-head")!;
     // Folded: which subagent, that it reported, when.
     expect(head.textContent).toContain("subagent");
-    expect(head.textContent).toContain("a92353a51fb90c00c");
+    expect(head.textContent).toContain("a0000000000000001");
     expect(head.textContent).toContain("reported");
     expect(head.textContent).toMatch(/2:39/);
-    expect(tile.textContent).not.toContain("Interim finding on triage");
+    expect(tile.textContent).not.toContain("Interim finding on coordinator");
     // One click away.
     fireEvent.click(screen.getByRole("button", { name: /Agent message, reported sender/ }));
-    expect(tile.textContent).toContain("Interim finding on triage");
+    expect(tile.textContent).toContain("Interim finding on coordinator");
     expect(tile.textContent).toContain("I am continuing with the wrapper fix.");
     expect(container.textContent).not.toContain("other Claude session");
     expect(container.querySelector(".lens-chat-user-text, .lens-chat-user-bubble")).toBeNull();

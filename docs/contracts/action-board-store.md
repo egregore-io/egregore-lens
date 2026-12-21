@@ -142,7 +142,7 @@ in `action_column_rules.py`; the verbs in `action_columns.py`.
 - **Kind, not name.** `kind` is one of `not_started`, `active`, `waiting`,
   `review`, `done`, `dropped`. Lens meaning (open or done, progress, totals,
   digests) reads the kind, never the name. Done is not dropped. `waiting`
-  alone never means waiting on Owner: Needs-you keeps its explicit human-wait
+  alone never means waiting on Operator: Needs-you keeps its explicit human-wait
   signal, and the C43 open-decision count is not a blocked-ticket count.
 - **Built-ins.** A scope with no stored rows reads the seven built-ins in
   board order, with fallback `todo`. The kinds are pinned by tests:
@@ -244,7 +244,7 @@ nothing enumerates other projects' columns for them.
   the Action Board and the Projects dashboard read the same columns.
   - A visit is one runtime installation (`lensRuntimeVisit()`, a new one on
     every `installLensRuntime`, the same runtime installed again included:
-    A to B to A is three visits; board split (a), Bravo 2026-11-24).
+    A to B to A is three visits; board split (a), Reviewer 2026-11-24).
   - Only the current visit's entries show. A retired visit's late answer,
     read or write, publishes nothing and starts nothing (no deferred re-read,
     no further write); a write from a retired visit is not sent.
@@ -330,7 +330,7 @@ nothing enumerates other projects' columns for them.
 
 ## Count in metrics and Ideas (redesign iteration 2)
 
-Rulings of 2 Dec 2026 (Owner): Later is out of every count and lives in Ideas;
+Rulings of 2 Dec 2026 (Operator): Later is out of every count and lives in Ideas;
 the user's own columns carry a "Count in metrics" switch.
 
 - **The column flag.** `action_columns.counts_in_metrics INTEGER` (additive,
@@ -420,7 +420,7 @@ the same verbs):
   is sent). It is sent at once through the create door of the visit the
   person acted on, never queued for whichever runtime is current later; it
   shows once the store accepted it, and a refusal leaves no row and is shown
-  on the board (board split (a), Bravo 2026-11-24).
+  on the board (board split (a), Reviewer 2026-11-24).
 - **Manual planning (O10).** Only Backlog ↔ To do moves are permitted;
   each column must still be not-started. Parents follow subtasks. Close and
   Reopen remain explicit lifecycle operations, not drag destinations.
@@ -452,7 +452,7 @@ the same verbs):
   enrichment is omitted). The planner checks its visit after every await,
   including inside its helpers (the session creation, a refused send and its
   fallback): a fence, not planner isolation.
-- **One intent, one dispatch** (board feature successor, Bravo 2026-11-24).
+- **One intent, one dispatch** (board feature successor, Reviewer 2026-11-24).
   - **The intent.** Every board write a person makes carries an *intent*:
     `{visit, project scope, target (ticket or column id), columns}`
     (`captureBoardIntent`, core, via the host).
@@ -549,7 +549,7 @@ the same verbs):
 
 ## Kinds and Group into a story (redesign iteration 2)
 
-Ruling 2 (Owner, 2 Dec 2026): epic, story and ticket are one record with a
+Ruling 2 (Operator, 2 Dec 2026): epic, story and ticket are one record with a
 kind. There is no story table.
 
 - **Kind.** `ActionItem.kind` is `epic`, `story` or `ticket` (in `item_json`;

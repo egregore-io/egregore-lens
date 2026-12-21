@@ -1231,14 +1231,14 @@ test("openSurface: terminals dedupe on endpoint identity; distinct endpoints sta
   const terminals = (s: WorkbenchLayoutState) =>
     Object.values(s.surfaces).filter((x) => x.kind === "terminal").length;
 
-  const s1 = open(createDefaultLayout(ids), "agent:harbor");
+  const s1 = open(createDefaultLayout(ids), "agent:helper");
   assert.equal(terminals(s1), 1);
   // A DIFFERENT endpoint opens a distinct terminal pane.
   const s2 = open(s1, "agent:mona");
   assert.equal(terminals(s2), 2);
   // The SAME endpoint (even with a different title — identity is endpoint-only)
   // dedupes/refocuses instead of opening a duplicate.
-  const s3 = open(s2, "agent:harbor", "a different tab title");
+  const s3 = open(s2, "agent:helper", "a different tab title");
   assert.equal(terminals(s3), 2);
 });
 
@@ -1330,14 +1330,14 @@ test("reopening an existing extension surface refreshes paneContextBinding", () 
   );
 });
 
-// T-910 r2 (Owner): Move to center replaces main's one thing (was: tabbed in
+// (Operator): Move to center replaces main's one thing (was: tabbed in
 // beside it); still no split, and the rail keeps its surviving selection.
 test("moving a background right-rail tab to center replaces main's one thing without splitting and preserves surviving right-rail selection", () => {
   const ids = createIdFactory();
   let state = createDefaultLayout(ids);
   const mainChatId = state.regions.main.activeSurfaceId!;
   const von = openSurface(state, { kind: "logs", title: "Von", placement: "tab", regionAffinity: "right" }, ids);
-  const integrator = openSurface(von.state, { kind: "terminal", title: "Orbit", placement: "tab", regionAffinity: "right" }, ids);
+  const integrator = openSurface(von.state, { kind: "terminal", title: "Observer", placement: "tab", regionAffinity: "right" }, ids);
   const nel = openSurface(integrator.state, { kind: "browser", title: "nel", placement: "tab", regionAffinity: "right" }, ids);
   state = focusSurface(nel.state, integrator.surfaceId);
 

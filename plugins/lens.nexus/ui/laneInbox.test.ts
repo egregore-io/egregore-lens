@@ -1,6 +1,6 @@
-// The lane inbox model (card T-248): which Nexus deliveries are messages,
+// The lane inbox model (card): which Nexus deliveries are messages,
 // which are notifications, which are neither; counts, read state, held and
-// failed deliveries, the peek and the trace's words. Owner: "separate nexus
+// failed deliveries, the peek and the trace's words. Operator: "separate nexus
 // notifications and messages"; "notifications are like the push pr,
 // anything that isnt from a channel or dm".
 import { describe, expect, it } from "vitest";
@@ -34,7 +34,7 @@ import {
 import { PASTED_DM_PAIR_TURN, PASTED_THREAD_TURN, PASTED_WITH_TRAILING_TEXT_TURN, QUEUED_AGENT_MESSAGE_TURN } from "./pastedContentFixtures";
 import { unwrapPastedContent } from "./pastedContent";
 
-const ME = "s_012345670fe458c16a759e6e76591338";
+const ME = "s_01234567000362983e6b3eff47989095";
 
 function bus(attrs: Record<string, string>, body: string): string {
   const marks = Object.entries(attrs).map(([key, value]) => `${key}="${value}"`).join(" ");
@@ -46,17 +46,17 @@ function batch(...blocks: string[]): string {
 }
 
 function row(body: string, extra: Partial<NexusConversationRow> = {}): NexusConversationRow {
-  return { key: "r1", author: "Operator", authorKind: "human", sessionId: ME, mine: true, when: 1_000, body, ...extra };
+  return { key: "r1", author: "Principal One", authorKind: "human", sessionId: ME, mine: true, when: 1_000, body, ...extra };
 }
 
-// Shapes taken from triage's record (2026-11-25).
-const THREAD = bus({ from: "Operator", kind: "agent", scope: "thread", id: "m_thread1", target: "thread:Nexus", thread: "Nexus" }, "any way can I restart");
-const DM = bus({ from: "prism", kind: "agent", scope: "dm", id: "m_dm1", target: `dm:${ME}` }, "Official c41b7476 HELD on three P1s");
+// Shapes taken from manager's record.
+const THREAD = bus({ from: "Principal One", kind: "agent", scope: "thread", id: "m_thread1", target: "thread:Nexus", thread: "Nexus" }, "any way can I restart");
+const DM = bus({ from: "inspector", kind: "agent", scope: "dm", id: "m_dm1", target: `dm:${ME}` }, "Official c41b7476 HELD on three P1s");
 const REMINDER = bus({ from: "stale-check-reminder", kind: "notification", scope: "dm", id: "m_rem1", target: `dm:${ME}` },
-  "Hourly reminder (set by Owner 2026-11-22): have a subagent check for stale branches");
+  "Hourly reminder (set by Principal 2026-11-22): have a subagent check for stale branches");
 const PR = bus({ from: "pr-watch", kind: "notification", scope: "dm", id: "m_pr1" }, "PR #32 Approvals: verify passed. 14 checks green");
 const FAILED = bus({ from: "nexus", kind: "notification", scope: "dm", id: "m_fail1" },
-  "Delivery to nimbus (s_0123456704309581fa9cfdce835bc508) failed (contract_error): headed raw PTY did not show the pasted turn in its composer within 5s; refusing to send Enter.");
+  "Delivery to maintainer (s_01234567008dd39e5fabf18c63eeef67) failed (contract_error): headed raw PTY did not show the pasted turn in its composer within 5s; refusing to send Enter.");
 
 describe("classification: message, notification, or neither", () => {
   it("a channel post is a channel post and a DM a DM, whoever wrote them (channels are not DMs)", () => {
@@ -81,12 +81,12 @@ describe("classification: message, notification, or neither", () => {
     expect(items.map((item) => [item.id, item.category])).toEqual([
       ["m_thread1", "channel"], ["m_dm1", "dm"], ["m_rem1", "notification"], ["m_pr1", "notification"], ["m_fail1", "notification"],
     ]);
-    expect(items[0]).toMatchObject({ from: "Operator", thread: "Nexus", body: "any way can I restart", rowKey: "r1", when: 1_000 });
+    expect(items[0]).toMatchObject({ from: "Principal One", thread: "Nexus", body: "any way can I restart", rowKey: "r1", when: 1_000 });
   });
 
   it("reads real paste-wrapped turns once unwrapped", () => {
     expect(rowInboxItems(row(unwrapPastedContent(PASTED_THREAD_TURN))).map((item) => item.category)).toEqual(["channel"]);
-    expect(rowInboxItems(row(unwrapPastedContent(PASTED_DM_PAIR_TURN))).map((item) => item.from)).toEqual(["prism", "prism"]);
+    expect(rowInboxItems(row(unwrapPastedContent(PASTED_DM_PAIR_TURN))).map((item) => item.from)).toEqual(["inspector", "inspector"]);
   });
 
   it("the agent's own events and text are neither: a subagent's report, a task notification, its own words, a tool call", () => {
@@ -95,7 +95,7 @@ describe("classification: message, notification, or neither", () => {
     expect(rowInboxItems(row(DM, { mine: false }))).toEqual([]);
     expect(rowInboxItems(row(DM, { tool: { id: "t1", name: "Bash", status: "done", args: "", result: "" } }))).toEqual([]);
     expect(rowInboxItems(row(DM, { channel: "reasoning" }))).toEqual([]);
-    expect(rowInboxItems(row("plain words from Owner"))).toEqual([]);
+    expect(rowInboxItems(row("plain words from Principal"))).toEqual([]);
   });
 
   it("is only for an agent's session lane", () => {
@@ -106,7 +106,7 @@ describe("classification: message, notification, or neither", () => {
   it("keeps what was typed after the paste for the conversation", () => {
     const body = unwrapPastedContent(PASTED_WITH_TRAILING_TEXT_TURN);
     expect(rowInboxItems(row(body))).toHaveLength(1);
-    expect(rowTextOutsideBlocks(row(body))).toContain("can you run two subagents?");
+    expect(rowTextOutsideBlocks(row(body))).toContain("can you start two helpers?");
     expect(rowTextOutsideBlocks(row(batch(DM)))).toBe("");
   });
 
@@ -121,7 +121,7 @@ describe("classification: message, notification, or neither", () => {
 
   it("suppresses messages from the quiet ticket-updates channel from entering the lane inbox", () => {
     const ticketUpdate = bus(
-      { from: "nimbus", kind: "agent", scope: "thread", id: "m_tu1", target: "thread:ticket-updates", thread: "ticket-updates" },
+      { from: "maintainer", kind: "agent", scope: "thread", id: "m_tu1", target: "thread:ticket-updates", thread: "ticket-updates" },
       '{"type":"ticket-update","source":"action-board","v":1,"ticket":"T-278","kind":"note","body":"quiet"}',
     );
     expect(rowInboxItems(row(batch(ticketUpdate)))).toEqual([]);
@@ -138,10 +138,10 @@ describe("classification: message, notification, or neither", () => {
 // on its own line is cleanly separable and stays theirs; anything else keeps
 // the whole turn in the conversation.
 describe("only the daemon's envelope is a delivery", () => {
-  const TAG = '<nexus from="prism" kind="agent" scope="dm" id="m_q1">test</nexus>';
+  const TAG = '<nexus from="inspector" kind="agent" scope="dm" id="m_q1">test</nexus>';
 
   it("L3: a tag mentioned mid-sentence keeps the turn whole in the conversation", () => {
-    const body = `Hey triage, why did ${TAG} fail?`;
+    const body = `Hey coordinator, why did ${TAG} fail?`;
     expect(rowInboxItems(row(body))).toEqual([]);
     expect(sessionDelivery(row(body))).toBeNull();
   });
@@ -157,7 +157,7 @@ describe("only the daemon's envelope is a delivery", () => {
   });
 
   it("L2: a pasted subagent report that quotes a nexus tag is a subagent report, never an inbox item", () => {
-    const body = `<pasted_content id="7be1">\n<agent-message from="a92353a51fb90c00c">\nI saw ${TAG} in the lane.\n</agent-message>\n</pasted_content id="7be1">`;
+    const body = `<pasted_content id="7be1">\n<agent-message from="a0000000000000001">\nI saw ${TAG} in the lane.\n</agent-message>\n</pasted_content id="7be1">`;
     expect(sessionDelivery(row(body))).toBeNull();
     expect(inboxItemsFromRows([row(body)])).toEqual([]);
   });
@@ -196,7 +196,7 @@ describe("only the daemon's envelope is a delivery", () => {
   it("a batch with the person's own text after it on its own line: the batch to the inbox, the text stays theirs", () => {
     const delivery = sessionDelivery(row(PASTED_WITH_TRAILING_TEXT_TURN))!;
     expect(delivery.items).toHaveLength(1);
-    expect(delivery.typed).toContain("can you run two subagents?");
+    expect(delivery.typed).toContain("can you start two helpers?");
   });
 });
 
@@ -205,17 +205,17 @@ describe("failed deliveries", () => {
     const [item] = rowInboxItems(row(FAILED));
     expect(item!.delivery).toBe("failed");
     expect(item!.failure).toEqual({
-      to: "nimbus",
-      session: "s_0123456704309581fa9cfdce835bc508",
+      to: "maintainer",
+      session: "s_01234567008dd39e5fabf18c63eeef67",
       error: "contract_error",
       reason: "headed raw PTY did not show the pasted turn in its composer within 5s; refusing to send Enter.",
     });
   });
 
   it("only Nexus reports deliveries: the same words from anyone else are an ordinary item", () => {
-    expect(parseDeliveryFailure("nimbus", "agent", "Delivery to nimbus (s_1) failed (x): y")).toBeNull();
-    expect(parseDeliveryFailure("nexus", "agent", "Delivery to nimbus (s_1) failed (x): y")).toBeNull();
-    expect(parseDeliveryFailure("nexus", "notification", "Delivered to nimbus")).toBeNull();
+    expect(parseDeliveryFailure("maintainer", "agent", "Delivery to maintainer (s_1) failed (x): y")).toBeNull();
+    expect(parseDeliveryFailure("nexus", "agent", "Delivery to maintainer (s_1) failed (x): y")).toBeNull();
+    expect(parseDeliveryFailure("nexus", "notification", "Delivered to maintainer")).toBeNull();
   });
 
   it("needs the viewer until dismissed, read or not", () => {
@@ -320,7 +320,7 @@ describe("counts and read state", () => {
 
 describe("held messages", () => {
   const held: InboxItem = {
-    id: "m_held1", rowKey: null, from: "Operator", kind: "agent", scope: "thread", thread: "Nexus",
+    id: "m_held1", rowKey: null, from: "Principal One", kind: "agent", scope: "thread", thread: "Nexus",
     category: "channel", body: "any way can I restart", when: 3_000, delivery: "held", heldSince: 3_000,
   };
 
@@ -337,9 +337,9 @@ describe("held messages", () => {
   });
 
   it("sit in their own amber group at the top of their kind", () => {
-    const groups = groupItems(mergeHeld(items(), [held]), "channel", READS(), "triage");
+    const groups = groupItems(mergeHeld(items(), [held]), "channel", READS(), "coordinator");
     expect(groups.map((group) => [group.label, group.tone, group.items.map((item) => item.id)])).toEqual([
-      ["Held · triage is busy, delivered when the turn ends", "wait", ["m_held1"]],
+      ["Held · coordinator is busy, delivered when the turn ends", "wait", ["m_held1"]],
       ["Delivered", "plain", ["m_thread1"]],
     ]);
   });
@@ -383,20 +383,20 @@ describe("times", () => {
 
 describe("groups, peek and trace", () => {
   it("pins failed deliveries under Needs you, above the other notifications", () => {
-    const groups = groupItems(items(), "notification", READS(), "triage");
+    const groups = groupItems(items(), "notification", READS(), "coordinator");
     expect(groups.map((group) => [group.label, group.tone, group.items.map((item) => item.id)])).toEqual([
       ["Needs you", "danger", ["m_fail1"]],
       ["Earlier", "plain", ["m_pr1", "m_rem1"]],
     ]);
-    const dismissed = groupItems(items(), "notification", READS([], 500, ["m_fail1"]), "triage");
+    const dismissed = groupItems(items(), "notification", READS([], 500, ["m_fail1"]), "coordinator");
     expect(dismissed.map((group) => group.label)).toEqual([null]);
   });
 
   it("puts items opened from a trace first, in their own outlined group", () => {
-    const more = [...items(), ...inboxItemsFromRows([row(bus({ from: "nimbus", kind: "agent", scope: "thread", id: "m_thread2", thread: "Nexus" }, "x"), { key: "c", when: 500 })])];
-    const groups = groupItems(more, "channel", READS(), "triage", { ids: new Set(["m_thread1"]), when: Date.UTC(2026, 10, 25, 6, 39) });
+    const more = [...items(), ...inboxItemsFromRows([row(bus({ from: "maintainer", kind: "agent", scope: "thread", id: "m_thread2", thread: "Nexus" }, "x"), { key: "c", when: 500 })])];
+    const groups = groupItems(more, "channel", READS(), "coordinator", { ids: new Set(["m_thread1"]), when: Date.UTC(2026, 10, 25, 6, 39) });
     expect(groups[0]).toMatchObject({ key: "trace", tone: "highlight" });
-    expect(groups[0]!.label).toMatch(/^trisha received these at /);
+    expect(groups[0]!.label).toMatch(/^coordinator received these at /);
     expect(groups[0]!.items.map((item) => item.id)).toEqual(["m_thread1"]);
     expect(groups[1]!.items.map((item) => item.id)).toEqual(["m_thread2"]);
   });
@@ -415,10 +415,10 @@ describe("groups, peek and trace", () => {
 
   it("the trace says who and how many", () => {
     const list = items();
-    expect(traceLabel("triage", list.slice(0, 2))).toBe("triage received 1 DM and 1 channel post here");
-    expect(traceLabel("triage", list)).toBe("triage received 1 DM, 1 channel post and 3 notifications here");
-    expect(traceSenders([{ from: "nimbus" }, { from: "quartz" }, { from: "nimbus" }])).toEqual([
-      { from: "nimbus", count: 2 }, { from: "quartz", count: 1 },
+    expect(traceLabel("coordinator", list.slice(0, 2))).toBe("coordinator received 1 DM and 1 channel post here");
+    expect(traceLabel("coordinator", list)).toBe("coordinator received 1 DM, 1 channel post and 3 notifications here");
+    expect(traceSenders([{ from: "maintainer" }, { from: "scribe" }, { from: "maintainer" }])).toEqual([
+      { from: "maintainer", count: 2 }, { from: "scribe", count: 1 },
     ]);
   });
 });

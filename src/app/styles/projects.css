@@ -1,7 +1,7 @@
 /* Workbench shell slot chrome, global scrollbars, and panel transition timing.
    Feature-owned variants (Projects Rail, Create Project Modal, Settings Page,
    Modal Dialogs, Popovers/Menus) live in their owning component stylesheets
-   under @layer lens-features without !important (T-1730). */
+   under @layer lens-features without !important. */
 
 @layer base {
   /* Pane chrome dividers use the same soft vertical fade as resize handles.
@@ -10,7 +10,7 @@
   [data-lens-slot="side"] {
     position: relative;
     /* Theme-owned: One Dark/Dracula point this at their rail-card color so
-       both flanks read as one chrome (Owner: right rail looked off). */
+       both flanks read as one chrome (Operator: right rail looked off). */
     background: var(--lens-side-panel-bg);
   }
   [data-lens-slot="rail"] {
@@ -34,7 +34,7 @@
     left: 0;
     /* Separate token: One Dark keeps the LEFT rail edge clean but needs a
        CLEAR border on the side panel — its darker backdrop bleeds into the
-       main surface without one (Owner). */
+       main surface without one (Operator). */
     background: var(--lens-side-panel-border);
   }
   [data-lens-slot="rail"]::after {

@@ -83,7 +83,7 @@ describe("plugin backend invoke ctx", () => {
   });
 });
 
-// T-910 story 2 r2 (Owner's live build, 19:13:38: "Python bridge is busy
+// story 2 r2 (Operator's live build, 19:13:38: "Python bridge is busy
 // (pending invoke capacity 96 exceeded)"): one plugin must never be able to
 // fill the shared bridge. A plugin keeps at most PLUGIN_BACKEND_MAX_IN_FLIGHT
 // invokes at the bridge; the rest wait their turn, in order, and all settle.
@@ -141,7 +141,7 @@ describe("plugin backend invoke budget", () => {
   });
 });
 
-// T-910 r2.1 (Timber's source review, finding 2; Owner: Stop first): the budget
+// (Sender's source review, finding 2; Operator: Stop first): the budget
 // bounds READS only. A control or cleanup call (interrupt/Stop, status,
 // runtime_unwatch, observe_stop/park, sends) is admitted at once even while
 // the plugin's reads fill their share, and a waiting read is not left waiting
@@ -213,7 +213,7 @@ describe("plugin backend read budget never holds controls", () => {
   });
 });
 
-// T-910 r2.2 (Timber): cleanup has its own bounded lane and Stop always has
+// (Sender): cleanup has its own bounded lane and Stop always has
 // room. Held invokes, 24 reads, then a park/stop storm of 80 tab switches:
 // cleanup stays within its lane (16), pending cleanup coalesces to one per
 // lane, and an interrupt is still admitted and dispatched at once, with the
@@ -279,7 +279,7 @@ describe("cleanup has a bounded, coalescing lane; Stop always has room", () => {
 });
 
 
-// T-910 r2.3 (Timber, review of cfd6b9d76, finding 3): a cleanup obligation
+// (Sender, review of cfd6b9d76, finding 3): a cleanup obligation
 // (an unwatch, a park, a stop) is never dropped before it is sent. Waiting
 // cleanup is not refused after 35 s (reads keep that refusal); a failed or
 // refused cleanup stays owed under its key and is retried; owed cleanup

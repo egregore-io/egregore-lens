@@ -662,7 +662,7 @@ export function LogsDockSurface(_props: Partial<PaneContributionRenderProps>) {
             aria-label="Agent filter"
             className="lens-logs-structured-input"
             list="lens-logs-agent-options"
-            placeholder="Agent (e.g. vega)"
+            placeholder="Agent (e.g. reviewer)"
             spellCheck={false}
             value={filterDraft.agent}
             onChange={(event) =>

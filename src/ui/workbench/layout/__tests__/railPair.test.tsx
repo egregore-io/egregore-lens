@@ -9,7 +9,7 @@ import { RailStripSeat } from "@/ui/workbench/frame/SurfaceFrameRailSeat";
 import { createDefaultLayout, createIdFactory, openSurface, surfaceIdsInTree } from "@/ui/workbench/protocol";
 import { TiledLayout } from "../TiledLayout";
 
-// v23 rail split (register A-010, A-011, B-080 to B-083): Split right / down in
+// rail split (register A-010, A-011, B-080 to B-083): Split right / down in
 // the right rail pairs the pane with another open tab (no duplicate), the
 // companion carries Swap and ×, and × puts it back in the tab strip.
 
@@ -59,7 +59,7 @@ function mount(tabs: ReadonlyArray<"logs" | "terminal" | "files">) {
 it("pairs a singleton Files tab with an existing rail tab through the real Split button", () => {
   const harness = mount(["logs", "files"]);
   const [logs, files] = harness.opened;
-  // The rail pane's own Split right, in the rail's seated row (T-910: the
+  // The rail pane's own Split right, in the rail's seated row (the
   // work-area pane now draws its own row with a Split right of its own).
   const button = within(harness.view.getByTestId("rail-seat")).getByRole("button", { name: /^Split right/ });
   fireEvent.click(button);

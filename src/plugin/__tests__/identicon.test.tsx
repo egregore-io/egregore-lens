@@ -1,6 +1,6 @@
 // The kernel-owned identicon presentation primitive (C36). Its marks and DOM
 // must equal what the Nexus plugin drew before the extraction, captured in
-// fixtures/identicon-golden.v1.json at 8882dfb9.
+// fixtures/identicon-golden.json at 8882dfb9.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";

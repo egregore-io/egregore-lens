@@ -1,4 +1,4 @@
-"""Zero-config on-demand local speech-to-text supervisor for desktop Lens (T-1742).
+"""Zero-config on-demand local speech-to-text supervisor for desktop Lens.
 
 When a user taps the desktop composer mic and the default managed voice route
 (``http://127.0.0.1:8131/v1`` -> ``~/.local/state/egregore-lens/model-hub/voice.sock``)

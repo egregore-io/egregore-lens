@@ -253,7 +253,7 @@ export function CreateProjectModal({ close, overlayRef }: OverlayRenderProps<"cr
                               ),
                             );
                           }}
-                          placeholder="/home/developer/Projects/..."
+                          placeholder="/home/you/Projects/..."
                           disabled={submitting || linked.current.has(folderPath.trim())}
                           spellCheck={false}
                         />

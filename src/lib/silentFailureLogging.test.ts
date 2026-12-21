@@ -52,7 +52,7 @@ describe("Silent-failure instrumentation into unified Lens Logs", () => {
       event: "chat.auto_continue.dispatch_failed",
       level: "warn",
       outcome: "fail",
-      agent: "vector",
+      agent: "verifier",
       sessionId: "s_1",
       summary: "auto-continue dispatch failed",
     });
@@ -70,7 +70,7 @@ describe("Silent-failure instrumentation into unified Lens Logs", () => {
         expect.objectContaining({
           component: "lens.nexus.chat",
           event: "chat.auto_continue.dispatch_failed",
-          agent: "vector",
+          agent: "verifier",
           session_id: "s_1",
         }),
       ],

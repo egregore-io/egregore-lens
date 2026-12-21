@@ -2,7 +2,7 @@ import type { PaneContextBinding } from "@/ui/workbench/protocol/paneContextBind
 
 // Mirrors runtime.ts nexusBindingKind (thread/dm/agent). Keep in sync with the
 // real conversation binding kinds — a Nexus "session" is an AGENT lane, not a
-// thread (Indigo B2). session/other → agent.
+// thread (Integrator B2). session/other → agent.
 const KIND_BY_MODE: Record<string, string> = {
   thread: "lens.plugins.nexus.thread",
   dm: "lens.plugins.nexus.dm",

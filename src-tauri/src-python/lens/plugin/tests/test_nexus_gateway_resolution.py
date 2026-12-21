@@ -1,5 +1,5 @@
 """Gateway resolution — the lens half of the single-gateway ruling
-(Owner's stable-build directive, harbor's 3-way ruling, 2026-07-05).
+(Operator's stable-build directive, editor's 3-way ruling).
 
 The 4104 corpse incident: a per-profile sidecar daemon wrote its own port
 into plugin storage/discovery, went half-alive (500 on /capabilities), and
@@ -87,7 +87,7 @@ def test_stored_url_adopted_when_healthy_and_no_discovery():
 
 
 def test_dead_pid_discovery_is_skipped_without_probe():
-    """harbor's liveness contract: a discovery entry with a dead pid is stale —
+    """editor's liveness contract: a discovery entry with a dead pid is stale —
     skip it even if something else answers on the port."""
     probed: list[str] = []
 

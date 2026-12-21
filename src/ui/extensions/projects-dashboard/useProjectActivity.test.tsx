@@ -11,10 +11,10 @@ function page(ids: number[], cursor: string | null = null): ProjectActivityListR
   return {
     items: ids.map(id => ({
       id: String(id), created_at: id, kind: "review", source_kind: "action_item_update", auto: false,
-      actor: "Owner", summary: String(id), target_kind: "ticket", target_id: String(id),
+      actor: "Host", summary: String(id), target_kind: "ticket", target_id: String(id),
       target_ref: null, ticket_id: String(id), ticket_ref: null,
     })),
-    actors: ["Owner"], kinds: ["review"], has_more: !!cursor, next_cursor: cursor,
+    actors: ["Host"], kinds: ["review"], has_more: !!cursor, next_cursor: cursor,
   };
 }
 
@@ -89,7 +89,7 @@ it.each(["project", "filter"] as const)("clears evidence and discards a late pag
   await waitFor(() => expect(result.current.items).toHaveLength(1));
   act(() => { void result.current.loadOlder(); });
   await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
-  rerender(change === "project" ? { id: "beta", actor: "" } : { id: "alpha", actor: "Owner" });
+  rerender(change === "project" ? { id: "beta", actor: "" } : { id: "alpha", actor: "Host" });
   expect(result.current.items).toEqual([]);
   expect(result.current.loading).toBe(true);
   await act(async () => next.resolve(page([9])));

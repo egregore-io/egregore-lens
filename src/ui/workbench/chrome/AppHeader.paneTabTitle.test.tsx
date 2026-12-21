@@ -164,19 +164,19 @@ describe("side-panel tab titles", () => {
 
   it("shows the instance title given at open, else the surface label", () => {
     const { view, current } = mount();
-    openChooser(current, { title: "alpha", target: "alpha" });
+    openChooser(current, { title: "ace", target: "ace" });
     openChooser(current, { target: "untitled" });
-    expect(tabLabels(view.container)).toEqual(["alpha", "Chooser label"]);
+    expect(tabLabels(view.container)).toEqual(["ace", "Chooser label"]);
   });
 
   it("gives two panes of the same surface their own titles, and follows a retitle", () => {
     const { view, current } = mount();
-    const specialist = openChooser(current, { title: "alpha", target: "alpha" });
-    openChooser(current, { title: "bravo", target: "bravo" });
-    expect(tabLabels(view.container)).toEqual(["alpha", "bravo"]);
+    const specialist = openChooser(current, { title: "ace", target: "ace" });
+    openChooser(current, { title: "bot", target: "bot" });
+    expect(tabLabels(view.container)).toEqual(["ace", "bot"]);
 
-    act(() => current().updateSurfaceParams(specialist, { target: "alpha" }, { title: "alpha (renamed)" }));
-    expect(tabLabels(view.container)).toEqual(["alpha (renamed)", "bravo"]);
+    act(() => current().updateSurfaceParams(specialist, { target: "ace" }, { title: "ace (renamed)" }));
+    expect(tabLabels(view.container)).toEqual(["ace (renamed)", "bot"]);
   });
 
   it("ellipsises a long title visually and keeps it whole for the close label", () => {
@@ -192,14 +192,14 @@ describe("side-panel tab titles", () => {
 
   // A ticket opened from the board lands as the newest tab, often past the
   // strip's edge: the strip brings the active tab into view, so the panel
-  // never seems to show an older tab's name (hand check 2026-11-25).
+  // never seems to show an older tab's name (hand check).
   it("brings the active tab into view when it changes", () => {
     const scrolled: string[] = [];
     const original = HTMLElement.prototype.scrollIntoView;
     HTMLElement.prototype.scrollIntoView = vi.fn(function (this: HTMLElement) { scrolled.push(this.textContent ?? ""); });
     try {
       const { current } = mount();
-      openChooser(current, { title: "alpha", target: "alpha" });
+      openChooser(current, { title: "ace", target: "ace" });
       openChooser(current, { title: "T-7 · Untitled action", target: "t7" });
       expect(scrolled.at(-1)).toBe("T-7 · Untitled action");
     } finally {
@@ -222,7 +222,7 @@ function mountRailTabs(third: "Logs" | "Terminal", locked = false) {
   const { view, current } = mount(<LayoutBodies />);
   const tab = (title: RailTab) => view.getByRole("tab", { name: title === "Brief" ? "Session" : new RegExp(title) });
   const body = (title: RailTab) => view.getByRole("article", { name: title });
-  // v23 B-077: no chat session in main, no ⓘ Brief tab in the strip.
+  // B-077: no chat session in main, no ⓘ Brief tab in the strip.
   expect(view.queryByRole("tab", { name: "Session" })).toBeNull();
   act(() => {
     const mainChat = current().state.regions.main.activeSurfaceId!;

@@ -1,7 +1,7 @@
-// Board successor 6 (Bravo 2026-11-24): a row's Mark done and Reopen resolve
+// Board successor 6: a row's Mark done and Reopen resolve
 // where they go from the board's columns at the click, never from the
 // render, and refuse when the gesture's meaning changed since the row was
-// drawn. Lane controls beside Bravo's two "df7713:" witnesses.
+// drawn. Lane controls beside Reviewer's two "df7713:" witnesses.
 import { beforeEach, expect, it } from "vitest";
 import { __actionColumnsTest, BoardGestureRefused, builtInColumns } from "./actionBoardColumns";
 import type { ActionItem } from "./actionBoardModel";

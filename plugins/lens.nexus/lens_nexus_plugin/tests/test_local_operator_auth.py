@@ -724,7 +724,7 @@ def test_link_admin_refuses_mint_and_dispatch_while_sign_in_in_progress_and_afte
 
         setup.backend._get = gated_get
         login_task = asyncio.create_task(
-            setup.backend.login(NexusLoginArgs(name="owner", password="pw"), None)
+            setup.backend.login(NexusLoginArgs(name="overseer", password="pw"), None)
         )
         try:
             await asyncio.wait_for(whoami_entered.wait(), timeout=2.0)
@@ -826,7 +826,7 @@ def test_link_admin_transport_restricts_route_traversal_and_method_before_attach
 
 
 def test_agent_memory_settings_use_the_admin_scoped_link_credential_not_control(setup):
-    """Owner, Lens 7.2 + Nexus 7.3: 'Memory & restarts' showed 'HTTP 403: missing required scope:
+    """Operator, Lens 7.2 + Nexus 7.3: 'Memory & restarts' showed 'HTTP 403: missing required scope:
     admin:*'. The Gateway gates /api/v1/admin/settings/* on admin:*, and the control credential
     deliberately excludes it. Memory settings must ride the existing admin-scoped LinkAdminAuth
     (as remote-access settings already do), never widen the control credential."""
@@ -847,7 +847,7 @@ def test_agent_memory_settings_use_the_admin_scoped_link_credential_not_control(
 
     def handler(request):
         path = request.url.path
-        # T-1108 Part B: credentials are minted at POST /api/v1/auth/tokens with the daemon's
+        # Part B: credentials are minted at POST /api/v1/auth/tokens with the daemon's
         # operator token (the open /api/v1/auth/operator-token route is gone).
         if path == "/api/v1/auth/tokens" and json.loads(request.content)["scopes"] == ["admin:*"]:
             setup.requests.append(request)
@@ -903,7 +903,7 @@ def test_anonymous_dm_history_401_and_inbox_times_never_lock_out_local_operator(
         path = request.url.path
         auth_header = request.headers.get("Authorization")
         seen.append((request.method, path, auth_header))
-        if path == "/api/v1/dms/triage/history":
+        if path == "/api/v1/dms/coordinator/history":
             if auth_header != "Bearer control-access":
                 return httpx.Response(
                     401,
@@ -927,8 +927,8 @@ def test_anonymous_dm_history_401_and_inbox_times_never_lock_out_local_operator(
                 200,
                 json={
                     "id": "m_dm_1",
-                    "from": "triage",
-                    "to": "Operator",
+                    "from": "coordinator",
+                    "to": "Overseer One",
                     "content": "hi",
                     "createdAt": 1_700_000_000_000,
                 },
@@ -957,24 +957,24 @@ def test_anonymous_dm_history_401_and_inbox_times_never_lock_out_local_operator(
         dated = await setup.backend.inbox_times(
             NexusInboxTimesArgs(
                 expectedGatewayUrl=GATEWAY,
-                owner="Operator",
+                owner="Overseer One",
                 items=[
-                    {"id": "m_dm_1", "sender": "triage"},
-                    {"id": "m_dm_missing", "sender": "triage"},
+                    {"id": "m_dm_1", "sender": "coordinator"},
+                    {"id": "m_dm_missing", "sender": "coordinator"},
                 ],
             ),
             None,
         )
         assert dated.times == {"m_dm_1": 1_700_000_000_000}
-        assert ("GET", "/api/v1/dms/triage/history", None) in seen
+        assert ("GET", "/api/v1/dms/coordinator/history", None) in seen
         assert setup.backend._control_auth_stopped is False
         assert setup.backend._write_authenticated(GATEWAY) is True
 
         # Direct anonymous _get 401 must also raise a normal HTTP error without killing control auth.
         with pytest.raises(PluginCommandError) as exc_info:
             await setup.backend._get(
-                "/api/v1/dms/triage/history",
-                params={"me": "Operator"},
+                "/api/v1/dms/coordinator/history",
+                params={"me": "Overseer One"},
                 anonymous=True,
             )
         assert "Gateway control request unavailable" not in str(exc_info.value)
@@ -986,7 +986,7 @@ def test_anonymous_dm_history_401_and_inbox_times_never_lock_out_local_operator(
         assert members == {"members": []}
 
     asyncio.run(exercise())
-    assert ("GET", "/api/v1/dms/triage/history", None) in seen
+    assert ("GET", "/api/v1/dms/coordinator/history", None) in seen
     assert ("GET", "/api/v1/members", "Bearer control-access") in seen
     assert [r.url.path for r in setup.requests].count("/api/v1/auth/tokens") == 1
 
@@ -1061,7 +1061,7 @@ def test_failed_password_login_restores_local_operator_control_and_link_auth(set
         assert links_before.node == "workstation"
 
         with pytest.raises(PluginCommandError, match="403"):
-            await setup.backend.login(NexusLoginArgs(name="Operator", password="pw"), None)
+            await setup.backend.login(NexusLoginArgs(name="Overseer One", password="pw"), None)
 
         assert not setup.backend._has_explicit_credentials()
         assert setup.backend._control_auth_stopped is False
@@ -1085,7 +1085,7 @@ def test_failed_password_login_restores_local_operator_control_and_link_auth(set
 
 
 def test_anonymous_get_keeps_trust_env_false_and_post_body_scope_check(setup, monkeypatch):
-    """Timber H1 + legacy post-body scope check: anonymous _get under local-operator auth
+    """Sender H1 + legacy post-body scope check: anonymous _get under local-operator auth
     must still build AsyncClient with trust_env=False and follow_redirects=False (never
     honoring ambient proxy/TLS env vars), must still enforce post-body scope ownership on
     anonymous 200 responses, and must not reject _control_auth on anonymous 401."""
@@ -1107,7 +1107,7 @@ def test_anonymous_get_keeps_trust_env_false_and_post_body_scope_check(setup, mo
     mode = ["401"]
 
     def handler(request):
-        if request.url.path == "/api/v1/dms/triage/history":
+        if request.url.path == "/api/v1/dms/coordinator/history":
             assert request.headers.get("Authorization") is None
             if mode[0] == "401":
                 return httpx.Response(
@@ -1143,8 +1143,8 @@ def test_anonymous_get_keeps_trust_env_false_and_post_body_scope_check(setup, mo
         # 1. Anonymous 401 must use trust_env=False, follow_redirects=False, and keep control auth alive.
         with pytest.raises(PluginCommandError):
             await setup.backend._get(
-                "/api/v1/dms/triage/history",
-                params={"me": "Operator"},
+                "/api/v1/dms/coordinator/history",
+                params={"me": "Overseer One"},
                 anonymous=True,
             )
         assert len(client_kwargs) == 1
@@ -1157,8 +1157,8 @@ def test_anonymous_get_keeps_trust_env_false_and_post_body_scope_check(setup, mo
         mode[0] = "200-switch"
         with pytest.raises(PluginCommandError, match="scope changed"):
             await setup.backend._get(
-                "/api/v1/dms/triage/history",
-                params={"me": "triage"},
+                "/api/v1/dms/coordinator/history",
+                params={"me": "coordinator"},
                 anonymous=True,
             )
 
@@ -1168,7 +1168,7 @@ def test_anonymous_get_keeps_trust_env_false_and_post_body_scope_check(setup, mo
 def test_transient_daemon_ipc_unavailable_retries_after_backoff_and_recovers_write_auth(
     setup, monkeypatch, caplog
 ):
-    """T-1245: If the first local-operator bearer fetch fails because daemon IPC
+    """If the first local-operator bearer fetch fails because daemon IPC
     is transiently unavailable on startup, Lens must log the cause, back off,
     and recover write credentials automatically on a later call instead of
     permanently setting _control_auth_stopped until restart."""
@@ -1232,7 +1232,7 @@ def test_transient_daemon_ipc_unavailable_retries_after_backoff_and_recovers_wri
 def test_transient_initial_mint_failure_retries_after_backoff_while_403_and_refresh_stay_stopped(
     setup, caplog, failure_kind
 ):
-    """T-1245: Transient transport/503 failure during initial control token mint
+    """Transient transport/503 failure during initial control token mint
     (no refresh family consumed) must log and retry with backoff rather than
     permanently bricking writes; explicit 403 policy denial and failed refresh
     must still stop permanently."""
@@ -1497,7 +1497,7 @@ def test_auto_approve_survives_proved_local_operator_refresh_only(setup, gateway
         assert events == [("nexus:hook-requests", {"kind": "auto-approve-reset", "revision": revision + 1})]
         with pytest.raises(PluginCommandError, match="authority changed"):
             await backend.agent_auto_approve_set(AgentAutoApproveToggle(
-                gatewayUrl=GATEWAY, agentId="kernel", sessionId="session", enabled=True, revision=revision,
+                gatewayUrl=GATEWAY, agentId="bystander", sessionId="session", enabled=True, revision=revision,
             ), None)
 
     asyncio.run(exercise())

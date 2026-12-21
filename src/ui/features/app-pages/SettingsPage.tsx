@@ -74,7 +74,7 @@ const SETTINGS_ICONS = {
   FlaskConical,
   Palette,
   "job-roles": Tag,
-  // v9 plugin page icons (Projects, Action Board, Video).
+  // plugin page icons (Projects, Action Board, Video).
   Layers,
   ClipboardList,
   Clapperboard,
@@ -184,7 +184,7 @@ function SettingsNavigation({
   );
 }
 
-/** v9 rail body: "Lens" pages, a divider, then "Plugins <count>". */
+/** rail body: "Lens" pages, a divider, then "Plugins <count>". */
 function SettingsNavGroups({
   contributions,
   activePageId,
@@ -388,7 +388,7 @@ function SettingsContent({
   const contributions = useSettingsContributions();
   const shell = useSettingsShellState();
   const navigation = useNavigationOptional();
-  // T-1771: Settings no longer has a Plugins page. A stale request for it
+  // Settings no longer has a Plugins page. A stale request for it
   // opens plugin access in the Plugins marketplace page instead.
   useEffect(() => {
     if (section !== LEGACY_PLUGINS_SETTINGS_PAGE) return;
@@ -396,7 +396,7 @@ function SettingsContent({
     openPluginAccessArea();
     if (navigation) showPluginsPage((ref) => navigation.to(ref));
   }, [contributions, navigation, section, setSection]);
-  // T-1768: a removed page (the global Job roles page) opens its replacement.
+  // a removed page (the global Job roles page) opens its replacement.
   useEffect(() => {
     const current = currentSettingsPageId(section);
     if (current !== section) setSection(current);
@@ -521,7 +521,7 @@ function SettingsContent({
   );
 }
 
-/** v9 section tab bar; a "Section" select replaces it on narrow panes. */
+/** section tab bar; a "Section" select replaces it on narrow panes. */
 function SettingsSectionTabs({
   sections,
   active,
@@ -633,7 +633,7 @@ function SettingsProjectPicker({
   );
 }
 
-/** Phone bar (v9): "Settings ▾" opens the rail as a drawer; search on the right. */
+/** Phone bar: "Settings ▾" opens the rail as a drawer; search on the right. */
 function SettingsCompactNav({
   contributions,
   activeContribution,

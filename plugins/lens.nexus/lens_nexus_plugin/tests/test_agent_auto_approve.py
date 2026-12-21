@@ -13,7 +13,7 @@ from lens_nexus_plugin.hook_watches import HookWatchRegistry
 def test_legacy_watch_projects_only_and_retires_on_reconnect(monkeypatch):
     gateway = "http://127.0.0.1:2"
     auth = NexusAuth(gateway=gateway, bearer="fixture")
-    target = SessionTarget(gateway, "kernel", "session")
+    target = SessionTarget(gateway, "journalist", "session")
     other = SessionTarget(gateway, "other", "other-session")
     registry = HookWatchRegistry()
     ready = Event()

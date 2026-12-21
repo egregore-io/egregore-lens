@@ -1,5 +1,5 @@
-// T-795 exact-target operator agent lifecycle (Restart, Stop, Resume).
-// Contract: Nexus 54fee9fe / 2d99d912 / d0f0e67c / a0955b23 / 2abcf06c (t795-lens-contract.md).
+// exact-target operator agent lifecycle (Restart, Stop, Resume).
+// Contract: Nexus 54fee9fe / 2d99d912 / d0f0e67c / a0955b23 / 2abcf06c (lens-contract.md).
 // - POST /api/v1/agents/:agentId/lifecycle { sessionId, action } -> 202 generic receipt
 // - GET  /api/v1/agents/:agentId/lifecycle/:commandId?sessionId=... -> RuntimeLifecycleStatus
 // - Settle resumed Restart/Resume strictly on exact AID/SID + reboundIncarnation.id === row.incarnation.id
@@ -313,7 +313,7 @@ export function isOperatorStoppedRuntime(
   if (!runtime || runtime.supervisionReport?.reason !== "operator_stop") {
     return false;
   }
-  // T-1651: A stale `supervisionReport.reason === "operator_stop"` left on
+  // A stale `supervisionReport.reason === "operator_stop"` left on
   // gateway runtime_descriptors after resume/restart must never override an
   // explicitly live, active runtime.
   if (
@@ -474,7 +474,7 @@ const BUSY_RESTART_ERROR_PATTERN =
   /conflict|active(?: native)? turn|in flight|in progress|held|subagent|draft|busy|not idle|teardown|unresponsive/i;
 
 /**
- * T-795: Whether a failed Restart operation failed because the agent was busy,
+ * Whether a failed Restart operation failed because the agent was busy,
  * mid-turn, holding a prompt, or wedged — making the operator-only "Restart now?"
  * force path (kill + resume same session) appropriate.
  */
@@ -1234,7 +1234,7 @@ export class AgentLifecycleTracker {
     }
     const op = this.operations.get(key);
     if (op && op.phase === "resuming" && op.action === "resume" && effective?.idle) {
-      // T-1659: Clear "Resuming session…" immediately as soon as canonical
+      // Clear "Resuming session…" immediately as soon as canonical
       // runtime evidence reports the resumed runtime online (not the pre-resume
       // incarnation) without waiting for an extra lifecycle status round-trip.
       const baseline = this.operationBaselineIncarnation.get(op.idempotencyKey) ?? null;
@@ -1266,7 +1266,7 @@ export class AgentLifecycleTracker {
     }
     this.recordSeenIncarnation(key, evidence);
     if (!op.reboundIncarnation) {
-      // T-1651 / T-1659: ACP resume responses may omit `reboundIncarnation`.
+      // ACP resume responses may omit `reboundIncarnation`.
       // Once canonical runtime evidence reports the target online/idle (and not
       // the pre-submit baseline incarnation), clear the reconnecting banner.
       const baseline = this.operationBaselineIncarnation.get(op.idempotencyKey) ?? null;
@@ -1330,7 +1330,7 @@ export class AgentLifecycleTracker {
   }
 
   /**
-   * T-1651: Clear a pending "Waiting for the agent to reconnect" / "Resuming session…"
+   * Clear a pending "Waiting for the agent to reconnect" / "Resuming session…"
    * banner immediately as soon as the live runtime delivers an assistant/agent output
    * for this exact target after the lifecycle operation began.
    */
@@ -1548,7 +1548,7 @@ export class AgentLifecycleTracker {
   }
 
   /**
-   * Consume a Gateway pushed `agent.lifecycle` frame (T-1161 / T-1159).
+   * Consume a Gateway pushed `agent.lifecycle` frame.
    * Validates Gateway URL, target identity, commandId, and monotonic push
    * revision, then triggers one coalesced authoritative status read for any
    * matching active lifecycle operation (zero polling timers).

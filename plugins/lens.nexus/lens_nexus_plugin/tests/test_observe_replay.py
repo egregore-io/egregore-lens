@@ -1,10 +1,10 @@
-"""A live stream that re-emits old user inputs is history, not live (2026-11-25).
+"""A live stream that re-emits old user inputs is history, not live.
 
-Fixture: a read-only capture of coordinator's live socket (gateway_user_replay.ndjson,
-trimmed): on connect the Gateway sends one RUN_STARTED and her old user
+Fixture: invented frames in the shape of a live socket (gateway_user_replay.ndjson):
+on connect the Gateway sends one RUN_STARTED and the session's old user
 inputs as new frames, streamEventId 1..2278, in the current boot's cursor
-space, then closes 1013. Their newest four are the stale rows Operator saw
-above an 18:10 reply. His reader had already shown that boot up to ~9700.
+space, then closes 1013. Their newest four are the stale rows an operator saw
+above a newer reply. That reader had already shown that boot up to ~9700.
 
 Governing rule (Lens review of 6ba726d7): a real new input is never held or
 dropped; only a positively identified re-emission is.
@@ -18,7 +18,7 @@ from pathlib import Path
 from lens_nexus_plugin.tests.test_observe_stream import _feed, _reader
 
 FIXTURE = Path(__file__).parent / "fixtures" / "gateway_user_replay.ndjson"
-EPOCH = "boot_9e6f4f4acdc641b2a431fbba7df5b70b"
+EPOCH = "boot_012345670001f6fe1202280c706523a4"
 
 
 def _replay_frames() -> list[dict]:
@@ -36,7 +36,7 @@ def _frame(kind: str, stream_id: int | None, epoch: str | None = EPOCH, **fields
 
 
 def _user(stream_id: int, text: str, epoch: str | None = EPOCH, end_id: bool = True) -> list[dict]:
-    message = f"s_triage:stream:{stream_id}:user:{epoch}"
+    message = f"s_translator:stream:{stream_id}:user:{epoch}"
     return [
         _frame("TEXT_MESSAGE_START", stream_id, epoch, messageId=message, role="user"),
         _frame("TEXT_MESSAGE_CONTENT", stream_id, epoch, messageId=message, delta=text),
@@ -45,7 +45,7 @@ def _user(stream_id: int, text: str, epoch: str | None = EPOCH, end_id: bool = T
 
 
 def _agent(stream_id: int, text: str, epoch: str | None = EPOCH) -> list[dict]:
-    message = f"s_triage:stream:{stream_id}:text:{epoch}"
+    message = f"s_translator:stream:{stream_id}:text:{epoch}"
     return [
         _frame("TEXT_MESSAGE_START", stream_id, epoch, messageId=message, role="assistant"),
         _frame("TEXT_MESSAGE_CONTENT", stream_id, epoch, messageId=message, delta=text),
@@ -92,8 +92,8 @@ def test_a_replay_after_the_reader_showed_its_boot_never_becomes_rows():
     replay = _replay_frames()
     assert sum(1 for f in replay if f["type"] == "TEXT_MESSAGE_START") == 23
     _send(reader, replay)
-    _send(reader, _tool(9727, "toolu_live") + _agent(9729, "**writer:** you are right"))
-    assert _texts(reader) == ["earlier reply", "Bash", "**writer:** you are right"]
+    _send(reader, _tool(9727, "toolu_live") + _agent(9729, "**quartermaster:** you are right"))
+    assert _texts(reader) == ["earlier reply", "Bash", "**quartermaster:** you are right"]
     assert not any(_stale(text) for text in _upserted(mutations))
 
 

@@ -10,8 +10,8 @@ from lens_nexus_plugin.approval_rules import ApprovalRuleStore, RuleSelector, Ru
 from lens_nexus_plugin.read_marks import read_viewer
 
 
-VIEWER = read_viewer("http://127.0.0.1:55502", "alice", "project")
-OTHER = read_viewer("http://127.0.0.1:55502", "bravo", "project")
+VIEWER = read_viewer("http://127.0.0.1:55502", "approver", "project")
+OTHER = read_viewer("http://127.0.0.1:55502", "clerk", "project")
 SELECTOR = RuleSelector("agent", "agy", "project", "Bash", "ab" * 32)
 
 
@@ -41,7 +41,7 @@ def test_exact_selector_and_viewer_controls(tmp_path: Path):
     rule = create(store)
     for name, other in (("agent_id","renamed"), ("harness","codex"), ("project_id","p2"), ("tool_id","Shell"), ("action_digest","cd" * 32)):
         assert store.reserve(VIEWER, replace(SELECTOR, **{name: other}), use()) is None
-    for other in (OTHER, read_viewer("http://127.0.0.1:55503", "alice", "project")):
+    for other in (OTHER, read_viewer("http://127.0.0.1:55503", "approver", "project")):
         assert store.list_rules(other) == []
         assert store.reserve(other, SELECTOR, use()) is None
         assert not store.set_enabled(other, rule["id"], False)
@@ -79,12 +79,12 @@ def test_saturated_store_keeps_unexpired_reservations_and_rejects_expired_replay
     create(store)
     # Manual creation is not an automatic use receipt.
     assert not store.list_receipts(VIEWER)
-    r1 = use()
-    t1 = store.reserve(VIEWER, SELECTOR, r1)
+    first_use = use()
+    t1 = store.reserve(VIEWER, SELECTOR, first_use)
     store.finish(VIEWER, t1, "delivery_unknown")
     assert store.reserve(VIEWER, SELECTOR, use("r2"))
     assert store.reserve(VIEWER, SELECTOR, use("r3")) is None
-    assert store.reserve(VIEWER, SELECTOR, r1) is None
+    assert store.reserve(VIEWER, SELECTOR, first_use) is None
     assert store.reserve(VIEWER, SELECTOR, use("expired", deadline=0)) is None
     with pytest.raises(ValueError):
         store.finish(VIEWER, t1, "raw command should never be recorded")
@@ -133,7 +133,7 @@ def test_database_omits_request_bodies_and_operator_identity(tmp_path):
     store.reserve(VIEWER, SELECTOR, request)
     database = store.path.read_bytes()
     assert all(value not in database for value in (
-        b"alice", b"127.0.0.1", b"private-session", b"private-runtime",
+        b"approver", b"127.0.0.1", b"private-session", b"private-runtime",
         b"private-request", b"a secret command", b"a private response",
     ))
 

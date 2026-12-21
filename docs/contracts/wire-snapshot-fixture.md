@@ -1,22 +1,21 @@
 # Wire snapshot fixture Contract - standard-contract spec
 
-Status: RATIFIED (liv, 2026-07-04) - authored percy - countersigned cara
-Tracker row: C12 in /home/developer/Projects/egregore-lens/internal/trackers/missing-contracts-hunt.md
-Reference implementation of the pattern: /home/developer/Projects/egregore-lens/internal/design/header-contract.md
-> **Tracker** · row C12 · stage: **🟩 DONE** · spec: percy · build: percy
+Status: RATIFIED (editor, 2026-07-04) - authored maintainer - countersigned author
+Tracker row: C12
+> **Tracker** · row C12 · stage: **🟩 DONE** · spec: maintainer · build: maintainer
 > 🟩 ENFORCED — merged; producer+resolver share the schema, identity hard-required, fixture validated at boot
 > Hub: [00-index.md](./00-index.md) · Burn-down: [PROD-READINESS.md](./PROD-READINESS.md)
 
 ## 0. Decision - what owns this seam
 
 The wire snapshot fixture schema is owned by the wire testing runtime under
-/home/developer/Projects/egregore-lens/src/testing/wire/. The producer,
+src/testing/wire/. The producer,
 fixture, app boot, resolver, and capture script all consume one schema.
 
 The tracked fixture lives at
-/home/developer/Projects/egregore-lens/src/testing/fixtures/wire/nexus-snapshot.json. The producer is
-/home/developer/Projects/egregore-lens/scripts/nexus-wire-snapshot.mjs. The current resolver types are
-in /home/developer/Projects/egregore-lens/src/testing/wire/snapshot.ts.
+src/testing/fixtures/wire/nexus-snapshot.json. The producer is
+scripts/nexus-wire-snapshot.mjs. The current resolver types are
+in src/testing/wire/snapshot.ts.
 
 This contract does not make the wire fixture a runtime truth source. It is a
 deterministic dev/test snapshot used only by `?wire=1` and capture scripts.
@@ -92,47 +91,47 @@ type WireSnapshotFixture = {
 ```
 
 This shape matches the current exported types in
-/home/developer/Projects/egregore-lens/src/testing/wire/snapshot.ts:9 and the producer output sketch in
-/home/developer/Projects/egregore-lens/scripts/nexus-wire-snapshot.mjs:7.
+src/testing/wire/snapshot.ts:9 and the producer output sketch in
+scripts/nexus-wire-snapshot.mjs:7.
 
 ## 2. Derivation rules
 
 Inputs:
 
 1. Real Nexus gateway reads performed by
-   /home/developer/Projects/egregore-lens/scripts/nexus-wire-snapshot.mjs.
+   scripts/nexus-wire-snapshot.mjs.
 2. Tracked JSON fixture at
-   /home/developer/Projects/egregore-lens/src/testing/fixtures/wire/nexus-snapshot.json.
+   src/testing/fixtures/wire/nexus-snapshot.json.
 3. `?wire=1` app boot in
-   /home/developer/Projects/egregore-lens/src/testing/wire/WireApp.tsx:25.
+   src/testing/wire/WireApp.tsx:25.
 4. Snapshot resolver in
-   /home/developer/Projects/egregore-lens/src/testing/wire/snapshot.ts:177.
+   src/testing/wire/snapshot.ts:177.
 5. Capture script in
-   /home/developer/Projects/egregore-lens/scripts/wire-capture-v2.mjs.
+   scripts/wire-capture-snapshot.mjs.
 
 Rules:
 
 1. The producer writes exactly one tracked path:
-   /home/developer/Projects/egregore-lens/src/testing/fixtures/wire/nexus-snapshot.json.
+   src/testing/fixtures/wire/nexus-snapshot.json.
    No fallback chain is legal.
 2. The producer emits `gatewayUrl` and `identity`. `identity` is the first human
    member name when present, else `"operator"`. Current evidence:
-   /home/developer/Projects/egregore-lens/scripts/nexus-wire-snapshot.mjs:59.
+   scripts/nexus-wire-snapshot.mjs:59.
 3. The wire boot dynamically imports the tracked JSON fixture and casts it to
    the schema type only after the schema gate has passed. Current boot path:
-   /home/developer/Projects/egregore-lens/src/testing/wire/WireApp.tsx:25.
+   src/testing/wire/WireApp.tsx:25.
 4. The wire boot pre-seeds plugin storage identity from the fixture before the
    app runtime starts. Current evidence:
-   /home/developer/Projects/egregore-lens/src/testing/wire/snapshot.ts:113.
+   src/testing/wire/snapshot.ts:113.
 5. The resolver never calls Electron, Python, or the gateway while wire mode is
    active. It consumes only the installed snapshot. Current evidence:
-   /home/developer/Projects/egregore-lens/src/testing/wire/snapshot.ts:146.
+   src/testing/wire/snapshot.ts:146.
 6. Write-like verbs mutate only the in-memory installed snapshot, never the
    tracked fixture and never the live gateway. Current tests:
-   /home/developer/Projects/egregore-lens/src/testing/wire/snapshot.test.ts:108.
+   src/testing/wire/snapshot.test.ts:108.
 7. Unknown snapshot verbs fail loudly through the canonical plugin backend
    failure reporter, then reject. Current test:
-   /home/developer/Projects/egregore-lens/src/testing/wire/snapshot.test.ts:139.
+   src/testing/wire/snapshot.test.ts:139.
 
 ## 3. Invariants (testable statements - each becomes a conformance test)
 
@@ -164,7 +163,7 @@ I8. `window.__lensWire.snapshot` exposes the installed snapshot used by the
 resolver, not a separately parsed copy.
 
 I9. Gate location: fixture validation lives beside
-/home/developer/Projects/egregore-lens/src/testing/wire/snapshot.test.ts and must run in the focused
+src/testing/wire/snapshot.test.ts and must run in the focused
 wire test suite before capture scripts are trusted.
 
 ## 4. Silent-violation mode this kills
@@ -177,14 +176,14 @@ shows up as a blank wire, a blocked wizard, missing rows, or a capture that
 looks like a product regression.
 
 This contract turns producer/resolver/fixture drift into a focused red test
-before any screenshot gate or Liv parity pass.
+before any screenshot gate or Editor parity pass.
 
 ## 5. Out of scope
 
 - This contract does not define live Nexus gateway API compatibility. It only
   defines the tracked fixture consumed by wire mode.
 - This contract does not define screenshot parity criteria. Capture evidence is
-  produced by /home/developer/Projects/egregore-lens/scripts/wire-capture-v2.mjs, but visual ratification
+  produced by scripts/wire-capture-snapshot.mjs, but visual ratification
   is a separate gate.
 - This contract does not allow production code to consume the fixture. `?wire=1`
   remains DEV-only.

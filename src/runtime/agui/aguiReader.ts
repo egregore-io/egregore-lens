@@ -25,7 +25,7 @@ type AnyEvent = BaseEvent & Record<string, unknown>;
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
 
 // Translate one decoded AG-UI event into RowSink calls. The egregore vocabulary is pinned in
-// `internal/plans/agui-native-chat/design.md` → "AG-UI contract — confirmed" (Task 0). Wire
+// the design notes → "AG-UI contract — confirmed" (Task 0). Wire
 // JSON is camelCase (the AG-UI EventEncoder aliases the Python snake_case attrs); reasoning is
 // its OWN REASONING_MESSAGE_* bracket; ComponentDTOs ride a CUSTOM `lens.component` event whose
 // `pact_id` equals the preceding message id.

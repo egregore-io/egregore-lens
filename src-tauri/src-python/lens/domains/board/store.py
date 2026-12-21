@@ -1,8 +1,8 @@
-"""T-1297 / T-1125: Action Board unified core item, link, review round, and event data layer.
+"""Action Board unified core item, link, review round, and event data layer.
 
 - Only this Lens data layer opens ``ui-cache.sqlite3`` (via ``_connect_ui_cache_db``).
 - Every write runs inside ``BEGIN IMMEDIATE``, records an append-only ``board_events`` row
-  sharing the exact T-1170 bus event ID/envelope, and stages onto ``lens.action-board/items``
+  sharing the exact bus event ID/envelope, and stages onto ``lens.action-board/items``
   in the same transaction.
 - Reviewer is NEVER a column on ``board_items``; it is projected from the active review
   round's ``reviewed_by`` link.
@@ -18,21 +18,22 @@ from datetime import datetime, timezone
 from typing import Any, Sequence
 
 from lens.domains.projects import board_lane
+from lens.stores.action_column_rules import OVERSIGHT_READY
 from lens.stores.board_schema import (
     coerce_epoch_seconds,
     coerce_epoch_seconds_required,
-    ensure_board_v2_schema,
+    ensure_board_schema,
 )
 from lens.stores.scaffold_cache import _connect_ui_cache_db
 
 _MENTION_RE = re.compile(r"(?<![A-Za-z0-9._-])@([A-Za-z0-9][A-Za-z0-9._-]{0,63})")
 _TERMINAL_STATUSES = frozenset({"done", "dropped", "cancelled", "decided", "withdrawn"})
 _VALID_TYPES = frozenset({"ticket", "idea", "decision"})
-_PM_ROLES = frozenset({"pm", "earl", "owner", "operator", "user", "system"})
+_PM_ROLES = frozenset({"pm", "owner", "operator", "user", "system"})
 logger = logging.getLogger(__name__)
-_PM_ACTORS = frozenset({"user", "earl", "trisha", "system", "pm"})
-_OPERATOR_ROLES = frozenset({"earl", "owner", "operator", "user"})
-_OPERATOR_ACTORS = frozenset({"earl", "user"})
+_PM_ACTORS = frozenset({"user", "operator", "system", "pm"})
+_OPERATOR_ROLES = frozenset({"owner", "operator", "user"})
+_OPERATOR_ACTORS = frozenset({"operator", "user"})
 
 
 class PmOnlyError(PermissionError):
@@ -93,12 +94,12 @@ class InvalidCloseOutcomeError(ValueError):
     status_code = 400
 
 
-READY_STATUSES = frozenset({"ready", "ready_for_earl", "ready_for_pm"})
+READY_STATUSES = frozenset({"ready", OVERSIGHT_READY, "ready_for_pm"})
 VALID_SYNC_MODES = frozenset({"local_only", "egregore_sync", "self_hosted"})
 DEFAULT_CLOSE_POLICY: dict[str, Any] = {
-    "earlOnlyKinds": ["feature", "bug", "ui", "requested_by_earl"],
+    "oversightOnlyKinds": ["feature", "bug", "ui", "requested_by_operator"],
     "pmAllowedKinds": ["chore", "internal", "sub_task", "duplicate", "agent_bug_confirmed"],
-    "earlCanCloseAnything": True,
+    "operatorCanCloseAnything": True,
 }
 
 
@@ -328,7 +329,7 @@ def _agent_identity_aliases_conn(
             candidates.append(clean)
     if not candidates:
         return []
-    # Also resolve label <-> target_id via project_runtime_links when present (T-1438 alignment).
+    # Also resolve label <-> target_id via project_runtime_links when present (alignment).
     try:
         has_links = (
             conn.execute(
@@ -409,14 +410,14 @@ def resolve_active_ticket_at_conn(
 def resolve_active_ticket_at(agent_id: str, timestamp_ms: int) -> str | None:
     conn = _connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         return resolve_active_ticket_at_conn(conn, agent_id, timestamp_ms)
     finally:
         conn.close()
 
 
 def resolve_item_id_by_ref_conn(conn: Any, ref_or_id: str) -> str | None:
-    """Resolve a canonical ticket ref (e.g. ``T-1234``) or item UUID to an existing board_items.id."""
+    """Resolve a canonical ticket ref (e.g. ````) or item UUID to an existing board_items.id."""
     raw = (ref_or_id or "").strip()
     if not raw:
         return None
@@ -450,6 +451,48 @@ def extract_mentions(text: str) -> list[str]:
     return seen
 
 
+def _hydrate_served_item_for_event(conn: Any, item_id: str) -> dict[str, Any] | None:
+    """Hydrate one served ActionItem payload inside the open write transaction so
+    live `lens.action-board/items` subscribers can patch the card in place with
+    zero follow-up RPCs. Fails soft (returns None) when legacy action_items is
+    absent in isolated board-only test fixtures."""
+    try:
+        from lens.domains.board.jira_sync import attach_jira_metadata_models_conn
+        from lens.domains.projects.action_columns import ColumnsCache
+        from lens.domains.projects.action_item_associations import attach_item_association_summaries
+        from lens.domains.projects.action_item_updates import (
+            batch_latest_assigned_at,
+            batch_update_summaries,
+            resolve_assigned_at,
+        )
+        from lens.domains.projects.action_items import served_item_from_row
+
+        row = conn.execute(
+            "SELECT item_json, ref_number FROM action_items WHERE id = ?",
+            (item_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        columns = ColumnsCache(conn)
+        item = served_item_from_row(conn, row)
+        latest, count = batch_update_summaries(conn, [item.id]).get(item.id, (None, 0))
+        assigned_map = batch_latest_assigned_at(conn, [item.id])
+        reviews = batch_project_active_reviews_conn(conn, [item.id])
+        item = item.model_copy(
+            update={
+                "latestUpdate": latest,
+                "updateCount": count,
+                "assignedAt": resolve_assigned_at(item, assigned_map.get(item.id)),
+                "activeReview": reviews.get(item.id),
+            }
+        )
+        item = attach_item_association_summaries(conn, columns, [item])[0]
+        item = attach_jira_metadata_models_conn(conn, [item])[0]
+        return item.model_dump(mode="json")
+    except Exception:
+        return None
+
+
 def _stage_board_event(
     conn: Any,
     *,
@@ -462,7 +505,7 @@ def _stage_board_event(
     deleted: bool = False,
     bus_message_id: str | None = None,
 ) -> dict[str, Any]:
-    """Commit one append-only board_events row sharing the T-1170 bus event ID & envelope."""
+    """Commit one append-only board_events row sharing the bus event ID & envelope."""
     from lens.bus import default_bus
     from lens.bus.envelope import actor as bus_actor
     from lens.bus.registry import BusRefused
@@ -486,6 +529,24 @@ def _stage_board_event(
     hlc = ""
     origin_dict: dict[str, Any] = {"actor": {"kind": "user", "id": effective_actor}}
 
+    bus_payload = effective_payload
+    if (
+        not deleted
+        and event_type in (
+            "item.created",
+            "item.updated",
+            "item.status_changed",
+            "item.assigned",
+            "item.reassigned",
+            "item.priority_changed",
+            "item.planning_moved",
+        )
+        and "item" not in effective_payload
+    ):
+        hydrated_item = _hydrate_served_item_for_event(conn, item_id)
+        if hydrated_item is not None:
+            bus_payload = {**effective_payload, "item": hydrated_item}
+
     if bus.registry.lane(board_lane.LANE) is not None:
         path = board_lane._db_path(conn)
         try:
@@ -495,7 +556,7 @@ def _stage_board_event(
                 board_lane.PUBLISHER,
                 board_lane.LANE,
                 event_type,
-                effective_payload,
+                bus_payload,
                 key=f"item:{item_id}",
                 actor=bus_actor("user", effective_actor or "system"),
                 cause=cause,
@@ -1208,7 +1269,7 @@ def _select_item_row(conn: Any, item_id: str) -> tuple[Any, ...] | None:
 def get_item(item_id: str) -> dict[str, Any]:
     conn = _connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         row = _select_item_row(conn, item_id)
         if row is None:
             raise ValueError(f"Unknown board item: {item_id}")
@@ -1226,7 +1287,7 @@ def list_items(
 ) -> list[dict[str, Any]]:
     conn = _connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         clauses: list[str] = []
         params: list[Any] = []
         if project_id is not None:
@@ -1305,7 +1366,7 @@ def create_item(
     now = time.time()
     conn = _connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         conn.execute("BEGIN IMMEDIATE")
         if conn.execute("SELECT 1 FROM board_items WHERE id = ?", (eff_id,)).fetchone() is not None:
             raise ValueError(f"Item already exists: {eff_id}")
@@ -1478,7 +1539,7 @@ def update_item(
     conn = _connect_ui_cache_db()
     parked_item: dict[str, Any] | None = None
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         conn.execute("BEGIN IMMEDIATE")
         row = _ensure_board_item_from_canonical_conn(conn, item_id)
         if row is None:
@@ -1871,7 +1932,7 @@ def add_link(
 
     conn = _connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         conn.execute("BEGIN IMMEDIATE")
         item_row = _select_item_row(conn, from_id)
         if item_row is None:
@@ -2218,7 +2279,7 @@ def remove_link(
     """Remove a board link and (when suppress_auto=True) write a durable suppression tombstone (§10.7)."""
     conn = _connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         conn.execute("BEGIN IMMEDIATE")
         item_row = _select_item_row(conn, item_id)
         if item_row is None:
@@ -2307,7 +2368,7 @@ def remove_link(
 def list_links(item_id: str, *, include_inactive: bool = False) -> list[dict[str, Any]]:
     conn = _connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         state_clause = "" if include_inactive else "AND state = 'active'"
         rows = conn.execute(
             f"""
@@ -2353,7 +2414,7 @@ def start_item(
     if not _is_pm_or_operator(actor, actor_role):
         conn = _connect_ui_cache_db()
         try:
-            ensure_board_v2_schema(conn)
+            ensure_board_schema(conn)
             target_agent = (agent_id or actor).strip()
             active = _find_active_in_progress_for_agent_conn(conn, target_agent)
         finally:
@@ -2402,17 +2463,17 @@ def pause_item(
 
 def _normalize_close_policy(raw: dict[str, Any] | None) -> dict[str, Any]:
     src = raw if isinstance(raw, dict) else {}
-    ui_part = src.get("earlOnlyKinds")
+    operator_only = src.get("oversightOnlyKinds")
     pm_allowed = src.get("pmAllowedKinds")
-    pm_allowed = src.get("earlCanCloseAnything")
+    operator_any = src.get("operatorCanCloseAnything")
     return {
-        "earlOnlyKinds": [str(x).strip().lower() for x in ui_part if str(x).strip()]
-        if isinstance(ui_part, list)
-        else list(DEFAULT_CLOSE_POLICY["earlOnlyKinds"]),
+        "oversightOnlyKinds": [str(x).strip().lower() for x in operator_only if str(x).strip()]
+        if isinstance(operator_only, list)
+        else list(DEFAULT_CLOSE_POLICY["oversightOnlyKinds"]),
         "pmAllowedKinds": [str(x).strip().lower() for x in pm_allowed if str(x).strip()]
         if isinstance(pm_allowed, list)
         else list(DEFAULT_CLOSE_POLICY["pmAllowedKinds"]),
-        "earlCanCloseAnything": bool(pm_allowed) if isinstance(pm_allowed, bool) else True,
+        "operatorCanCloseAnything": bool(operator_any) if isinstance(operator_any, bool) else True,
     }
 
 
@@ -2421,7 +2482,7 @@ def get_close_policy(project_id: str | None = None) -> dict[str, Any]:
     key = f"close_policy:{scope}"
     conn = _connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         row = conn.execute("SELECT value FROM board_meta WHERE key = ?", (key,)).fetchone()
         raw = json.loads(row[0]) if row and row[0] else None
         return {"projectId": scope, "policy": _normalize_close_policy(raw)}
@@ -2433,7 +2494,7 @@ def set_close_policy(
     *,
     project_id: str | None = None,
     policy: dict[str, Any],
-    actor: str = "earl",
+    actor: str = "operator",
     actor_role: str | None = "operator",
 ) -> dict[str, Any]:
     if not _is_pm_or_operator(actor, actor_role):
@@ -2444,7 +2505,7 @@ def set_close_policy(
     now = time.time()
     conn = _connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         conn.execute("BEGIN IMMEDIATE")
         conn.execute(
             """
@@ -2476,15 +2537,15 @@ def _allowed_closers_for_item(item: dict[str, Any], policy: dict[str, Any]) -> l
     subtype = str(item.get("subtype") or "").strip().lower()
     meta = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
     ui_part = str(meta.get("uiPart") or "").strip().lower()
-    ui_part = set(policy.get("earlOnlyKinds") or [])
+    operator_only = set(policy.get("oversightOnlyKinds") or [])
     pm_allowed = set(policy.get("pmAllowedKinds") or [])
-    if ui_part in ("ui", "both") and "ui" in ui_part:
-        return ["earl"]
-    if subtype in ui_part:
-        return ["earl"]
+    if ui_part in ("ui", "both") and "ui" in operator_only:
+        return ["operator"]
+    if subtype in operator_only:
+        return ["operator"]
     if subtype in pm_allowed:
-        return ["earl", "pm"] if policy.get("earlCanCloseAnything", True) else ["pm"]
-    return ["earl", "pm"] if policy.get("earlCanCloseAnything", True) else ["earl"]
+        return ["operator", "pm"] if policy.get("operatorCanCloseAnything", True) else ["pm"]
+    return ["operator", "pm"] if policy.get("operatorCanCloseAnything", True) else ["operator"]
 
 
 def _classify_close_caller(actor: str, actor_role: str | None) -> tuple[bool, bool]:
@@ -2499,7 +2560,7 @@ def _classify_close_caller(actor: str, actor_role: str | None) -> tuple[bool, bo
         return False, False
     if norm_actor in _OPERATOR_ACTORS:
         return True, False
-    if norm_actor in ("trisha", "pm") or norm_actor.startswith("pm"):
+    if norm_actor.startswith("pm"):
         return False, True
     return False, False
 
@@ -2583,7 +2644,7 @@ def _sanitize_close_note(reason: str) -> str:
 def close_item(
     *,
     item_id: str,
-    actor: str = "earl",
+    actor: str = "operator",
     actor_role: str | None = "operator",
     reason: str = "",
     outcome: str | None = None,
@@ -2593,7 +2654,7 @@ def close_item(
 ) -> dict[str, Any]:
     """Close or abandon an item atomically inside a single BEGIN IMMEDIATE transaction.
 
-    - Server-side caller authorization: the human operator (Owner) may close or
+    - Server-side caller authorization: the human operator (Operator) may close or
       abandon any ticket from any status (operator override).
     - Non-operators (PM and agents) still enforce O10 (Ready-only) and §3 project
       close policy.
@@ -2602,7 +2663,7 @@ def close_item(
     """
     conn = _connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         conn.execute("BEGIN IMMEDIATE")
         row = _ensure_board_item_from_canonical_conn(conn, item_id)
         if row is None:
@@ -2815,7 +2876,7 @@ def get_sync_config(plugin_id: str | None = None) -> dict[str, Any]:
     key = f"sync_config:{pid}"
     conn = _connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         row = conn.execute("SELECT value FROM board_meta WHERE key = ?", (key,)).fetchone()
         raw = json.loads(row[0]) if row and row[0] else {}
         mode = str(raw.get("mode") or "local_only")
@@ -2837,7 +2898,7 @@ def set_sync_config(
     *,
     plugin_id: str | None = None,
     mode: str,
-    actor: str = "earl",
+    actor: str = "operator",
     actor_role: str | None = "operator",
 ) -> dict[str, Any]:
     if not _is_pm_or_operator(actor, actor_role):
@@ -2851,7 +2912,7 @@ def set_sync_config(
     payload = {"mode": clean_mode, "lastSyncMs": None, "conflictsCount": 0, "replicaStatus": None}
     conn = _connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         conn.execute("BEGIN IMMEDIATE")
         conn.execute(
             """
@@ -2881,7 +2942,7 @@ def request_ticket_switch(
     """Agent-side mid-ticket switch request event sent to the PM (O12); never mutates status."""
     conn = _connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         conn.execute("BEGIN IMMEDIATE")
         from_row = _select_item_row(conn, from_item_id)
         to_row = _select_item_row(conn, to_item_id)
@@ -2933,7 +2994,7 @@ def start_review_round(
     moves status to in_review without changing item owner, and emits review.started."""
     conn = _connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         conn.execute("BEGIN IMMEDIATE")
         row = _select_item_row(conn, item_id)
         if row is None:
@@ -3062,7 +3123,7 @@ def record_review_verdict(
         raise ValueError("verdict must be PASS or HOLD")
     conn = _connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         conn.execute("BEGIN IMMEDIATE")
         row = _select_item_row(conn, item_id)
         if row is None:
@@ -3178,7 +3239,7 @@ def record_review_verdict(
 def list_review_rounds(item_id: str) -> list[dict[str, Any]]:
     conn = _connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         return list_review_rounds_conn(conn, item_id)
     finally:
         conn.close()
@@ -3187,7 +3248,7 @@ def list_review_rounds(item_id: str) -> list[dict[str, Any]]:
 def list_events(item_id: str, *, limit: int = 100) -> list[dict[str, Any]]:
     conn = _connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         rows = conn.execute(
             """
             SELECT id, lane, event_type, seq, origin_json, hlc, at, cause, corr, item_key, payload_json, created_at
@@ -3230,7 +3291,7 @@ def sync_legacy_action_item(
 ) -> None:
     """Keep board_items / board_aliases in sync when legacy projects.action_item_* commands
     commit, and emit the declarative item.* event on lens.action-board/items inside the same
-    BEGIN IMMEDIATE transaction (T-1297)."""
+    BEGIN IMMEDIATE transaction."""
     from lens.stores.board_schema import _extract_owner, _extract_subtype, _extract_turn_over_when
 
     item_id = str(item_dict.get("id") or "")
@@ -3410,7 +3471,7 @@ def move_item_planning(
     now = time.time()
     conn = _connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         conn.execute("BEGIN IMMEDIATE")
         row = _select_item_row(conn, item_id)
         if row is None:
@@ -3494,7 +3555,7 @@ def reorder_todo_items(
     conn = _connect_ui_cache_db()
     updated_ids: list[str] = []
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         conn.execute("BEGIN IMMEDIATE")
         for idx, iid in enumerate(clean_ids):
             row = _select_item_row(conn, iid)
@@ -3546,7 +3607,7 @@ def get_agent_nudge_pause(agent_id: str, *, now_ms: int | None = None) -> dict[s
         return {"agentId": "", "paused": False, "untilMs": None, "updatedAt": None}
     conn = _connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         row = conn.execute(
             "SELECT value FROM board_meta WHERE key = ?",
             (f"nudge_pause:{clean_agent}",),
@@ -3573,7 +3634,7 @@ def set_agent_nudge_pause(
     *,
     paused: bool,
     until_ms: int | None = None,
-    actor: str = "earl",
+    actor: str = "operator",
 ) -> dict[str, Any]:
     """O6: pause or resume Action Board nudges for a single agent."""
     clean_agent = (agent_id or "").strip()
@@ -3589,7 +3650,7 @@ def set_agent_nudge_pause(
     }
     conn = _connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         conn.execute("BEGIN IMMEDIATE")
         conn.execute(
             "INSERT OR REPLACE INTO board_meta (key, value, updated_at) VALUES (?, ?, ?)",

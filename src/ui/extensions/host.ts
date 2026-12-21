@@ -126,7 +126,7 @@ export { isSlotStateAllowed, useLayoutPortOptional } from "@/stores/workbench/la
 export { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 export { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
 export { resetReferenceDataForTests } from "@/ui/features/references/chips/referenceData";
-// The centralized modal overlay host seam (L7 / T-639 Step 6): extensions
+// The centralized modal overlay host seam (L7 / Step 6): extensions
 // register and open modals through OverlayHost via host.ts so extension UI
 // never imports @/stores directly or creates rogue document.body portals.
 export {
@@ -213,10 +213,10 @@ export { AssistantMarkdown, type AssistantMarkdownComponents } from "@/ui/featur
 // The Markdown link that opens a local path in a Files tab (and a web link in
 // the in-app browser), for a renderer that handles some links itself.
 export { MarkdownPathLink } from "@/ui/features/chat/rendering/MarkdownPathLink";
-// T-1632: analytics usage blocks shown on the ticket and Project Statistics.
+// analytics usage blocks shown on the ticket and Project Statistics.
 export { TicketAnalyticsLink } from "@/ui/features/analytics/TicketAnalyticsLink";
 export { ProjectModelUsage } from "@/ui/features/analytics/ProjectModelUsage";
-// T-1776: the Work view (usage by ticket, role, episode, review round) is Projects analytics.
+// the Work view (usage by ticket, role, episode, review round) is Projects analytics.
 export { ProjectWorkUsage } from "@/ui/features/analytics/ProjectWorkUsage";
 // A local path parsed the way MarkdownPathLink parses it, and opened in a Files tab: for a
 // surface that draws its own row for a file (a ticket's Documents) instead of the file chip.
@@ -239,7 +239,7 @@ export {
 export { AgentLaneOpened } from "@/ui/features/references/ReferenceScope";
 export { ProjectReferenceScope, ReferenceAnchor, ReferenceLink, ReferenceScope, ReferenceText } from "@/ui/features/references/ReferenceLink";
 export { useProjectReferenceScope } from "@/ui/features/references/useProjectReferenceScope";
-// Every chip that names a ticket, decision, file, agent or channel peeks on hover (Owner 2026-11-25).
+// Every chip that names a ticket, decision, file, agent or channel peeks on hover.
 export { openReferenceOverlay } from "@/ui/features/references/chips/referenceOverlay";
 export {
   DecisionChip,
@@ -254,7 +254,7 @@ export { registerWorkspaceTicketsView } from "@/plugin/workspaceTicketsDoor";
 // Open a task (T-24) in a right-panel tab of its own.
 export { useOpenTaskTab, useOpenTaskTabOptional, useOpenTaskTabReplacing } from "@/plugin/taskDiscussionSideOpen";
 // Actionables: everything waiting on the person for a project, one source for
-// the Overview, the inbox and a header mark (Owner 2026-11-25).
+// the Overview, the inbox and a header mark.
 export {
   PERSON_ASSIGNEES,
   entryAsksPerson,
@@ -548,7 +548,7 @@ export {
   type SubagentParentSource,
 } from "@/ui/features/subagents";
 
-// T-646 Roles tab: the one shared role list, this project's role setup, the
+// Roles tab: the one shared role list, this project's role setup, the
 // role-switch seat the agent runtime fills, and the project skill files.
 export {
   addJobRole,
@@ -620,10 +620,17 @@ export {
   type RoleAgentConfigSetScopeInput,
   type RoleAgentDriver,
   type RoleAgentRef,
+  type RoleAgentToolRequirement,
+  type RoleAgentToolRequirementSource,
+  type RoleAgentToolRequirementsResult,
   type RoleInstructionsSource,
   type RoleJob,
   type RoleJobKind,
   type RoleJobRun,
+  type RoleMcpGrantEffectiveProvider,
+  type RoleMcpGrantEffectiveResult,
+  type RoleMcpGrantEffectiveTool,
+  type RoleMcpGrantEntry,
   type RoleMcpServerEntry,
   type RoleMcpServerSpec,
   type RoleMemberAccountSummary,
@@ -693,7 +700,7 @@ export {
 } from "@/stores/extensions/extensionRuntime";
 export type { ProjectSkillFile, TeamRulesFile } from "@/runtime/types/projects";
 
-// Iteration 6 Nerve Center pages (T-808): search inside a project's pages,
+// Iteration 6 Nerve Center pages: search inside a project's pages,
 // sections, templates, create a page, Mark read and decision backlinks. A
 // refused call throws ProjectPageRefusedError (code + plain message).
 export {

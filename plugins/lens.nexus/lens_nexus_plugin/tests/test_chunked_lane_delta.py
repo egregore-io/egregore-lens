@@ -15,7 +15,7 @@ from lens_nexus_plugin.tests.test_gateway_recording_hook import hook_page
 
 @pytest.mark.parametrize("manifest", [hook_page, processing_page], ids=["hook", "processing"])
 @pytest.mark.parametrize(("new", "page", "expected_reads"), [
-    # T-946: the one-row probe settles a lone chunked manifest at the start of
+    # the one-row probe settles a lone chunked manifest at the start of
     # the next revision; otherwise one full page follows and reaches the copy.
     ([(7, 2, True)], 80, [1]),
     ([(7, 0, False), (7, 3, True)], 80, [1, 7]),

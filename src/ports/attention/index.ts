@@ -50,13 +50,13 @@ export type WaitingAgentSource = {
   subscribe(listener: () => void): () => void;
 };
 
-/** An agent that cannot go on until the person does something about it (T-480 item 4):
- * its harness sits on a setup or sign-in screen (T-546), or it is alive but takes no
- * input (T-547). Health only: nothing here answers on the person's behalf. */
+/** An agent that cannot go on until the person does something about it (item 4):
+ * its harness sits on a setup or sign-in screen, or it is alive but takes no
+ * input. Health only: nothing here answers on the person's behalf. */
 export type AgentHealthAlert = {
   key: string;
   kind: "setup" | "unreachable";
-  /** One line, such as "nimbus needs setup in its terminal". */
+  /** One line, such as "peer needs setup in its terminal". */
   title: string;
   detail?: string;
   agent: WaitingAgentRequest["agent"];

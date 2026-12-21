@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-// T-910 story 3: the native chat's terminal door is in its composer (main-v4 "Terminal door ·
-// open Timber · Shell (already open: jumps to it)"), not a Shell pill in the chat's header row.
+// story 3: the native chat's terminal door is in its composer (main design "Terminal door ·
+// open Sender · Shell (already open: jumps to it)"), not a Shell pill in the chat's header row.
 // A chat with no session yet opens the window's Main shell.
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";

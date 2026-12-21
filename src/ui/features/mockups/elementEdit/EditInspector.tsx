@@ -1,4 +1,4 @@
-// T-1773: the inspector (edit-element-v1). Desktop: docked on the right in the Notes panel's place
+// the inspector (edit-element design). Desktop: docked on the right in the Notes panel's place
 // (option 1). Phone: a bottom sheet behind section chips, with 44 px targets. Every field makes one
 // change in the change set; nothing here writes a file.
 import { type ReactNode, useEffect, useRef, useState } from "react";

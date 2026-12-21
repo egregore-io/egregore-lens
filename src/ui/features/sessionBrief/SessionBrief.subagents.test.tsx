@@ -9,8 +9,8 @@ afterEach(cleanup);
 function makeContract(subagents: SessionBriefContract["tasks"]["subagents"]): SessionBriefContract {
   return {
     hero: {
-      name: "harbor",
-      avatar: { kind: "identicon", seed: "harbor" },
+      name: "helper",
+      avatar: { kind: "identicon", seed: "helper" },
       status: { state: "online", label: "online" },
       provenance: { id: "codex", logo: { kind: "text", value: "CX" }, title: "Codex" },
     },

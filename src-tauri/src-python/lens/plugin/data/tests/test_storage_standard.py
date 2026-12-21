@@ -1,4 +1,4 @@
-"""Tests for T-1896 Slice 1: Lens storage standard (registry, swappable backend, retention, versioning, relational door)."""
+"""Tests for Slice 1: Lens storage standard (registry, swappable backend, retention, versioning, relational door)."""
 from __future__ import annotations
 
 import time
@@ -389,7 +389,7 @@ def test_legacy_plugin_sqlite_adoption_preserves_data(
 
 
 def test_no_direct_sqlite_connect_bypasses_repo_wide() -> None:
-    """T-1896 CI conformance guard: every SQLite connection across Lens core,
+    """CI conformance guard: every SQLite connection across Lens core,
     domains, and bundled plugins must flow through ``lens.plugin.data.engine``."""
     import re
 
@@ -416,7 +416,7 @@ def test_no_direct_sqlite_connect_bypasses_repo_wide() -> None:
 def test_legacy_adoption_fail_closed_retry_and_concurrent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """T-1896 r1: legacy adoption fails closed (keeps legacy file authoritative,
+    """legacy adoption fails closed (keeps legacy file authoritative,
     never creates empty canonical DB), retries cleanly on next registration,
     and serializes concurrent adopters with unique staging files."""
     import os
@@ -538,7 +538,7 @@ def test_legacy_adoption_fail_closed_retry_and_concurrent(
 def test_shared_write_requires_explicit_grant(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """T-1896 r1: non-owner writes on a shared_access='read_write' store MUST be
+    """non-owner writes on a shared_access='read_write' store MUST be
     denied when no grant row exists, allowed only after explicit grant=True, and
     denied again when revoked."""
     emitted: list[dict[str, Any]] = []
@@ -581,7 +581,7 @@ def test_shared_write_requires_explicit_grant(
 def test_asks_bind_and_first_read_off_loop(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """T-1896 r1: lens.nexus register(host) binds lens.nexus/asks to its canonical
+    """lens.nexus register(host) binds lens.nexus/asks to its canonical
     BackendHost.data store (no store_rebind conflict), preserves adopted legacy asks
     on first asks_list read, and executes SQLite init/prune/read off the asyncio loop."""
     import asyncio
@@ -770,7 +770,7 @@ def _seed_legacy_read_marks(tmp_path: Path, value: str = "anchor-99") -> tuple[P
 def test_adoption_publication_final_on_cleanup_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """T-1896 r2/r3 probe 1: once os.link publishes canonical, publication is final —
+    """r3 probe 1: once os.link publishes canonical, publication is final —
     a post-publish staging unlink failure logs adopt_cleanup_failed, renames legacy to
     <name>.migrated, and NEVER reverts back to the legacy path."""
     emitted: list[dict[str, Any]] = []
@@ -809,7 +809,7 @@ def test_adoption_publication_final_on_cleanup_failure(
 def test_stale_engine_reresolves_after_startup_adoption(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """T-1896 r2/r3 probe 2: if engine A fell back after a transient publish failure and
+    """r3 probe 2: if engine A fell back after a transient publish failure and
     engine B later adopts and renames legacy -> .migrated, engine A re-resolves stale
     cached paths (both new and pre-held handles) to canonical on open."""
     import os
@@ -859,7 +859,7 @@ def test_stale_engine_reresolves_after_startup_adoption(
 def test_refuses_adoption_while_legacy_open_and_preserves_pragmas_and_queued_writes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """T-1896 r3 probes 3 & 5 (Tester's test_legacy_reader + test_queued rewritten for
+    """probes 3 & 5 (Sender's test_legacy_reader + test_queued rewritten for
     startup-once exclusive adoption):
     - When another connection/process holds the legacy DB open, adoption refuses
       immediately (reason=legacy_in_use) without creating canonical or renaming legacy.
@@ -920,7 +920,7 @@ def test_refuses_adoption_while_legacy_open_and_preserves_pragmas_and_queued_wri
 def test_migrated_rollback_copy_stays_writable_for_downgrade(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """T-1896 r3 probe 4 (Tester's test_downgrade rewritten for .migrated rename design):
+    """probe 4 (Sender's test_downgrade rewritten for.migrated rename design):
     After adoption, legacy is renamed to <name>.migrated with NO read-only chmod.
     A downgrade that restores <name>.migrated back to the legacy path can read and
     write it immediately without OperationalError."""

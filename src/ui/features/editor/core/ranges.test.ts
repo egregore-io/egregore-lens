@@ -85,7 +85,7 @@ describe("tracked ranges, freeze, and replaceRange", () => {
     if (res.status !== "ok") throw new Error("expected ok");
     const tracked = res.range;
 
-    // Unsaved at v0 (savedVersion is null) -> unsaved
+    // Unsaved at revision 0 (savedVersion is null) -> unsaved
     expect(tracked.freeze()).toEqual({ status: "unsaved", version: 0, savedVersion: null });
 
     // Edit before range shifts it
@@ -102,7 +102,7 @@ describe("tracked ranges, freeze, and replaceRange", () => {
       text: "world",
     });
 
-    // Save acknowledgment at v1 allows freeze
+    // Save acknowledgment at revision 1 allows freeze
     expect(doc.acknowledgeSaved({ version: 1, revision: "rev-1" })).toBe("ok");
     const frozen = tracked.freeze();
     expect("quote" in frozen).toBe(true);
@@ -116,18 +116,18 @@ describe("tracked ranges, freeze, and replaceRange", () => {
     expect(tracked.current()).toEqual({ status: "released" });
 
     // Deleting tracked range marks it deleted
-    const r2 = doc.trackRange({ from: 0, to: 9 });
-    expect(r2.status).toBe("ok");
-    if (r2.status !== "ok") throw new Error("expected ok");
+    const secondResult = doc.trackRange({ from: 0, to: 9 });
+    expect(secondResult.status).toBe("ok");
+    if (secondResult.status !== "ok") throw new Error("expected ok");
     doc.replaceRange({ target: { from: 0, to: 9 }, expectText: "greetings", insert: "" });
-    expect(r2.range.current()).toEqual({ status: "deleted" });
+    expect(secondResult.range.current()).toEqual({ status: "deleted" });
     expect(
-      doc.replaceRange({ target: r2.range, expectText: "greetings", insert: "hi" }),
+      doc.replaceRange({ target: secondResult.range, expectText: "greetings", insert: "hi" }),
     ).toEqual({ status: "stale", reason: "range-deleted" });
 
     doc.dispose({ unsaved: "consumer-owns" });
-    expect(r2.range.current()).toEqual({ status: "disposed" });
-    expect(r2.range.freeze()).toEqual({ status: "disposed" });
+    expect(secondResult.range.current()).toEqual({ status: "disposed" });
+    expect(secondResult.range.freeze()).toEqual({ status: "disposed" });
   });
 
   it("enforces 10-step replaceRange validation, WeakMap ownership, and single-Undo atomicity", () => {

@@ -1,10 +1,9 @@
 # Header Contract — standard-contract spec
 
-Status: SPEC v1 for beatrice to implement verbatim · 2026-07-04 · cara (consumer:
-threads-redesign #38) · liv ratifies · Owner-directed
-Companion brief: `internal/msg/beatrice/header-contract-brief.md` (constraints
+Status: SPEC v1 for reviewer to implement verbatim · 2026-07-04 · author (consumer:
+threads-redesign #38) · editor ratifies · Operator-directed
 there stand; this doc pins the SHAPE).
-> **Tracker** · row H0 · stage: **🟩 DONE** · spec: cara · build: beatrice
+> **Tracker** · row H0 · stage: **🟩 DONE** · spec: author · build: reviewer
 > 🟩 ENFORCED — `buildHeaderContract` + both-door gate + I-tests; pixel-identical live gate. The reference implementation.
 > Hub: [00-index.md](./00-index.md) · Burn-down: [PROD-READINESS.md](./PROD-READINESS.md)
 
@@ -125,7 +124,7 @@ only.
 
 ## 5. Manifest plugin bind seam
 
-Status: ENFORCED on main path (Indigo integration, 2026-07-06).
+Status: ENFORCED on main path (Integrator integration, 2026-07-06).
 
 The nexus channel meta (topic line + `◇ N members` + `● active` pills) is the
 reference right-zone consumer. Manifest plugins expose this existing header seat

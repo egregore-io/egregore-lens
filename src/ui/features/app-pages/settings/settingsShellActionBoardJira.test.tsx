@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Integration: T-1768 phase 2, the Action Board settings page and each
+// Integration: phase 2, the Action Board settings page and each
 // project's Jira routing, registered by the real bundled lens.action-board
 // extension and driven through the Settings shell.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";

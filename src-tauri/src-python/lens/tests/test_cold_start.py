@@ -1,4 +1,4 @@
-"""Regression tests for T-1824 cold-start optimizations.
+"""Regression tests for cold-start optimizations.
 
 Covers:
 1. Cache-first ``scaffolds.providers``: returns from RAM/disk cache without
@@ -283,7 +283,7 @@ print(json.dumps({
 
 
 def test_plugins_interop_bootstrap_and_tools_list_complete_without_warmup(tmp_path: Path) -> None:
-    """T-1824 r2: plugins.interop_bootstrap and plugins.tools_list must see all
+    """plugins.interop_bootstrap and plugins.tools_list must see all
     bundled plugins and tools immediately after construct_services_fast() with
     zero prior background warmup."""
     script = r"""
@@ -334,7 +334,7 @@ print(json.dumps({
 
 
 def test_lazy_dispatch_waits_for_slow_init_and_post_init_hooks() -> None:
-    """T-1824 r2: even after CommandService.__new__ inserts wires into _REGISTRY,
+    """even after CommandService.__new__ inserts wires into _REGISTRY,
     concurrent dispatches (both namespaced and bare) must wait until __init__ and
     post-init hooks finish before invoking the command."""
     snapshot = dict(command_runtime._LAZY_DOMAIN_LOADERS)
@@ -405,7 +405,7 @@ def test_lazy_dispatch_waits_for_slow_init_and_post_init_hooks() -> None:
 def test_list_providers_rebuilds_when_cached_model_fails_validation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """T-1824 r2 nit: corrupt model row inside valid JSON cache falls back to local rebuild."""
+    """nit: corrupt model row inside valid JSON cache falls back to local rebuild."""
     cache_path = tmp_path / "provider-catalog-cache.json"
     monkeypatch.setattr(provider_catalog, "_catalog_cache_path", lambda: cache_path)
     provider_catalog.reset_provider_catalog_cache_for_tests()
@@ -436,7 +436,7 @@ def test_list_providers_rebuilds_when_cached_model_fails_validation(
 def test_transient_import_deadlock_does_not_mark_plugin_failed_and_retries(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """T-1846: a transient _DeadlockError during plugin backend import must not
+    """a transient _DeadlockError during plugin backend import must not
     permanently mark the plugin FAILED for the session — subsequent calls retry
     and load the plugin cleanly."""
     import importlib
@@ -536,7 +536,7 @@ def test_transient_import_deadlock_does_not_mark_plugin_failed_and_retries(
 
 
 def test_concurrent_first_calls_across_domains_50_runs_zero_failures(tmp_path: Path) -> None:
-    """T-1846: serialize lazy domain loading behind one re-entrant lock and
+    """serialize lazy domain loading behind one re-entrant lock and
     initialize lens.schemas eagerly before concurrent RPCs; 50 runs of concurrent
     first calls across domains must complete with 0 failures and 0 deadlocks."""
     # 1. Verify construct_services_fast() initializes lens.schemas eagerly and

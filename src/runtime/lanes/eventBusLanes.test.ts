@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /**
- * T-1481: Verify new core push lanes (sessions, projects, comments, controls),
+ * Verify new core push lanes (sessions, projects, comments, controls),
  * Action Board compact delta refresh (changesSince), and Nexus compact.settled push.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -127,7 +127,7 @@ describe("event bus push lanes", () => {
       }
       throw new Error(`Unexpected poll call: ${verb}`);
     });
-    const member = { name: "vector", agentId: "a_vector", sessionId: "s_vector", node: null };
+    const member = { name: "verifier", agentId: "a_verifier", sessionId: "s_verifier", node: null };
     const ui = {
       store: {
         getSnapshot: () => ({
@@ -142,7 +142,7 @@ describe("event bus push lanes", () => {
       ctx: { backend: { invoke } },
     } as unknown as NexusUi;
 
-    const settling = compactLane(ui, "vector", member, "http://127.0.0.1:4200");
+    const settling = compactLane(ui, "verifier", member, "http://127.0.0.1:4200");
     await flush();
 
     // Push compact.settled on lens.nexus/agents; compact_status is never called!

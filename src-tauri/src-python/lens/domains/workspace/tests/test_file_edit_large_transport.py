@@ -1,6 +1,6 @@
-"""T-517: a large file edited in Files must save whole, never as the bridge's preview.
+"""a large file edited in Files must save whole, never as the bridge's preview.
 
-Bravo's audit: a 676,908-byte linked-workspace file opened for Edit arrived in the
+Reviewer's audit: a 676,908-byte linked-workspace file opened for Edit arrived in the
 renderer as 500,000 characters plus the Electron bridge's truncation note, while
 the grant held the hash of the full file. The save then replaced the file with
 that 500,103-byte buffer and lost the tail.
@@ -31,7 +31,7 @@ END_MARKER = "// END-OF-FILE-MARKER-T517\n"
 
 
 def _large_source() -> bytes:
-    """Bravo's fixture shape: 16,000 lines of about 42 ASCII characters and an end marker."""
+    """Reviewer's fixture shape: 16,000 lines of about 42 ASCII characters and an end marker."""
     lines = [f"export const value{index:05d} = {index * 7:08d}; // filler\n" for index in range(16000)]
     data = ("".join(lines) + END_MARKER).encode("utf-8")
     assert electron_bridge.MAX_BRIDGE_STRING_CHARS < len(data) <= file_edit.MAX_EDIT_BYTES
@@ -146,7 +146,7 @@ def test_a_read_that_cannot_cross_whole_says_it_is_truncated(tmp_path, monkeypat
 
 def test_compaction_leaves_undeclared_flags_alone() -> None:
     # Only results that declare ``lens_transport`` are marked; another payload's
-    # ``truncated`` may mean a tree's depth or a list's rows (Bravo, c21db3c3).
+    # ``truncated`` may mean a tree's depth or a list's rows (Reviewer, c21db3c3).
     payload = {"contents": "x" * 30, "truncated": False, "content_hash": "sha256:abc"}
     compacted = electron_bridge.compact_for_bridge(payload, max_string_chars=10)
     assert compacted["truncated"] is False

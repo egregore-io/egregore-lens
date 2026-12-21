@@ -51,7 +51,7 @@ const OWNER_LINK: PeerLink = {
 };
 
 const TALK_LINK: PeerLink = {
-  node: "milan",
+  node: "outpost",
   direction: "outbound",
   mode: "talk",
   generation: 1,
@@ -65,7 +65,7 @@ const TALK_LINK: PeerLink = {
 
 const LOCAL_MEMBER: NexusMember = {
   agentId: "a_shared",
-  name: "bravo",
+  name: "checker",
   sessionId: "s_shared",
   kind: "agent",
   agent: "claude",
@@ -76,7 +76,7 @@ const LOCAL_MEMBER: NexusMember = {
 
 const OWNER_REMOTE_MEMBER: NexusMember = {
   agentId: "a_shared",
-  name: "bravo@laptop",
+  name: "checker@laptop",
   sessionId: "s_shared",
   kind: "agent",
   agent: "claude",
@@ -85,21 +85,21 @@ const OWNER_REMOTE_MEMBER: NexusMember = {
   currentWork: "Running checks",
   remote: true,
   node: "laptop",
-  remoteName: "bravo",
+  remoteName: "checker",
 };
 
-const TALK_REMOTE_ALICE: NexusMember = {
-  agentId: "a_milan",
-  name: "alice@milan",
-  sessionId: "s_milan",
+const TALK_REMOTE_APPROVER: NexusMember = {
+  agentId: "a_outpost",
+  name: "approver@outpost",
+  sessionId: "s_outpost",
   kind: "agent",
   agent: "codex",
   role: null,
   presence: "online",
   currentWork: "Reviewing",
   remote: true,
-  node: "milan",
-  remoteName: "alice",
+  node: "outpost",
+  remoteName: "approver",
 };
 
 const OWNER_REMOTE_RUNTIME: NexusRuntime = {
@@ -115,14 +115,14 @@ const OWNER_REMOTE_RUNTIME: NexusRuntime = {
 };
 
 const TALK_REMOTE_RUNTIME: NexusRuntime = {
-  agentId: "a_milan",
-  runtimeId: "s_milan",
+  agentId: "a_outpost",
+  runtimeId: "s_outpost",
   harness: "codex",
   transport: "pty",
   presence: "online",
   active: true,
   remote: true,
-  node: "milan",
+  node: "outpost",
   capabilities: ["prompt", "observe", "attach"],
 };
 
@@ -133,7 +133,7 @@ function makeHarness(options?: {
   agentLifecycleAuthorized?: boolean;
   extraInvoke?: (verb: string, args?: Record<string, unknown>) => Promise<unknown> | unknown;
 }) {
-  const members = options?.members ?? [LOCAL_MEMBER, OWNER_REMOTE_MEMBER, TALK_REMOTE_ALICE];
+  const members = options?.members ?? [LOCAL_MEMBER, OWNER_REMOTE_MEMBER, TALK_REMOTE_APPROVER];
   const runtimes = options?.runtimes ?? [OWNER_REMOTE_RUNTIME, TALK_REMOTE_RUNTIME];
   const links = options?.links ?? [OWNER_LINK, TALK_LINK];
   const openSurface = vi.fn();
@@ -150,7 +150,7 @@ function makeHarness(options?: {
         writeAuthenticated: true,
         agentLifecycleAuthorized: options?.agentLifecycleAuthorized ?? true,
         gatewayUrl: GATEWAY_URL,
-        localOperatorName: "operator",
+        localOperatorName: "supervisorlogin",
         localOperatorProject: "default",
         recordingMode: "gateway",
         sourceGeneration: "gen-1",
@@ -354,7 +354,7 @@ describe("Owner remote parity & terminal attach", () => {
 
       // Owner remote runComposerCompact forwards node to backend compact
       const outcome = await h.ui.runComposerCompact(
-        "bravo@laptop",
+        "checker@laptop",
         {
           agentId: "a_shared",
           sessionId: "s_shared",
@@ -369,7 +369,7 @@ describe("Owner remote parity & terminal attach", () => {
       expect(h.invoke).toHaveBeenCalledWith(
         "compact",
         expect.objectContaining({
-          name: "bravo@laptop",
+          name: "checker@laptop",
           agentId: "a_shared",
           sessionId: "s_shared",
           expectedGatewayUrl: GATEWAY_URL,
@@ -378,7 +378,7 @@ describe("Owner remote parity & terminal attach", () => {
       );
 
       // Owner remote steerSession forwards node to backend steer
-      await h.ui.steerSession("bravo@laptop", "adjust course", "steer-owner-1", {
+      await h.ui.steerSession("checker@laptop", "adjust course", "steer-owner-1", {
         agentId: "a_shared",
         sessionId: "s_shared",
         gatewayUrl: GATEWAY_URL,
@@ -387,7 +387,7 @@ describe("Owner remote parity & terminal attach", () => {
       expect(h.invoke).toHaveBeenCalledWith(
         "steer",
         expect.objectContaining({
-          name: "bravo@laptop",
+          name: "checker@laptop",
           agentId: "a_shared",
           sessionId: "s_shared",
           expectedGatewayUrl: GATEWAY_URL,
@@ -401,12 +401,12 @@ describe("Owner remote parity & terminal attach", () => {
       h.invoke.mockClear();
       expect(() =>
         h.ui.runComposerCompact(
-          "alice@milan",
+          "approver@outpost",
           {
-            agentId: "a_milan",
-            sessionId: "s_milan",
+            agentId: "a_outpost",
+            sessionId: "s_outpost",
             gatewayUrl: GATEWAY_URL,
-            node: "milan",
+            node: "outpost",
           },
           {},
           "no-note",
@@ -425,7 +425,7 @@ describe("Owner remote parity & terminal attach", () => {
           <Conversation
             params={{
               mode: "session",
-              target: "bravo@laptop",
+              target: "checker@laptop",
               gatewayUrl: GATEWAY_URL,
               agentId: "a_shared",
               sessionId: "s_shared",
@@ -446,7 +446,7 @@ describe("Owner remote parity & terminal attach", () => {
           expect(hConv.invoke).toHaveBeenCalledWith(
             "compact",
             expect.objectContaining({
-              name: "bravo@laptop",
+              name: "checker@laptop",
               agentId: "a_shared",
               sessionId: "s_shared",
               node: "laptop",
@@ -459,11 +459,11 @@ describe("Owner remote parity & terminal attach", () => {
           <Conversation
             params={{
               mode: "session",
-              target: "alice@milan",
+              target: "approver@outpost",
               gatewayUrl: GATEWAY_URL,
-              agentId: "a_milan",
-              sessionId: "s_milan",
-              node: "milan",
+              agentId: "a_outpost",
+              sessionId: "s_outpost",
+              node: "outpost",
             }}
             active={true}
             updateParams={vi.fn()}
@@ -504,7 +504,7 @@ describe("Owner remote parity & terminal attach", () => {
         }
       ).switchSessionMode;
 
-      const res = await switchFn.call(h.ui, "bravo@laptop", "headless", {
+      const res = await switchFn.call(h.ui, "checker@laptop", "headless", {
         agentId: "a_shared",
         sessionId: "s_shared",
         gatewayUrl: GATEWAY_URL,
@@ -520,7 +520,7 @@ describe("Owner remote parity & terminal attach", () => {
       expect(h.invoke).toHaveBeenCalledWith(
         "switch_mode",
         expect.objectContaining({
-          name: "bravo@laptop",
+          name: "checker@laptop",
           agentId: "a_shared",
           sessionId: "s_shared",
           expectedGatewayUrl: GATEWAY_URL,
@@ -532,11 +532,11 @@ describe("Owner remote parity & terminal attach", () => {
       // Talk link MUST be blocked with zero backend calls
       h.invoke.mockClear();
       await expect(
-        switchFn.call(h.ui, "alice@milan", "headless", {
-          agentId: "a_milan",
-          sessionId: "s_milan",
+        switchFn.call(h.ui, "approver@outpost", "headless", {
+          agentId: "a_outpost",
+          sessionId: "s_outpost",
           gatewayUrl: GATEWAY_URL,
-          node: "milan",
+          node: "outpost",
         }),
       ).rejects.toThrow(/owner/i);
       expect(h.invoke.mock.calls.filter(([verb]) => verb === "switch_mode")).toHaveLength(0);
@@ -576,16 +576,16 @@ describe("Owner remote parity & terminal attach", () => {
 
       // 2. Talk remote member is strictly blocked for runAgentLifecycleAction, killAgent, deleteAgent
       h.invoke.mockClear();
-      await expect(h.ui.runAgentLifecycleAction(TALK_REMOTE_ALICE, "stop")).rejects.toThrow(/owner/i);
+      await expect(h.ui.runAgentLifecycleAction(TALK_REMOTE_APPROVER, "stop")).rejects.toThrow(/owner/i);
       await expect(
-        h.ui.killAgent(TALK_REMOTE_ALICE.agentId!, { node: "milan" }),
+        h.ui.killAgent(TALK_REMOTE_APPROVER.agentId!, { node: "outpost" }),
       ).rejects.toThrow(/remote/i);
       await expect(
-        h.ui.deleteAgentConfirmed(TALK_REMOTE_ALICE.agentId!, TALK_REMOTE_ALICE.name, {
+        h.ui.deleteAgentConfirmed(TALK_REMOTE_APPROVER.agentId!, TALK_REMOTE_APPROVER.name, {
           gatewayUrl: GATEWAY_URL,
-          agentId: TALK_REMOTE_ALICE.agentId!,
-          sessionId: TALK_REMOTE_ALICE.sessionId,
-          node: "milan",
+          agentId: TALK_REMOTE_APPROVER.agentId!,
+          sessionId: TALK_REMOTE_APPROVER.sessionId,
+          node: "outpost",
         }),
       ).rejects.toThrow(/remote/i);
       expect(
@@ -594,7 +594,7 @@ describe("Owner remote parity & terminal attach", () => {
         ),
       ).toHaveLength(0);
 
-      // 3. killAgent and deleteAgentConfirmed pass node for Owner remote and DO NOT tombstone local same-ID bravo
+      // 3. killAgent and deleteAgentConfirmed pass node for Owner remote and DO NOT tombstone local same-ID checker
       await h.ui.killAgent(OWNER_REMOTE_MEMBER.agentId!, { node: "laptop" });
       expect(h.invoke).toHaveBeenCalledWith(
         "kill_agent",
@@ -616,8 +616,8 @@ describe("Owner remote parity & terminal attach", () => {
         }),
       );
       const afterMembers = h.ui.store.getSnapshot().members;
-      expect(afterMembers.some((m) => m.name === "bravo" && !m.remote)).toBe(true);
-      expect(afterMembers.some((m) => m.name === "bravo@laptop")).toBe(false);
+      expect(afterMembers.some((m) => m.name === "checker" && !m.remote)).toBe(true);
+      expect(afterMembers.some((m) => m.name === "checker@laptop")).toBe(false);
 
       // 4. RailSection AgentContextMenu shows lifecycle & switch mode for Owner remote, hides for Talk remote
       const h2 = makeHarness();
@@ -628,7 +628,7 @@ describe("Owner remote parity & terminal attach", () => {
         render(<Rail />);
 
         fireEvent.click(screen.getByRole("button", { name: "Remote · laptop" }));
-        const ownerRow = await screen.findByRole("button", { name: /bob@laptop/i });
+        const ownerRow = await screen.findByRole("button", { name: /checker@laptop/i });
         fireEvent.contextMenu(ownerRow, { clientX: 40, clientY: 80 });
         expect(await screen.findByRole("menuitem", { name: "Restart agent" })).toBeTruthy();
         expect(screen.getByRole("menuitem", { name: "Stop agent" })).toBeTruthy();
@@ -654,8 +654,8 @@ describe("Owner remote parity & terminal attach", () => {
           fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
         }
 
-        fireEvent.click(await screen.findByRole("button", { name: "Remote · milan" }));
-        const talkRow = await screen.findByRole("button", { name: /alice@milan/i });
+        fireEvent.click(await screen.findByRole("button", { name: "Remote · outpost" }));
+        const talkRow = await screen.findByRole("button", { name: /approver@outpost/i });
         fireEvent.contextMenu(talkRow, { clientX: 40, clientY: 120 });
         expect(await screen.findByRole("menuitem", { name: "Open DM in main" })).toBeTruthy();
         expect(screen.queryByRole("menuitem", { name: "Restart agent" })).toBeNull();
@@ -720,9 +720,9 @@ describe("Owner remote parity & terminal attach", () => {
           return {
             agentId: LOCAL_MEMBER.agentId,
             sessionId: LOCAL_MEMBER.sessionId,
-            runtimeId: "runtime-local-bravo",
-            adapterGeneration: "adapter-local-bravo",
-            catalogRevision: "catalog-local-bravo",
+            runtimeId: "runtime-local-checker",
+            adapterGeneration: "adapter-local-checker",
+            catalogRevision: "catalog-local-checker",
             availability: "selectable",
             models: [{ id: "local-model", displayName: "Local model" }],
           };
@@ -731,7 +731,7 @@ describe("Owner remote parity & terminal attach", () => {
           deleted = true;
           return { ok: true };
         }
-        if (verb === "members" && deleted) return { members: [LOCAL_MEMBER, TALK_REMOTE_ALICE] };
+        if (verb === "members" && deleted) return { members: [LOCAL_MEMBER, TALK_REMOTE_APPROVER] };
       },
     });
     const local = { gatewayUrl: GATEWAY_URL, agentId: "a_shared", sessionId: "s_shared" };
@@ -746,7 +746,7 @@ describe("Owner remote parity & terminal attach", () => {
       const activeBefore = h.ui.activeLane();
       expect(activeBefore).toMatchObject({ mode: "session", target: LOCAL_MEMBER.name, ...local });
       const { catalog: localCatalog } = await h.ui.refreshSessionModelCatalog(LOCAL_MEMBER.name, local);
-      expect(localCatalog?.catalogRevision).toBe("catalog-local-bravo");
+      expect(localCatalog?.catalogRevision).toBe("catalog-local-checker");
       // Reading model state registers the peer binding just as mounting its pane does.
       expect.soft(h.ui.sessionModelSnapshot(OWNER_REMOTE_MEMBER.name, peer).catalog).toBeNull();
       h.openSurface.mockClear();
@@ -795,7 +795,7 @@ describe("Owner remote parity & terminal attach", () => {
 
   it("carries node in agentTerminalEndpoint + terminalProvider and un-gates terminalDoor/Brief terminal for Owner remote headed agents only", async () => {
     // 1. Pure endpoint + provider forwarding of node
-    const remoteEndpoint = agentTerminalEndpoint("bravo@laptop", {
+    const remoteEndpoint = agentTerminalEndpoint("checker@laptop", {
       gatewayUrl: GATEWAY_URL,
       agentId: "a_shared",
       sessionId: "s_shared",
@@ -828,7 +828,7 @@ describe("Owner remote parity & terminal attach", () => {
         <FramedConversation
           params={{
             mode: "session",
-            target: "bravo@laptop",
+            target: "checker@laptop",
             gatewayUrl: GATEWAY_URL,
             agentId: "a_shared",
             sessionId: "s_shared",
@@ -840,7 +840,7 @@ describe("Owner remote parity & terminal attach", () => {
       );
       const door = await screen.findByTestId("composer-terminal-door");
       fireEvent.click(door);
-      const dialog = await screen.findByRole("dialog", { name: "Open bravo@laptop's terminal?" });
+      const dialog = await screen.findByRole("dialog", { name: "Open checker@laptop's terminal?" });
       fireEvent.click(within(dialog).getByRole("button", { name: "Open terminal" }));
       expect((await screen.findByTestId("terminal-pane-stub")).textContent).toBe(
         `session:${JSON.stringify([GATEWAY_URL, "a_shared", "s_shared", "laptop"])}`,
@@ -852,11 +852,11 @@ describe("Owner remote parity & terminal attach", () => {
         <FramedConversation
           params={{
             mode: "session",
-            target: "alice@milan",
+            target: "approver@outpost",
             gatewayUrl: GATEWAY_URL,
-            agentId: "a_milan",
-            sessionId: "s_milan",
-            node: "milan",
+            agentId: "a_outpost",
+            sessionId: "s_outpost",
+            node: "outpost",
           }}
           active={true}
           updateParams={vi.fn()}
@@ -870,7 +870,7 @@ describe("Owner remote parity & terminal attach", () => {
       const ownerBrief = render(
         <AgentBrief
           ui={h.ui}
-          name="bravo@laptop"
+          name="checker@laptop"
           gatewayUrl={GATEWAY_URL}
           authority={{
             agentId: "a_shared",
@@ -898,13 +898,13 @@ describe("Owner remote parity & terminal attach", () => {
       const talkBrief = render(
         <AgentBrief
           ui={h.ui}
-          name="alice@milan"
+          name="approver@outpost"
           gatewayUrl={GATEWAY_URL}
           authority={{
-            agentId: "a_milan",
-            sessionId: "s_milan",
+            agentId: "a_outpost",
+            sessionId: "s_outpost",
             gatewayUrl: GATEWAY_URL,
-            node: "milan",
+            node: "outpost",
           }}
         />,
       );

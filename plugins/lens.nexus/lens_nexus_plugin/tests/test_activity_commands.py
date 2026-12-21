@@ -1,4 +1,4 @@
-"""agent_activity_history (T-1525): Gateway shape, and refusals read as unavailable."""
+"""agent_activity_history: Gateway shape, and refusals read as unavailable."""
 from __future__ import annotations
 
 import pytest
@@ -32,31 +32,31 @@ def _commands(transport: _Transport) -> AgentActivityCommands:
 @pytest.mark.asyncio
 async def test_activity_history_reads_the_gateway_route_and_keeps_its_shape():
     points = [{"start": f"2026-12-16T{h:02d}:00:00Z", "count": h % 3} for h in range(42)]
-    transport = _Transport({"agentId": "a/timber", "bucket": "1h", "end": "2026-12-16T18:00:00Z", "points": points})
-    got = await _commands(transport).agent_activity_history(AgentActivityHistoryArgs(agentId="a/timber"))
-    assert transport.calls == [("/api/v1/agents/a%2Ftheo/activity", {"buckets": 42, "bucket": "1h"})]
-    assert got == {"available": True, "agentId": "a/timber", "bucket": "1h", "end": "2026-12-16T18:00:00Z", "points": points}
+    transport = _Transport({"agentId": "a/steward", "bucket": "1h", "end": "2026-12-16T18:00:00Z", "points": points})
+    got = await _commands(transport).agent_activity_history(AgentActivityHistoryArgs(agentId="a/steward"))
+    assert transport.calls == [("/api/v1/agents/a%2Fsteward/activity", {"buckets": 42, "bucket": "1h"})]
+    assert got == {"available": True, "agentId": "a/steward", "bucket": "1h", "end": "2026-12-16T18:00:00Z", "points": points}
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status", [403, 404, 405])
 async def test_activity_history_refused_unknown_or_missing_route_is_unavailable(status):
     got = await _commands(_Transport(status=status)).agent_activity_history(
-        AgentActivityHistoryArgs(agentId="a_timber", buckets=12, bucket="5m")
+        AgentActivityHistoryArgs(agentId="a_steward", buckets=12, bucket="5m")
     )
     assert got == {"available": False}
 
 
 @pytest.mark.asyncio
 async def test_activity_history_never_passes_on_a_malformed_reply():
-    bad = {"agentId": "a_timber", "end": "x", "points": [{"start": "x", "count": -1}]}
-    assert await _commands(_Transport(bad)).agent_activity_history(AgentActivityHistoryArgs(agentId="a_timber")) == {"available": False}
+    bad = {"agentId": "a_steward", "end": "x", "points": [{"start": "x", "count": -1}]}
+    assert await _commands(_Transport(bad)).agent_activity_history(AgentActivityHistoryArgs(agentId="a_steward")) == {"available": False}
 
 
 @pytest.mark.asyncio
 async def test_activity_history_offline_still_raises():
     with pytest.raises(NexusUpstreamError):
-        await _commands(_Transport(status=500)).agent_activity_history(AgentActivityHistoryArgs(agentId="a_timber"))
+        await _commands(_Transport(status=500)).agent_activity_history(AgentActivityHistoryArgs(agentId="a_steward"))
 
 
 @pytest.mark.asyncio
@@ -66,13 +66,13 @@ async def test_session_subagents_reads_finished_tasks_and_refusals_are_unavailab
     row = {
         "id": "t1", "parentSessionId": "s_1", "title": "Review the strip", "summary": "Checked 390",
         "state": "done", "startedAt": "2026-12-16T10:00:00Z", "finishedAt": "2026-12-16T10:08:00Z",
-        "who": "explorer", "kind": "task", "runtimeId": "r1", "agentId": "a_timber", "durationMs": 480000, "live": False,
+        "who": "explorer", "kind": "task", "runtimeId": "r1", "agentId": "a_steward", "durationMs": 480000, "live": False,
     }
     transport = _Transport({"sessionId": "s_1", "subagents": [row, {"id": "bad"}], "count": 2})
     got = await _commands(transport).session_subagents(SessionSubagentsArgs(sessionId="s_1"))
     assert transport.calls == [("/api/v1/sessions/s_1/subagents", {"state": "finished", "limit": 20})]
     assert got == {"available": True, "sessionId": "s_1", "count": 1, "subagents": [{
-        "id": "t1", "parentSessionId": "s_1", "parentAgentId": "a_timber", "parentRuntimeId": "r1",
+        "id": "t1", "parentSessionId": "s_1", "parentAgentId": "a_steward", "parentRuntimeId": "r1",
         "label": "Review the strip", "role": "task", "status": "done", "startedAt": "2026-12-16T10:00:00Z",
         "finishedAt": "2026-12-16T10:08:00Z", "durationMs": 480000, "summary": "Checked 390",
     }]}

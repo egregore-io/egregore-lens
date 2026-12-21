@@ -1,4 +1,4 @@
-// T-638: Real move (no duplicate panes) when explicitly opening a bound agent
+// Real move (no duplicate panes) when explicitly opening a bound agent
 // session in main or in the right rail.
 import type { LayoutPort } from "@/ports/layout/LayoutPort";
 import { notifySurfaceOpenRequested, notifySurfaceRevealed } from "@/stores/workbench/layout/surfaceReveal";
@@ -285,7 +285,7 @@ function findMatchingSessionSurfaces(
   return { bound, unbound };
 }
 
-/** T-888. Float is an explicit placement of the captured conversation.
+/**. Float is an explicit placement of the captured conversation.
  * Use the layout's detach operation, which remembers the source tab and
  * region even for a parked drawer. Respect independently opened copies. */
 export function floatBoundChatSurface(
@@ -459,7 +459,7 @@ function moveLocatedSurfaceToRegion(args: {
 }
 
 /**
- * One instance per thing (T-910; Owner: clicking an agent opens its main
+ * One instance per thing (Operator: clicking an agent opens its main
  * session, focused if already open): an already-open chat is focused where it
  * lives, its params refreshed and its tab flashed. Nothing moves.
  */

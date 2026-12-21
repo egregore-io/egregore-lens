@@ -1,5 +1,5 @@
 // One intent per board gesture, and one dispatch (board feature successor,
-// Bravo 2026-11-24). An intent is taken when a control is DISPLAYED or OPENED:
+// context). An intent is taken when a control is DISPLAYED or OPENED:
 // the runtime installation (visit) it showed, the project scope, what it acts
 // on, and whether it needed the scope's columns to be authoritative. Every
 // board write from a UI gesture goes through `dispatchBoardGesture`, which
@@ -69,7 +69,7 @@ export function dispatchBoardGesture<T>(
     /**
      * The target's project scope NOW (`null`: it is gone), resolved at
      * dispatch against the opening intent: a ticket moved to another project
-     * since the control opened is a stale target, refused (Bravo 2026-11-24).
+     * since the control opened is a stale target, refused.
      */
     currentScope?: () => string | null;
   } = {},

@@ -42,12 +42,12 @@ describe("Nexus subagents consistency across runtime snapshot, fleet rows, Conve
     const frame = parseRuntimeSnapshotFrame({
       t: "runtime.snapshot",
       subscriptionId: "sub_1",
-      agentId: "a_alpha",
+      agentId: "a_helper",
       sequence: 1,
       runtimes: [
         {
-          runtimeId: "s_alpha",
-          agentId: "a_alpha",
+          runtimeId: "s_helper",
+          agentId: "a_helper",
           harness: "claude",
           presence: "online",
           active: true,
@@ -95,9 +95,9 @@ describe("Nexus subagents consistency across runtime snapshot, fleet rows, Conve
       threads: [],
       members: [
         {
-          agentId: "a_alpha",
-          name: "Alpha",
-          sessionId: "s_alpha",
+          agentId: "a_helper",
+          name: "Helper",
+          sessionId: "s_helper",
           agent: "claude",
           role: "lead",
           presence: "online",
@@ -106,8 +106,8 @@ describe("Nexus subagents consistency across runtime snapshot, fleet rows, Conve
       ],
       runtimes: [
         {
-          agentId: "a_alpha",
-          runtimeId: "s_alpha",
+          agentId: "a_helper",
+          runtimeId: "s_helper",
           active: true,
           presence: "online",
           harness: "claude",
@@ -124,25 +124,25 @@ describe("Nexus subagents consistency across runtime snapshot, fleet rows, Conve
     };
     const links: ProjectIntegrationRuntimeLink[] = [
       {
-        id: "link-alpha",
+        id: "link-helper",
         project_id: "p1",
         kind: "nexus-agent",
         source: "http://127.0.0.1:4551",
-        target_id: "a_alpha",
+        target_id: "a_helper",
         role: "member",
         provider_id: null,
         integration_id: null,
         created_at: 0,
         updated_at: 0,
-        metadata: { label: "Alpha" },
+        metadata: { label: "Helper" },
       },
     ];
     const rows = projectNexusFleetRows(links, snapshot);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
-      linkId: "link-alpha",
-      agentId: "a_alpha",
-      sessionId: "s_alpha",
+      linkId: "link-helper",
+      agentId: "a_helper",
+      sessionId: "s_helper",
       subagents: [{ id: "sub-1", who: "scout", startedAt: now - 4_000, live: true }],
     });
   });
@@ -156,7 +156,7 @@ describe("Nexus subagents consistency across runtime snapshot, fleet rows, Conve
           connected: true,
           gatewayUrl: "http://nexus",
           writeAuthenticated: true,
-          localOperatorName: "Owner",
+          localOperatorName: "Supervisor",
           localOperatorProject: "egregore",
         };
       }
@@ -165,9 +165,9 @@ describe("Nexus subagents consistency across runtime snapshot, fleet rows, Conve
         return {
           members: [
             {
-              agentId: "a_alpha",
-              name: "Alpha",
-              sessionId: "s_alpha",
+              agentId: "a_helper",
+              name: "Helper",
+              sessionId: "s_helper",
               agent: "claude",
               role: "lead",
               presence: "online",
@@ -180,8 +180,8 @@ describe("Nexus subagents consistency across runtime snapshot, fleet rows, Conve
         return {
           runtimes: [
             {
-              agentId: "a_alpha",
-              runtimeId: "s_alpha",
+              agentId: "a_helper",
+              runtimeId: "s_helper",
               active: true,
               presence: "online",
               harness: "claude",
@@ -203,8 +203,8 @@ describe("Nexus subagents consistency across runtime snapshot, fleet rows, Conve
         return {
           runtimes: [
             {
-              agentId: "a_alpha",
-              runtimeId: "s_alpha",
+              agentId: "a_helper",
+              runtimeId: "s_helper",
               active: true,
               presence: "online",
               harness: "claude",
@@ -263,9 +263,9 @@ describe("Nexus subagents consistency across runtime snapshot, fleet rows, Conve
         updateParams={vi.fn()}
         params={{
           mode: "session",
-          target: "Alpha",
-          agentId: "a_alpha",
-          sessionId: "s_alpha",
+          target: "Helper",
+          agentId: "a_helper",
+          sessionId: "s_helper",
           gatewayUrl: "http://nexus",
         }}
       />,
@@ -285,8 +285,8 @@ describe("Nexus subagents consistency across runtime snapshot, fleet rows, Conve
     render(
       <AgentBrief
         ui={ui}
-        name="Alpha"
-        authority={{ agentId: "a_alpha", sessionId: "s_alpha" }}
+        name="Helper"
+        authority={{ agentId: "a_helper", sessionId: "s_helper" }}
         gatewayUrl="http://nexus"
       />,
     );
@@ -397,7 +397,7 @@ describe("Nexus subagents consistency across runtime snapshot, fleet rows, Conve
     let serverMembers: any[] = [
       {
         agentId: "a_A",
-        name: "Alpha",
+        name: "Helper",
         sessionId: "s_A",
         agent: "claude",
         role: null,
@@ -460,7 +460,7 @@ describe("Nexus subagents consistency across runtime snapshot, fleet rows, Conve
     expect(machineSubagentsFromSnapshot(store.getSnapshot())).toEqual([]);
 
     // 2. Fresh-new lifecycle patch updates members, runtimes, and machine total
-    // after the 160ms trailing status-coalescing window (T-1154) flushes.
+    // after the 160ms trailing status-coalescing window flushes.
     store.applyBusEvent({
       kind: "agent_lifecycle",
       lifecycle: "status",
@@ -551,7 +551,7 @@ describe("Nexus subagents consistency across runtime snapshot, fleet rows, Conve
           connected: true,
           gatewayUrl: "http://nexus",
           writeAuthenticated: true,
-          localOperatorName: "Owner",
+          localOperatorName: "Supervisor",
           localOperatorProject: "egregore",
         };
       }
@@ -560,9 +560,9 @@ describe("Nexus subagents consistency across runtime snapshot, fleet rows, Conve
         return {
           members: [
             {
-              agentId: "a_alpha",
-              name: "Alpha",
-              sessionId: "s_alpha",
+              agentId: "a_helper",
+              name: "Helper",
+              sessionId: "s_helper",
               agent: "claude",
               role: "lead",
               presence: "online",
@@ -576,8 +576,8 @@ describe("Nexus subagents consistency across runtime snapshot, fleet rows, Conve
         return {
           runtimes: [
             {
-              agentId: "a_alpha",
-              runtimeId: "s_alpha",
+              agentId: "a_helper",
+              runtimeId: "s_helper",
               active: true,
               presence: "online",
               harness: "claude",
@@ -641,22 +641,22 @@ describe("Nexus subagents consistency across runtime snapshot, fleet rows, Conve
           updateParams={vi.fn()}
           params={{
             mode: "session",
-            target: "Alpha",
-            agentId: "a_alpha",
-            sessionId: "s_alpha",
+            target: "Helper",
+            agentId: "a_helper",
+            sessionId: "s_helper",
             gatewayUrl: "http://nexus",
           }}
         />
         <AgentBrief
           ui={ui}
-          name="Alpha"
-          authority={{ agentId: "a_alpha", sessionId: "s_alpha" }}
+          name="Helper"
+          authority={{ agentId: "a_helper", sessionId: "s_helper" }}
           gatewayUrl="http://nexus"
         />
       </>,
     );
 
-    // T-910 story 2 r2: the Conversation, its header and the AgentBrief of one
+    // story 2 r2: the Conversation, its header and the AgentBrief of one
     // agent lane share ONE runtime watch.
     await waitFor(() =>
       expect(
@@ -678,13 +678,13 @@ describe("Nexus subagents consistency across runtime snapshot, fleet rows, Conve
     let sequence = 1;
     const readyFrame = () => ({
       t: "runtime.snapshot",
-      subscriptionId: "sub_alpha",
-      agentId: "a_alpha",
+      subscriptionId: "sub_helper",
+      agentId: "a_helper",
       sequence: sequence++,
       runtimes: [
         {
-          agentId: "a_alpha",
-          runtimeId: "s_alpha",
+          agentId: "a_helper",
+          runtimeId: "s_helper",
           active: true,
           presence: "online",
           harness: "claude",
@@ -697,18 +697,18 @@ describe("Nexus subagents consistency across runtime snapshot, fleet rows, Conve
     emitForAllWatches((watchId) => ({
       watchId,
       gatewayUrl: "http://nexus",
-      agentId: "a_alpha",
+      agentId: "a_helper",
       connectionGeneration: 1,
-      subscriptionId: "sub_alpha",
+      subscriptionId: "sub_helper",
       kind: "connecting",
     }));
     const firstReady = readyFrame();
     emitForAllWatches((watchId) => ({
       watchId,
       gatewayUrl: "http://nexus",
-      agentId: "a_alpha",
+      agentId: "a_helper",
       connectionGeneration: 1,
-      subscriptionId: "sub_alpha",
+      subscriptionId: "sub_helper",
       kind: "frame",
       frame: firstReady,
     }));
@@ -719,17 +719,17 @@ describe("Nexus subagents consistency across runtime snapshot, fleet rows, Conve
     for (const reason of ["unavailable", "notFound", "unauthorized"] as RuntimeUnavailableReason[]) {
       const unavailableFrame = {
         t: "runtime.unavailable",
-        subscriptionId: "sub_alpha",
-        agentId: "a_alpha",
+        subscriptionId: "sub_helper",
+        agentId: "a_helper",
         sequence: sequence++,
         reason,
       };
       emitForAllWatches((watchId) => ({
         watchId,
         gatewayUrl: "http://nexus",
-        agentId: "a_alpha",
+        agentId: "a_helper",
         connectionGeneration: 1,
-        subscriptionId: "sub_alpha",
+        subscriptionId: "sub_helper",
         kind: "frame",
         frame: unavailableFrame,
       }));
@@ -743,9 +743,9 @@ describe("Nexus subagents consistency across runtime snapshot, fleet rows, Conve
     emitForAllWatches((watchId) => ({
       watchId,
       gatewayUrl: "http://nexus",
-      agentId: "a_alpha",
+      agentId: "a_helper",
       connectionGeneration: 1,
-      subscriptionId: "sub_alpha",
+      subscriptionId: "sub_helper",
       kind: "frame",
       frame: recoveredFrame,
     }));
@@ -756,19 +756,19 @@ describe("Nexus subagents consistency across runtime snapshot, fleet rows, Conve
     // MUST keep stale fleet/member counts vetoed (0) until a fresh ready frame arrives, then accept fresh empty (0) and fresh new (1).
     let gen = 2;
     for (const reason of ["unauthorized", "notFound", "unavailable"] as RuntimeUnavailableReason[]) {
-      const subId = `sub_alpha_gen_${gen}`;
-      const prevSubId = gen === 2 ? "sub_alpha" : `sub_alpha_gen_${gen - 1}`;
+      const subId = `sub_helper_gen_${gen}`;
+      const prevSubId = gen === 2 ? "sub_helper" : `sub_helper_gen_${gen - 1}`;
       emitForAllWatches((watchId) => ({
         watchId,
         gatewayUrl: "http://nexus",
-        agentId: "a_alpha",
+        agentId: "a_helper",
         connectionGeneration: gen - 1,
         subscriptionId: prevSubId,
         kind: "frame",
         frame: {
           t: "runtime.unavailable",
           subscriptionId: prevSubId,
-          agentId: "a_alpha",
+          agentId: "a_helper",
           sequence: sequence++,
           reason,
         },
@@ -781,7 +781,7 @@ describe("Nexus subagents consistency across runtime snapshot, fleet rows, Conve
       emitForAllWatches((watchId) => ({
         watchId,
         gatewayUrl: "http://nexus",
-        agentId: "a_alpha",
+        agentId: "a_helper",
         connectionGeneration: gen,
         subscriptionId: subId,
         kind: "connecting",
@@ -794,19 +794,19 @@ describe("Nexus subagents consistency across runtime snapshot, fleet rows, Conve
       emitForAllWatches((watchId) => ({
         watchId,
         gatewayUrl: "http://nexus",
-        agentId: "a_alpha",
+        agentId: "a_helper",
         connectionGeneration: gen,
         subscriptionId: subId,
         kind: "frame",
         frame: {
           t: "runtime.snapshot",
           subscriptionId: subId,
-          agentId: "a_alpha",
+          agentId: "a_helper",
           sequence: 1,
           runtimes: [
             {
-              agentId: "a_alpha",
-              runtimeId: "s_alpha",
+              agentId: "a_helper",
+              runtimeId: "s_helper",
               active: true,
               presence: "online",
               harness: "claude",
@@ -830,19 +830,19 @@ describe("Nexus subagents consistency across runtime snapshot, fleet rows, Conve
       emitForAllWatches((watchId) => ({
         watchId,
         gatewayUrl: "http://nexus",
-        agentId: "a_alpha",
+        agentId: "a_helper",
         connectionGeneration: gen,
         subscriptionId: subId,
         kind: "frame",
         frame: {
           t: "runtime.snapshot",
           subscriptionId: subId,
-          agentId: "a_alpha",
+          agentId: "a_helper",
           sequence: 2,
           runtimes: [
             {
-              agentId: "a_alpha",
-              runtimeId: "s_alpha",
+              agentId: "a_helper",
+              runtimeId: "s_helper",
               active: true,
               presence: "online",
               harness: "claude",
@@ -862,7 +862,7 @@ describe("Nexus subagents consistency across runtime snapshot, fleet rows, Conve
 
   it("reducer + selector trace preserves initial handshake fallback while latching refusal across reconnect", () => {
     const now = Date.now();
-    const binding = { gatewayUrl: "http://nexus", agentId: "a_alpha", runtimeId: "s_alpha" };
+    const binding = { gatewayUrl: "http://nexus", agentId: "a_helper", runtimeId: "s_helper" };
     const staleChild = { id: "sub-stale", who: "stale-worker", startedAt: now - 5_000, live: true };
     const freshChild = { id: "sub-new", who: "new-worker", startedAt: now - 1_000, live: true };
     const staleFleet = { active: true, presence: "online", subagents: [staleChild] };
@@ -896,12 +896,12 @@ describe("Nexus subagents consistency across runtime snapshot, fleet rows, Conve
       frame: {
         t: "runtime.snapshot",
         subscriptionId: "s1",
-        agentId: "a_alpha",
+        agentId: "a_helper",
         sequence: 1,
         runtimes: [
           {
-            agentId: "a_alpha",
-            runtimeId: "s_alpha",
+            agentId: "a_helper",
+            runtimeId: "s_helper",
             active: true,
             presence: "online",
             harness: "claude",
@@ -923,7 +923,7 @@ describe("Nexus subagents consistency across runtime snapshot, fleet rows, Conve
       frame: {
         t: "runtime.unavailable",
         subscriptionId: "s1",
-        agentId: "a_alpha",
+        agentId: "a_helper",
         sequence: 2,
         reason: "unauthorized",
       },
@@ -951,12 +951,12 @@ describe("Nexus subagents consistency across runtime snapshot, fleet rows, Conve
       frame: {
         t: "runtime.snapshot",
         subscriptionId: "s2",
-        agentId: "a_alpha",
+        agentId: "a_helper",
         sequence: 1,
         runtimes: [
           {
-            agentId: "a_alpha",
-            runtimeId: "s_alpha",
+            agentId: "a_helper",
+            runtimeId: "s_helper",
             active: true,
             presence: "online",
             harness: "claude",
@@ -979,12 +979,12 @@ describe("Nexus subagents consistency across runtime snapshot, fleet rows, Conve
       frame: {
         t: "runtime.snapshot",
         subscriptionId: "s2",
-        agentId: "a_alpha",
+        agentId: "a_helper",
         sequence: 2,
         runtimes: [
           {
-            agentId: "a_alpha",
-            runtimeId: "s_alpha",
+            agentId: "a_helper",
+            runtimeId: "s_helper",
             active: true,
             presence: "online",
             harness: "claude",

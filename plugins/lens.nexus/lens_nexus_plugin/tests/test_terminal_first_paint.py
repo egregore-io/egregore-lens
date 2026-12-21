@@ -259,7 +259,7 @@ def test_subprocess_terminal_applies_wrapper_winsize_without_authoritative_resiz
 
 
 def test_subprocess_terminal_holds_old_dimension_output_without_premature_resize_event(tmp_path):
-    """T-961 control: when a wrapped CLI holds old-dimension output and delays/omits
+    """control: when a wrapped CLI holds old-dimension output and delays/omits
     inner resize acknowledgement, write_resize must not emit a synthetic resize event
     ahead of the old-dimension output."""
     async def scenario():

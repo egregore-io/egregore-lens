@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-// T-1159 Part 2 RED->GREEN tests:
-// Wire Lens to T-1161 Gateway push events (agent.lifecycle, session.transcript.updated,
+// Part 2 RED->GREEN tests:
+// Wire Lens to Gateway push events (agent.lifecycle, session.transcript.updated,
 // session.model) and remove the last three fallback polling timers.
 import { fleetLanesFrom } from "./nexusLanes.testShim";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -14,7 +14,7 @@ import { NexusUi } from "./runtime";
 
 const GATEWAY = "http://gateway";
 const OTHER_GATEWAY = "http://other-gateway";
-const LANE = { agentId: "a_harbor", sessionId: "s_harbor" };
+const LANE = { agentId: "a_integrator", sessionId: "s_integrator" };
 const CONTEXT: LifecycleAuthorityContext = {
   authorityKey: `${GATEWAY}\0op@default\0gen-1`,
   gatewayUrl: GATEWAY,
@@ -49,7 +49,7 @@ function createRuntimeHarness(overrides: Record<string, unknown | ((args: Record
       return {
         members: [
           {
-            name: "harbor",
+            name: "integrator",
             agentId: LANE.agentId,
             sessionId: LANE.sessionId,
             agent: "claude",
@@ -111,8 +111,8 @@ describe("push-driven lifecycle, transcript, and model updates (zero fallback ti
     const responses = [
       {
         commandId: "cmd_1",
-        agentId: "a_harbor",
-        sessionId: "s_harbor",
+        agentId: "a_integrator",
+        sessionId: "s_integrator",
         action: "restart",
         phase: "waiting_for_idle",
         reason: "busy",
@@ -120,8 +120,8 @@ describe("push-driven lifecycle, transcript, and model updates (zero fallback ti
       },
       {
         commandId: "cmd_1",
-        agentId: "a_harbor",
-        sessionId: "s_harbor",
+        agentId: "a_integrator",
+        sessionId: "s_integrator",
         action: "restart",
         phase: "resumed",
         reboundIncarnation: { id: `ri_${"b".repeat(64)}`, startedAt: 2000 },
@@ -160,8 +160,8 @@ describe("push-driven lifecycle, transcript, and model updates (zero fallback ti
       applyPush!.call(tracker, OTHER_GATEWAY, {
         t: "agent.lifecycle",
         commandId: "cmd_1",
-        agentId: "a_harbor",
-        sessionId: "s_harbor",
+        agentId: "a_integrator",
+        sessionId: "s_integrator",
         action: "restart",
         phase: "ready",
         revision: 1,
@@ -176,8 +176,8 @@ describe("push-driven lifecycle, transcript, and model updates (zero fallback ti
       applyPush!.call(tracker, GATEWAY, {
         t: "agent.lifecycle",
         commandId: "cmd_other",
-        agentId: "a_harbor",
-        sessionId: "s_harbor",
+        agentId: "a_integrator",
+        sessionId: "s_integrator",
         action: "restart",
         phase: "ready",
         revision: 1,
@@ -195,8 +195,8 @@ describe("push-driven lifecycle, transcript, and model updates (zero fallback ti
       applyPush!.call(tracker, GATEWAY, {
         t: "agent.lifecycle",
         commandId: "cmd_1",
-        agentId: "a_harbor",
-        sessionId: "s_harbor",
+        agentId: "a_integrator",
+        sessionId: "s_integrator",
         action: "restart",
         phase: "ready",
         revision: 2,
@@ -227,16 +227,16 @@ describe("push-driven lifecycle, transcript, and model updates (zero fallback ti
         ++reads === 1
           ? {
               commandId: "cmd_fleet",
-              agentId: "a_harbor",
-              sessionId: "s_harbor",
+              agentId: "a_integrator",
+              sessionId: "s_integrator",
               action: "stop",
               phase: "stopping",
               revision: 1,
             }
           : {
               commandId: "cmd_fleet",
-              agentId: "a_harbor",
-              sessionId: "s_harbor",
+              agentId: "a_integrator",
+              sessionId: "s_integrator",
               action: "stop",
               phase: "stopped",
               revision: 2,
@@ -244,7 +244,7 @@ describe("push-driven lifecycle, transcript, and model updates (zero fallback ti
     });
     await ui.store.refresh();
     await ui.runAgentLifecycleAction(
-      { name: "harbor", agent: "claude", kind: "agent", ...LANE },
+      { name: "integrator", agent: "claude", kind: "agent", ...LANE },
       "stop",
     );
     await vi.advanceTimersByTimeAsync(0);
@@ -257,13 +257,13 @@ describe("push-driven lifecycle, transcript, and model updates (zero fallback ti
       topic: "sys.agent.lifecycle",
       seq: 1,
       gatewayUrl: GATEWAY,
-      sessionId: "s_harbor",
+      sessionId: "s_integrator",
       lifecycle: "stopping",
       data: {
         t: "agent.lifecycle",
         commandId: "cmd_fleet",
-        agentId: "a_harbor",
-        sessionId: "s_harbor",
+        agentId: "a_integrator",
+        sessionId: "s_integrator",
         action: "stop",
         phase: "stopping",
         revision: 1,
@@ -283,13 +283,13 @@ describe("push-driven lifecycle, transcript, and model updates (zero fallback ti
       topic: "sys.agent.lifecycle",
       seq: 2,
       gatewayUrl: GATEWAY,
-      sessionId: "s_harbor",
+      sessionId: "s_integrator",
       lifecycle: "stopped",
       data: {
         t: "agent.lifecycle",
         commandId: "cmd_fleet",
-        agentId: "a_harbor",
-        sessionId: "s_harbor",
+        agentId: "a_integrator",
+        sessionId: "s_integrator",
         action: "stop",
         phase: "stopped",
         revision: 2,
@@ -309,7 +309,7 @@ describe("push-driven lifecycle, transcript, and model updates (zero fallback ti
     vi.useFakeTimers();
     const { ui, invoke, emit } = createRuntimeHarness();
     await ui.store.refresh();
-    const release = ui.retainSessionObserver("harbor", LANE.sessionId, LANE);
+    const release = ui.retainSessionObserver("integrator", LANE.sessionId, LANE);
     const historyReads = () => invoke.mock.calls.filter(([verb]) => verb === "session_transcript");
 
     // Advancing 30s with no pushed transcript_updated must trigger ZERO periodic history polls.
@@ -318,7 +318,7 @@ describe("push-driven lifecycle, transcript, and model updates (zero fallback ti
 
     // Foreign gateway push is ignored.
     emit("session-stream", {
-      session: "harbor",
+      session: "integrator",
       gateway: OTHER_GATEWAY,
       agentId: LANE.agentId,
       runtimeSessionId: LANE.sessionId,
@@ -330,7 +330,7 @@ describe("push-driven lifecycle, transcript, and model updates (zero fallback ti
 
     // Matching session.transcript.updated push triggers immediate delta hydration.
     emit("session-stream", {
-      session: "harbor",
+      session: "integrator",
       gateway: GATEWAY,
       agentId: LANE.agentId,
       runtimeSessionId: LANE.sessionId,
@@ -379,15 +379,15 @@ describe("push-driven lifecycle, transcript, and model updates (zero fallback ti
       },
     });
     await ui.store.refresh();
-    await ui.refreshSessionModelCatalog("harbor", LANE);
-    const snapshot = () => ui.sessionModelSnapshot("harbor", LANE);
-    await ui.configureSessionModel("harbor", snapshot().acpCatalog!.choices[0]!, undefined, LANE);
+    await ui.refreshSessionModelCatalog("integrator", LANE);
+    const snapshot = () => ui.sessionModelSnapshot("integrator", LANE);
+    await ui.configureSessionModel("integrator", snapshot().acpCatalog!.choices[0]!, undefined, LANE);
     expect(snapshot().nativeSwitch?.wait).toBe("waiting_for_turn");
 
     const modelReads = () => invoke.mock.calls.filter(([verb]) => verb === "models");
     expect(modelReads()).toHaveLength(1);
 
-    const release = ui.watchNativeModelConfirmation("harbor", snapshot().nativeSwitch!.id, LANE);
+    const release = ui.watchNativeModelConfirmation("integrator", snapshot().nativeSwitch!.id, LANE);
     // Advancing 125s must NOT run any 1s/5s polling timer.
     await vi.advanceTimersByTimeAsync(125_000);
     expect(modelReads()).toHaveLength(1);
@@ -395,7 +395,7 @@ describe("push-driven lifecycle, transcript, and model updates (zero fallback ti
 
     // Stale lower revision push on same runtimeId is ignored.
     emit("session-stream", {
-      session: "harbor",
+      session: "integrator",
       gateway: GATEWAY,
       agentId: LANE.agentId,
       runtimeSessionId: LANE.sessionId,
@@ -421,7 +421,7 @@ describe("push-driven lifecycle, transcript, and model updates (zero fallback ti
 
     // Authoritative pushed session.model with confirmed switch settles immediately with zero extra GET /models.
     emit("session-stream", {
-      session: "harbor",
+      session: "integrator",
       gateway: GATEWAY,
       agentId: LANE.agentId,
       runtimeSessionId: LANE.sessionId,
@@ -555,14 +555,14 @@ describe("push-driven lifecycle, transcript, and model updates (zero fallback ti
     vi.useFakeTimers();
     const { ui, invoke, emit } = createRuntimeHarness();
     await ui.store.refresh();
-    const release = ui.retainSessionObserver("harbor", LANE.sessionId, LANE);
+    const release = ui.retainSessionObserver("integrator", LANE.sessionId, LANE);
     const historyReads = () => invoke.mock.calls.filter(([verb]) => verb === "session_transcript");
 
     // 10 rapid streaming pushes (100ms apart = 10/s): first 2 run immediately,
     // remaining 8 coalesce into a single trailing hydrate at 1,000ms.
     for (let seq = 1; seq <= 10; seq += 1) {
       emit("session-stream", {
-        session: "harbor",
+        session: "integrator",
         gateway: GATEWAY,
         agentId: LANE.agentId,
         runtimeSessionId: LANE.sessionId,
@@ -580,7 +580,7 @@ describe("push-driven lifecycle, transcript, and model updates (zero fallback ti
 
     // Immediate gap recovery (cursor_reset -> latestSeq === 0) bypasses coalescing even inside the window!
     emit("session-stream", {
-      session: "harbor",
+      session: "integrator",
       gateway: GATEWAY,
       agentId: LANE.agentId,
       runtimeSessionId: LANE.sessionId,

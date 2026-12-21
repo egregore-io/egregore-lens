@@ -127,7 +127,7 @@
   background: var(--lens-bg-active);
   color: var(--lens-text-primary);
 }
-/* T-1035c: the camera reads as on at a glance, wherever it sits (rail footer or comment box). */
+/* c: the camera reads as on at a glance, wherever it sits (rail footer or comment box). */
 .review-layer .review-screenshot-toggle[aria-pressed="true"] {
   background: var(--lens-accent-faint);
   box-shadow: inset 0 0 0 var(--lens-border-width) var(--lens-accent);
@@ -375,7 +375,7 @@
   margin: 0;
 }
 .review-card-meta {
-  /* "v3" (and "page N"): short, so it keeps its width beside the head's badge and buttons. */
+  /* "revision 3" (and "page N"): short, so it keeps its width beside the head's badge and buttons. */
   flex: 1 0 auto;
   min-width: 0;
   overflow: hidden;
@@ -748,7 +748,7 @@
   gap: var(--lens-space-2);
   width: 100%;
 }
-/* T-981: the review fields sit in the mention holder (chips inside the field). */
+/* the review fields sit in the mention holder (chips inside the field). */
 .review-draft > .lens-comments-mention-field {
   width: 100%;
 }
@@ -808,7 +808,7 @@
   box-shadow: var(--lens-shadow-elevated);
 }
 
-/* T-1035 slice 1: the ONE Send control, bottom right of the page, only while notes wait. */
+/* slice 1: the ONE Send control, bottom right of the page, only while notes wait. */
 .review-viewer {
   position: relative;
 }
@@ -851,7 +851,7 @@
   min-height: 36px;
   padding: 6px 10px;
 }
-/* T-981: what the last send did, per recipient, in Nexus's words. Above the island while notes wait. */
+/* what the last send did, per recipient, in Nexus's words. Above the island while notes wait. */
 .review-send-result {
   display: flex;
   flex-direction: column;
@@ -921,7 +921,7 @@
 .review-send-pop-notes .review-number {
   margin: 0;
 }
-/* The working banner's "Sent to" chips (T-981): every recipient, owner first. */
+/* The working banner's "Sent to" chips: every recipient, owner first. */
 .review-wait-version {
   color: var(--lens-text-secondary);
   white-space: nowrap;

@@ -1,4 +1,4 @@
-"""Read state of the lane inbox (card T-248), kept beside the rail marks.
+"""Read state of the lane inbox (card), kept beside the rail marks.
 
 The inbox in an agent's session lane shows what Nexus delivered to the agent.
 What the viewer opened must survive a restart, per Gateway and proved local
@@ -28,10 +28,10 @@ from lens_nexus_plugin.read_marks import (
 from lens_nexus_plugin.recording_auth import RecordingAuthScope
 from lens_nexus_plugin.tests.test_rail_read_marks import _A, _B, _ME, _always, _backend, _run
 
-_KEY = inbox_key("a_triage", "s_triage")
+_KEY = inbox_key("a_translator", "s_translator")
 
 
-def _marks(backend, gateway: str = _A, agent: str = "a_triage", session: str = "s_triage") -> dict:
+def _marks(backend, gateway: str = _A, agent: str = "a_translator", session: str = "s_translator") -> dict:
     result = _run(backend.inbox_marks(NexusInboxMarksArgs(
         expectedGatewayUrl=gateway, agentId=agent, sessionId=session), None))
     return result.model_dump(by_alias=True)
@@ -39,7 +39,7 @@ def _marks(backend, gateway: str = _A, agent: str = "a_triage", session: str = "
 
 def _seen(backend, items, state="read", gateway: str = _A):
     return _run(backend.inbox_seen(NexusInboxSeenArgs(
-        expectedGatewayUrl=gateway, agentId="a_triage", sessionId="s_triage", items=list(items), state=state), None))
+        expectedGatewayUrl=gateway, agentId="a_translator", sessionId="s_translator", items=list(items), state=state), None))
 
 
 # -- the store ---------------------------------------------------------------
@@ -162,8 +162,8 @@ def test_another_operator_or_gateway_never_shares_inbox_state(monkeypatch, tmp_p
     mine, _state, _requests = _backend(monkeypatch, tmp_path)
     _marks(mine)
     _seen(mine, ["m_1"])
-    ray, _state, _requests = _backend(monkeypatch, tmp_path, identity=("Ray", "default"))
-    assert _marks(ray)["read"] == []
+    relayer, _state, _requests = _backend(monkeypatch, tmp_path, identity=("Relayer", "default"))
+    assert _marks(relayer)["read"] == []
     elsewhere, state, _requests = _backend(monkeypatch, tmp_path)
     state["gateway"] = _B
     elsewhere._control_scope = RecordingAuthScope(gateway=_B, source="discovery",
@@ -193,7 +193,7 @@ def test_a_mark_is_dropped_when_the_operator_changes_inside_the_write(monkeypatc
     real = ReadMarks.inbox_mark
 
     def switch_then_mark(self, viewer, conversation, items, state, *, now, current):
-        backend._control_auth.local_identity = ("Ray", "default")
+        backend._control_auth.local_identity = ("Relayer", "default")
         return real(self, viewer, conversation, items, state, now=now, current=current)
 
     monkeypatch.setattr(ReadMarks, "inbox_mark", switch_then_mark)
@@ -249,7 +249,7 @@ def _timed_backend(monkeypatch, tmp_path, *, threads=None, dms=None, reads=None,
     return backend, calls
 
 
-def _times(backend, items, owner="triage"):
+def _times(backend, items, owner="translator"):
     result = _run(backend.inbox_times(NexusInboxTimesArgs(expectedGatewayUrl=_A, owner=owner, items=items), None))
     return result.times
 
@@ -258,37 +258,37 @@ def test_items_are_dated_from_the_agents_own_scope_first_a_page_at_a_time(monkey
     scope = [(f"m_{index:04d}", 10_000 + index) for index in range(450)]
     backend, calls = _timed_backend(monkeypatch, tmp_path, scope=scope)
     ids = (449, 448, 447, 446, 100)
-    times = _times(backend, [{"id": f"m_{i:04d}", "sender": "prism"} for i in ids])
+    times = _times(backend, [{"id": f"m_{i:04d}", "sender": "proctor"} for i in ids])
     assert times == {f"m_{i:04d}": 10_000 + i for i in ids}
     pages = [call for call in calls if call[0] == "scope"]
     # Two pages of 200 reach m_0100; the second starts before the first's oldest.
-    assert [(call[1], call[2]) for call in pages] == [("triage", None), ("triage", 10_250)]
+    assert [(call[1], call[2]) for call in pages] == [("translator", None), ("translator", 10_250)]
     assert not any(call[0] in ("dm", "thread", "read") for call in calls)
 
 
 def test_items_are_dated_from_the_histories_they_came_from(monkeypatch, tmp_path):
     backend, calls = _timed_backend(monkeypatch, tmp_path,
                                     threads={"Nexus": [("m_t", 1_111), ("m_other", 5)]},
-                                    dms={"prism": [("m_p", 2_222)], "nexus": [("m_fail", 3_333)]})
-    times = _times(backend, [{"id": "m_t", "thread": "Nexus", "sender": "Operator"},
-                             {"id": "m_p", "sender": "prism"}, {"id": "m_fail", "sender": "nexus"}])
+                                    dms={"proctor": [("m_p", 2_222)], "nexus": [("m_fail", 3_333)]})
+    times = _times(backend, [{"id": "m_t", "thread": "Nexus", "sender": "Director One"},
+                             {"id": "m_p", "sender": "proctor"}, {"id": "m_fail", "sender": "nexus"}])
     assert times == {"m_t": 1_111, "m_p": 2_222, "m_fail": 3_333}
     # A DM is read as the lane's agent sees it.
-    assert ("dm", "prism", "triage") in calls
+    assert ("dm", "proctor", "translator") in calls
     assert [call[1] for call in calls if call[0] == "read"] == ["m_t", "m_p", "m_fail"]
 
 
 def test_an_item_no_history_holds_is_read_by_id_in_the_agents_scope_and_an_unreadable_one_stays_undated(monkeypatch, tmp_path):
     backend, calls = _timed_backend(monkeypatch, tmp_path, reads={"m_r": 4_444})
     assert _times(backend, [{"id": "m_r", "sender": "pr-watch"}, {"id": "m_x", "sender": "ghost"}]) == {"m_r": 4_444}
-    assert ("read", "m_r", "triage") in calls
+    assert ("read", "m_r", "translator") in calls
 
 
 def test_times_are_read_once_and_kept_across_a_restart(monkeypatch, tmp_path):
-    backend, calls = _timed_backend(monkeypatch, tmp_path, dms={"prism": [("m_p", 2_222)]})
-    assert _times(backend, [{"id": "m_p", "sender": "prism"}]) == {"m_p": 2_222}
+    backend, calls = _timed_backend(monkeypatch, tmp_path, dms={"proctor": [("m_p", 2_222)]})
+    assert _times(backend, [{"id": "m_p", "sender": "proctor"}]) == {"m_p": 2_222}
     restarted, again = _timed_backend(monkeypatch, tmp_path)
-    assert _times(restarted, [{"id": "m_p", "sender": "prism"}]) == {"m_p": 2_222}
+    assert _times(restarted, [{"id": "m_p", "sender": "proctor"}]) == {"m_p": 2_222}
     assert again == []
 
 
@@ -297,11 +297,11 @@ def test_new_arrival_reads_only_the_missing_message_after_restart(monkeypatch, t
     assert _times(backend, [{"id": "m_old"}]) == {"m_old": 2_222}
     restarted, calls = _timed_backend(monkeypatch, tmp_path, reads={"m_new": 2_333})
     assert _times(restarted, [{"id": "m_old"}, {"id": "m_new"}]) == {"m_old": 2_222, "m_new": 2_333}
-    assert calls == [("read", "m_new", "triage")]
+    assert calls == [("read", "m_new", "translator")]
 
 
 def test_times_on_another_gateway_are_refused(monkeypatch, tmp_path):
     backend, calls = _timed_backend(monkeypatch, tmp_path)
     with pytest.raises(backend_module.PluginCommandError):
-        _run(backend.inbox_times(NexusInboxTimesArgs(expectedGatewayUrl=_B, owner="triage", items=[{"id": "m_p"}]), None))
+        _run(backend.inbox_times(NexusInboxTimesArgs(expectedGatewayUrl=_B, owner="translator", items=[{"id": "m_p"}]), None))
     assert calls == []

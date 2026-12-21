@@ -1,4 +1,4 @@
-// v5 "Restart Timber?": every Restart agent entry asks first. Review opens the
+// "Restart Sender?": every Restart agent entry asks first. Review opens the
 // exact live session; Restart now runs the real lifecycle restart.
 import { useCallback, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";

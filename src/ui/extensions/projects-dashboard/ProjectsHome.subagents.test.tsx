@@ -78,7 +78,7 @@ describe("ProjectsHome subagents machine total", () => {
       live: true,
     };
     const otherSubagent = {
-      id: "sub-bravo",
+      id: "sub-bot",
       who: "tester",
       task: "Run tests",
       startedAt: now - 6_000,
@@ -94,25 +94,25 @@ describe("ProjectsHome subagents machine total", () => {
     });
 
     const linkP1: ProjectRuntimeLink = {
-      id: "link-p1-alpha",
+      id: "link-p1-ace",
       project_id: "p1",
       kind: "nexus-agent",
       source: "http://127.0.0.1:4551",
-      target_id: "a_alpha",
+      target_id: "a_ace",
       role: "member",
       provider_id: null,
       integration_id: null,
       created_at: 0,
       updated_at: 0,
-      metadata: { label: "Alpha" },
+      metadata: { label: "Ace" },
     };
-    const linkProjectSpecialist: ProjectRuntimeLink = { ...linkP1, id: "link-p2-alpha", project_id: "p2" };
+    const linkProjectSpecialist: ProjectRuntimeLink = { ...linkP1, id: "link-p2-ace", project_id: "p2" };
     const linkProjectWorker: ProjectRuntimeLink = {
       ...linkP1,
-      id: "link-p2-bravo",
+      id: "link-p2-bot",
       project_id: "p2",
-      target_id: "a_bravo",
-      metadata: { label: "Bravo" },
+      target_id: "a_bot",
+      metadata: { label: "Bot" },
     };
 
     mockFleets.set("p1", {
@@ -123,11 +123,11 @@ describe("ProjectsHome subagents machine total", () => {
         providers: [
           provider([
             {
-              linkId: "link-p1-alpha",
-              label: "Alpha",
+              linkId: "link-p1-ace",
+              label: "Ace",
               state: "online",
-              agentId: "a_alpha",
-              sessionId: "s_alpha",
+              agentId: "a_ace",
+              sessionId: "s_ace",
               subagents: [sharedSubagent],
             },
           ]),
@@ -142,19 +142,19 @@ describe("ProjectsHome subagents machine total", () => {
         providers: [
           provider([
             {
-              linkId: "link-p2-alpha",
-              label: "Alpha",
+              linkId: "link-p2-ace",
+              label: "Ace",
               state: "online",
-              agentId: "a_alpha",
-              sessionId: "s_alpha",
+              agentId: "a_ace",
+              sessionId: "s_ace",
               subagents: [sharedSubagent],
             },
             {
-              linkId: "link-p2-bravo",
-              label: "Bravo",
+              linkId: "link-p2-bot",
+              label: "Bot",
               state: "online",
-              agentId: "a_bravo",
-              sessionId: "s_bravo",
+              agentId: "a_bot",
+              sessionId: "s_bot",
               subagents: [otherSubagent],
             },
           ]),
@@ -178,8 +178,8 @@ describe("ProjectsHome subagents machine total", () => {
     expect(chip.textContent).toBe("2 subagents running");
 
     fireEvent.click(chip);
-    expect(screen.getByText("Alpha")).toBeTruthy();
-    expect(screen.getByText("Bravo")).toBeTruthy();
+    expect(screen.getByText("Ace")).toBeTruthy();
+    expect(screen.getByText("Bot")).toBeTruthy();
     expect(screen.getByText("researcher")).toBeTruthy();
     expect(screen.getByText("Analyze cross-project contract")).toBeTruthy();
     expect(screen.getByText("claude-sonnet-4-5")).toBeTruthy();

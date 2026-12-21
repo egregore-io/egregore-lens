@@ -1,4 +1,4 @@
-"""Focused T-1084 Slices 2 + 3 backend & lens_nexus client tests."""
+"""Focused Slices 2 + 3 backend & lens_nexus client tests."""
 from __future__ import annotations
 
 import asyncio
@@ -135,7 +135,7 @@ def test_portable_client_switch_mode_and_remote_lifecycle_wire_contracts():
             auth=NexusAuth(bearer="tok_owner", gateway=GATEWAY),
             client_transport=httpx.MockTransport(handler),
         )
-        bound = client.sessions.bind(agent_id="a_rem", session_id="s_rem", name="bravo@laptop", node="laptop")
+        bound = client.sessions.bind(agent_id="a_rem", session_id="s_rem", name="courier@laptop", node="laptop")
         switched = await bound.switch_mode("headless")
         assert switched.ok is True
         assert switched.mode == "headless"
@@ -215,7 +215,7 @@ def test_backend_switch_mode_and_error_mapping(monkeypatch):
     res = _run(
         backend.switch_mode(
             NexusSwitchSessionModeArgs(
-                name="bravo@laptop",
+                name="courier@laptop",
                 agentId="a_rem",
                 sessionId="s_rem",
                 expectedGatewayUrl=GATEWAY,
@@ -239,7 +239,7 @@ def test_backend_switch_mode_and_error_mapping(monkeypatch):
         _run(
             backend.switch_mode(
                 NexusSwitchSessionModeArgs(
-                    name="bravo@laptop",
+                    name="courier@laptop",
                     agentId="a_rem",
                     sessionId="s_rem",
                     expectedGatewayUrl=GATEWAY,
@@ -263,7 +263,7 @@ def test_backend_remote_node_forwarding_for_lifecycle_spawn_steer_and_compact(mo
             return httpx.Response(
                 200,
                 json={
-                    "name": "Owner",
+                    "name": "Overseer",
                     "project": "egregore",
                     "sessionId": "local-operator",
                     "kind": "human",
@@ -296,7 +296,7 @@ def test_backend_remote_node_forwarding_for_lifecycle_spawn_steer_and_compact(mo
                 },
             )
         if path == "/api/v1/agents" and request.method == "POST":
-            return httpx.Response(200, json={"name": "bravo@laptop", "sessionId": "s_new"})
+            return httpx.Response(200, json={"name": "courier@laptop", "sessionId": "s_new"})
         if path == "/api/v1/agents/a_rem" and request.method == "DELETE":
             return httpx.Response(200, json={"status": "deleted"})
         if path == "/api/conversation/compact" and request.method == "POST":
@@ -345,7 +345,7 @@ def test_backend_remote_node_forwarding_for_lifecycle_spawn_steer_and_compact(mo
 
     launched = _run(
         backend.agent_launch(
-            NexusAgentLaunchArgs(kind="claude", name="bravo", headless=True, node="Laptop"),
+            NexusAgentLaunchArgs(kind="claude", name="courier", headless=True, node="Laptop"),
             _AppHandle(),
         )
     )
@@ -403,7 +403,7 @@ def test_backend_remote_node_forwarding_for_lifecycle_spawn_steer_and_compact(mo
     steer_res = _run(
         backend.steer(
             NexusSteerArgs(
-                name="bravo@laptop",
+                name="courier@laptop",
                 agentId="a_rem",
                 sessionId="s_rem",
                 expectedGatewayUrl=GATEWAY,
@@ -418,7 +418,7 @@ def test_backend_remote_node_forwarding_for_lifecycle_spawn_steer_and_compact(mo
     compact_res = _run(
         backend.compact(
             NexusCompactArgs(
-                name="bravo@laptop",
+                name="courier@laptop",
                 agentId="a_rem",
                 sessionId="s_rem",
                 expectedGatewayUrl=GATEWAY,
@@ -430,7 +430,7 @@ def test_backend_remote_node_forwarding_for_lifecycle_spawn_steer_and_compact(mo
     assert compact_res.ok is True
     assert reader_calls == [
         {
-            "name": "bravo@laptop",
+            "name": "courier@laptop",
             "session_id": "s_rem",
             "agent_id": "a_rem",
             "expected_gateway_url": GATEWAY,
@@ -443,7 +443,7 @@ def test_backend_remote_node_forwarding_for_lifecycle_spawn_steer_and_compact(mo
         "agentId": "a_rem",
         "expectedSessionId": "s_rem",
         "node": "laptop",
-        "name": "bravo@laptop",
+        "name": "courier@laptop",
     }
 
 
@@ -452,7 +452,7 @@ def test_backend_remote_terminal_attach_ws_bridge_and_clean_close(monkeypatch):
 
     # Reject legacy name-only remote attach at validation time
     with pytest.raises(ValueError):
-        NexusTerminalAttachArgs(name="bravo@laptop", node="laptop")
+        NexusTerminalAttachArgs(name="courier@laptop", node="laptop")
 
     # Local UDS helpers must NOT be called for remote terminal_attach
     def forbid_local(*_args, **_kwargs):
@@ -792,9 +792,9 @@ def test_backend_remote_terminal_ws_error_exit_and_403_refusal(monkeypatch):
             backend.terminal_attach(
                 NexusTerminalAttachArgs(
                     expectedGatewayUrl=GATEWAY,
-                    agentId="a_milan",
-                    sessionId="s_milan",
-                    node="milan",
+                    agentId="a_outpost",
+                    sessionId="s_outpost",
+                    node="outpost",
                 ),
                 app,
             )

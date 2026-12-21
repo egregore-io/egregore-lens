@@ -2,7 +2,7 @@ Metadata-Version: 2.4
 Name: egregore-lens
 Version: 0.1.0
 Summary: Egregore Lens — desktop chat client (pytauri)
-Author: Operator
+Author: Lens maintainers
 Requires-Python: >=3.11
 Requires-Dist: pytauri==0.8.*
 Requires-Dist: pydantic==2.*

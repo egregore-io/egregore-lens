@@ -32,12 +32,12 @@ import "../scaffolds.css";
 // commands appear in the same stream — `source === "external"` marks the
 // user-driven ones with a small "you" tag.
 //
-// v23 A-028..A-031: opens as a floating local shell with Clear, Run, Dock to
+// A-028..A-031: opens as a floating local shell with Clear, Run, Dock to
 // right rail, and an explicit footer clarifying this is the user's own shell,
 // never the agent's terminal.
 
 // Persist local draft + clear cursor across floating <-> docked reparenting
-// for the same surface ID (Bravo P1, 2026-12-02).
+// for the same surface ID (Reviewer P1).
 const shellLocalStateBySurface = new Map<
   string,
   { draft: string; clearedCount: number }
@@ -84,7 +84,7 @@ export function ShellSurface({
     surfaceStateKey ? (shellLocalStateBySurface.get(surfaceStateKey)?.draft ?? "") : "",
   );
   const [running, setRunning] = useState(false);
-  // v23 A-031: local Clear empties displayed output without deleting persisted scaffold history.
+  // A-031: local Clear empties displayed output without deleting persisted scaffold history.
   const [clearedCount, setClearedCountState] = useState(() =>
     surfaceStateKey ? (shellLocalStateBySurface.get(surfaceStateKey)?.clearedCount ?? 0) : 0,
   );

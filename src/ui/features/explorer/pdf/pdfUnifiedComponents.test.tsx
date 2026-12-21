@@ -23,10 +23,10 @@ const TARGETS: CommentDeliveryTarget[] = [
     recipient: { projectId: "proj-1", kind: "nexus", source: "nexus", targetId: "triage" },
   },
   {
-    linkId: "link-pulse",
-    label: "pulse",
+    linkId: "link-pilot",
+    label: "pilot",
     state: "online",
-    recipient: { projectId: "proj-1", kind: "nexus", source: "nexus", targetId: "pulse" },
+    recipient: { projectId: "proj-1", kind: "nexus", source: "nexus", targetId: "pilot" },
   },
 ];
 
@@ -69,7 +69,7 @@ describe("unified PDF components", () => {
               id: "SUG-2",
               kind: "pdf_patch",
               rect: null,
-              author: "pulse",
+              author: "pilot",
               summary: "Update table utilization",
             }),
             makeSuggestion({ id: "SUG-ACCEPTED", status: "accepted" }),
@@ -168,7 +168,7 @@ describe("unified PDF components", () => {
         <button type="button">Inside PDF</button>
         <PdfAmbientAiBar
           targets={TARGETS}
-          selectedLinkId="link-pulse"
+          selectedLinkId="link-pilot"
           onSelectLinkId={vi.fn()}
           dirty={true}
           scopeRef={scopeRef}
@@ -209,15 +209,15 @@ describe("unified PDF components", () => {
     expect(chooser.disabled).toBe(false);
     expect(chooser.value).toBe("");
     expect(editor.disabled).toBe(true);
-    fireEvent.change(chooser, { target: { value: "link-pulse" } });
-    expect(onSelectLinkId).toHaveBeenCalledWith("link-pulse");
+    fireEvent.change(chooser, { target: { value: "link-pilot" } });
+    expect(onSelectLinkId).toHaveBeenCalledWith("link-pilot");
 
     rerender(bar("", true));
     expect(chooser.disabled).toBe(true);
     expect(editor.disabled).toBe(true);
 
-    rerender(bar("link-pulse"));
-    expect(chooser.value).toBe("link-pulse");
+    rerender(bar("link-pilot"));
+    expect(chooser.value).toBe("link-pilot");
     expect(editor.disabled).toBe(false);
     fireEvent.change(editor, { target: { value: "Make the heading clearer" } });
     await act(async () => fireEvent.submit(editor.closest("form")!));
@@ -259,7 +259,7 @@ describe("unified PDF components", () => {
     );
     expect(screen.queryByRole("checkbox", { name: /Send to/i })).toBeNull();
     expect(screen.queryByRole("combobox", { name: "Agent recipient for new note" })).toBeNull();
-    // r1.1 #5 (Owner: visual, not wordy): no hint line in the comment box; the field's tooltip says it.
+    // r1.1 #5 (Operator: visual, not wordy): no hint line in the comment box; the field's tooltip says it.
     expect(screen.queryByText("Mention @agent to route this note; Send sends all waiting notes")).toBeNull();
 
     const editor = screen.getByRole("textbox", { name: "What should change, and how?" });
@@ -269,13 +269,13 @@ describe("unified PDF components", () => {
     fireEvent.change(editor, { target: { value: "Local note only" } });
     expect(screen.getByRole("button", { name: "Save" })).toBeTruthy();
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save" })));
-    // T-981: the comment box has no camera; Save hands over the text only.
+    // the comment box has no camera; Save hands over the text only.
     expect(onCreateMark).toHaveBeenLastCalledWith(anchor, "Local note only");
     expect(screen.queryByRole("button", { name: /Include screenshot/ })).toBeNull();
 
     // Explicit @mention sends directly to that agent without any owner setup.
     fireEvent.change(editor, { target: { value: "@triage review this section" } });
-    // T-1128: a mention send carries no screenshot, so the hint no longer promises one.
+    // a mention send carries no screenshot, so the hint no longer promises one.
     // A mention only says who gets the note; the page's Send island sends it.
     expect(screen.queryByText(/Will send to/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Save & Send" })).toBeNull();
@@ -294,7 +294,7 @@ describe("unified PDF components", () => {
         number: 1,
         hash: "h1",
         source_hash: "h1",
-        author: "Owner",
+        author: "Host",
         created_at: 1000,
         edits: [],
         texts: {},
@@ -306,7 +306,7 @@ describe("unified PDF components", () => {
         number: 2,
         hash: "h2",
         source_hash: "h2",
-        author: "Owner",
+        author: "Host",
         created_at: 2000,
         edits: [],
         texts: {},
@@ -329,7 +329,7 @@ describe("unified PDF components", () => {
         number: 4,
         hash: "h4",
         source_hash: "h4",
-        author: "Owner",
+        author: "Host",
         created_at: 4000,
         edits: [
           {
@@ -354,7 +354,7 @@ describe("unified PDF components", () => {
           { snapshot: snap, label: "Manual edit", kind: "manual" },
           { snapshot: snap, label: "Accepted @triage", kind: "ai_accept" },
         ]}
-        redoEntries={[{ snapshot: snap, label: "Rejected @pulse", kind: "ai_reject" }]}
+        redoEntries={[{ snapshot: snap, label: "Rejected @pilot", kind: "ai_reject" }]}
         canUndo={true}
         canRedo={true}
         onUndo={onUndo}
@@ -368,7 +368,7 @@ describe("unified PDF components", () => {
 
     expect(screen.getByText("Accepted @triage")).toBeTruthy();
     expect(screen.getByText("Manual edit")).toBeTruthy();
-    expect(screen.getByText("Rejected @pulse")).toBeTruthy();
+    expect(screen.getByText("Rejected @pilot")).toBeTruthy();
     expect(screen.getByText("3 quick saves merged")).toBeTruthy();
     expect(screen.getByText("2 AI pending")).toBeTruthy();
     expect(screen.queryByText("Raw return blob")).toBeNull();
@@ -424,7 +424,7 @@ describe("unified PDF components", () => {
           thread_id: "th-1",
           number: 1,
           kind: "note",
-          author: { type: "user", id: "owner", label: "Owner" },
+          author: { type: "user", id: "host", label: "Host" },
           source: "local_user",
           relay: null,
           body: "Verify 15s failover",

@@ -1,4 +1,4 @@
-"""T-1170 B1 item 1: delivery runs off the write path (plan §6.2, deviation 7)."""
+"""B1 item 1: delivery runs off the write path (plan §6.2, deviation 7)."""
 
 from __future__ import annotations
 
@@ -60,7 +60,7 @@ def test_a_non_delivering_process_never_deletes_and_nudges_the_app(tmp_path, mon
 
 
 def test_lane_state_is_one_log_line_through_the_existing_logger_only_when_it_changes(tmp_path, caplog):
-    """T-1170 (Owner, B4 dropped): bus diagnostics are ordinary Lens log records.
+    """(Operator, B4 dropped): bus diagnostics are ordinary Lens log records.
     The maintenance pass writes lane state at a glance as one line, only when it
     changed, so the Logs dock shows it with its existing filters."""
     import logging

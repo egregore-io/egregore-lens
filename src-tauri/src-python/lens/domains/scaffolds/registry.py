@@ -403,7 +403,7 @@ AGENT_SECTION_PARAMS: set[str] = {
 }
 
 
-def _classify_annotation(annotationBb: Any) -> tuple[str, bool, list[str] | None]:
+def _classify_annotation(ann: Any) -> tuple[str, bool, list[str] | None]:
     """Map a typing annotation to (kind, optional, choices?) for the UI.
 
     kind ∈ {int, float, bool, str, select, json}. select is for Literal
@@ -412,8 +412,8 @@ def _classify_annotation(annotationBb: Any) -> tuple[str, bool, list[str] | None
     """
     import typing as _t
 
-    origin = _t.get_origin(annotationBb)
-    args = _t.get_args(annotationBb)
+    origin = _t.get_origin(ann)
+    args = _t.get_args(ann)
 
     optional = False
     if origin is _t.Union:
@@ -421,22 +421,22 @@ def _classify_annotation(annotationBb: Any) -> tuple[str, bool, list[str] | None
         if len(non_none) < len(args):
             optional = True
         if len(non_none) == 1:
-            annotationBb = non_none[0]
-            origin = _t.get_origin(annotationBb)
-            args = _t.get_args(annotationBb)
+            ann = non_none[0]
+            origin = _t.get_origin(ann)
+            args = _t.get_args(ann)
         else:
             return ("json", optional, None)
 
     if origin is _t.Literal:
         return ("select", optional, [str(a) for a in args])
 
-    if annotationBb is bool:
+    if ann is bool:
         return ("bool", optional, None)
-    if annotationBb is int:
+    if ann is int:
         return ("int", optional, None)
-    if annotationBb is float:
+    if ann is float:
         return ("float", optional, None)
-    if annotationBb is str:
+    if ann is str:
         return ("str", optional, None)
 
     return ("json", optional, None)
@@ -468,8 +468,8 @@ def _scaffold_schema(sid: str, cls: type, entry: dict[str, Any]) -> ScaffoldSche
             continue
         if name in _HIDDEN_SCAFFOLD_PARAMS:
             continue
-        annotationBb = param.annotation if param.annotation is not inspect.Parameter.empty else str
-        kind, optional, choices = _classify_annotation(annotationBb)
+        ann = param.annotation if param.annotation is not inspect.Parameter.empty else str
+        kind, optional, choices = _classify_annotation(ann)
         default = (
             param.default
             if param.default is not inspect.Parameter.empty
@@ -490,7 +490,7 @@ def _scaffold_schema(sid: str, cls: type, entry: dict[str, Any]) -> ScaffoldSche
                 name=name,
                 kind=kind,
                 default=default,
-                description="",  # docstrings not parsed for v1; could mine later
+                description="",  # docstrings not parsed for revision 1; could mine later
                 optional=optional,
                 choices=choices,
             )
@@ -578,7 +578,7 @@ def reset_provider_refresh_for_tests() -> None:
 
 
 async def list_providers(app_handle: AppHandle) -> ProviderListResult:
-    """List models grouped by provider, cache-first with background refresh (T-1824).
+    """List models grouped by provider, cache-first with background refresh.
 
     Never blocks cold start on a live ``models.dev`` network fetch or eager
     ``egregore`` import when a disk/memory cache snapshot exists.

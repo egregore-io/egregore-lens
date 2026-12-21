@@ -637,8 +637,8 @@ def test_project_history_carries_pact_created_at_ns_and_explicit_source():
     raw = {
         "version": 1,
         "binding": copy.deepcopy(BINDING),
-        "recordingId": "rec_t1803",
-        "nativeVersion": {"fileIdentity": "pact_file_t1803", "branchId": "main", "revision": 5},
+        "recordingId": "rec_saved",
+        "nativeVersion": {"fileIdentity": "pact_file_saved", "branchId": "main", "revision": 5},
         "records": [
             hook_entry(1, "user_input", {"clientMessageId": "cm_1", "text": "hello"}, created_at_ns=1_797_523_185_357_000_000),
             hook_entry(2, "text", {"itemId": "item_1", "text": "world"}, created_at_ns=1_797_523_186_123_456_789, on_record=True),

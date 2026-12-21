@@ -5,7 +5,7 @@ import { AddColumn, ColumnMenu, ColumnRename, DeleteColumnPanel, RekindColumnPan
 import { StorySubtasks } from "./BoardStoryParts";
 import { backendRefusalText } from "./actionBoardStore";
 import { BoardGestureRefused, NO_DONE_COLUMN, captureBoardIntent, columnsFor, doneColumnOf, itemKind, isDone, itemScope, reportBoardGesture, useActionColumns, useActionColumnScopes, useActionColumnsRevision, type BoardIntent } from "./actionBoardColumns";
-import { Fragment, useMemo, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { Fragment, memo, useCallback, useMemo, useRef, useState, type DragEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -129,7 +129,7 @@ function boardAttempt(setError: (message: string | null) => void) {
 /**
  * Where a row's SEMANTIC gesture goes, resolved at the click (the dispatch)
  * from the board's columns as they are NOW, never from the render (board
- * successor 6, Bravo 2026-11-24): Mark done goes to the done-kind column, Reopen
+ * successor 6): Mark done goes to the done-kind column, Reopen
  * to the fallback column, each as it is now. A gesture whose meaning changed
  * since the row was drawn (its column became done-kind, or stopped being so)
  * is refused with its reason. `null`: no done-kind column (refused).
@@ -279,28 +279,49 @@ export function TickTickActionList({
   /** Add a subtask under a top-level row. */
   onCreateSubtask?: (story: ActionItem, title: string, intent: BoardIntent) => void | Promise<void>;
 }) {
-  const projectColors = new Map(
-    projects.map((project) => [project.name, project.color || null]),
+  const projectColors = useMemo(
+    () => new Map(projects.map((project) => [project.name, project.color || null])),
+    [projects],
   );
   const whole = allItems ?? items;
   // Stories and standalone rows; a story whose subtask alone matched shows with it revealed.
-  const { cards, revealed } = singleStatus ? { cards: items, revealed: new Set<string>() } : storyCards(items, whole);
+  const { cards, revealed } = useMemo(
+    () => (singleStatus ? { cards: items, revealed: new Set<string>() } : storyCards(items, whole)),
+    [items, singleStatus, whole],
+  );
   // A subtask opens in a task tab of its own when it has a ref (it has no row to open under).
   const openTask = useOpenTaskTabOptional();
-  const stories = subtasksByStory(whole);
+  const stories = useMemo(() => subtasksByStory(whole), [whole]);
   useActionColumnScopes(scope === null ? whole.map(itemScope) : [scope]);
-  useActionColumnsRevision();
+  const columnsRevision = useActionColumnsRevision();
   const [error, setError] = useState<string | null>(null);
-  const attempt = boardAttempt(setError);
-  const move = moveOrRefuse(attempt, onMove);
+  const onMoveRef = useRef(onMove);
+  onMoveRef.current = onMove;
+  const move = useCallback(
+    (id: string, status: ActionStatus | null | BoardGestureRefused, intent: BoardIntent) =>
+      moveOrRefuse(boardAttempt(setError), (targetId, nextStatus, nextIntent) =>
+        onMoveRef.current(targetId, nextStatus, nextIntent),
+      )(id, status, intent),
+    [],
+  );
+  const attempt = useMemo(() => boardAttempt(setError), []);
   const rowClose = useBoardRowCloseHost({ items: whole, onError: setError });
   const ungrouped = flat && !singleStatus;
-  const groups = statusColumns(cards, scope)
-    // Phone Kanban is the same ranked column as desktop. Only List has a separate sort picker.
-    .map((group) => singleStatus || ungrouped ? group : { ...group, items: [...group.items].sort(listComparator(sort)) })
-    .filter((group) => group.items.length > 0);
+  const groups = useMemo(
+    () =>
+      statusColumns(cards, scope)
+        // Phone Kanban is the same ranked column as desktop. Only List has a separate sort picker.
+        .map((group) =>
+          singleStatus || ungrouped ? group : { ...group, items: [...group.items].sort(listComparator(sort)) },
+        )
+        .filter((group) => group.items.length > 0),
+    [cards, scope, singleStatus, ungrouped, sort, columnsRevision],
+  );
   // Done sections start folded: finished work is reference, not the list to work from.
-  const doneSections = new Set(groups.filter((group) => group.items.every(isDone)).map((group) => group.status));
+  const doneSections = useMemo(
+    () => new Set(groups.filter((group) => group.items.every(isDone)).map((group) => group.status)),
+    [groups],
+  );
   const { isFolded, toggleFold } = useFoldChoices(FOLDED_GROUPS_KEY, scope, (status) => doneSections.has(status));
   const phone = usePhoneLayout() && !compact && !inline;
   const [phoneFilter, setPhoneFilter] = useState<{ scope: string | null; status: string } | null>(null);
@@ -308,24 +329,36 @@ export function TickTickActionList({
     ? groups.find(group => group.status === phoneFilter.status) : undefined) ??
     (singleStatus ? groups[0] : undefined);
   const missingPhoneFilter = !ungrouped && phone && phoneToolbar?.searching && phoneFilter?.scope === scope;
-  const visibleGroups = active ? [active] : missingPhoneFilter ? [] :
-    ungrouped && groups.length ? [{ ...groups[0], items: [...cards].sort(listComparator(sort)) }] : groups;
+  const visibleGroups = useMemo(
+    () =>
+      active
+        ? [active]
+        : missingPhoneFilter
+          ? []
+          : ungrouped && groups.length
+            ? [{ ...groups[0], items: [...cards].sort(listComparator(sort)) }]
+            : groups,
+    [active, missingPhoneFilter, ungrouped, groups, cards, sort],
+  );
 
   type TriageGroup = (typeof groups)[number];
   type TriageVirtualEntry =
     | { kind: "group-head"; key: string; estimatePx: number; group: TriageGroup }
     | { kind: "item"; key: string; estimatePx: number; group: TriageGroup; item: ActionItem };
 
-  const virtualEntries: TriageVirtualEntry[] = [];
-  for (const group of visibleGroups) {
-    if (!phone && !ungrouped) virtualEntries.push({ kind: "group-head", key: `head:${group.status}`, estimatePx: 34, group });
-    if (phone || ungrouped || !isFolded(group.status)) {
-      for (const item of group.items) {
-        virtualEntries.push({ kind: "item", key: `item:${item.id}`, estimatePx: phone ? 124 : projectNames ? 68 : 38, group, item });
+  const foldKey = visibleGroups.map((group) => `${group.status}:${isFolded(group.status) ? 1 : 0}`).join("|");
+  const virtualEntries = useMemo<TriageVirtualEntry[]>(() => {
+    const next: TriageVirtualEntry[] = [];
+    for (const group of visibleGroups) {
+      if (!phone && !ungrouped) next.push({ kind: "group-head", key: `head:${group.status}`, estimatePx: 34, group });
+      if (phone || ungrouped || !isFolded(group.status)) {
+        for (const item of group.items) {
+          next.push({ kind: "item", key: `item:${item.id}`, estimatePx: phone ? 124 : projectNames ? 68 : 38, group, item });
+        }
       }
     }
-  }
-  const { containerRef, pendingProbe, virtualize, virtualizer, scrollMargin } = useActionBoardVirtualList(virtualEntries);
+    return next;
+  }, [visibleGroups, phone, ungrouped, projectNames, foldKey]);
 
   const renderGroupHead = (group: TriageGroup) => (
     <SectionHeaderCount
@@ -416,13 +449,61 @@ export function TickTickActionList({
     <>
     {phone && phoneToolbar ? phoneToolbar.render(statuses) : statuses}
     {projectNames && !phone && <LibraryColumns />}
+    <VirtualizedTriageRows
+      virtualEntries={virtualEntries}
+      visibleGroups={visibleGroups}
+      phone={phone}
+      ungrouped={ungrouped}
+      isFolded={isFolded}
+      renderGroupHead={renderGroupHead}
+      renderItem={renderItem}
+      headerContent={
+        <>
+          {phone && phoneToolbar && !visibleGroups.length && (
+            <p role="status">{phoneToolbar.searching ? "No matching tickets" : "No tickets yet"}</p>
+          )}
+          <TicketOwnerNamesSource projectIds={scope === null ? items.map((item) => item.egregoreProjectId) : [scope]} />
+          {error ? <p className="lens-board-columns-error" role="alert">{error}</p> : null}
+          {rowClose.noticeBanner}
+        </>
+      }
+      footerContent={rowClose.dialog}
+    />
+    </>
+  );
+}
+
+const VirtualizedTriageRows = memo(function VirtualizedTriageRows<
+  TGroup extends { status: ActionStatus; items: ActionItem[] },
+  TEntry extends
+    | { kind: "group-head"; key: string; estimatePx: number; group: TGroup }
+    | { kind: "item"; key: string; estimatePx: number; group: TGroup; item: ActionItem },
+>({
+  virtualEntries,
+  visibleGroups,
+  phone,
+  ungrouped,
+  isFolded,
+  renderGroupHead,
+  renderItem,
+  headerContent,
+  footerContent,
+}: {
+  virtualEntries: readonly TEntry[];
+  visibleGroups: readonly TGroup[];
+  phone: boolean;
+  ungrouped: boolean;
+  isFolded: (status: string) => boolean;
+  renderGroupHead: (group: TGroup) => ReactNode;
+  renderItem: (item: ActionItem) => ReactNode;
+  headerContent: ReactNode;
+  footerContent: ReactNode;
+}) {
+  const { containerRef, pendingProbe, virtualize, virtualizer, scrollMargin } =
+    useActionBoardVirtualList(virtualEntries);
+  return (
     <div ref={containerRef} className="lens-board-triage" data-phone-list={phone || undefined}>
-      {phone && phoneToolbar && !visibleGroups.length && (
-        <p role="status">{phoneToolbar.searching ? "No matching tickets" : "No tickets yet"}</p>
-      )}
-      <TicketOwnerNamesSource projectIds={scope === null ? items.map((item) => item.egregoreProjectId) : [scope]} />
-      {error ? <p className="lens-board-columns-error" role="alert">{error}</p> : null}
-      {rowClose.noticeBanner}
+      {headerContent}
       {pendingProbe ? null : virtualize ? (
         <div
           className="lens-board-triage-virtual"
@@ -469,14 +550,28 @@ export function TickTickActionList({
           ))}
         </section>
       ))}
-      {rowClose.dialog}
+      {footerContent}
     </div>
-    </>
   );
-}
+}) as <
+  TGroup extends { status: ActionStatus; items: ActionItem[] },
+  TEntry extends
+    | { kind: "group-head"; key: string; estimatePx: number; group: TGroup }
+    | { kind: "item"; key: string; estimatePx: number; group: TGroup; item: ActionItem },
+>(props: {
+  virtualEntries: readonly TEntry[];
+  visibleGroups: readonly TGroup[];
+  phone: boolean;
+  ungrouped: boolean;
+  isFolded: (status: string) => boolean;
+  renderGroupHead: (group: TGroup) => ReactNode;
+  renderItem: (item: ActionItem) => ReactNode;
+  headerContent: ReactNode;
+  footerContent: ReactNode;
+}) => ReactNode;
 
 /** One list row; the Projects view renders the same row. */
-export function TriageRow({
+export const TriageRow = memo(function TriageRow({
   library = false,
   subtasks,
   disclosureProps,
@@ -638,7 +733,7 @@ export function TriageRow({
     {sheet}
     </>
   );
-}
+});
 
 function dueLabel(dueDate: string): string {
   if (!dueDate) return "";
@@ -656,7 +751,7 @@ function dueLabel(dueDate: string): string {
  * the global board (`scope` null) keeps the built-in columns and places each
  * ticket by its column's kind (C37 "Columns").
  */
-/** Initial cards mounted per open Kanban column before "Show more" (T-373). */
+/** Initial cards mounted per open Kanban column before "Show more". */
 export const KANBAN_COLUMN_PAGE_SIZE = 60;
 
 export function KanbanBoard({
@@ -681,7 +776,7 @@ export function KanbanBoard({
   /**
    * Open a ticket where the click asked (the rail; Ctrl or middle click the
    * pop-up): the card face of the list's language, outlined when open, never
-   * expanded in place (Owner 2026-11-25). Absent: the older card, opening in place.
+   * expanded in place. Absent: the older card, opening in place.
    */
   onOpenTicket?: (id: string, target: TicketTarget, from: Element | null) => void;
   onOpenDetail: (id: string) => void;
@@ -713,27 +808,37 @@ export function KanbanBoard({
     }));
   };
   const board = useActionColumns(scope ?? "", scope !== null);
+  const columnsRevision = useActionColumnsRevision();
   const [error, setError] = useState<string | null>(null);
   const admin = useColumnAdminState(scope ?? "", setError);
-  const attempt = boardAttempt(setError);
-  const move = moveOrRefuse(attempt, onMove);
+  const attempt = useMemo(() => boardAttempt(setError), []);
+  const onMoveRef = useRef(onMove);
+  onMoveRef.current = onMove;
+  const move = useCallback(
+    (id: string, status: ActionStatus | null | BoardGestureRefused, intent: BoardIntent) =>
+      moveOrRefuse(boardAttempt(setError), (targetId, nextStatus, nextIntent) =>
+        onMoveRef.current(targetId, nextStatus, nextIntent),
+      )(id, status, intent),
+    [],
+  );
   const whole = allItems ?? items;
   // A card's menu: Close… (Done or Abandon, with a note), Reopen, Move to Ideas.
   const cardClose = useBoardRowCloseHost({ items: whole, onError: setError });
-  const { cards, revealed } = onOpenTicket
-    ? { cards: items, revealed: new Set<string>() }
-    : storyCards(items, whole);
+  const { cards, revealed } = useMemo(
+    () => (onOpenTicket ? { cards: items, revealed: new Set<string>() } : storyCards(items, whole)),
+    [items, onOpenTicket, whole],
+  );
   const parents = useMemo(() => new Map(whole.map(item => [item.id, item])), [whole]);
   // The columns of every board these tickets are on (a cold global board reads them too).
   useActionColumnScopes(scope === null ? whole.map(itemScope) : [scope]);
   // Unreadable columns are never presented as the built-ins: no administration, and a notice.
   const editable = board.state !== "unavailable";
-  const stories = subtasksByStory(whole);
+  const stories = useMemo(() => subtasksByStory(whole), [whole]);
   const listCtx = useListContext(scope);
   const signals = useMemo(() => listSignals(listCtx), [listCtx]);
   // A subtask has no card: it opens in a task tab of its own (never replacing the board).
   const openTask = useOpenTaskTabOptional();
-  const drag = useActionCardDrag(cards, (item, status, started) => {
+  const handleDropMove = useCallback((item: ActionItem, status: ActionStatus, started: BoardIntent) => {
     const target = scope === null ? globalDropTarget(item, status) : status;
     if (!target) {
       setError(`${actionDisplayTitle(item)}: its board has no ${statusLabel(status).toLowerCase()} column`);
@@ -742,12 +847,16 @@ export function KanbanBoard({
     setError(null);
     move(item.id, target, started);
     onSelect(item.id);
-  });
-  const columns = statusColumns(cards, scope);
+  }, [move, onSelect, scope]);
+  const drag = useActionCardDrag(cards, handleDropMove);
+  const columns = useMemo(() => statusColumns(cards, scope), [cards, scope, columnsRevision]);
   // Finished columns (done or dropped kind) start folded on every board, as
   // the List view's Done does; the person's open or fold is remembered per
   // board and wins. An empty column is a strip whatever its fold.
-  const terminal = new Set(columns.filter(isTerminalColumn).map((entry) => entry.status));
+  const terminal = useMemo(
+    () => new Set(columns.filter(isTerminalColumn).map((entry) => entry.status)),
+    [columns],
+  );
   const fold = useFoldChoices(FOLDED_COLUMNS_KEY, scope, (status) => terminal.has(status));
   // Only finished columns fold; a choice kept for one re-kinded since is ignored.
   const foldable = (entry: (typeof columns)[number]) => entry.items.length > 0 && terminal.has(entry.status);
@@ -755,6 +864,10 @@ export function KanbanBoard({
   const folded = new Set(columns
     .filter((entry) => foldable(entry) && fold.isFolded(entry.status) && !entry.items.some((row) => row.id === inline?.openId))
     .map((entry) => entry.status));
+  const showMoreStable = useCallback((colStatus: string, currentLimit: number) => {
+    showMoreInColumn(colStatus, currentLimit);
+  }, [scope]);
+  const closeAdding = useCallback(() => setAdding(null), []);
   return (
     <ProjectReferenceScope inActionBoard ticketTarget="rail" projectId={scope}>
     <TicketOwnerNamesSource projectIds={scope === null ? items.map((item) => item.egregoreProjectId) : [scope]} />
@@ -822,87 +935,38 @@ export function KanbanBoard({
             <DeleteColumnPanel column={column} board={board} count={columnItems.length} admin={board.admin} state={admin} />
           ) : null}
           {column && editable ? <RekindColumnPanel column={column} board={board} admin={board.admin} state={admin} /> : null}
-          <div className="lens-board-kanban-col-body">
-            {adding?.target === status && onQuickCreate &&
-              <QuickAddForm key={status} intent={adding} create={onQuickCreate} onClose={() => setAdding(null)} />}
-            {isFolded && columnItems.length > KANBAN_COLUMN_PAGE_SIZE ? null : columnItems.length === 0 ? (
-              <div className="lens-board-kanban-empty">
-                Drop actions here
-              </div>
-            ) : (() => {
-              const baseLimit = columnLimits[status] ?? KANBAN_COLUMN_PAGE_SIZE;
-              let effectiveLimit = baseLimit;
-              if (columnItems.length > effectiveLimit) {
-                const pinnedId = inline?.openId ?? selectedId;
-                if (pinnedId) {
-                  const pinnedIdx = columnItems.findIndex((row) => row.id === pinnedId);
-                  if (pinnedIdx >= effectiveLimit) effectiveLimit = pinnedIdx + 1;
-                }
-              }
-              const visibleItems = columnItems.length > effectiveLimit
-                ? columnItems.slice(0, effectiveLimit)
-                : columnItems;
-              const remainingCount = columnItems.length - visibleItems.length;
-              return (
-                <>
-                  {visibleItems.map((item) => onOpenTicket ? (
-                    <article key={item.id} className="lens-board-kanban-card lens-abc-wrap" data-selected={selectedId === item.id ? "true" : "false"}>
-                      <BoardTicketCard item={item} library={!!projectNames} parent={item.parent_id ? parents.get(item.parent_id) : undefined} subtasks={stories.get(item.id) ?? []} signals={signals}
-                        discussion={listCtx.discussions.get(item.id) ?? null} now={listCtx.now} selected={selectedId === item.id}
-                        dragProps={drag.cardProps(item.id)} onOpen={onOpenTicket} />
-                      <span className="lens-board-card-menu">
-                        <BoardRowMenu item={item} onCloseTicket={cardClose.openClose} onReopenTicket={cardClose.openReopen} onMoveToIdeas={cardClose.moveToIdeas} />
-                      </span>
-                    </article>
-                  ) : (
-                    <article
-                      key={item.id}
-                      className="lens-board-kanban-card"
-                      data-selected={selectedId === item.id ? "true" : "false"}
-                      data-open={inline?.openId === item.id ? "true" : undefined}
-                    >
-                      <ActionCardFace
-                        library={!!projectNames}
-                        projectName={projectNames?.get(item.egregoreProjectId || item.project || "")}
-                        subtasks={inline?.openId === item.id ? stories.get(item.id) : undefined}
-                        dragProps={drag.cardProps(item.id)}
-                        item={item}
-                        onMove={(next, opened) => move(item.id, next, opened)}
-                        toggleProps={{
-                          "aria-label": `Open ${actionDisplayTitle(item)}`,
-                          ...disclosure(item, inline),
-                          onClick: () => onOpenDetail(item.id),
-                        }}
-                      />
-                      {inline?.openId === item.id ? null : <StorySubtasks
-                        story={item}
-                        subtasks={stories.get(item.id) ?? []}
-                        defaultOpen={revealed.has(item.id)}
-                        onOpen={(id) => {
-                          const subtask = stories.get(item.id)?.find((entry) => entry.id === id);
-                          if (onOpenSubtask) onOpenSubtask(id);
-                          else if (subtask?.ref && openTask) openTask(subtask.ref);
-                          else onOpenDetail(id);
-                        }}
-                        onCreate={onCreateSubtask ? (title, intent) => attempt(intent, onCreateSubtask(item, title, intent)) : undefined}
-                      />}
-                      {inline?.openId === item.id && inline.content}
-                    </article>
-                  ))}
-                  {remainingCount > 0 ? (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => showMoreInColumn(status, effectiveLimit)}
-                    >
-                      {`Show more (${remainingCount} remaining)`}
-                    </Button>
-                  ) : null}
-                </>
-              );
-            })()}
-          </div>
+          <KanbanColumnBody
+            status={status}
+            columnItems={columnItems}
+            isFolded={isFolded}
+            adding={adding?.target === status ? adding : null}
+            onQuickCreate={onQuickCreate}
+            onCloseAdding={closeAdding}
+            columnLimit={columnLimits[status] ?? KANBAN_COLUMN_PAGE_SIZE}
+            onShowMore={showMoreStable}
+            selectedId={selectedId}
+            inline={inline}
+            onOpenTicket={onOpenTicket}
+            onOpenDetail={onOpenDetail}
+            onOpenSubtask={onOpenSubtask}
+            onCreateSubtask={onCreateSubtask}
+            openTask={openTask}
+            projectNames={projectNames}
+            parents={parents}
+            stories={stories}
+            revealed={revealed}
+            signals={signals}
+            discussions={listCtx.discussions}
+            now={listCtx.now}
+            draggedId={drag.draggedId}
+            onCardDragStart={drag.handleCardDragStart}
+            onCardDragEnd={drag.clear}
+            move={move}
+            attempt={attempt}
+            openClose={cardClose.openClose}
+            openReopen={cardClose.openReopen}
+            moveToIdeas={cardClose.moveToIdeas}
+          />
         </>
         );
       }}
@@ -910,6 +974,305 @@ export function KanbanBoard({
     </ProjectReferenceScope>
   );
 }
+
+const KANBAN_COLUMN_VIRTUAL_THRESHOLD = 16;
+
+const KanbanCardSlot = memo(function KanbanCardSlot({
+  item,
+  selected,
+  isDragging,
+  inline,
+  onOpenTicket,
+  onOpenDetail,
+  onOpenSubtask,
+  onCreateSubtask,
+  openTask,
+  projectNames,
+  parent,
+  subtasks,
+  revealed,
+  signals,
+  discussion,
+  now,
+  onCardDragStart,
+  onCardDragEnd,
+  move,
+  attempt,
+  openClose,
+  openReopen,
+  moveToIdeas,
+}: {
+  item: ActionItem;
+  selected: boolean;
+  isDragging: boolean;
+  inline?: InlineTask;
+  onOpenTicket?: (id: string, target: TicketTarget, from: Element | null) => void;
+  onOpenDetail: (id: string) => void;
+  onOpenSubtask?: (id: string) => void;
+  onCreateSubtask?: (story: ActionItem, title: string, intent: BoardIntent) => void | Promise<void>;
+  openTask: ReturnType<typeof useOpenTaskTabOptional>;
+  projectNames?: ReadonlyMap<string, string>;
+  parent?: ActionItem;
+  subtasks: readonly ActionItem[];
+  revealed: boolean;
+  signals: ReturnType<typeof listSignals>;
+  discussion: ReturnType<typeof useListContext>["discussions"] extends ReadonlyMap<string, infer D> ? D | null : null;
+  now: number;
+  onCardDragStart: (id: string, event: DragEvent<HTMLElement>) => void;
+  onCardDragEnd: () => void;
+  move: (id: string, status: ActionStatus | null | BoardGestureRefused, intent: BoardIntent) => void | Promise<void>;
+  attempt: ReturnType<typeof boardAttempt>;
+  openClose: (item: ActionItem, invoker?: HTMLElement | null) => void;
+  openReopen: (item: ActionItem) => void;
+  moveToIdeas: (item: ActionItem) => void;
+}) {
+  const dragProps = useMemo(
+    () => ({
+      draggable: true,
+      "data-dragging": isDragging,
+      onDragStart: (event: DragEvent<HTMLElement>) => onCardDragStart(item.id, event),
+      onDragEnd: onCardDragEnd,
+    }),
+    [isDragging, item.id, onCardDragEnd, onCardDragStart],
+  );
+  const handleCardMove = useCallback(
+    (next: ActionStatus, opened: BoardIntent) => move(item.id, next, opened),
+    [item.id, move],
+  );
+  const toggleProps = useMemo(
+    () => ({
+      "aria-label": `Open ${actionDisplayTitle(item)}`,
+      ...disclosure(item, inline),
+      onClick: () => onOpenDetail(item.id),
+    }),
+    [inline, item, onOpenDetail],
+  );
+  if (onOpenTicket) {
+    return (
+      <article className="lens-board-kanban-card lens-abc-wrap" data-selected={selected ? "true" : "false"}>
+        <BoardTicketCard
+          item={item}
+          library={!!projectNames}
+          parent={parent}
+          subtasks={subtasks}
+          signals={signals}
+          discussion={discussion}
+          now={now}
+          selected={selected}
+          dragProps={dragProps}
+          onOpen={onOpenTicket}
+        />
+        <span className="lens-board-card-menu">
+          <BoardRowMenu item={item} onCloseTicket={openClose} onReopenTicket={openReopen} onMoveToIdeas={moveToIdeas} />
+        </span>
+      </article>
+    );
+  }
+  return (
+    <article
+      className="lens-board-kanban-card"
+      data-selected={selected ? "true" : "false"}
+      data-open={inline?.openId === item.id ? "true" : undefined}
+    >
+      <ActionCardFace
+        library={!!projectNames}
+        projectName={projectNames?.get(item.egregoreProjectId || item.project || "")}
+        subtasks={inline?.openId === item.id ? subtasks : undefined}
+        dragProps={dragProps}
+        item={item}
+        onMove={handleCardMove}
+        toggleProps={toggleProps}
+      />
+      {inline?.openId === item.id ? null : <StorySubtasks
+        story={item}
+        subtasks={subtasks}
+        defaultOpen={revealed}
+        onOpen={(id) => {
+          const subtask = subtasks.find((entry) => entry.id === id);
+          if (onOpenSubtask) onOpenSubtask(id);
+          else if (subtask?.ref && openTask) openTask(subtask.ref);
+          else onOpenDetail(id);
+        }}
+        onCreate={onCreateSubtask ? (title, intent) => attempt(intent, onCreateSubtask(item, title, intent)) : undefined}
+      />}
+      {inline?.openId === item.id && inline.content}
+    </article>
+  );
+});
+
+const EMPTY_SUBTASKS: readonly ActionItem[] = [];
+
+const KanbanColumnBody = memo(function KanbanColumnBody({
+  status,
+  columnItems,
+  isFolded,
+  adding,
+  onQuickCreate,
+  onCloseAdding,
+  columnLimit,
+  onShowMore,
+  selectedId,
+  inline,
+  onOpenTicket,
+  onOpenDetail,
+  onOpenSubtask,
+  onCreateSubtask,
+  openTask,
+  projectNames,
+  parents,
+  stories,
+  revealed,
+  signals,
+  discussions,
+  now,
+  draggedId,
+  onCardDragStart,
+  onCardDragEnd,
+  move,
+  attempt,
+  openClose,
+  openReopen,
+  moveToIdeas,
+}: {
+  status: ActionStatus;
+  columnItems: readonly ActionItem[];
+  isFolded: boolean;
+  adding: BoardIntent | null;
+  onQuickCreate?: QuickCreate;
+  onCloseAdding: () => void;
+  columnLimit: number;
+  onShowMore: (status: string, currentLimit: number) => void;
+  selectedId: string | null;
+  inline?: InlineTask;
+  onOpenTicket?: (id: string, target: TicketTarget, from: Element | null) => void;
+  onOpenDetail: (id: string) => void;
+  onOpenSubtask?: (id: string) => void;
+  onCreateSubtask?: (story: ActionItem, title: string, intent: BoardIntent) => void | Promise<void>;
+  openTask: ReturnType<typeof useOpenTaskTabOptional>;
+  projectNames?: ReadonlyMap<string, string>;
+  parents: ReadonlyMap<string, ActionItem>;
+  stories: ReadonlyMap<string, ActionItem[]>;
+  revealed: ReadonlySet<string>;
+  signals: ReturnType<typeof listSignals>;
+  discussions: ReturnType<typeof useListContext>["discussions"];
+  now: number;
+  draggedId: string | null;
+  onCardDragStart: (id: string, event: DragEvent<HTMLElement>) => void;
+  onCardDragEnd: () => void;
+  move: (id: string, status: ActionStatus | null | BoardGestureRefused, intent: BoardIntent) => void | Promise<void>;
+  attempt: ReturnType<typeof boardAttempt>;
+  openClose: (item: ActionItem, invoker?: HTMLElement | null) => void;
+  openReopen: (item: ActionItem) => void;
+  moveToIdeas: (item: ActionItem) => void;
+}) {
+  const virtualEntries = useMemo(
+    () =>
+      columnItems.map((item) => ({
+        key: item.id,
+        estimatePx: onOpenTicket ? 118 : 136,
+        item,
+      })),
+    [columnItems, onOpenTicket],
+  );
+  const { containerRef, pendingProbe, virtualize, virtualizer } = useActionBoardVirtualList(
+    virtualEntries,
+    {
+      enabled: !isFolded && columnItems.length > 0,
+      threshold: KANBAN_COLUMN_VIRTUAL_THRESHOLD,
+      overscan: 6,
+      includeSelf: true,
+    },
+  );
+
+  const renderCard = (item: ActionItem) => (
+    <KanbanCardSlot
+      key={item.id}
+      item={item}
+      selected={selectedId === item.id}
+      isDragging={draggedId === item.id}
+      inline={inline?.openId === item.id ? inline : undefined}
+      onOpenTicket={onOpenTicket}
+      onOpenDetail={onOpenDetail}
+      onOpenSubtask={onOpenSubtask}
+      onCreateSubtask={onCreateSubtask}
+      openTask={openTask}
+      projectNames={projectNames}
+      parent={item.parent_id ? parents.get(item.parent_id) : undefined}
+      subtasks={stories.get(item.id) ?? EMPTY_SUBTASKS}
+      revealed={revealed.has(item.id)}
+      signals={signals}
+      discussion={discussions.get(item.id) ?? null}
+      now={now}
+      onCardDragStart={onCardDragStart}
+      onCardDragEnd={onCardDragEnd}
+      move={move}
+      attempt={attempt}
+      openClose={openClose}
+      openReopen={openReopen}
+      moveToIdeas={moveToIdeas}
+    />
+  );
+
+  let effectiveLimit = columnLimit;
+  if (!virtualize && columnItems.length > effectiveLimit) {
+    const pinnedId = inline?.openId ?? selectedId;
+    if (pinnedId) {
+      const pinnedIdx = columnItems.findIndex((row) => row.id === pinnedId);
+      if (pinnedIdx >= effectiveLimit) effectiveLimit = pinnedIdx + 1;
+    }
+  }
+  const flatItems = !virtualize && columnItems.length > effectiveLimit
+    ? columnItems.slice(0, effectiveLimit)
+    : columnItems;
+  const remainingCount = columnItems.length - flatItems.length;
+
+  return (
+    <div ref={containerRef} className="lens-board-kanban-col-body">
+      {adding && onQuickCreate &&
+        <QuickAddForm key={status} intent={adding} create={onQuickCreate} onClose={onCloseAdding} />}
+      {isFolded && columnItems.length > KANBAN_COLUMN_PAGE_SIZE ? null : columnItems.length === 0 ? (
+        <div className="lens-board-kanban-empty">
+          Drop actions here
+        </div>
+      ) : pendingProbe ? null : virtualize ? (
+        <div
+          className="lens-board-kanban-virtual"
+          style={{ blockSize: virtualizer.getTotalSize() }}
+        >
+          {virtualizer.getVirtualItems().map((vRow) => {
+            const entry = virtualEntries[vRow.index];
+            if (!entry) return null;
+            return (
+              <div
+                key={entry.key}
+                data-index={vRow.index}
+                ref={virtualizer.measureElement}
+                className="lens-board-kanban-vrow"
+                style={{ transform: `translateY(${vRow.start}px)` }}
+              >
+                {renderCard(entry.item)}
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <>
+          {flatItems.map(renderCard)}
+          {remainingCount > 0 ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => onShowMore(status, effectiveLimit)}
+            >
+              {`Show more (${remainingCount} remaining)`}
+            </Button>
+          ) : null}
+        </>
+      )}
+    </div>
+  );
+});
 
 export function CalendarProjection({
   items,

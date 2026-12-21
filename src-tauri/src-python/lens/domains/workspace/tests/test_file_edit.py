@@ -97,13 +97,13 @@ def _sessions_on_disk() -> list[str]:
     return sorted(p.name for p in SESSIONS_ROOT.iterdir()) if SESSIONS_ROOT.exists() else []
 
 
-def test_earls_case_saves_through_the_real_door_once_with_no_native_session(tmp_path, _door):
+def test_saves_through_the_real_door_once_with_no_native_session(tmp_path, _door):
     writes = _door
     notes = tmp_path / "notes.md"
     original = b"# Editor test file\n\nLast line of the file.\n"
     notes.write_bytes(original)
     sessions_before = _sessions_on_disk()
-    assert sessions_before == []  # an empty native session store, as in Owner's data home
+    assert sessions_before == []  # an empty native session store, as in Operator's data home
 
     opened = _begin(notes)
     assert opened["editable"] is True

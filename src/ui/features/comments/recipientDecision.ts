@@ -1,5 +1,5 @@
 // Who a comment goes to, as the composer shows it before Send (C40 "Sending to an agent";
-// Owner's rule of 2026-12-10): the owner first, then each agent the text @mentions. The
+// the rule in the earlier design): the owner first, then each agent the text @mentions. The
 // composer's chips, "Send to …" label and autocomplete read this; the send itself resolves
 // again from live data at the click (`resolveCommentRecipients` in sendComment.ts), so what
 // is shown here never pins a name to an agent.
@@ -51,7 +51,7 @@ function sortProjectTargets(
 }
 
 /**
- * The agents and people a comment can @mention (A-137 to A-140; T-1073 / T-1055 / T-978 / T-1536),
+ * The agents and people a comment can @mention (A-137 to A-140),
  * split into two sections:
  * 1. "In this project" — linked project agents (project manager first, then alphabetical)
  * 2. "Everyone on Nexus" — all other agents and humans on the live Gateway roster (alphabetical)
@@ -136,7 +136,7 @@ export function mentionedTargetsIn(text: string, mentionTargets: readonly Mentio
 }
 
 /**
- * Who `text` would go to if sent now (the composer's preview; T-981, Owner 12-10):
+ * Who `text` would go to if sent now (the composer's preview):
  * - No delivery (or a port that cannot send, passed as null): Save only.
  * - The delivery still loading: not known.
  * - Else the owner (by its exact id, if it is a live agent) then each live agent the text

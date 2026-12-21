@@ -196,14 +196,14 @@ class UsageMonitor:
                         # UUID. Exact above-boundary origins leave it unconsumed.
                         ambiguous_level = _notice_level(max(0, rounded - .5))
                         level = max(possible) if possible else ambiguous_level
-                        # v2 increments revision for every poll reservation and
+                        # revision 2 increments revision for every poll reservation and
                         # never decreases it. Other changes only add writes.
                         # More writes than retained observations can represent
                         # an original point erased by hourly coalescing. Do not
                         # claim the one surviving recovery proves the origin.
                         baseline = int(bool(saved and saved["owner"]))
                         if profile[1] == 1 and profile[0] in LEGACY_OUTBOUND:
-                            baseline += 1  # v0 initial primary-row quarantine
+                            baseline += 1  # revision 0 initial primary-row quarantine
                         complete = saved is not None and saved["revision"] <= len({point["at"] for point in evidence}) + baseline
                         if (saved is not None and reading.auth_state == "ok" and reading.observed_at is not None
                                 and reading.observed_at <= earliest and saved["last_attempt"] <= earliest):

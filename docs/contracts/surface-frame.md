@@ -7,7 +7,7 @@ Owner: workbench layout. Registry: [00-index.md](./00-index.md) (row C46).
 Related: [header-seating.md](./header-seating.md) (H0),
 [surface-header-descriptor.md](./surface-header-descriptor.md) (C36),
 [overlay-host.md](./overlay-host.md) (L7), [tabbed-surface.md](./tabbed-surface.md) (C19).
-Approved design: surface header mock-ups version 2 (Owner, 2026-11-25:
+Approved design: surface header mock-ups version 2 (Operator, 2026-11-25:
 "these are good"), direction A, one row.
 
 ## What it is
@@ -94,7 +94,7 @@ surface supplies only its INDIVIDUAL items, as data. One row, about 36 px:
    Pop out makes the floating pane active and focuses its frame. Escape
    or Ctrl+W there returns the pane and focuses its frame in the origin.
 
-   **T-1806 (Owner 2026-12-09: Pop out means a real OS window).** In the
+   **T-1806 (Operator 2026-12-09: Pop out means a real OS window).** In the
    desktop app, Pop out (the capsule, ⋯ › Pop out, the tab's right-click
    menu, Ctrl+K Ctrl+F) and dragging a tab out of the window move the tab,
    with its state (draft, queue, scroll, surface state, unsaved file edits
@@ -268,7 +268,7 @@ returns focus to the Members button or, in a narrow pane, to More.
 
 The lane's Terminal face is the agent's daemon pty, the same endpoint as
 the brief's "Open terminal" (`agentTerminalEndpoint`): "it is just a facet
-of the terminal, like if I did nexus attach triage inside a terminal". The
+of the terminal, like if I did nexus attach manager inside a terminal". The
 chat stays mounted behind it. The header captures the connected Gateway,
 agent ID and runtime session ID for both Terminal and Interrupt. Incomplete
 or conflicting bindings have no controls. The backend verifies this tuple

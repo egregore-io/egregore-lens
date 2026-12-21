@@ -1,4 +1,4 @@
-"""Unauthenticated Gateway reachability & round-trip latency probe (T-1531)."""
+"""Unauthenticated Gateway reachability & round-trip latency probe."""
 from __future__ import annotations
 
 from datetime import datetime, timezone

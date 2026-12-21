@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-1768 (Unified Settings v9): Settings > Job roles is project-scoped. The
+// (Unified Settings): Settings > Job roles is project-scoped. The
 // editor reads and writes only the project the host Project picker chose.
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

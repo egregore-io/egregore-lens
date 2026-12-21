@@ -3,7 +3,7 @@
 A comment thread hangs off a typed SUBJECT (a task, a range of a file, later
 other kinds). Its comments are append-only. Its recipients are an explicit
 selection stored on the thread. Delivery is one row per recipient a
-comment was sent to (``comments.entry_address``, T-981) plus Nexus's
+comment was sent to (``comments.entry_address``) plus Nexus's
 append-only answers per row. The backend never sends anything itself. Storing or
 listing a thread never reads files, sends messages or edits anything.
 """
@@ -55,7 +55,7 @@ class CommentThreadRecipient(BaseModel):
 
 class CommentReplier(BaseModel):
     """An agent that replied on a thread: a SUGGESTION source only (the
-    explicit-choice cut, Bravo 2026-11-24). No identity is bound here and a
+    explicit-choice cut). No identity is bound here and a
     reply never makes its author a recipient."""
 
     #: How the replies arrived: ``relay`` (verified at filing), ``local_reply_door``
@@ -134,7 +134,7 @@ class CommentEntry(BaseModel):
     capability's captured recipient, never caller-supplied, and this is not
     broker-authenticated proof of authorship). ``recipients`` are the
     agents the comment was sent to (one row each), empty until it is sent.
-    ``metadata`` is the comment's immutable v1 metadata (legacy comments read
+    ``metadata`` is the comment's immutable revision 1 metadata (legacy comments read
     as empty).
     """
 
@@ -356,7 +356,7 @@ class CommentEntryAppendArgs(BaseModel):
     kind: str
     body: str
     author: CommentLocalAuthor = CommentLocalAuthor()
-    #: Metadata v1 (``{"v": 1, "mentions": [...]}``); omitted means empty.
+    #: Metadata revision 1 (``{"v": 1, "mentions": [...]}``); omitted means empty.
     metadata: dict[str, Any] | None = None
 
 
@@ -430,7 +430,7 @@ class CommentRecipientRemoveArgs(BaseModel):
 
 
 class CommentAdmittedRecipient(BaseModel):
-    """One recipient of a legacy (pre-T-981) admission and its reply capability, as the
+    """One recipient of a legacy (pre-) admission and its reply capability, as the
     local reply door's stored rows read. Never carries the secret or its digest."""
 
     snapshot_id: str
@@ -489,7 +489,7 @@ class CommentDeliveryRecipient(BaseModel):
 
 
 class CommentEntryAddressRecipient(BaseModel):
-    """One agent a comment is addressed to, resolved by the renderer at Send (T-981, Owner 12-10).
+    """One agent a comment is addressed to, resolved by the renderer at Send.
 
     ``recipient`` is the exact identity the renderer sends through: a project runtime link
     ``(project_id, kind, source, target_id)``, or a direct roster agent (``project_id`` empty,
@@ -604,7 +604,7 @@ class CommentFileChangesListResult(BaseModel):
 
 
 class CommentFileOwner(BaseModel):
-    """Synthetic comment-routing owner of a file: a linked/named agent or a human (e.g. Owner)."""
+    """Synthetic comment-routing owner of a file: a linked/named agent or a human (e.g. Operator)."""
 
     model_config = ConfigDict(extra="forbid")
 

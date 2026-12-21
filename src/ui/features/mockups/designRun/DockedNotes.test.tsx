@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-// T-1765: notes docked on the right edge of the Mock-ups pane with a leader line to their spot
-// (docked-notes-v1, variant A, approved by Operator 2026-12-17).
+// notes docked on the right edge of the Mock-ups pane with a leader line to their spot
+// (docked-notes design, variant A, approved by).
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useState } from "react";
@@ -47,19 +47,19 @@ vi.mock("./boardPreviews", () => ({
 }));
 
 type Node = { name: string; path: string; is_dir: boolean; children?: Node[] };
-const legacyPlaenm = `${folderRoot}/peek-v2.html`;
-const legacyOanche = `${folderRoot}/peek-v2-edit-1.html`;
+const secondRevision = `${folderRoot}/peek-v2.html`;
+const thirdRevision = `${folderRoot}/peek-v2-edit-1.html`;
 const mark = (id: string, number: number, body: string, rect: number[], state = "open") => ({
   number, thread: { id, state }, version: 1, page: 1, rect, sent: false, quote: `${body} row`,
-  entries: [{ author: { type: "user", id: "user", label: "Operator" }, body }],
+  entries: [{ author: { type: "user", id: "user", label: "Director" }, body }],
 });
 const reviews: Record<string, unknown> = {
-  [legacyPlaenm]: { path: legacyPlaenm, versions: [{ number: 1 }], suggestions: [], marks: [
+  [secondRevision]: { path: secondRevision, versions: [{ number: 1 }], suggestions: [], marks: [
     mark("n1", 1, "Bigger switcher", [0.2, 0.2, 0.2, 0.05]),
     mark("n2", 2, "Linear row spacing", [0.2, 0.6, 0.2, 0.05]),
     mark("n9", 3, "Old heading", [0.1, 0.1, 0.1, 0.05], "closed"),
   ] },
-  [legacyOanche]: { path: legacyOanche, versions: [{ number: 1 }], suggestions: [], marks: [
+  [thirdRevision]: { path: thirdRevision, versions: [{ number: 1 }], suggestions: [], marks: [
     mark("n3", 1, "Tighten the header", [0.3, 0.1, 0.3, 0.05]),
     mark("n4", 2, "Muted footer", [0.3, 0.5, 0.3, 0.05]),
   ] },
@@ -68,11 +68,11 @@ const reviews: Record<string, unknown> = {
 function fakeDisk() {
   const file = (path: string): Node => ({ name: path.split("/").at(-1)!, path, is_dir: false });
   const tree: Node = { name: "peek-mockups", path: folderRoot, is_dir: true, children: [
-    file(`${folderRoot}/peek-v1.html`), file(legacyPlaenm), file(`${legacyPlaenm}.review.json`), file(legacyOanche), file(`${legacyOanche}.review.json`),
+    file(`${folderRoot}/peek-v1.html`), file(secondRevision), file(`${secondRevision}.review.json`), file(thirdRevision), file(`${thirdRevision}.review.json`),
   ] };
   const append = vi.fn(async (threadId: string, input: { body: string }) => ({
     id: "e2", ref: "E-2", number: 2, thread_id: threadId, kind: "note", body: input.body,
-    author: { type: "user", id: "user", label: "Operator" }, created_at: "2026-12-17T00:00:00Z",
+    author: { type: "user", id: "user", label: "Director" }, created_at: "2026-12-17T00:00:00Z",
   }));
   runtimeFixture.runtime = {
     workspace: { readTree: vi.fn(async () => ({ path: folderRoot, root: tree, updated_at: 0 })) },
@@ -260,7 +260,7 @@ describe("docked notes (variant A)", () => {
   });
 
   it("in Focus, the live board's notes lead; other boards' notes stay listed, dimmed, with no line", async () => {
-    live.pins = { [legacyOanche]: ["n3", "n4"] };
+    live.pins = { [thirdRevision]: ["n3", "n4"] };
     geometry.pins = { n3: { left: 500, top: 300 } };
     setup(1280);
     const dock = await openDock();
@@ -315,7 +315,7 @@ describe("docked notes (variant A)", () => {
   });
 
   it("on a phone, notes are a bottom sheet; a tap folds it to a bar and zooms the board to the spot", async () => {
-    live.pins = { [legacyOanche]: ["n3", "n4"] };
+    live.pins = { [thirdRevision]: ["n3", "n4"] };
     setup(390);
     await openDock();
     const sheet = screen.getByRole("complementary", { name: "Notes" });
@@ -327,7 +327,7 @@ describe("docked notes (variant A)", () => {
     expect(screen.getByText("Note 4 of 4")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Return to canvas" })).toBeTruthy();
     const board = screen.getByTestId("live-board");
-    expect(board.getAttribute("data-path")).toBe(legacyOanche);
+    expect(board.getAttribute("data-path")).toBe(thirdRevision);
     expect(board.getAttribute("data-reveal")).toBe("n4");
     expect(board.getAttribute("data-linked")).toBe("n4");
     expect(board.getAttribute("data-pulse")).toBe("true");
@@ -357,7 +357,7 @@ describe("docked notes (variant A)", () => {
   });
 
   it("a quick step to the next note cancels the last note's pending centring passes", async () => {
-    live.pins = { [legacyOanche]: ["n3", "n4"] };
+    live.pins = { [thirdRevision]: ["n3", "n4"] };
     geometry.pins = { n3: { left: 50, top: 300 }, n4: { left: 300, top: 300 } };
     setup(390);
     vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockReturnValue(5000);

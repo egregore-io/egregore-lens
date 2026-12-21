@@ -1,8 +1,8 @@
-"""Design run fixtures (T-1561 1.2): the six-screen and 97-screen runs, a legacy folder.
+"""Design run fixtures (1.2): the six-screen and 97-screen runs, a legacy folder.
 
 ``python -m lens.domains.design_runs.fixtures <target> [--v2 design-run-v2.html] [--screens 97]``
 publishes a run through the real publish operation. With ``--v2`` the boards are
-the sample Nexus screens of the approved T-1558 mock-up, so build captures can be
+the sample Nexus screens of the approved mock-up, so build captures can be
 compared with it board for board; otherwise each board is a small generated page.
 """
 
@@ -18,7 +18,7 @@ from pathlib import Path
 
 from lens.domains.design_runs import manifest as runs
 
-# The V2 sample: pages, their icons, and revisions A1 B1 C1 C2 C3 (fixtures, not product data).
+# The sample: pages, their icons, and revisions A1 B1 C1 C2 C3 (fixtures, not product data).
 SCREENS = [
     {"id": "home", "label": "Home", "icon": "Home", "states": [{"id": "default", "label": "Filled"}]},
     {"id": "agents", "label": "Agents", "icon": "Users", "states": [{"id": "default", "label": "Filled"}]},
@@ -37,7 +37,7 @@ DIRECTIONS = [
     {"id": "obsidian", "letter": "B", "name": "Obsidian"},
     {"id": "signals", "letter": "C", "name": "Signals"},
 ]
-# id, label, direction, title, parent, V2 doc number
+# id, label, direction, title, parent, doc number
 REVISIONS = [
     ("a1", "A1", "horizon", "Landscape", None, 1),
     ("b1", "B1", "obsidian", "Dark theme", None, 2),
@@ -60,7 +60,7 @@ def _page(title: str, style: str, body: str) -> str:
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
         "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
         f"<title>{html.escape(title)}</title><link rel=\"stylesheet\" href=\"fonts.css\">"
-        # V2 renders each board inside a size container; its sample sheets use @container width queries.
+        # renders each board inside a size container; its sample sheets use @container width queries.
         f"<style>html{{container-type:inline-size}}{style}</style></head><body style=\"margin:0\"><div class=\"root\">{body}</div></body></html>"
     )
 
@@ -107,7 +107,7 @@ def screens_for(count: int) -> list[dict]:
 
 def publish_fixture(target: Path, *, screens: int = 6, v2: Path | None = None, title: str = "Nexus redesign",
                     ticket: str | None = "T-1514") -> dict:
-    """Publish A1, B1, C1, then C2 and C3 as a second generation, like the V2 story."""
+    """Publish A1, B1, C1, then C2 and C3 as a second generation, like the story."""
     target = Path(target)
     screen_list = screens_for(screens)
     for item in screen_list:
@@ -140,7 +140,7 @@ def publish_fixture(target: Path, *, screens: int = 6, v2: Path | None = None, t
 def legacy_folder(target: Path) -> None:
     """An ordinary mock-up folder: index, pages, -vN siblings and an owner marker, no manifest."""
     target.mkdir(parents=True, exist_ok=True)
-    (target / ".mockup-owner").write_text("maintainer\n", "utf-8")
+    (target / ".mockup-owner").write_text("orator\n", "utf-8")
     (target / "index.html").write_text(_page("Menu", "", "<a href='home-v1.html'>Home</a>"), "utf-8")
     for name in ("home-v1", "home-v2", "settings"):
         (target / f"{name}.html").write_text(_page(name, "", f"<h1>{name}</h1>"), "utf-8")

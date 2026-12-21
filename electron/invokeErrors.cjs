@@ -1,6 +1,6 @@
 "use strict";
 
-// T-969: typed errors across the Python bridge → main → renderer seam.
+// typed errors across the Python bridge → main → renderer seam.
 //
 // The Python bridge answers each invoke with {id, ok, error, code?}. `code` is
 // set only from an exception TYPE (SendNotAdmittedError → "not_admitted"),

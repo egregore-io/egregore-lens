@@ -1,4 +1,4 @@
-"""Cross-session notification feed commands for Nexus v5 Row 33 (T-1524).
+"""Cross-session notification feed commands for Nexus Row 33.
 
 Routes through the authenticated Nexus Gateway HTTP API:
   - GET /api/v1/notifications/feed
@@ -144,7 +144,7 @@ def _parse_counts(raw: Any) -> dict[str, Any] | None:
 
 
 class NotificationsCommands:
-    """Cross-session notification feed and mark-read commands (T-1524)."""
+    """Cross-session notification feed and mark-read commands."""
 
     def __init__(self, get_nexus: Callable[[], Awaitable[Any]]) -> None:
         self._get_nexus = get_nexus

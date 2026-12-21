@@ -87,7 +87,7 @@ vi.mock("@/runtime/transports/nativeBackend", async (importActual) => ({
       return { configured: true, connected: true, writeAuthenticated: true, gatewayUrl: A, recordingMode: "gateway" };
     }
     if (wire === "nexus.members") return { members: fake.members };
-    if (wire === "nexus.threads") return { threads: [{ name: "ops", members: ["alpha"], lastAt: 1 }] };
+    if (wire === "nexus.threads") return { threads: [{ name: "ops", members: ["sender"], lastAt: 1 }] };
     return {};
   }),
 }));
@@ -98,15 +98,15 @@ vi.mock("@/stores/ai/providers", () => ({
 
 const PROJECT = "p1";
 const LINK: ProjectRuntimeLink = {
-  id: "link-alpha",
+  id: "link-sender",
   project_id: PROJECT,
   kind: "nexus-agent",
   source: A,
-  target_id: "a_alpha",
+  target_id: "a_sender",
   role: "related",
   created_at: 1,
   updated_at: 1,
-  metadata: { label: "alpha" },
+  metadata: { label: "sender" },
   provider_id: "lens.nexus",
   integration_id: "nexus",
 };
@@ -194,7 +194,7 @@ function registerDashboard() {
   );
 }
 
-/** T-910 r2: open this project's dashboard in main by navigation. */
+/** open this project's dashboard in main by navigation. */
 async function showDashboard(current: () => Probe) {
   await act(async () => {
     current().navigation.to({
@@ -258,8 +258,8 @@ async function mountOnDashboard(children?: ReactNode, links = LINKS) {
 }
 
 function pickFirstAgent(current: () => Probe) {
-  const member = current().fleet.members.find((candidate) => candidate.label === "alpha");
-  if (!member) throw new Error("no Fleet member alpha");
+  const member = current().fleet.members.find((candidate) => candidate.label === "sender");
+  if (!member) throw new Error("no Fleet member sender");
   act(() => current().fleet.open(member));
 }
 
@@ -277,7 +277,7 @@ beforeEach(async () => {
   // Keep both on the same installed runtime visit.
   installLensRuntime(runtime);
   fake.members = [
-    { name: "alpha", agentId: "a_alpha", sessionId: "s_1", identity: "identity-alpha", agent: "claude", presence: "online" },
+    { name: "sender", agentId: "a_sender", sessionId: "s_1", identity: "identity-sender", agent: "claude", presence: "online" },
   ];
 });
 afterEach(async () => {
@@ -288,16 +288,16 @@ afterEach(async () => {
 });
 
 describe("Fleet pick with the real Nexus provider and the real host adapter", () => {
-  // T-294 / TH-159. The comments adapter projects a legacy lens.thread-script
+  // TH-159. The comments adapter projects a legacy lens.thread-script
   // relay (message id = entry id) as a script. Both persisted times arrive in ms.
   const scriptAuthorLink: ProjectRuntimeLink = {
-    ...LINK, id: "65e64845d5764b30814d456c66b6d995", target_id: "a_s_0123456777b3191ca1fbe08d84b9d3eb",
-    role: "pm", metadata: { label: "triage" }, provider_id: null, integration_id: null,
+    ...LINK, id: "65e64845d5764b30814d456c66b6d995", target_id: "a_s_2222222200025865b5f9a91c2944b4f4",
+    role: "pm", metadata: { label: "coordinator" }, provider_id: null, integration_id: null,
     created_at: 1795253261942, updated_at: 1795615435684,
   };
   const entry: CommentEntryView = {
     id: "reply", threadId: "thread", alias: "TH-159#1", number: 1, body: "A comment",
-    author: { kind: "agent", id: "triage", label: "triage" }, createdAt: 1795604168190,
+    author: { kind: "agent", id: "coordinator", label: "coordinator" }, createdAt: 1795604168190,
     provenance: "script", delivery: [],
   };
   const thread: CommentThreadView = {
@@ -314,23 +314,23 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
       <CommentEntryRow entry={comment} /><CommentCardEntry entry={comment} />
     </CommentThreadScope>, getLinks());
   }
-  function laneButtons() { return screen.queryAllByRole("button", { name: "Open triage’s lane" }); }
+  function laneButtons() { return screen.queryAllByRole("button", { name: "Open coordinator’s lane" }); }
   function withScriptAuthor(id: string) {
-    fake.members.push({ ...fake.members[0], name: "triage", agentId: id, sessionId: "s_triage" });
+    fake.members.push({ ...fake.members[0], name: "coordinator", agentId: id, sessionId: "s_coordinator" });
   }
   it("opens a script comment's author through the trusted Fleet link from both the full and card rows", async () => {
     withScriptAuthor(scriptAuthorLink.target_id);
     const { current, dashboardId } = await mountAuthors(entry, () => [scriptAuthorLink]);
     await waitFor(() => expect(laneButtons()).toHaveLength(4));
     // The unowned project link is still unavailable to plugin reference kinds.
-    expect(resolveScopedReference(referenceFor("@triage")!, {
+    expect(resolveScopedReference(referenceFor("@coordinator")!, {
       projectId: PROJECT, links: [{ kind: scriptAuthorLink.kind, source: A, targetId: scriptAuthorLink.target_id, provider: null }],
     })).toBeNull();
     const member = current().fleet.members.find((candidate) => candidate.linkId === scriptAuthorLink.id)!;
     act(() => current().fleet.open(member));
     const [fleetTab] = rightSideChats(current);
     expect(fleetTab).toBeTruthy();
-    // T-959: a comment author has no hover peek, only its name as the tooltip.
+    // a comment author has no hover peek, only its name as the tooltip.
     fireEvent.pointerEnter(laneButtons()[0]!, { pointerType: "mouse" });
     fireEvent.pointerMove(laneButtons()[0]!, { pointerType: "mouse" });
     await act(async () => {
@@ -338,7 +338,7 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     });
     expect(screen.queryByRole("tooltip")).toBeNull();
     expect(screen.queryByRole("dialog")).toBeNull();
-    for (const button of laneButtons()) expect(button.getAttribute("title")).toBe("triage");
+    for (const button of laneButtons()) expect(button.getAttribute("title")).toBe("coordinator");
     for (const button of laneButtons()) {
       act(() => current().layout.focusSurface(dashboardId));
       fireEvent.click(button);
@@ -346,7 +346,7 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
       expect(rightSideChats(current)).toEqual([fleetTab]);
       expect(current().layout.state.activeSurfaceId).toBe(tab);
       expect(current().layout.state.surfaces[tab!]?.chatBinding?.target).toEqual({
-        mode: "session", gatewayUrl: A, agentId: scriptAuthorLink.target_id, sessionId: "s_triage",
+        mode: "session", gatewayUrl: A, agentId: scriptAuthorLink.target_id, sessionId: "s_coordinator",
       });
     }
   });
@@ -356,7 +356,7 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     let links = [first];
     withScriptAuthor(first.target_id);
     const { current } = await mountAuthors({
-      ...entry, provenance, author: { ...entry.author, id: provenance === "script" ? "triage" : first.target_id },
+      ...entry, provenance, author: { ...entry.author, id: provenance === "script" ? "coordinator" : first.target_id },
     }, () => links);
     await waitFor(() => expect(laneButtons()).toHaveLength(4));
     fake.members.pop();
@@ -365,7 +365,7 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     await act(async () => { await nexusIntegration().fleet!.refresh(links); });
     act(() => window.dispatchEvent(new CustomEvent(LENS_PROJECTS_REFRESH_EVENT, { detail: { id: PROJECT } })));
     await waitFor(() => expect(laneButtons()).toHaveLength(0));
-    for (const label of screen.getAllByText("triage")) fireEvent.click(label);
+    for (const label of screen.getAllByText("coordinator")) fireEvent.click(label);
     for (const mark of document.querySelectorAll('[data-avatar="identicon"]')) fireEvent.click(mark);
     expect(rightSideChats(current)).toEqual([]);
   });
@@ -380,7 +380,7 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
         ...entry, provenance: "relay", author: { ...entry.author, id: scriptAuthorLink.target_id },
       }, () => links);
       await waitFor(() => expect(current().fleet.members.some((row) => row.linkId === scriptAuthorLink.id && row.live)).toBe(true));
-      for (const label of screen.getAllByText("triage")) fireEvent.click(label);
+      for (const label of screen.getAllByText("coordinator")) fireEvent.click(label);
       for (const mark of document.querySelectorAll('[data-avatar="identicon"]')) fireEvent.click(mark);
       expect(laneButtons()).toEqual([]);
       expect(rightSideChats(current)).toEqual([]);
@@ -396,7 +396,7 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     } as Awaited<ReturnType<typeof runtime.projects.get>>);
     const task = normalizeActionItem({
       id: "ticket", title: "Review the report", ref: "T-294", egregoreProjectId: PROJECT,
-      assignee: { type: "profile", id: "triage" },
+      assignee: { type: "profile", id: "coordinator" },
     })!;
     const openTask = vi.fn();
     const { current, dashboardId, spies } = await mountOnDashboard(<>
@@ -405,17 +405,17 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
         onOpenSession={vi.fn()} onOpenTask={openTask}
         fetcher={async () => ({ actors: [], kinds: [], has_more: false, next_cursor: null, items: [{
           id: "update", source_kind: "action_item_update", kind: "started", auto: false,
-          actor: "triage", summary: "Started work on the report", created_at: entry.createdAt,
+          actor: "coordinator", summary: "Started work on the report", created_at: entry.createdAt,
           target_kind: "ticket", target_id: task.id, target_ref: "T-294", ticket_id: task.id, ticket_ref: "T-294",
         }] })} /></section>
-      <section aria-label="Project person chip"><PersonChip name="triage" projectId={PROJECT} /></section>
+      <section aria-label="Project person chip"><PersonChip name="coordinator" projectId={PROJECT} /></section>
     </>, [scriptAuthorLink]);
     const member = current().fleet.members.find((candidate) => candidate.linkId === scriptAuthorLink.id)!;
     act(() => current().fleet.open(member));
     const [tab] = rightSideChats(current);
     expect(tab).toBeTruthy();
     for (const region of ["Board owner", "Project Activity", "Project person chip"]) {
-      const trigger = await within(screen.getByRole("region", { name: region })).findByRole("button", { name: /trisha/i });
+      const trigger = await within(screen.getByRole("region", { name: region })).findByRole("button", { name: /coordinator/i });
       act(() => current().layout.focusSurface(dashboardId));
       fireEvent.click(trigger);
       expect(current().layout.state.activeSurfaceId).toBe(tab);
@@ -439,7 +439,7 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     } as Awaited<ReturnType<typeof runtime.projects.get>>);
     const task = normalizeActionItem({
       id: "ticket", title: "Review the report", ref: "T-294", egregoreProjectId: PROJECT,
-      assignee: { type: "profile", id: "triage" },
+      assignee: { type: "profile", id: "coordinator" },
     })!;
     function WorkingNow() {
       const fleet = useProjectLinkedFleet({ projectId: PROJECT, links: [scriptAuthorLink] });
@@ -448,7 +448,7 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
           onOpenSession={vi.fn()} onOpenLinkMember={fleet.open} onOpenTask={vi.fn()}
           fetcher={async () => ({ actors: [], kinds: [], has_more: false, next_cursor: null, items: [{
             id: "update", source_kind: "action_item_update", kind: "started", auto: false,
-            actor: "triage", summary: "Started work on the report", created_at: entry.createdAt,
+            actor: "coordinator", summary: "Started work on the report", created_at: entry.createdAt,
             target_kind: "ticket", target_id: task.id, target_ref: "T-294", ticket_id: task.id, ticket_ref: "T-294",
           }] })} />
       );
@@ -456,7 +456,7 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     const { current, dashboardId } = await mountOnDashboard(<>
       <section aria-label="Board owner"><Owner item={task} reviewing={false} /></section>
       <section aria-label="Project Activity"><WorkingNow /></section>
-      <section aria-label="Project person chip"><PersonChip name="triage" projectId={PROJECT} /></section>
+      <section aria-label="Project person chip"><PersonChip name="coordinator" projectId={PROJECT} /></section>
     </>, [scriptAuthorLink]);
     const member = current().fleet.members.find((candidate) => candidate.linkId === scriptAuthorLink.id)!;
     act(() => current().fleet.open(member));
@@ -464,18 +464,18 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     expect(tab).toBeTruthy();
 
     const activity = () => screen.getByRole("region", { name: "Project Activity" });
-    const workingNowRow = () => within(activity()).findByRole("button", { name: /^trisha, / }, { timeout: 2500 });
+    const workingNowRow = () => within(activity()).findByRole("button", { name: /^coordinator, / }, { timeout: 2500 });
     expect((await workingNowRow()).closest('[data-activity-section="working-now"]')).toBeTruthy();
     // Each trigger is read fresh: the Activity panel re-renders as the Fleet settles.
     const triggers: Array<[string, () => Promise<HTMLElement>]> = [
-      ["Board owner", () => within(screen.getByRole("region", { name: "Board owner" })).findByRole("button", { name: /trisha/i })],
+      ["Board owner", () => within(screen.getByRole("region", { name: "Board owner" })).findByRole("button", { name: /coordinator/i })],
       ["Working now", workingNowRow],
-      ["Activity actor", () => within(activity()).findByRole("button", { name: "Open triage’s lane" })],
-      ["Project person chip", () => within(screen.getByRole("region", { name: "Project person chip" })).findByRole("button", { name: /trisha/i })],
+      ["Activity actor", () => within(activity()).findByRole("button", { name: "Open coordinator’s lane" })],
+      ["Project person chip", () => within(screen.getByRole("region", { name: "Project person chip" })).findByRole("button", { name: /coordinator/i })],
     ];
     for (const [label, find] of triggers) {
       let trigger = await find();
-      const name = "triage";
+      const name = "coordinator";
       fireEvent.pointerEnter(trigger, { pointerType: "mouse" });
       fireEvent.pointerMove(trigger, { pointerType: "mouse" });
       act(() => trigger.focus());
@@ -507,7 +507,7 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
       project: { id: projectId }, runtime_links: projectId === PROJECT ? [scriptAuthorLink] : [],
     } as Awaited<ReturnType<typeof runtime.projects.get>>));
     const recipient = { id: "r1", kind: scriptAuthorLink.kind, projectId: PROJECT, source: A, targetId: scriptAuthorLink.target_id,
-      label: "triage", removed: false };
+      label: "coordinator", removed: false };
     const { current } = await mountOnDashboard(<ProjectReferenceScope projectId={PROJECT}>
       <CommentRecipientSelection error={null} recipients={[
         recipient, { ...recipient, id: "r2", targetId: "old" }, { ...recipient, id: "r3", source: "other" },
@@ -518,7 +518,7 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     const group = screen.getByRole("group", { name: "Selected recipients" });
     expect(within(group).queryByTitle(scriptAuthorLink.target_id)).toBeNull();
     expect(within(group).queryByTitle("old")).toBeNull();
-    const marks = Array.from(group.querySelectorAll<HTMLElement>(".lens-comments-recipient-peek [title='triage']"));
+    const marks = Array.from(group.querySelectorAll<HTMLElement>(".lens-comments-recipient-peek [title='coordinator']"));
     expect(marks).toHaveLength(4);
     for (const mark of marks.slice(1)) {
       fireEvent.click(mark);
@@ -532,15 +532,15 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     await registerAndActivateNexus();
     registerDashboard();
     getProject.mockResolvedValue({ project: { id: PROJECT }, runtime_links: [LINK] } as Awaited<ReturnType<typeof runtime.projects.get>>);
-    const { current } = await mountOnDashboard(<PersonChip name="alpha" projectId={PROJECT} />);
-    const chip = await screen.findByRole("button", { name: /ada/i });
+    const { current } = await mountOnDashboard(<PersonChip name="sender" projectId={PROJECT} />);
+    const chip = await screen.findByRole("button", { name: /sender/i });
     fireEvent.pointerEnter(chip, { pointerType: "mouse" });
     fireEvent.pointerMove(chip, { pointerType: "mouse" });
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 1200));
     });
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(chip.getAttribute("title")).toBe("alpha");
+    expect(chip.getAttribute("title")).toBe("sender");
     fireEvent.pointerLeave(chip);
     fireEvent.contextMenu(chip);
     expect(await screen.findByRole("menuitem", { name: "Copy link" })).toBeTruthy();
@@ -554,7 +554,7 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     registerDashboard();
     const { current, spies, dashboardId } = await mountOnDashboard();
     const scope = { gateway: A, projectId: PROJECT };
-    const ref = referenceFor("@alpha")!;
+    const ref = referenceFor("@sender")!;
     await waitFor(() => expect(resolveScopedReference(ref, scope)).not.toBeNull());
     const entry = resolveScopedReference(ref, scope)!;
     const clickChip = () => act(() => { expect(openScopedReference(ref, entry, scope)).toBe(true); });
@@ -562,7 +562,7 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     expect(rightSideChats(current)).toHaveLength(1);
     const [tab] = rightSideChats(current);
     expect(current().layout.state.surfaces[tab!]?.chatBinding?.target).toEqual({
-      mode: "session", gatewayUrl: A, agentId: "a_alpha", sessionId: "s_1",
+      mode: "session", gatewayUrl: A, agentId: "a_sender", sessionId: "s_1",
     });
     for (const open of [() => pickFirstAgent(current), clickChip]) {
       act(() => current().layout.focusSurface(dashboardId));
@@ -581,7 +581,7 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     const { current, spies, dashboardId } = await mountOnDashboard();
     // The provider's roster (its store, refreshed by the Fleet) resolves the link.
     await waitFor(() =>
-      expect(current().fleet.members.find((member) => member.label === "alpha")).toMatchObject({ openable: true }),
+      expect(current().fleet.members.find((member) => member.label === "sender")).toMatchObject({ openable: true }),
     );
 
     // First pick: opened as its own right-panel tab.
@@ -592,10 +592,10 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     expect(state.surfaces[sideId!]).toMatchObject({
       extensionId: "lens.nexus",
       extensionSurfaceId: "nexus-conversation",
-      params: { mode: "session", target: "alpha", agentId: "a_alpha", sessionId: "s_1", gatewayUrl: A, projectId: PROJECT },
+      params: { mode: "session", target: "sender", agentId: "a_sender", sessionId: "s_1", gatewayUrl: A, projectId: PROJECT },
       chatBinding: {
         resolverId: "lens.nexus.conversation",
-        target: { mode: "session", gatewayUrl: A, agentId: "a_alpha", sessionId: "s_1" },
+        target: { mode: "session", gatewayUrl: A, agentId: "a_sender", sessionId: "s_1" },
       },
     });
     expect(state.regions.right.mode).toBe("open");
@@ -631,7 +631,7 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     registerDashboard();
     const { current, dashboardId } = await mountOnDashboard();
     await waitFor(() =>
-      expect(current().fleet.members.find((member) => member.label === "alpha")).toMatchObject({ openable: true }),
+      expect(current().fleet.members.find((member) => member.label === "sender")).toMatchObject({ openable: true }),
     );
     pickFirstAgent(current);
     await waitFor(() => expect(rightSideChats(current)).toHaveLength(1));
@@ -652,7 +652,7 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     expect(current().layout.state.regions.main.activeSurfaceId).toBe(dashboardId);
     expect(current().navigation.canGoForward).toBe(true);
     act(() => current().navigation.forward());
-    // T-910 r2: Back's dashboard replaced the moved chat in main (its draft
+    // Back's dashboard replaced the moved chat in main (its draft
     // stays in the registry), so Forward reopens the same chat (exact
     // binding) as main's one thing, still with no right copy.
     const forwardMain = current().layout.state.regions.main.activeSurfaceId!;
@@ -668,7 +668,7 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     registerDashboard();
     const { current, dashboardId } = await mountOnDashboard();
     await waitFor(() =>
-      expect(current().fleet.members.find((member) => member.label === "alpha")).toMatchObject({ openable: true }),
+      expect(current().fleet.members.find((member) => member.label === "sender")).toMatchObject({ openable: true }),
     );
     pickFirstAgent(current);
     await waitFor(() => expect(rightSideChats(current)).toHaveLength(1));
@@ -704,7 +704,7 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     registerDashboard();
     const { current, dashboardId } = await mountOnDashboard();
     await waitFor(() =>
-      expect(current().fleet.members.find((member) => member.label === "alpha")).toMatchObject({ openable: true }),
+      expect(current().fleet.members.find((member) => member.label === "sender")).toMatchObject({ openable: true }),
     );
     pickFirstAgent(current);
     await waitFor(() => expect(rightSideChats(current)).toHaveLength(1));
@@ -721,7 +721,7 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     });
     expect(current().layout.state.regions.main.activeSurfaceId).toBe(chatId);
 
-    // Move chat back to the right rail. T-910 r2: Move to center had replaced
+    // Move chat back to the right rail. Move to center had replaced
     // the dashboard, so main falls back to a new conversation; show the
     // dashboard again by navigation (the main head Back leaves).
     await act(async () => {
@@ -743,7 +743,7 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     expect(current().layout.state.surfaces[chatId!]?.regionAffinity).toBe("main");
     expect(current().layout.state.surfaces[chatId!]?.chatBinding).toEqual(binding);
     expect(rightSideChats(current)).toEqual([]);
-    // T-910 r2: it replaced the dashboard as main's one thing.
+    // it replaced the dashboard as main's one thing.
     expect(surfaceIdsInTree(current().layout.state.regions.main.tree)).toEqual([chatId]);
 
     // Forward returns to the dashboard cleanly.
@@ -797,7 +797,7 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     await act(async () => {
       await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
     });
-    // T-910 r2: cliProxyId had replaced the dashboard as main's one thing
+    // cliProxyId had replaced the dashboard as main's one thing
     // (was: a tab beside it), so main falls back to a new conversation
     // (not a history stop). Show the dashboard again by navigation.
     const centreAfterMove = current().layout.state.regions.main.activeSurfaceId;
@@ -821,7 +821,7 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     expect(current().layout.state.surfaces[cliProxyId!]?.regionAffinity).toBe("main");
     expect(current().layout.state.surfaces[cliProxyId!]?.params).toEqual({ section: "usage" });
     expect(surfaceIdsInTree(current().layout.state.regions.right.tree)).not.toContain(cliProxyId);
-    // T-910 r2: Back into a rail instance replaces main's one thing (the
+    // Back into a rail instance replaces main's one thing (the
     // dashboard), as any ordinary open does; no tab strip appears.
     expect(surfaceIdsInTree(current().layout.state.regions.main.tree)).toEqual([cliProxyId]);
 
@@ -843,7 +843,7 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     await act(async () => {
       await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
     });
-    // T-910 r2: Back moved CLI Proxy into main beside the dashboard; moved
+    // Back moved CLI Proxy into main beside the dashboard; moved
     // out again, main shows what is left. Show the dashboard by navigation,
     // as above, so the next Back has a stop to leave.
     expect(current().layout.state.regions.main.activeSurfaceId).not.toBe(cliProxyId);
@@ -926,7 +926,7 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
       await act(async () => {
         await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
       });
-      // T-910 r2: cliProxyId had replaced the dashboard as main's one thing
+      // cliProxyId had replaced the dashboard as main's one thing
       // (was: a tab beside it), so main falls back to a new conversation
       // (not a history stop). Show the dashboard again by navigation.
       const centreAfterMove = current().layout.state.regions.main.activeSurfaceId;
@@ -1089,7 +1089,7 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
       await act(async () => {
         await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
       });
-      // T-910 r2: boardId had replaced the dashboard as main's one thing
+      // boardId had replaced the dashboard as main's one thing
       // (was: a tab beside it), so main falls back to a new conversation
       // (not a history stop). Show the dashboard again by navigation.
       const centreAfterBoardMove = current().layout.state.regions.main.activeSurfaceId;
@@ -1176,10 +1176,10 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
   it("restores a pre-upgrade side-chat tab with target in chatBinding, moves it center, and reopens from Fleet or Nexus without duplicating", async () => {
     const legacyBinding = {
       resolverId: "lens.nexus.conversation",
-      target: { mode: "session", target: "alpha", agentId: "a_alpha", sessionId: "s_1", gatewayUrl: A },
+      target: { mode: "session", target: "sender", agentId: "a_sender", sessionId: "s_1", gatewayUrl: A },
       bindingRef: {
-        subject: { kind: "lens.plugins.nexus.agent", id: "alpha", label: "alpha" },
-        title: "alpha",
+        subject: { kind: "lens.plugins.nexus.agent", id: "sender", label: "sender" },
+        title: "sender",
       },
       metadata: { mode: "session", source: "nexus" },
     } as const;
@@ -1194,12 +1194,12 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     registerDashboard();
     const { current, dashboardId } = await mountOnDashboard();
     await waitFor(() =>
-      expect(current().fleet.members.find((member) => member.label === "alpha")).toMatchObject({ openable: true }),
+      expect(current().fleet.members.find((member) => member.label === "sender")).toMatchObject({ openable: true }),
     );
 
     const currentId = chatPaneBindingSurfaceId(baseSurfaceId, {
       resolverId: "lens.nexus.conversation",
-      target: { mode: "session", gatewayUrl: A, agentId: "a_alpha", sessionId: "s_1" },
+      target: { mode: "session", gatewayUrl: A, agentId: "a_sender", sessionId: "s_1" },
     });
     expect(legacyId).not.toBe(currentId);
 
@@ -1222,12 +1222,12 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
           [legacyId]: {
             id: legacyId,
             kind: "extension",
-            title: "alpha",
+            title: "sender",
             closePolicy: "close-region-if-last",
             regionAffinity: "right",
             extensionId: "lens.nexus",
             extensionSurfaceId: "nexus-side-chat",
-            params: { mode: "session", target: "alpha", agentId: "a_alpha", sessionId: "s_1", gatewayUrl: A },
+            params: { mode: "session", target: "sender", agentId: "a_sender", sessionId: "s_1", gatewayUrl: A },
             chatBinding: legacyBinding,
           },
         },
@@ -1242,7 +1242,7 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     expect(current().layout.state.surfaces[legacyId]?.chatBinding?.target).toEqual({
       mode: "session",
       gatewayUrl: A,
-      agentId: "a_alpha",
+      agentId: "a_sender",
       sessionId: "s_1",
     });
 
@@ -1261,7 +1261,7 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     act(() => {
       window.dispatchEvent(
         new CustomEvent("lens:nexus-open-lane", {
-          detail: { mode: "session", target: "alpha" },
+          detail: { mode: "session", target: "sender" },
         }),
       );
     });
@@ -1274,20 +1274,20 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     const baseSurfaceId = "extension:lens.nexus:nexus-side-chat:right";
     const legacyBinding = {
       resolverId: "lens.nexus.conversation",
-      target: { mode: "session", target: "alpha", agentId: "a_alpha", sessionId: "s_1", gatewayUrl: A },
+      target: { mode: "session", target: "sender", agentId: "a_sender", sessionId: "s_1", gatewayUrl: A },
     };
     const canonicalBinding = {
       resolverId: "lens.nexus.conversation",
-      target: { mode: "session", gatewayUrl: A, agentId: "a_alpha", sessionId: "s_1" },
+      target: { mode: "session", gatewayUrl: A, agentId: "a_sender", sessionId: "s_1" },
     };
     const nameOnlyBinding = {
       resolverId: "lens.nexus.conversation",
-      target: { mode: "session", target: "alpha" },
+      target: { mode: "session", target: "sender" },
     };
     const otherGateway = "http://127.0.0.1:4200";
     const otherGatewayBinding = {
       resolverId: "lens.nexus.conversation",
-      target: { mode: "session", target: "alpha", agentId: "a_alpha", sessionId: "s_1", gatewayUrl: otherGateway },
+      target: { mode: "session", target: "sender", agentId: "a_sender", sessionId: "s_1", gatewayUrl: otherGateway },
     };
     const legacyId = chatPaneBindingSurfaceId(baseSurfaceId, legacyBinding);
     const canonicalId = chatPaneBindingSurfaceId(baseSurfaceId, canonicalBinding);
@@ -1333,45 +1333,45 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
           [legacyId]: {
             id: legacyId,
             kind: "extension",
-            title: "alpha",
+            title: "sender",
             closePolicy: "close-region-if-last",
             regionAffinity: "main",
             extensionId: "lens.nexus",
             extensionSurfaceId: "nexus-side-chat",
-            params: { mode: "session", target: "alpha", agentId: "a_alpha", sessionId: "s_1", gatewayUrl: A },
+            params: { mode: "session", target: "sender", agentId: "a_sender", sessionId: "s_1", gatewayUrl: A },
             chatBinding: legacyBinding,
           },
           [canonicalId]: {
             id: canonicalId,
             kind: "extension",
-            title: "alpha",
+            title: "sender",
             closePolicy: "close-region-if-last",
             regionAffinity: "right",
             extensionId: "lens.nexus",
             extensionSurfaceId: "nexus-side-chat",
-            params: { mode: "session", target: "alpha", agentId: "a_alpha", sessionId: "s_1", gatewayUrl: A },
+            params: { mode: "session", target: "sender", agentId: "a_sender", sessionId: "s_1", gatewayUrl: A },
             chatBinding: canonicalBinding,
           },
           [nameOnlyId]: {
             id: nameOnlyId,
             kind: "extension",
-            title: "alpha (legacy name-only)",
+            title: "sender (legacy name-only)",
             closePolicy: "close-region-if-last",
             regionAffinity: "right",
             extensionId: "lens.nexus",
             extensionSurfaceId: "nexus-side-chat",
-            params: { mode: "session", target: "alpha" },
+            params: { mode: "session", target: "sender" },
             chatBinding: nameOnlyBinding,
           },
           [otherGatewayId]: {
             id: otherGatewayId,
             kind: "extension",
-            title: "alpha (gateway B)",
+            title: "sender (gateway B)",
             closePolicy: "close-region-if-last",
             regionAffinity: "right",
             extensionId: "lens.nexus",
             extensionSurfaceId: "nexus-side-chat",
-            params: { mode: "session", target: "alpha", agentId: "a_alpha", sessionId: "s_1", gatewayUrl: otherGateway },
+            params: { mode: "session", target: "sender", agentId: "a_sender", sessionId: "s_1", gatewayUrl: otherGateway },
             chatBinding: otherGatewayBinding,
           },
         },
@@ -1398,12 +1398,12 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     expect(current().layout.state.surfaces[otherGatewayId]?.chatBinding?.target).toEqual({
       mode: "session",
       gatewayUrl: otherGateway,
-      agentId: "a_alpha",
+      agentId: "a_sender",
       sessionId: "s_1",
     });
     expect(current().layout.state.surfaces[nameOnlyId]?.chatBinding?.target).toEqual({
       mode: "session",
-      target: "alpha",
+      target: "sender",
     });
   });
 
@@ -1429,7 +1429,7 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     const toasts = renderHook(useToasts);
     try {
       await waitFor(() =>
-        expect(current().fleet.members.find((member) => member.label === "alpha")).toMatchObject({ openable: true }),
+        expect(current().fleet.members.find((member) => member.label === "sender")).toMatchObject({ openable: true }),
       );
       pickFirstAgent(current);
       await waitFor(() => expect(rightSideChats(current)).toHaveLength(1));
@@ -1442,7 +1442,7 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
       spies.to.mockClear();
       spies.record.mockClear();
 
-      for (const reopen of [() => pickFirstAgent(current), () => fireEvent.click(screen.getByRole("button", { name: /^ada,/ }))]) {
+      for (const reopen of [() => pickFirstAgent(current), () => fireEvent.click(screen.getByRole("button", { name: /^sender,/ }))]) {
         act(() => current().layout.focusSurface(dashboardId));
         reopen();
         expect(current().layout.state.activeSurfaceId).toBe(chatId);
@@ -1490,9 +1490,9 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     );
     // The Fleet's refresh of the provider store also reads the thread list.
     await waitFor(() =>
-      expect(current().fleet.members.find((member) => member.label === "alpha")).toMatchObject({ openable: true }),
+      expect(current().fleet.members.find((member) => member.label === "sender")).toMatchObject({ openable: true }),
     );
-    expect(current().fleet.members.map((member) => member.label)).toEqual(["alpha"]);
+    expect(current().fleet.members.map((member) => member.label)).toEqual(["sender"]);
 
     const row = screen.getByRole("button", { name: "#ops, 1 member" });
     expect(row).toBeInstanceOf(HTMLButtonElement);
@@ -1553,10 +1553,10 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     );
 
     await waitFor(() =>
-      expect(current().fleet.members.find((member) => member.label === "alpha")).toMatchObject({ openable: true }),
+      expect(current().fleet.members.find((member) => member.label === "sender")).toMatchObject({ openable: true }),
     );
     const railHost = screen.getByTestId("nexus-rail-host");
-    const railAgentButton = await within(railHost).findByRole("button", { name: /^ada/i });
+    const railAgentButton = await within(railHost).findByRole("button", { name: /^sender/i });
     const railOpsButton = await within(railHost).findByRole("button", { name: /^#?\s*ops/i });
 
     const nexusChatSurfaces = () =>
@@ -1564,7 +1564,7 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
         (s) => s.extensionId === "lens.nexus" && s.extensionSurfaceId === "nexus-conversation",
       );
 
-    // 1. Open Alpha from Nexus rail -> opens in main with canonical chatBinding.
+    // 1. Open Developer from Nexus rail -> opens in main with canonical chatBinding.
     fireEvent.click(railAgentButton);
     await waitFor(() => expect(nexusChatSurfaces()).toHaveLength(1));
     const agentSurface = nexusChatSurfaces()[0]!;
@@ -1572,11 +1572,11 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     expect(agentSurface.chatBinding?.target).toEqual({
       mode: "session",
       gatewayUrl: A,
-      agentId: "a_alpha",
+      agentId: "a_sender",
       sessionId: "s_1",
     });
 
-    // 2. Focus dashboard, open Alpha from Project Fleet -> reuses THE SAME surface, never duplicates.
+    // 2. Focus dashboard, open Developer from Project Fleet -> reuses THE SAME surface, never duplicates.
     act(() => current().layout.focusSurface(dashboardId));
     pickFirstAgent(current);
     expect(nexusChatSurfaces()).toHaveLength(1);
@@ -1619,8 +1619,8 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     expect(nexusChatSurfaces()).toHaveLength(1);
     expect(current().layout.state.activeSurfaceId).toBe(agentSurfaceId);
 
-    // 4. Float (pop-out) Alpha, then trigger Nexus rail open again -> zero duplicates (T-638 + T-639).
-    //    T-910 (was: docks into main): the open chat is focused where it lives, in its float.
+    // 4. Float (pop-out) Developer, then trigger Nexus rail open again -> zero duplicates.
+    // (was: docks into main): the open chat is focused where it lives, in its float.
     act(() => current().layout.floatSurface(agentSurfaceId));
     expect(current().layout.state.floating.map((f) => f.ref.surfaceId)).toContain(agentSurfaceId);
     fireEvent.click(railAgentButton);
@@ -1642,7 +1642,7 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     expect(current().layout.state.activeSurfaceId).toBe(agentSurfaceId);
     act(() => current().layout.focusSurface(dashboardId));
     fireEvent.click(railAgentButton);
-    // T-910 (was: moved back into main): focused where it lives, in the right rail.
+    // (was: moved back into main): focused where it lives, in the right rail.
     expect(nexusChatSurfaces().map((s) => s.id)).toEqual([agentSurfaceId]);
     expect(rightSideChats(current)).toEqual([agentSurfaceId]);
     expect(surfaceIdsInTree(current().layout.state.regions.main.tree)).not.toContain(agentSurfaceId);
@@ -1671,7 +1671,7 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
 
     const opsOverlay = current().layout.state.floating.find((f) => f.ref.surfaceId === opsId)!;
     act(() => current().layout.dockFloatingSurface(opsOverlay.id, "right"));
-    // T-910 (was: only #ops in the rail): Alpha stayed in the rail where step 5 focused it.
+    // (was: only #ops in the rail): Developer stayed in the rail where step 5 focused it.
     expect(rightSideChats(current).sort()).toEqual([agentSurfaceId, opsId].sort());
     expect(nexusChatSurfaces().map((s) => s.id).sort()).toEqual([agentSurfaceId, opsId].sort());
   });
@@ -1681,7 +1681,7 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     registerDashboard();
     const { current, dashboardId } = await mountOnDashboard();
     await waitFor(() =>
-      expect(current().fleet.members.find((member) => member.label === "alpha")).toMatchObject({ openable: true }),
+      expect(current().fleet.members.find((member) => member.label === "sender")).toMatchObject({ openable: true }),
     );
 
     const legacyId = "extension:lens.nexus:nexus-side-chat:right|no-binding";
@@ -1704,12 +1704,12 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
           [legacyId]: {
             id: legacyId,
             kind: "extension",
-            title: "alpha",
+            title: "sender",
             closePolicy: "close-region-if-last",
             regionAffinity: "right",
             extensionId: "lens.nexus",
             extensionSurfaceId: "nexus-side-chat",
-            params: { mode: "session", target: "alpha", agentId: "a_alpha", sessionId: "s_1", gatewayUrl: A },
+            params: { mode: "session", target: "sender", agentId: "a_sender", sessionId: "s_1", gatewayUrl: A },
           },
         },
       }),
@@ -1721,11 +1721,11 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     expect(current().layout.state.surfaces[legacyId]?.chatBinding?.target).toEqual({
       mode: "session",
       gatewayUrl: A,
-      agentId: "a_alpha",
+      agentId: "a_sender",
       sessionId: "s_1",
     });
 
-    // Opening Alpha from Project Fleet reuses the migrated surface rather than creating a second one.
+    // Opening Developer from Project Fleet reuses the migrated surface rather than creating a second one.
     act(() => current().layout.focusSurface(dashboardId));
     pickFirstAgent(current);
     expect(rightSideChats(current)).toEqual([legacyId]);

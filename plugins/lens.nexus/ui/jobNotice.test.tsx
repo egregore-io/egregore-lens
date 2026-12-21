@@ -48,7 +48,7 @@ describe("Job notification classification and structured JSON summary", () => {
 
   it("never renders buildbox-watch alerts or watcher/reminder notices as operator user bubbles", () => {
     const buildboxAlert =
-      "Build box alert (buildbox-watch):\n- /work is 83% full on remote-builder\nLog: /home/developer/Builds/logs/buildbox-watch.log";
+      "Build box alert (buildbox-watch):\n- /work is 83% full on buildbox-1\nLog: /home/localuser/Builds/logs/buildbox-watch.log";
     const parsed = parseInjectedSystemNotice(buildboxAlert);
     expect(parsed).not.toBeNull();
     expect(parsed!.sender).toBe("buildbox-watch");
@@ -62,22 +62,22 @@ describe("Job notification classification and structured JSON summary", () => {
 
     const makeRow = (key: string, body: string): NexusConversationRow => ({
       key,
-      author: "Owner",
+      author: "Principal",
       authorKind: "human",
       mine: true,
       presence: null,
       currentWork: null,
       body,
       when: T0,
-      sessionId: "s_triage",
+      sessionId: "s_coordinator",
       tool: null,
     });
 
     const rows = buildNexusChatContract({
       chatPlane,
       mode: "session",
-      target: "triage",
-      operatorName: "Owner",
+      target: "coordinator",
+      operatorName: "Principal",
       rows: [
         makeRow("r1", buildboxAlert),
         makeRow("r2", reminder),
@@ -96,7 +96,7 @@ describe("Job notification classification and structured JSON summary", () => {
       expect(r.role).toBe("system");
       expect(r.renderKind).toBe("nexus_system_notice");
     }
-    // Owner's own prose mentioning buildbox-watch stays a user bubble.
+    // Operator's own prose mentioning buildbox-watch stays a user bubble.
     const operatorRow = rows[3]!;
     if (operatorRow.kind !== "message") throw new Error("expected message");
     expect(operatorRow.role).toBe("user");
@@ -155,7 +155,7 @@ describe("LaneInbox job notification chip, readable JSON detail, and Open job ac
         scope: "dm",
         thread: null,
         category: "notification",
-        body: "Build box alert (buildbox-watch): /work is 83% full on remote-builder",
+        body: "Build box alert (buildbox-watch): /work is 83% full on buildbox-1",
         when: T0 + 60_000,
         delivery: "delivered",
       },
@@ -168,7 +168,7 @@ describe("LaneInbox job notification chip, readable JSON detail, and Open job ac
         <div className="lens-chat-shell-root">
           <div className="lens-chat-shell-occlusion-top" />
           <LaneInbox
-            owner="triage"
+            owner="coordinator"
             items={items}
             reads={reads}
             state={state}

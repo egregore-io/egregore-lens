@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Bravo's owner witness (bravo-witnesses-board-round3), kept verbatim apart from the capture assertion (stop is acceptable, per Bravo: A=1, B=0).
+// Reviewer's owner witness (reviewer-witnesses-board-round3), kept verbatim apart from the capture assertion (stop is acceptable, per Reviewer: A=1, B=0).
 import {act,renderHook,waitFor,cleanup} from "@testing-library/react";
 import {beforeEach,afterEach,it,expect,vi} from "vitest";
 import {installLensRuntime} from "@/runtime/LensRuntimeProvider";

@@ -4,7 +4,7 @@ const PREFIX = "lens:comments:seen:v1:";
 const RECENT_LIMIT = 32;
 const visits = new Map<string, { ids: readonly string[]; persisted: boolean }>();
 const subscribers = new Map<string, Set<() => void>>();
-// T-1154: Cache parsed per-task seen entry lists in memory while subscribed so
+// Cache parsed per-task seen entry lists in memory while subscribed so
 // virtualized / dense Action Board rows do not hit localStorage.getItem + JSON.parse
 // on every keystroke or re-render. Invalidated on storage events and last unsubscribe.
 const cachedSeen = new Map<string, readonly string[]>();

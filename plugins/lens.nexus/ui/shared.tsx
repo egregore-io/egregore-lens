@@ -58,7 +58,7 @@ export function NodeBadge({ node }: { node?: string | null }) {
   );
 }
 
-/** Small corner machine glyph overlay for remote agent avatars (Plank remote-talk v1). */
+/** Small corner machine glyph overlay for remote agent avatars (Visitor remote-talk revision 1). */
 export function RemoteMachineMark({ node }: { node?: string | null }) {
   const clean = node?.trim().toLowerCase();
   if (!clean) return null;

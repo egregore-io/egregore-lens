@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // A lane whose live stream is stuck draws its saved history (stopgap,
-// 2026-11-25) and simply shows the conversation: no "saved history" or
-// "not live" mark on screen (Owner 2026-11-25: the user does not need to
+// context) and simply shows the conversation: no "saved history" or
+// "not live" mark on screen (the user does not need to
 // know where the rows came from). Fixture: the redacted stuck-lane capture
 // also used by runtimeFollowHistory.test.ts.
 import { act, cleanup, render, screen } from "@testing-library/react";
@@ -44,7 +44,7 @@ async function mount() {
     backend: { invoke: vi.fn(async (verb: string) => {
       if (verb === "status") return { configured: true, connected: true, writeAuthenticated: true,
         gatewayUrl: fixture.binding.gateway, recordingMode: "gateway" };
-      if (verb === "members") return { members: [{ name: "triage", ...authority, agent: "claude", presence: "online" }] };
+      if (verb === "members") return { members: [{ name: "coordinator", ...authority, agent: "claude", presence: "online" }] };
       if (verb === "threads") return { threads: [] };
       if (verb === "runtimes") return { runtimes: [] };
       if (verb === "queue_snapshot") return { sessionId: authority.sessionId, commands: [] };
@@ -68,12 +68,12 @@ async function mount() {
   disposers.push(() => ui.dispose());
   await ui.store.refresh();
   const Conversation = makeConversation(ui);
-  render(<Conversation params={{ mode: "session", target: "triage", ...authority }} active updateParams={() => {}} />);
+  render(<Conversation params={{ mode: "session", target: "coordinator", ...authority }} active updateParams={() => {}} />);
   await act(async () => {});
   let pushSeq = 0;
   const pushTranscript = async () => {
     listeners.get("session-stream")?.({
-      session: "triage",
+      session: "coordinator",
       gateway: fixture.binding.gateway,
       agentId: authority.agentId,
       runtimeSessionId: authority.sessionId,
@@ -85,7 +85,7 @@ async function mount() {
       for (let i = 0; i < 8; i += 1) await Promise.resolve();
     });
   };
-  return { ui, key: ui.sessionLaneKey("triage", authority), pushTranscript };
+  return { ui, key: ui.sessionLaneKey("coordinator", authority), pushTranscript };
 }
 
 it("shows the saved history's rows when the live stream is stuck, with no saved-history mark", async () => {

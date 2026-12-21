@@ -30,7 +30,7 @@ vi.mock("@/stores/ai/providers", () => ({
 }));
 
 const GATEWAY = "http://127.0.0.1:7777";
-const AGENT_SESSION = { gatewayUrl: GATEWAY, agentId: "a_alpha", sessionId: "s_1" };
+const AGENT_SESSION = { gatewayUrl: GATEWAY, agentId: "a_sender", sessionId: "s_1" };
 const disposers: Array<() => void> = [];
 
 beforeEach(() => {
@@ -49,7 +49,7 @@ afterEach(async () => {
 type Member = { name: string; agentId: string; sessionId: string; agent: string; presence: string };
 
 async function harness(members: Member[] = [
-  { name: "alpha", agentId: "a_alpha", sessionId: "s_1", agent: "claude", presence: "online" },
+  { name: "sender", agentId: "a_sender", sessionId: "s_1", agent: "claude", presence: "online" },
 ], gatewayUrl = GATEWAY) {
   const roster = { members };
   const invoke = vi.fn(async (verb: string, _args?: Record<string, unknown>) => {
@@ -83,20 +83,20 @@ function sessionReads(invoke: ReturnType<typeof vi.fn>) {
 
 describe("exact agent side chat: identity", () => {
   it("builds one identity: a name-free binding, the same tuple in params, the name only for display", () => {
-    const target = exactAgentSideChatTarget(AGENT_SESSION, "alpha", "project-7");
+    const target = exactAgentSideChatTarget(AGENT_SESSION, "sender", "project-7");
     expect(target).toEqual({
       extensionId: "lens.nexus",
       surfaceId: "nexus-conversation",
-      params: { mode: "session", target: "alpha", ...AGENT_SESSION, projectId: "project-7" },
-      title: "alpha",
+      params: { mode: "session", target: "sender", ...AGENT_SESSION, projectId: "project-7" },
+      title: "sender",
       chatBinding: {
         resolverId: "lens.nexus.conversation",
         target: { mode: "session", ...AGENT_SESSION },
-        bindingRef: { subject: { kind: "lens.plugins.nexus.agent", id: "a_alpha", label: "alpha" }, title: "alpha" },
+        bindingRef: { subject: { kind: "lens.plugins.nexus.agent", id: "a_sender", label: "sender" }, title: "sender" },
       },
     });
     // A rename changes no identity field.
-    expect(exactAgentSideChatBinding(AGENT_SESSION, "alpha-2").target).toEqual(target.chatBinding!.target);
+    expect(exactAgentSideChatBinding(AGENT_SESSION, "sender-2").target).toEqual(target.chatBinding!.target);
     expect(exactAgentParamsAgree(AGENT_SESSION, target.params)).toBe(true);
   });
 
@@ -116,13 +116,13 @@ describe("exact agent side chat: identity", () => {
     const surface = manifest.contributes.surfaces.find((candidate) => candidate.id === "nexus-conversation")!;
     expect(surface.slot).toBe("main");
     expect(surface.presentation).toBe("chat");
-    const params = Object.keys(exactAgentSideChatTarget(AGENT_SESSION, "alpha", "project-7").params);
+    const params = Object.keys(exactAgentSideChatTarget(AGENT_SESSION, "sender", "project-7").params);
     expect(params.every((key) => surface.restorableParams!.includes(key))).toBe(true);
     expect(surface.restorableParams).toContain("projectId");
   });
 
   it("classifies exact, older name-bearing and malformed bindings", () => {
-    const exact = exactAgentSideChatBinding(AGENT_SESSION, "alpha");
+    const exact = exactAgentSideChatBinding(AGENT_SESSION, "sender");
     expect(classifySideChatBinding(exact)).toEqual({ kind: "exact", identity: AGENT_SESSION });
     expect(classifySideChatBinding(undefined)).toEqual({ kind: "other" });
     expect(classifySideChatBinding({ ...exact, resolverId: "egregore.session" })).toEqual({ kind: "other" });
@@ -130,7 +130,7 @@ describe("exact agent side chat: identity", () => {
       classifySideChatBinding({ resolverId: "lens.nexus.conversation", target: { mode: "thread", target: "ops" } }),
     ).toEqual({ kind: "other" });
     for (const target of [
-      { mode: "session", gatewayUrl: GATEWAY, agentId: "a_alpha" },
+      { mode: "session", gatewayUrl: GATEWAY, agentId: "a_sender" },
       { mode: "dm", ...AGENT_SESSION },
       { mode: "session", ...AGENT_SESSION, extra: "x" },
       { mode: "session", ...AGENT_SESSION, sessionId: "" },
@@ -140,14 +140,14 @@ describe("exact agent side chat: identity", () => {
   });
 
   it("agrees only on the exact tuple; display and provenance params are not identity", () => {
-    const params = exactAgentSideChatTarget(AGENT_SESSION, "alpha", "project-7").params;
+    const params = exactAgentSideChatTarget(AGENT_SESSION, "sender", "project-7").params;
     expect(exactAgentParamsAgree(AGENT_SESSION, { ...params, target: "renamed", view: "brief", projectId: "other" })).toBe(true);
     for (const change of [
       { gatewayUrl: "http://localhost:7777" },
-      { agentId: "a_bravo" },
+      { agentId: "a_implementer" },
       { sessionId: "s_2" },
       { mode: "dm" },
-      { me: "alpha" },
+      { me: "sender" },
     ]) {
       expect(exactAgentParamsAgree(AGENT_SESSION, { ...params, ...change })).toBe(false);
     }
@@ -157,7 +157,7 @@ describe("exact agent side chat: identity", () => {
 describe("exact agent side chat: render, restore and rename", () => {
   it("restores after a restart onto the exact captured identity", async () => {
     const first = await harness();
-    const opened = exactAgentSideChatTarget(AGENT_SESSION, "alpha", "project-7");
+    const opened = exactAgentSideChatTarget(AGENT_SESSION, "sender", "project-7");
     first.ui.dispose();
     // A fresh plugin instance renders the persisted params and binding.
     const { ui, invoke } = await harness();
@@ -168,17 +168,17 @@ describe("exact agent side chat: render, restore and rename", () => {
     expect(screen.getByTestId("nexus-conversation")).toBeTruthy();
     const reads = sessionReads(invoke);
     expect(reads.length).toBeGreaterThan(0);
-    expect(reads.every((args) => args.agentId === "a_alpha" && args.sessionId === "s_1")).toBe(true);
+    expect(reads.every((args) => args.agentId === "a_sender" && args.sessionId === "s_1")).toBe(true);
   });
 
   it.each([
     ["another session", { sessionId: "s_2" }],
-    ["another agent", { agentId: "a_bravo" }],
+    ["another agent", { agentId: "a_implementer" }],
     ["another Gateway", { gatewayUrl: "http://localhost:7777" }],
-    ["an agent-viewpoint lane", { me: "alpha" }],
+    ["an agent-viewpoint lane", { me: "sender" }],
   ])("refuses restored params naming %s than the binding: nothing loads", async (_label, change) => {
     const { ui, invoke } = await harness();
-    const opened = exactAgentSideChatTarget(AGENT_SESSION, "alpha", "project-7");
+    const opened = exactAgentSideChatTarget(AGENT_SESSION, "sender", "project-7");
     invoke.mockClear();
     const SideChat = makeConversation(ui);
     render(
@@ -193,7 +193,7 @@ describe("exact agent side chat: render, restore and rename", () => {
 
   it("refuses a malformed Nexus binding the same way", async () => {
     const { ui, invoke } = await harness();
-    const opened = exactAgentSideChatTarget(AGENT_SESSION, "alpha", "project-7");
+    const opened = exactAgentSideChatTarget(AGENT_SESSION, "sender", "project-7");
     invoke.mockClear();
     const SideChat = makeConversation(ui);
     render(
@@ -211,35 +211,35 @@ describe("exact agent side chat: render, restore and rename", () => {
 
   it("retitles the tab to the agent's current name; identity and reads stay exact", async () => {
     const { ui, invoke, roster } = await harness();
-    const opened = exactAgentSideChatTarget(AGENT_SESSION, "alpha", "project-7");
+    const opened = exactAgentSideChatTarget(AGENT_SESSION, "sender", "project-7");
     const updateParams = vi.fn();
     const SideChat = makeConversation(ui);
     render(<SideChat params={opened.params} chatBinding={opened.chatBinding} active updateParams={updateParams} />);
     await act(async () => {});
     expect(updateParams).not.toHaveBeenCalled();
 
-    roster.members = [{ name: "alpha-2", agentId: "a_alpha", sessionId: "s_1", agent: "claude", presence: "online" }];
+    roster.members = [{ name: "sender-2", agentId: "a_sender", sessionId: "s_1", agent: "claude", presence: "online" }];
     await act(async () => {
       await ui.store.refresh();
     });
 
-    expect(updateParams).toHaveBeenCalledWith({ target: "alpha-2" }, { title: "alpha-2" });
-    expect(sessionReads(invoke).every((args) => args.agentId === "a_alpha" && args.sessionId === "s_1")).toBe(true);
+    expect(updateParams).toHaveBeenCalledWith({ target: "sender-2" }, { title: "sender-2" });
+    expect(sessionReads(invoke).every((args) => args.agentId === "a_sender" && args.sessionId === "s_1")).toBe(true);
   });
 
   it("produces a mode:dm target for remote agents and never retitles a remote session to a local agent with the same IDs", async () => {
-    const local = { name: "alpha-local", agentId: "a_alpha", sessionId: "s_1", agent: "claude", presence: "online" };
-    const remote = { ...local, name: "alpha@box2", node: "box2", remote: true };
+    const local = { name: "sender-local", agentId: "a_sender", sessionId: "s_1", agent: "claude", presence: "online" };
+    const remote = { ...local, name: "sender@box2", node: "box2", remote: true };
     const { ui, invoke, roster } = await harness([local, remote]);
-    const opened = exactAgentSideChatTarget({ ...AGENT_SESSION, node: "box2" }, "alpha@box2", "project-7");
+    const opened = exactAgentSideChatTarget({ ...AGENT_SESSION, node: "box2" }, "sender@box2", "project-7");
     expect(opened.params.mode).toBe("dm");
     expect(opened.params.node).toBe("box2");
-    expect(opened.title).toBe("\u2709 alpha@box2");
-    expect(opened.chatBinding?.target).toMatchObject({ mode: "dm", target: "alpha@box2", node: "box2" });
+    expect(opened.title).toBe("\u2709 sender@box2");
+    expect(opened.chatBinding?.target).toMatchObject({ mode: "dm", target: "sender@box2", node: "box2" });
 
     const remoteIdentity = { ...AGENT_SESSION, node: "box2" };
-    const sessionBinding = exactAgentSideChatBinding(remoteIdentity, "alpha@box2");
-    const sessionParams = { mode: "session", target: "alpha@box2", ...remoteIdentity, projectId: "project-7" };
+    const sessionBinding = exactAgentSideChatBinding(remoteIdentity, "sender@box2");
+    const sessionParams = { mode: "session", target: "sender@box2", ...remoteIdentity, projectId: "project-7" };
     const updateParams = vi.fn();
     const SideChat = makeConversation(ui);
     render(<SideChat params={sessionParams} chatBinding={sessionBinding} active updateParams={updateParams} />);
@@ -249,16 +249,16 @@ describe("exact agent side chat: render, restore and rename", () => {
     expect(sessionReads(invoke).some((args) => args.node === "box2")).toBe(true);
     expect(sessionReads(invoke).every((args) => args.node === "box2")).toBe(true);
 
-    roster.members = [local, { ...remote, name: "alpha-renamed@box2" } as typeof remote];
+    roster.members = [local, { ...remote, name: "sender-renamed@box2" } as typeof remote];
     await act(async () => { await ui.store.refresh(); });
-    expect(updateParams).toHaveBeenCalledWith({ target: "alpha-renamed@box2" }, { title: "alpha-renamed@box2" });
+    expect(updateParams).toHaveBeenCalledWith({ target: "sender-renamed@box2" }, { title: "sender-renamed@box2" });
   });
 
   it("never retitles a local session to a remote peer with the same IDs", async () => {
-    const local = { name: "alpha", agentId: "a_alpha", sessionId: "s_1", agent: "claude", presence: "online" };
-    const remote = { ...local, name: "alpha@box2", node: "box2", remote: true };
+    const local = { name: "sender", agentId: "a_sender", sessionId: "s_1", agent: "claude", presence: "online" };
+    const remote = { ...local, name: "sender@box2", node: "box2", remote: true };
     const { ui, roster } = await harness([local, remote]);
-    const opened = exactAgentSideChatTarget(AGENT_SESSION, "alpha", "project-7");
+    const opened = exactAgentSideChatTarget(AGENT_SESSION, "sender", "project-7");
     const updateParams = vi.fn();
     const SideChat = makeConversation(ui);
     render(<SideChat params={opened.params} chatBinding={opened.chatBinding} active updateParams={updateParams} />);
@@ -272,10 +272,10 @@ describe("exact agent side chat: render, restore and rename", () => {
 
   it("never retitles from a roster of another Gateway or another session", async () => {
     const { ui } = await harness(
-      [{ name: "alpha-2", agentId: "a_alpha", sessionId: "s_1", agent: "claude", presence: "online" }],
+      [{ name: "sender-2", agentId: "a_sender", sessionId: "s_1", agent: "claude", presence: "online" }],
       "http://localhost:7777",
     );
-    const opened = exactAgentSideChatTarget(AGENT_SESSION, "alpha", "project-7");
+    const opened = exactAgentSideChatTarget(AGENT_SESSION, "sender", "project-7");
     const updateParams = vi.fn();
     const SideChat = makeConversation(ui);
     render(<SideChat params={opened.params} chatBinding={opened.chatBinding} active updateParams={updateParams} />);
@@ -284,7 +284,7 @@ describe("exact agent side chat: render, restore and rename", () => {
     cleanup();
 
     const other = await harness([
-      { name: "alpha-2", agentId: "a_alpha", sessionId: "s_2", agent: "claude", presence: "online" },
+      { name: "sender-2", agentId: "a_sender", sessionId: "s_2", agent: "claude", presence: "online" },
     ]);
     const SideChatOther = makeConversation(other.ui);
     render(<SideChatOther params={opened.params} chatBinding={opened.chatBinding} active updateParams={updateParams} />);
@@ -293,21 +293,21 @@ describe("exact agent side chat: render, restore and rename", () => {
   });
 
   it("normalizes complete pre-upgrade session targets while refusing name-only or distinct identities", () => {
-    const exact = exactAgentSideChatBinding(AGENT_SESSION, "alpha").target;
+    const exact = exactAgentSideChatBinding(AGENT_SESSION, "sender").target;
     expect(
       normalizeNexusChatBindingTarget({
         mode: "session",
-        target: "alpha",
+        target: "sender",
         gatewayUrl: GATEWAY,
-        agentId: "a_alpha",
+        agentId: "a_sender",
         sessionId: "s_1",
       }),
     ).toEqual(exact);
 
     // Negative control: name-only pre-upgrade target must NEVER be promoted.
-    expect(normalizeNexusChatBindingTarget({ mode: "session", target: "alpha" })).toEqual({
+    expect(normalizeNexusChatBindingTarget({ mode: "session", target: "sender" })).toEqual({
       mode: "session",
-      target: "alpha",
+      target: "sender",
     });
     // Malformed empty display target or padded IDs stay untouched (not laundered).
     expect(
@@ -315,79 +315,79 @@ describe("exact agent side chat: render, restore and rename", () => {
         mode: "session",
         target: "",
         gatewayUrl: GATEWAY,
-        agentId: "a_alpha",
+        agentId: "a_sender",
         sessionId: "s_1",
       }),
     ).toEqual({
       mode: "session",
       target: "",
       gatewayUrl: GATEWAY,
-      agentId: "a_alpha",
+      agentId: "a_sender",
       sessionId: "s_1",
     });
     expect(
       normalizeNexusChatBindingTarget({
         mode: "session",
-        target: "alpha",
+        target: "sender",
         gatewayUrl: ` ${GATEWAY} `,
-        agentId: "a_alpha",
+        agentId: "a_sender",
         sessionId: "s_1",
       }),
     ).toEqual({
       mode: "session",
-      target: "alpha",
+      target: "sender",
       gatewayUrl: ` ${GATEWAY} `,
-      agentId: "a_alpha",
+      agentId: "a_sender",
       sessionId: "s_1",
     });
     // Missing any required ID stays untouched.
     expect(
       normalizeNexusChatBindingTarget({
         mode: "session",
-        target: "alpha",
-        agentId: "a_alpha",
+        target: "sender",
+        agentId: "a_sender",
         sessionId: "s_1",
       }),
     ).toEqual({
       mode: "session",
-      target: "alpha",
-      agentId: "a_alpha",
+      target: "sender",
+      agentId: "a_sender",
       sessionId: "s_1",
     });
     // Extra selector (e.g. me) stays untouched.
     expect(
       normalizeNexusChatBindingTarget({
         mode: "session",
-        target: "alpha",
+        target: "sender",
         gatewayUrl: GATEWAY,
-        agentId: "a_alpha",
+        agentId: "a_sender",
         sessionId: "s_1",
-        me: "bravo",
+        me: "implementer",
       }),
     ).toEqual({
       mode: "session",
-      target: "alpha",
+      target: "sender",
       gatewayUrl: GATEWAY,
-      agentId: "a_alpha",
+      agentId: "a_sender",
       sessionId: "s_1",
-      me: "bravo",
+      me: "implementer",
     });
     // Distinct Gateway/session/agent never collapses.
     expect(
       normalizeNexusChatBindingTarget({
         mode: "session",
-        target: "alpha",
+        target: "sender",
         gatewayUrl: "http://127.0.0.1:4200",
-        agentId: "a_alpha",
+        agentId: "a_sender",
         sessionId: "s_1",
       }),
     ).not.toEqual(exact);
     expect(
       normalizeNexusChatBindingTarget({
         mode: "session",
-        target: "alpha",
+        target: "sender",
         gatewayUrl: GATEWAY,
-        agentId: "a_alpha",
+        agentId: "a_sender",
         sessionId: "s_2",
       }),
     ).not.toEqual(exact);
@@ -445,7 +445,7 @@ describe("exact agent side chat: render, restore and rename", () => {
     const { ui } = await harness();
     const Conversation = makeConversation(ui);
     const SideChat = makeConversation(ui);
-    const sharedParams = { mode: "session", target: "alpha", ...AGENT_SESSION };
+    const sharedParams = { mode: "session", target: "sender", ...AGENT_SESSION };
 
     const view = render(
       <>
@@ -470,10 +470,10 @@ describe("exact agent side chat: render, restore and rename", () => {
         <SurfaceFrameContext.Provider key="main-split-2" value={{ key: "main-split-2", placement: "split", underAppHeader: false }}>
           <Conversation params={sharedParams} updateParams={() => {}} active />
         </SurfaceFrameContext.Provider>
-        <SurfaceFrameContext.Provider key="right-tab-alpha" value={{ key: "right-tab-alpha", placement: "rail", underAppHeader: false }}>
+        <SurfaceFrameContext.Provider key="right-tab-sender" value={{ key: "right-tab-sender", placement: "rail", underAppHeader: false }}>
           <SideChat
             params={{ ...sharedParams, sourceSurfaceId: "main-split-1" }}
-            chatBinding={exactAgentSideChatBinding(AGENT_SESSION, "alpha")}
+            chatBinding={exactAgentSideChatBinding(AGENT_SESSION, "sender")}
             updateParams={() => {}}
             active
           />
@@ -491,10 +491,10 @@ describe("exact agent side chat: render, restore and rename", () => {
     vi.useFakeTimers();
     try {
       const members: Member[] = [
-        { name: "alpha", agentId: "a_alpha_live", sessionId: "s_2", agent: "claude", presence: "online" },
+        { name: "sender", agentId: "a_sender_live", sessionId: "s_2", agent: "claude", presence: "online" },
       ];
       if (ghostInRoster) {
-        members.unshift({ name: "alpha", agentId: "a_alpha", sessionId: "s_1", agent: "claude", presence: "online" });
+        members.unshift({ name: "sender", agentId: "a_sender", sessionId: "s_1", agent: "claude", presence: "online" });
       }
       const invoke = vi.fn(async (verb: string, args?: Record<string, unknown>) => {
         if (verb === "status") {
@@ -513,7 +513,7 @@ describe("exact agent side chat: render, restore and rename", () => {
         if (verb === "queue_snapshot") {
           if (args?.sessionId === "s_1") {
             return {
-              target: "alpha",
+              target: "sender",
               sessionId: "s_1",
               sourceGeneration: "gen-1",
               turnActive: false,
@@ -550,9 +550,9 @@ describe("exact agent side chat: render, restore and rename", () => {
       disposers.push(() => ui.dispose());
       await ui.store.refresh();
 
-      const ghostTarget = exactAgentSideChatTarget(AGENT_SESSION, "alpha", "project-7");
-      const liveIdentity = { gatewayUrl: GATEWAY, agentId: "a_alpha_live", sessionId: "s_2" };
-      const liveTarget = exactAgentSideChatTarget(liveIdentity, "alpha", "project-7");
+      const ghostTarget = exactAgentSideChatTarget(AGENT_SESSION, "sender", "project-7");
+      const liveIdentity = { gatewayUrl: GATEWAY, agentId: "a_sender_live", sessionId: "s_2" };
+      const liveTarget = exactAgentSideChatTarget(liveIdentity, "sender", "project-7");
       const closeGhost = vi.fn();
       const closeLive = vi.fn();
       const SideChat = makeConversation(ui);
@@ -606,17 +606,17 @@ describe("exact agent side chat: render, restore and rename", () => {
 
       await act(async () => {
         listeners.get("session-stream")?.({
-          session: "alpha",
+          session: "sender",
           gateway: GATEWAY,
-          agentId: "a_alpha",
+          agentId: "a_sender",
           runtimeSessionId: "s_1",
           op: "transcript_updated",
           latestSeq: 1,
         });
         listeners.get("session-stream")?.({
-          session: "alpha",
+          session: "sender",
           gateway: GATEWAY,
-          agentId: "a_alpha_live",
+          agentId: "a_sender_live",
           runtimeSessionId: "s_2",
           op: "transcript_updated",
           latestSeq: 1,
@@ -646,7 +646,7 @@ describe("exact agent side chat: render, restore and rename", () => {
     vi.useFakeTimers();
     try {
       const members: Member[] = [
-        { name: "alpha", agentId: "a_alpha_live", sessionId: "s_2", agent: "claude", presence: "online" },
+        { name: "sender", agentId: "a_sender_live", sessionId: "s_2", agent: "claude", presence: "online" },
       ];
       const invoke = vi.fn(async (verb: string, args?: Record<string, unknown>) => {
         if (verb === "status") {
@@ -668,7 +668,7 @@ describe("exact agent side chat: render, restore and rename", () => {
               throw scenario.error;
             }
             return {
-              target: "alpha",
+              target: "sender",
               sessionId: "s_1",
               sourceGeneration: "gen-1",
               turnActive: false,
@@ -697,7 +697,7 @@ describe("exact agent side chat: render, restore and rename", () => {
       disposers.push(() => ui.dispose());
       await ui.store.refresh();
 
-      const ghostTarget = exactAgentSideChatTarget(AGENT_SESSION, "alpha", "project-7");
+      const ghostTarget = exactAgentSideChatTarget(AGENT_SESSION, "sender", "project-7");
       const SideChat = makeConversation(ui);
 
       render(
@@ -715,8 +715,8 @@ describe("exact agent side chat: render, restore and rename", () => {
       });
 
       expect(screen.queryByTestId("nexus-session-not-retained")).toBeNull();
-      expect(ui.isSessionUnretained("alpha", AGENT_SESSION)).toBe(false);
-      expect(screen.getByText(/Could not load history for ada/i)).toBeTruthy();
+      expect(ui.isSessionUnretained("sender", AGENT_SESSION)).toBe(false);
+      expect(screen.getByText(/Could not load history for sender/i)).toBeTruthy();
       expect(invoke.mock.calls.filter(
         ([verb, args]) => verb === "queue_snapshot" && (args as { sessionId?: string })?.sessionId === "s_1",
       )).toHaveLength(1);
@@ -726,7 +726,7 @@ describe("exact agent side chat: render, restore and rename", () => {
       expect(invoke.mock.calls.some(
         ([verb, args]) => verb === "observe_tail" && (args as { sessionId?: string })?.sessionId === "s_1",
       )).toBe(false);
-      await expect(ui.send("session", "alpha", "hello", { sessionAuthority: AGENT_SESSION })).rejects.toThrow();
+      await expect(ui.send("session", "sender", "hello", { sessionAuthority: AGENT_SESSION })).rejects.toThrow();
       expect(invoke.mock.calls.some(([verb]) => verb === "send_agent" || verb === "prompt_session")).toBe(false);
     } finally {
       vi.useRealTimers();

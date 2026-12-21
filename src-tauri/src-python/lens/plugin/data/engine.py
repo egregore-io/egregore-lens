@@ -1,4 +1,4 @@
-"""Host-only SQLite storage engine for the Lens Plugin Data Layer (C24 / T-1133 / T-1326).
+"""Host-only SQLite storage engine for the Lens Plugin Data Layer (C24).
 
 This module is the SOLE owner of ``sqlite3``, ``.db`` paths, PRAGMAs, locks,
 migrations, and SQL execution inside ``lens/plugin/data/``. Nothing outside
@@ -386,7 +386,7 @@ class _ProcessFileLock:
 class _LegacyLockedConnection(sqlite3.Connection):
     """``sqlite3.Connection`` subclass that holds a shared POSIX ``flock`` on the
     legacy store's open-lock file until ``close()`` so startup adoption refuses
-    while any handle to the legacy DB is still open (T-1896 r3)."""
+    while any handle to the legacy DB is still open."""
 
     _legacy_lock_fd: int | None = None
 
@@ -537,7 +537,7 @@ class SQLiteDataEngine:
                     )
                     """
                 )
-                # T-1896: additive unified storage registry columns + catalog tables.
+                # additive unified storage registry columns + catalog tables.
                 store_cols = {r[1] for r in conn.execute("PRAGMA table_info(stores)").fetchall()}
                 for col_name, col_ddl in (
                     ("storage_class", "TEXT NOT NULL DEFAULT 'durable'"),
@@ -1202,7 +1202,7 @@ class SQLiteDataEngine:
 
     def reconcile_kernel_version(self, kernel_version: str) -> list[str]:
         """Re-check every registered plugin against ``kernel_version``; mark any
-        out-of-range plugins ``disabled`` while keeping all their data intact (T-1896)."""
+        out-of-range plugins ``disabled`` while keeping all their data intact."""
         disabled_plugins: list[str] = []
         stores = self.list_stores()
         checked: set[str] = set()
@@ -1248,7 +1248,7 @@ class SQLiteDataEngine:
         return meta.db_path in self._legacy_candidate_paths(meta.owner_plugin, meta.slug)
 
     def _resolve_live_meta(self, meta: _StoreRuntimeMeta) -> _StoreRuntimeMeta:
-        """Re-resolve stale cached legacy-fallback store paths once canonical exists (T-1896 r2)."""
+        """Re-resolve stale cached legacy-fallback store paths once canonical exists."""
         if not self._is_legacy_fallback_meta(meta):
             return meta
         canonical = store_db_path(self._data_root, meta.owner_plugin, meta.slug)
@@ -1275,8 +1275,8 @@ class SQLiteDataEngine:
         return updated
 
     def adopt_legacy_stores_at_startup(self) -> dict[str, str]:
-        """Adopt pre-T-1896 plugin ``*.sqlite3`` files ONCE at Lens backend startup,
-        before any plugin store is registered or opened (T-1896 r3).
+        """Adopt pre-plugin ``*.sqlite3`` files ONCE at Lens backend startup,
+        before any plugin store is registered or opened.
 
         Returns a mapping ``{"<plugin>/<slug>": "adopted" | "already_canonical" | "deferred"}``.
         """
@@ -1332,7 +1332,7 @@ class SQLiteDataEngine:
         slug: str,
     ) -> Path | None:
         """Rename an adopted legacy SQLite file to ``<name>.migrated`` as a rollback
-        copy without changing its permissions (T-1896 r3). Never reverts publication."""
+        copy without changing its permissions. Never reverts publication."""
         if not candidate.exists() or candidate.is_symlink():
             return None
         migrated = candidate.with_name(f"{candidate.name}.migrated")
@@ -1471,8 +1471,8 @@ class SQLiteDataEngine:
         slug: str,
         canonical_path: Path,
     ) -> Path:
-        """Fail-closed, serialized one-time adoption of a pre-T-1896 plugin SQLite
-        file into its canonical C24 path (T-1896 r3).
+        """Fail-closed, serialized one-time adoption of a pre-plugin SQLite
+        file into its canonical C24 path.
 
         Properties:
         - Serialized per target path under ``_lock_for(canonical_path)`` (thread + flock).
@@ -2990,7 +2990,7 @@ class SQLiteDataEngine:
         with self.read_session(store_id) as rconn:
             return _run(rconn)
 
-    # -- registry-driven batched retention pruner (T-1896) -----------------
+    # -- registry-driven batched retention pruner -----------------
 
     def prune_retention(
         self,

@@ -1,4 +1,4 @@
-"""T-1084 remote Gateway wire pairing (96b94d7a) and write fencing."""
+"""remote Gateway wire pairing (96b94d7a) and write fencing."""
 
 import asyncio
 import json

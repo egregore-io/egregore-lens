@@ -6,7 +6,7 @@ import {
 } from "./overlayRef";
 
 // NOTE: there is deliberately NO session-details overlay kind. The session
-// brief is the ⓘ right-rail inspector surface, never a modal (Owner 2026-07-05).
+// brief is the ⓘ right-rail inspector surface, never a modal.
 
 describe("overlayBand", () => {
   it('returns "modal" for command-palette', () => {

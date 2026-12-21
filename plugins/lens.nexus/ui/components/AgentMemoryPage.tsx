@@ -1,6 +1,6 @@
-// v5 Agent memory page: one agent's memory limits and restarts. Replaces
+// Agent memory page: one agent's memory limits and restarts. Replaces
 // the old Details/Memory dialog. Memory in use, today's peak and restart
-// history come from the Gateway admin memory route (T-1526).
+// history come from the Gateway admin memory route.
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { Check, SlidersHorizontal } from "lucide-react";
 import { Button, Input, Select } from "@/ui/design/primitives/controls";

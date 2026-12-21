@@ -1,4 +1,4 @@
-// Shared Nexus page kit (T-1522): one page frame, header, panel, list row,
+// Shared Nexus page kit: one page frame, header, panel, list row,
 // status pill, tabs, search field, key/value row and state panel for every
 // Nexus screen. Built on the Lens design primitives; Nexus only adds layout.
 import { forwardRef, type HTMLAttributes, type MouseEvent, type ReactNode } from "react";
@@ -340,7 +340,7 @@ export function InlineConfirm({
   );
 }
 
-/** The v5 options sheet: a centred card on desktop, a bottom sheet on the
+/** The options sheet: a centred card on desktop, a bottom sheet on the
  * phone, titled with the subject ("#release") and what it offers. */
 export function ActionSheet({
   title,

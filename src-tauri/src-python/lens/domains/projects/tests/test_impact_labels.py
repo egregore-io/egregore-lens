@@ -1,4 +1,4 @@
-"""Tests for T-1745: impact:* ticket label validation, CLI, and MCP label_item."""
+"""Tests for impact:* ticket label validation, CLI, and MCP label_item."""
 from __future__ import annotations
 
 import asyncio
@@ -144,7 +144,7 @@ def test_backend_label_add_replace_remove_and_create_validation(tmp_path, monkey
                 id=created.id,
                 action="add",
                 label="impact:architecture",
-                update_author="vector",
+                update_author="validator",
                 update_source="cli",
             ),
             _FakeHandle(),
@@ -159,7 +159,7 @@ def test_backend_label_add_replace_remove_and_create_validation(tmp_path, monkey
                 id=created.id,
                 action="add",
                 label="impact:architecture",
-                update_author="vector",
+                update_author="validator",
                 update_source="cli",
             ),
             _FakeHandle(),
@@ -215,24 +215,24 @@ def test_cli_and_mcp_label_commands(tmp_path, monkeypatch, capsys):
     client = _LocalClient()
 
     # CLI add impact:bug
-    add_args = cli.parser().parse_args(["projects", "ticket", "label", "add", item.ref, "impact:bug", "--who", "vector"])
+    add_args = cli.parser().parse_args(["projects", "ticket", "label", "add", item.ref, "impact:bug", "--who", "validator"])
     _run(cli.execute(add_args, client, io.StringIO()))
     added = json.loads(capsys.readouterr().out)
     assert added["labels"] == ["ui", "impact:bug"]
 
     # CLI replace with impact:polish
-    rep_args = cli.parser().parse_args(["projects", "ticket", "label", "add", item.ref, "impact:polish", "--who", "vector"])
+    rep_args = cli.parser().parse_args(["projects", "ticket", "label", "add", item.ref, "impact:polish", "--who", "validator"])
     _run(cli.execute(rep_args, client, io.StringIO()))
     replaced = json.loads(capsys.readouterr().out)
     assert replaced["labels"] == ["ui", "impact:polish"]
 
     # CLI reject invalid impact:*
-    bad_args = cli.parser().parse_args(["projects", "ticket", "label", "add", item.ref, "impact:nope", "--who", "vector"])
+    bad_args = cli.parser().parse_args(["projects", "ticket", "label", "add", item.ref, "impact:nope", "--who", "validator"])
     with pytest.raises(cli.CliError, match="invalid impact label"):
         _run(cli.execute(bad_args, client, io.StringIO()))
 
     # CLI remove impact:polish
-    rm_args = cli.parser().parse_args(["projects", "ticket", "label", "remove", item.ref, "impact:polish", "--who", "vector"])
+    rm_args = cli.parser().parse_args(["projects", "ticket", "label", "remove", item.ref, "impact:polish", "--who", "validator"])
     _run(cli.execute(rm_args, client, io.StringIO()))
     removed = json.loads(capsys.readouterr().out)
     assert removed["labels"] == ["ui"]
@@ -247,7 +247,7 @@ def test_cli_and_mcp_label_commands(tmp_path, monkeypatch, capsys):
         sys.path.insert(0, str(plugin_root))
     from lens_action_board import backend as ab_backend
 
-    caller = PluginToolCaller(agent_id="a_vector", name="vector")
+    caller = PluginToolCaller(agent_id="a_validator", name="validator")
     res_add = _run(
         ab_backend._label_item(
             {"itemId": item.ref, "action": "add", "label": "impact:major-feature"},

@@ -99,7 +99,7 @@ describe("composerCommands", () => {
     const byName = new Map(result.items.map((item) => [item.name, item]));
     expect(byName.has("send_now")).toBe(false);
 
-    // /compact preserves exact T-395 metadata
+    // /compact preserves exact metadata
     expect(byName.get("compact")).toMatchObject({
       name: "compact",
       icon: "compact",

@@ -34,7 +34,7 @@ function renderPdfReview(initialVersion: 1 | 2) {
     version: 1,
     anchor: { page: 2, x: 0.2, y: 0.2, width: 0.3, height: 0.1 },
     entries: [
-      { author: "Owner", body: "Remove the appendix", time: "1m ago" },
+      { author: "Host", body: "Remove the appendix", time: "1m ago" },
       { author: "Triage", body: "Removed page 2 appendix.", time: "just now" },
     ],
     resolved: false,

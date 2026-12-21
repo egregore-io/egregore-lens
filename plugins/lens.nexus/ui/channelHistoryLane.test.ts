@@ -1,4 +1,4 @@
-// T-200: a channel's history is kept and brought up to date, never reloaded
+// a channel's history is kept and brought up to date, never reloaded
 // whole while it is open. These tests drive the lane through a fake backend.
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -12,7 +12,7 @@ const A = "http://127.0.0.1:7777";
 const B = "http://127.0.0.1:8888";
 
 function msg(id: string, when: number, body = id): ChannelEntry {
-  return { messageId: id, from: "triage", when, summary: null, body };
+  return { messageId: id, from: "coordinator", when, summary: null, body };
 }
 
 type SyncCall = { name: string; gateway: string; anchor: { messageId: string; when: number } | null; verify: boolean };

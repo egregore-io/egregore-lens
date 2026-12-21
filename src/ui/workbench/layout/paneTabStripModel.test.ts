@@ -1,4 +1,4 @@
-// T-910 story 1: tab overflow ("⋯ n more", narrow-v3), drop zones, and the
+// story 1: tab overflow ("⋯ n more", narrow design), drop zones, and the
 // left rail refusing dragged tabs.
 import { describe, expect, it, vi } from "vitest";
 import {

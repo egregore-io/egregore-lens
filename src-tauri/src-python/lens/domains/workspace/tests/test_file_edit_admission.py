@@ -3,7 +3,7 @@
 Files has no path authority of its own (its path bar opens any absolute
 path). The host admits a file when (1) the Files pane read that exact
 selected path in this visit, and (2) its target is not restricted by Lens's
-internal project-home rules or a read-only covering C44 project link (T-578:
+internal project-home rules or a read-only covering C44 project link (
 any ordinary file the user opens outside linked folders is editable by the
 user, while agent access rules stay unchanged). The selected path stays
 distinct from the resolved preview, so a link is still declined.
@@ -37,7 +37,7 @@ def _run(coro: Any) -> Any:
 
 @pytest.fixture(autouse=True)
 def store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """A private UI-cache DB and data home: the real project store, nothing of Owner's."""
+    """A private UI-cache DB and data home: the real project store, nothing of Operator's."""
     import lens.appspace as appspace_mod
     import lens.domains.projects._helpers as helpers_mod
     import lens.stores.scaffold_cache as sc_mod

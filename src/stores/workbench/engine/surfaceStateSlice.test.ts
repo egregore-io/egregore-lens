@@ -286,7 +286,7 @@ describe("surface state slice", () => {
         kind: "plans",
         slug: "t-605-video-editing",
         sectioned: true,
-        chapterId: "open-questions-for-owner",
+        chapterId: "open-questions-for-host",
       },
     });
     beforeRestart.getState().patch("dash-2", {
@@ -348,7 +348,7 @@ describe("surface state slice", () => {
         kind: "plans",
         slug: "t-605-video-editing",
         sectioned: true,
-        chapterId: "open-questions-for-owner",
+        chapterId: "open-questions-for-host",
       },
     });
     expect(afterRestart.getState().records["dash-2"]?.snapshot).toEqual({

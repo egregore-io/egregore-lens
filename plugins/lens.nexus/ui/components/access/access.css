@@ -1,4 +1,4 @@
-/* Access flows (T-1544). Lens tokens only; the darker Nexus panel comes from
+/* Access flows. Lens tokens only; the darker Nexus panel comes from
    .nx-home (--nx-panel, --nx-edge). */
 .nx-ax-page {
   overflow-wrap: anywhere;
@@ -6,7 +6,7 @@
 .nx-ax-page > * {
   min-width: 0;
 }
-/* v5 rhythm: title, then tabs, then the page (25px / 20px in the mock). */
+/* rhythm: title, then tabs, then the page (25px / 20px in the mock). */
 .nx-ax-page > .nx-tabs {
   margin: var(--lens-space-3) 0 var(--lens-space-1);
 }
@@ -130,7 +130,7 @@
   padding-top: 1.125rem;
   border-top: 1px solid var(--lens-border-subtle);
 }
-/* v5: the alternative actions in a step (Use a pairing code, Codes differ,
+/* the alternative actions in a step (Use a pairing code, Codes differ,
    Use this machine instead) span the card, like the mock's stacked .btn. */
 .nx-panel > .nx-ax-inset {
   align-self: flex-start;
@@ -283,7 +283,7 @@
   line-height: 1.55;
   color: var(--lens-text-secondary);
 }
-/* v5 .detail .actions: the confirm's buttons sit on the right. */
+/* .detail.actions: the confirm's buttons sit on the right. */
 .nx-ax-confirm-actions {
   justify-content: flex-end;
 }

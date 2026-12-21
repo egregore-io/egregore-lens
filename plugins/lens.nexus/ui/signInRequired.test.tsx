@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-198: an agent whose harness is on a sign-in screen (Nexus presence
+// an agent whose harness is on a sign-in screen (Nexus presence
 // `needs_setup`) reads "Sign-in required" in the Fleet rail, the Agents list
 // and cards, and the project team, from one shared mapping; it is counted
 // apart from offline and its row or card reaches the sign-in lane.
@@ -46,10 +46,10 @@ function member(overrides: Partial<NexusMember> & { name: string }): NexusMember
 }
 
 const ROSTER: NexusMember[] = [
-  member({ name: "prism", presence: "busy", currentWork: "Reviewing" }),
-  member({ name: "indigo", presence: "online" }),
-  member({ name: "nimbus", presence: "needs_setup", agent: "agy" }),
-  member({ name: "ray", presence: "offline" }),
+  member({ name: "auditor", presence: "busy", currentWork: "Reviewing" }),
+  member({ name: "watcher", presence: "online" }),
+  member({ name: "keeper", presence: "needs_setup", agent: "agy" }),
+  member({ name: "linker", presence: "offline" }),
 ];
 
 function snapshotOf(members: NexusMember[] = ROSTER): NexusSnapshot {
@@ -107,16 +107,16 @@ describe("shared status mapping", () => {
     expect(presenceLabel("needs_setup")).toBe(SIGN_IN_REQUIRED_LABEL);
     expect(agentStatus("needs_setup")).toEqual({ label: SIGN_IN_REQUIRED_LABEL, tone: "warning" });
     expect(presenceBucket("needs_setup")).toBe("sign_in");
-    expect(agentActivityLine(member({ name: "nimbus", presence: "needs_setup" }))).toMatch(/^Sign-in required/);
+    expect(agentActivityLine(member({ name: "keeper", presence: "needs_setup" }))).toMatch(/^Sign-in required/);
     // The Needs-you health alert reads the same rule.
     expect(healthKind("needs_setup")).toBe("setup");
 
-    const activity = resolveAgentActivity({ member: member({ name: "nimbus", presence: "needs_setup" }) });
+    const activity = resolveAgentActivity({ member: member({ name: "keeper", presence: "needs_setup" }) });
     expect(activity.laneState).toEqual({ id: "sign_in", label: SIGN_IN_REQUIRED_LABEL, tone: "warning" });
     expect(activity.presenceTone).toBe("sign-in");
     expect(activity.inactiveVeto).toBe(true);
     // Stopped by the operator still wins over the sign-in tone.
-    expect(resolveAgentActivity({ member: member({ name: "nimbus", presence: "needs_setup" }), operatorStopped: true }).presenceTone).toBe("off");
+    expect(resolveAgentActivity({ member: member({ name: "keeper", presence: "needs_setup" }), operatorStopped: true }).presenceTone).toBe("off");
   });
 
   it("leaves online, busy and offline agents unchanged", () => {
@@ -128,17 +128,17 @@ describe("shared status mapping", () => {
     expect(presenceBucket("online")).toBe("idle");
     expect(presenceBucket("offline")).toBe("offline");
     expect(presenceBucket("unreachable")).toBe("offline");
-    expect(resolveAgentActivity({ member: member({ name: "ray", presence: "offline" }) }).laneState.id).toBe("offline");
-    expect(resolveAgentActivity({ member: member({ name: "ray", presence: "offline" }) }).presenceTone).toBe("off");
-    expect(resolveAgentActivity({ member: member({ name: "indigo", presence: "online" }) }).presenceTone).toBe("on");
+    expect(resolveAgentActivity({ member: member({ name: "linker", presence: "offline" }) }).laneState.id).toBe("offline");
+    expect(resolveAgentActivity({ member: member({ name: "linker", presence: "offline" }) }).presenceTone).toBe("off");
+    expect(resolveAgentActivity({ member: member({ name: "watcher", presence: "online" }) }).presenceTone).toBe("on");
   });
 
   it("the sign-in action opens only agents in a health state, on their exact lane", () => {
     const { ui, openConversation } = makeUi();
-    expect(openAgentHealthLane(ui, member({ name: "ray", presence: "offline" }))).toBe(false);
+    expect(openAgentHealthLane(ui, member({ name: "linker", presence: "offline" }))).toBe(false);
     expect(openConversation).not.toHaveBeenCalled();
-    expect(openAgentHealthLane(ui, member({ name: "nimbus", presence: "needs_setup" }))).toBe(true);
-    expect(openConversation).toHaveBeenCalledWith("session", "nimbus", { agentId: "a_nimbus", sessionId: "s_nimbus" });
+    expect(openAgentHealthLane(ui, member({ name: "keeper", presence: "needs_setup" }))).toBe(true);
+    expect(openConversation).toHaveBeenCalledWith("session", "keeper", { agentId: "a_keeper", sessionId: "s_keeper" });
   });
 });
 
@@ -147,27 +147,27 @@ describe("Fleet rail", () => {
     const { ui, openAgentSession } = makeUi();
     const Rail = makeRailSection(ui);
     render(<Rail />);
-    const row = screen.getByRole("button", { name: /neon/ });
+    const row = screen.getByRole("button", { name: /keeper/ });
     expect(row.getAttribute("data-sign-in")).toBe("true");
-    const label = within(row).getByTestId("nexus-rail-sign-in-nimbus");
+    const label = within(row).getByTestId("nexus-rail-sign-in-keeper");
     expect(label.textContent).toBe(SIGN_IN_REQUIRED_LABEL);
     expect(label.querySelector("svg.nx-sign-in-mark")).toBeTruthy();
     expect(row.querySelector(".nx-av-mark")?.getAttribute("data-presence")).toBe("sign-in");
     expect(within(row).queryByText("Offline")).toBeNull();
 
     fireEvent.click(row);
-    expect(openAgentSession).toHaveBeenCalledWith("nimbus", expect.objectContaining({ agentId: "a_nimbus", sessionId: "s_nimbus" }));
+    expect(openAgentSession).toHaveBeenCalledWith("keeper", expect.objectContaining({ agentId: "a_keeper", sessionId: "s_keeper" }));
   });
 
   it("keeps online and offline rows as they were", () => {
     const { ui } = makeUi();
     const Rail = makeRailSection(ui);
     render(<Rail />);
-    const ray = screen.getByRole("button", { name: /ray/ });
-    expect(ray.getAttribute("data-sign-in")).toBeNull();
-    expect(within(ray).getByText("Offline")).toBeTruthy();
-    expect(ray.querySelector(".nx-av-mark")?.getAttribute("data-presence")).toBe("off");
-    const onlineRow = screen.getByRole("button", { name: /iris/ });
+    const linker = screen.getByRole("button", { name: /linker/ });
+    expect(linker.getAttribute("data-sign-in")).toBeNull();
+    expect(within(linker).getByText("Offline")).toBeTruthy();
+    expect(linker.querySelector(".nx-av-mark")?.getAttribute("data-presence")).toBe("off");
+    const onlineRow = screen.getByRole("button", { name: /watcher/ });
     expect(within(onlineRow).getByText("Idle")).toBeTruthy();
     expect(onlineRow.querySelector(".nx-av-mark")?.getAttribute("data-presence")).toBe("on");
   });
@@ -189,26 +189,26 @@ describe("Agents list and cards", () => {
   it("shows the Sign-in required pill and the card opens the sign-in lane", () => {
     const { ui, openConversation, openSurface } = makeUi();
     render(<AgentsGrid ui={ui} />);
-    const pill = screen.getByTestId("nexus-agent-card-sign-in-nimbus");
+    const pill = screen.getByTestId("nexus-agent-card-sign-in-keeper");
     expect(pill.textContent).toBe(SIGN_IN_REQUIRED_LABEL);
     expect(pill.getAttribute("data-tone")).toBe("warning");
     expect(pill.querySelector("svg.nx-sign-in-mark")).toBeTruthy();
-    const card = screen.getByRole("button", { name: /neon, Sign-in required/ });
+    const card = screen.getByRole("button", { name: /keeper, Sign-in required/ });
     expect(card.getAttribute("data-sign-in")).toBe("true");
     expect(within(card).queryByText("Offline")).toBeNull();
     fireEvent.click(card);
-    expect(openConversation).toHaveBeenCalledWith("session", "nimbus", { agentId: "a_nimbus", sessionId: "s_nimbus" });
+    expect(openConversation).toHaveBeenCalledWith("session", "keeper", { agentId: "a_keeper", sessionId: "s_keeper" });
     expect(openSurface).not.toHaveBeenCalled();
   });
 
   it("online and offline cards still open the profile", () => {
     const { ui, openConversation, openSurface } = makeUi();
     render(<AgentsGrid ui={ui} />);
-    const ray = screen.getByRole("button", { name: "View profile for ray" });
-    expect(within(ray).getAllByText("Offline").length).toBeGreaterThan(0);
-    expect(ray.getAttribute("data-sign-in")).toBeNull();
-    fireEvent.click(ray);
-    fireEvent.click(screen.getByRole("button", { name: "View profile for indigo" }));
+    const linker = screen.getByRole("button", { name: "View profile for linker" });
+    expect(within(linker).getAllByText("Offline").length).toBeGreaterThan(0);
+    expect(linker.getAttribute("data-sign-in")).toBeNull();
+    fireEvent.click(linker);
+    fireEvent.click(screen.getByRole("button", { name: "View profile for watcher" }));
     expect(openSurface).toHaveBeenCalledTimes(2);
     expect(openConversation).not.toHaveBeenCalled();
   });
@@ -245,24 +245,24 @@ describe("project team", () => {
         ui={projectUi()}
         mode="summary"
         projectId="project-7"
-        runtimeLinks={[link("a_nimbus"), link("a_ray"), link("a_indigo")]}
+        runtimeLinks={[link("a_keeper"), link("a_linker"), link("a_watcher")]}
         selectedId={null}
         onSelect={onSelect}
       />,
     );
-    const signInRow = screen.getByRole("button", { name: `nimbus, ${SIGN_IN_REQUIRED_LABEL}` });
+    const signInRow = screen.getByRole("button", { name: `keeper, ${SIGN_IN_REQUIRED_LABEL}` });
     expect(signInRow.querySelector(".nx-project-presence")?.getAttribute("data-state")).toBe("sign-in");
-    const badge = screen.getByTestId("projects-fleet-sign-in-a_nimbus");
+    const badge = screen.getByTestId("projects-fleet-sign-in-a_keeper");
     expect(badge.textContent).toBe(SIGN_IN_REQUIRED_LABEL);
     expect(badge.querySelector("svg.nx-sign-in-mark")).toBeTruthy();
     fireEvent.click(signInRow);
-    expect(onSelect).toHaveBeenCalledWith("link-a_nimbus");
+    expect(onSelect).toHaveBeenCalledWith("link-a_keeper");
 
-    const ray = screen.getByRole("button", { name: "ray, offline" });
-    expect(ray.querySelector(".nx-project-presence")?.getAttribute("data-state")).toBe("offline");
-    const onlineRow = screen.getByRole("button", { name: "indigo, online" });
+    const linker = screen.getByRole("button", { name: "linker, offline" });
+    expect(linker.querySelector(".nx-project-presence")?.getAttribute("data-state")).toBe("offline");
+    const onlineRow = screen.getByRole("button", { name: "watcher, online" });
     expect(onlineRow.querySelector(".nx-project-presence")?.getAttribute("data-state")).toBe("online");
-    expect(screen.queryByTestId("projects-fleet-sign-in-a_ray")).toBeNull();
+    expect(screen.queryByTestId("projects-fleet-sign-in-a_linker")).toBeNull();
   });
 });
 
@@ -294,16 +294,16 @@ describe("project Fleet data for the Projects host", () => {
   }
 
   it("reports sign-in as the closest host state with the shared label as its detail", () => {
-    const links = [link("a_nimbus"), link("a_ray"), link("a_indigo")];
+    const links = [link("a_keeper"), link("a_linker"), link("a_watcher")];
     const rows = projectNexusFleetRows(links, snapshotOf());
-    const signInRow = rows.find((row) => row.linkId === "link-a_nimbus")!;
+    const signInRow = rows.find((row) => row.linkId === "link-a_keeper")!;
     // ProjectFleetLinkState is a closed host enum: "unavailable", never "offline".
     expect(signInRow.state).toBe("unavailable");
     expect(signInRow.detail).toBe(SIGN_IN_REQUIRED_LABEL);
     expect(signInRow.detailMark).toBeUndefined();
-    expect(signInRow.agentId).toBe("a_nimbus");
-    expect(rows.find((row) => row.linkId === "link-a_ray")!.state).toBe("offline");
-    expect(rows.find((row) => row.linkId === "link-a_indigo")!.state).toBe("online");
+    expect(signInRow.agentId).toBe("a_keeper");
+    expect(rows.find((row) => row.linkId === "link-a_linker")!.state).toBe("offline");
+    expect(rows.find((row) => row.linkId === "link-a_watcher")!.state).toBe("online");
 
     // The host admits the row and shows the label; the row still opens.
     const members = buildProjectFleetLinkMembers({
@@ -315,10 +315,10 @@ describe("project Fleet data for the Projects host", () => {
         rows,
       }],
     });
-    const hostSignInMember = members.find((member) => member.linkId === "link-a_nimbus")!;
+    const hostSignInMember = members.find((member) => member.linkId === "link-a_keeper")!;
     expect(hostSignInMember.detail).toBe(SIGN_IN_REQUIRED_LABEL);
     expect(hostSignInMember.openable).toBe(true);
-    expect(members.find((member) => member.linkId === "link-a_ray")!.statusLabel).toBe("offline");
+    expect(members.find((member) => member.linkId === "link-a_linker")!.statusLabel).toBe("offline");
   });
 });
 
@@ -329,15 +329,15 @@ describe("Agents on the bus", () => {
     const Pane = makeNexusPane(paneUi);
     render(<Pane />);
     const pane = screen.getByTestId("nexus-pane");
-    const signInRow = within(pane).getByText("nimbus").closest(".nx-member")!;
+    const signInRow = within(pane).getByText("keeper").closest(".nx-member")!;
     const mark = signInRow.querySelector(".nx-presence-sign-in")!;
     expect(mark.getAttribute("aria-label")).toBe(SIGN_IN_REQUIRED_LABEL);
     expect(mark.querySelector("svg.nx-sign-in-mark")).toBeTruthy();
     expect(signInRow.querySelector(".nx-member-meta")!.textContent).toBe(SIGN_IN_REQUIRED_LABEL);
-    const ray = within(pane).getByText("ray").closest(".nx-member")!;
-    expect(ray.querySelector(".nx-presence.nx-off")).toBeTruthy();
-    expect(ray.querySelector(".nx-member-meta")!.textContent).toBe("on the bus");
-    const onlineRow = within(pane).getByText("indigo").closest(".nx-member")!;
+    const linker = within(pane).getByText("linker").closest(".nx-member")!;
+    expect(linker.querySelector(".nx-presence.nx-off")).toBeTruthy();
+    expect(linker.querySelector(".nx-member-meta")!.textContent).toBe("on the bus");
+    const onlineRow = within(pane).getByText("watcher").closest(".nx-member")!;
     expect(onlineRow.querySelector(".nx-presence.nx-on")).toBeTruthy();
   });
 

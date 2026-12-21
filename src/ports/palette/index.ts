@@ -23,9 +23,9 @@ export type PaletteItem = Readonly<{
   /** Stable unique identifier within its provider (host namespaces by plugin id). */
   id: string;
   kind: PaletteItemKind;
-  /** Primary display label (e.g. "rover", "#general", "Open Settings"). */
+  /** Primary display label (e.g. "reviewer", "#general", "Open Settings"). */
   label: string;
-  /** Exact-match name variants (e.g. ["rover"] or ["general", "#general"]). */
+  /** Exact-match name variants (e.g. ["reviewer"] or ["general", "#general"]). */
   exactNames?: readonly string[];
   /** Additional searchable terms (e.g. harness, role, "nexus", "#nexus"). */
   keywords?: readonly string[];

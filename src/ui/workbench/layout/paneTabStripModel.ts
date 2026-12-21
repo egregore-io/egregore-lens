@@ -5,7 +5,7 @@ import { currentWindowId } from "@/stores/workbench/windows/osWindows";
  * accept it; the left rail refuses it (the rail is navigation, not a pane). */
 export const PANE_TAB_MIME = "application/x-lens-pane-tab";
 
-/** T-1806 (T-910 story 4): a tab drag also names its OS window (a drag type is readable
+/** (story 4): a tab drag also names its OS window (a drag type is readable
  * while dragging, its data is not), so another window's panes do not take it: dropped
  * outside its own window, a tab pops out instead. */
 export const PANE_TAB_WINDOW_MIME_PREFIX = "application/x-lens-pane-tab-window-";
@@ -26,7 +26,7 @@ export function isPaneTabDrag(
 }
 
 /** Where a tab dragged out of the window was let go: outside the window's viewport, with
- * nothing taking the drop. Then it pops out to a new OS window there (popout-v5 A). */
+ * nothing taking the drop. Then it pops out to a new OS window there (popout design A). */
 export function droppedOutsideWindow(
   event: { clientX: number; clientY: number; dataTransfer: DataTransfer | null },
   viewport: { width: number; height: number },
@@ -51,7 +51,7 @@ export function refusePaneTabDrop(event: {
 }
 
 /**
- * Which tabs fit in the strip (narrow-v3): tabs in order while they fit; when
+ * Which tabs fit in the strip (narrow design): tabs in order while they fit; when
  * they do not all fit, room is kept for the "⋯ n more" button and the active
  * tab is always shown (the last fitting tab gives way to it).
  */
@@ -90,7 +90,7 @@ export function computeTabOverflow(
 export type PaneDropZone = PaneEdge | "center";
 
 /**
- * T-910 r2 (Owner: "tabbing in the center panel should have intent, and it
+ * (Operator: "tabbing in the center panel should have intent, and it
  * shouldn't be by default"): how long a dragged tab must rest over a pane's
  * body before that body takes it as a tab. A drop on the pane's tab strip
  * needs no wait; the edge split zones answer at once.
@@ -129,7 +129,7 @@ export function tabDropIndex(
   return clientX < tabRect.left + tabRect.width / 2 ? tabIndex : tabIndex + 1;
 }
 
-// T-910 r2: whether a pane tab is being dragged right now (so the main pane,
+// whether a pane tab is being dragged right now (so the main pane,
 // which shows no strip with one thing, shows it as a drop target).
 let tabDragActive = false;
 const tabDragListeners = new Set<() => void>();

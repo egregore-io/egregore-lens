@@ -116,7 +116,7 @@ function Tab({ projectId = "p1", projectName = "Project One", openItemId }: { pr
 
 const tab = () => within(screen.getByTestId("project-tab"));
 const rowTitles = (root: HTMLElement) =>
-  // The redrawn list's rows (Owner 2026-11-25).
+  // The redrawn list's rows.
   Array.from(root.querySelectorAll(".lens-abl-tt")).map((node) => node.textContent);
 
 async function flush() {
@@ -222,7 +222,7 @@ describe("Action Board in a project tab", () => {
     expect(navigateTo).not.toHaveBeenCalled();
   });
 
-  // Adapted (Owner 2026-11-25): a click opens the ticket in the right rail
+  // Adapted: a click opens the ticket in the right rail
   // (here, with no workbench layout, the pop-up: the same ticket component);
   // the row stays a row, outlined; nothing expands in place.
   it("opens a clicked ticket outside the list, bound to its own selection, the row outlined", async () => {

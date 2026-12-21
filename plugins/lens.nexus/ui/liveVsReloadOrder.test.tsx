@@ -55,7 +55,7 @@ vi.mock("@/runtime", () => ({
 }));
 
 vi.mock("@/stores/session/sessions", () => ({
-  useChatPort: () => ({ sessionId: "s_timber" }),
+  useChatPort: () => ({ sessionId: "s_drafter" }),
 }));
 
 import {
@@ -84,7 +84,7 @@ function pactHookStreamRow(
   createdAtNs: number,
   options?: { file?: string; ordinal?: number; when?: number },
 ): NexusStreamRow {
-  const file = options?.file ?? "pact_t1803_file";
+  const file = options?.file ?? "pact_order_file";
   const ordinal = options?.ordinal ?? 0;
   const entry: Record<string, unknown> = {
     branch_id: "main",
@@ -98,22 +98,22 @@ function pactHookStreamRow(
       ...(createdAtNs > 0 ? { created_at_ns: createdAtNs } : {}),
       content_refs: [],
       external_refs: [],
-      index_keys: ["nexus-hook:t1803"],
+      index_keys: ["nexus-hook:reload"],
       payload: {
         version: 1,
         binding: {
           gateway: "http://127.0.0.1:4100",
-          agentId: "a_timber",
-          sessionId: "s_timber",
+          agentId: "a_drafter",
+          sessionId: "s_drafter",
         },
-        generation: "gen-t1803",
+        generation: "gen-order",
         event: {
           protocol: "nexus.agent-hook/v1",
           invocationId: `inv_${revision}_${ordinal}`,
           binding: {
-            agentId: "a_timber",
-            runtimeId: "s_timber",
-            sessionId: "s_timber",
+            agentId: "a_drafter",
+            runtimeId: "s_drafter",
+            sessionId: "s_drafter",
           },
           document: doc,
         },
@@ -131,10 +131,10 @@ function pactHookStreamRow(
     evidence: {
       binding: {
         gateway: "http://127.0.0.1:4100",
-        agentId: "a_timber",
-        sessionId: "s_timber",
+        agentId: "a_drafter",
+        sessionId: "s_drafter",
       },
-      recordingId: "rec_t1803",
+      recordingId: "rec_order",
       nativeVersion: {
         fileIdentity: file,
         branchId: "main",
@@ -151,9 +151,9 @@ function makeRow(
   overrides: Partial<NexusConversationRow> & { key: string; body: string; when: number },
 ): NexusConversationRow {
   return {
-    author: "Timber",
+    author: "Drafter",
     authorKind: "codex",
-    sessionId: "s_timber",
+    sessionId: "s_drafter",
     mine: false,
     ...overrides,
   };
@@ -174,37 +174,37 @@ describe("single conversation-order authority across live, reload, cache, and lo
     let clock = 1_797_520_000_000;
     const outgoing = new SessionOutgoingRows({ now: () => clock });
     const auditor = new SessionOrderAuditor();
-    const lane = "s_timber";
+    const lane = "s_drafter";
 
     // Earlier completed turn already visible in PACT with real created_at_ns.
     const priorPrompt = makeRow({
       key: "u_prev",
       rowSource: "pact",
       mine: true,
-      author: "Owner",
+      author: "Supervisor",
       authorKind: "human",
       body: "Check the settings panel",
       when: 1_797_519_900_000,
-      order: { kind: "pact", fileIdentity: "pact_timber", revision: 1, ordinal: 0 },
-      pactOrder: { kind: "pact", fileIdentity: "pact_timber", revision: 1, ordinal: 0 },
+      order: { kind: "pact", fileIdentity: "pact_drafter", revision: 1, ordinal: 0 },
+      pactOrder: { kind: "pact", fileIdentity: "pact_drafter", revision: 1, ordinal: 0 },
     });
     const priorReply = makeRow({
       key: "a_prev",
       rowSource: "pact",
       body: "Looking at Settings now.",
       when: 1_797_519_910_000,
-      order: { kind: "pact", fileIdentity: "pact_timber", revision: 2, ordinal: 0 },
-      pactOrder: { kind: "pact", fileIdentity: "pact_timber", revision: 2, ordinal: 0 },
+      order: { kind: "pact", fileIdentity: "pact_drafter", revision: 2, ordinal: 0 },
+      pactOrder: { kind: "pact", fileIdentity: "pact_drafter", revision: 2, ordinal: 0 },
     });
 
-    // Owner sends a prompt to direct headless Codex (NO proxy installed/routed).
-    const cid = "cm_timber_direct_1";
+    // Operator sends a prompt to direct headless Codex (NO proxy installed/routed).
+    const cid = "cm_drafter_direct_1";
     outgoing.begin(lane, {
       gateway: "http://127.0.0.1:4100",
-      agentId: "a_timber",
-      sessionId: "s_timber",
+      agentId: "a_drafter",
+      sessionId: "s_drafter",
       clientMessageId: cid,
-      text: "Timber, don't we have more settings?",
+      text: "Drafter, don't we have more settings?",
       canonical: [priorPrompt, priorReply],
       isCurrent: () => true,
     });
@@ -233,7 +233,7 @@ describe("single conversation-order authority across live, reload, cache, and lo
       },
     ]);
     outgoing.observe(stream);
-    const afterHook = outgoing.project(lane, [priorPrompt, priorReply, earlyAcpReply], "Owner");
+    const afterHook = outgoing.project(lane, [priorPrompt, priorReply, earlyAcpReply], "Supervisor");
     auditor.observe(afterHook, {
       session: lane,
       harness: "codex",
@@ -264,11 +264,11 @@ describe("single conversation-order authority across live, reload, cache, and lo
     outgoing.observe(stream);
     expect(outgoing.getRevision()).toBeGreaterThan(revBeforeRollout);
 
-    const liveAfterRollout = outgoing.project(lane, [priorPrompt, priorReply, earlyAcpReply], "Owner");
+    const liveAfterRollout = outgoing.project(lane, [priorPrompt, priorReply, earlyAcpReply], "Supervisor");
     expect(liveAfterRollout.map((r) => r.body)).toEqual([
       "Check the settings panel",
       "Looking at Settings now.",
-      "Timber, don't we have more settings?",
+      "Drafter, don't we have more settings?",
       "Yes, Projects and Roles settings are in the new tabs.",
     ]);
     expect(liveAfterRollout[2]?.order).toEqual({
@@ -288,12 +288,12 @@ describe("single conversation-order authority across live, reload, cache, and lo
       rowSource: "pact",
       clientMessageId: cid,
       mine: true,
-      author: "Owner",
+      author: "Supervisor",
       authorKind: "human",
-      body: "Timber, don't we have more settings?",
+      body: "Drafter, don't we have more settings?",
       when: 1_797_520_000_500,
-      order: { kind: "pact", fileIdentity: "pact_timber", revision: 3, ordinal: 0 },
-      pactOrder: { kind: "pact", fileIdentity: "pact_timber", revision: 3, ordinal: 0 },
+      order: { kind: "pact", fileIdentity: "pact_drafter", revision: 3, ordinal: 0 },
+      pactOrder: { kind: "pact", fileIdentity: "pact_drafter", revision: 3, ordinal: 0 },
     });
     const pactReply = makeRow({
       key: "acp_chunk_1",
@@ -301,13 +301,13 @@ describe("single conversation-order authority across live, reload, cache, and lo
       messageId: "acp_msg_1",
       body: "Yes, Projects and Roles settings are in the new tabs.",
       when: 1_797_520_005_000,
-      order: { kind: "pact", fileIdentity: "pact_timber", revision: 4, ordinal: 0 },
-      pactOrder: { kind: "pact", fileIdentity: "pact_timber", revision: 4, ordinal: 0 },
+      order: { kind: "pact", fileIdentity: "pact_drafter", revision: 4, ordinal: 0 },
+      pactOrder: { kind: "pact", fileIdentity: "pact_drafter", revision: 4, ordinal: 0 },
     });
     const liveWithPact = outgoing.project(
       lane,
       [priorPrompt, priorReply, pactReply, pactPrompt],
-      "Owner",
+      "Supervisor",
     );
     const reloadFromPact = orderConversationRows([priorReply, pactReply, priorPrompt, pactPrompt]);
 
@@ -315,7 +315,7 @@ describe("single conversation-order authority across live, reload, cache, and lo
     expect(liveWithPact.map((r) => r.body)).toEqual([
       "Check the settings panel",
       "Looking at Settings now.",
-      "Timber, don't we have more settings?",
+      "Drafter, don't we have more settings?",
       "Yes, Projects and Roles settings are in the new tabs.",
     ]);
     auditor.observe(liveWithPact, {
@@ -345,26 +345,26 @@ describe("single conversation-order authority across live, reload, cache, and lo
     const busyReply = makeRow({
       key: "reply_busy",
       rowSource: "pact",
-      author: "triage",
+      author: "planner",
       authorKind: "claude",
       sessionId: lane,
       body: "Finishing the previous turn.",
       when: 1_797_521_000_100,
-      order: { kind: "pact", fileIdentity: "pact_triage", revision: 1, ordinal: 0 },
-      pactOrder: { kind: "pact", fileIdentity: "pact_triage", revision: 1, ordinal: 0 },
+      order: { kind: "pact", fileIdentity: "pact_planner", revision: 1, ordinal: 0 },
+      pactOrder: { kind: "pact", fileIdentity: "pact_planner", revision: 1, ordinal: 0 },
     });
 
     // Case 1: Queued while agent is busy -> stays pending (no proxy orderKey yet) until request carries it.
     outgoing.begin(lane, {
       gateway: "http://127.0.0.1:4100",
-      agentId: "a_triage",
+      agentId: "a_planner",
       sessionId: lane,
       clientMessageId: "cm_p1",
       text: "First queued prompt",
       canonical: [busyReply],
       isCurrent: () => true,
     });
-    const whileQueued = outgoing.project(lane, [busyReply], "Owner");
+    const whileQueued = outgoing.project(lane, [busyReply], "Supervisor");
     expect(whileQueued).toHaveLength(1);
     expect(outgoing.pendingAuxMessages(lane).map((m) => m.clientMessageId)).toEqual(["cm_p1"]);
 
@@ -389,14 +389,14 @@ describe("single conversation-order authority across live, reload, cache, and lo
       },
     ]);
     outgoing.observe(stream);
-    const afterProxy1 = outgoing.project(lane, [busyReply], "Owner");
+    const afterProxy1 = outgoing.project(lane, [busyReply], "Supervisor");
     expect(afterProxy1[1]?.order).toEqual({ kind: "proxy", index: 14, tsMs: 1_797_521_000_500 });
 
     // Case 3: After compaction shrinks the model request, Nexus keeps cm_p1 at 14 and assigns cm_p2 monotonic 15.
     // Even if a stale duplicate event tries to lower cm_p1 to index 2, proxy order stays immutable at 14.
     outgoing.begin(lane, {
       gateway: "http://127.0.0.1:4100",
-      agentId: "a_triage",
+      agentId: "a_planner",
       sessionId: lane,
       clientMessageId: "cm_p2",
       text: "Post-compaction prompt",
@@ -438,7 +438,7 @@ describe("single conversation-order authority across live, reload, cache, and lo
       },
     ]);
     outgoing.observe(stream);
-    const afterCompaction = outgoing.project(lane, [busyReply], "Owner");
+    const afterCompaction = outgoing.project(lane, [busyReply], "Supervisor");
     expect(afterCompaction.map((r) => r.body)).toEqual([
       "Finishing the previous turn.",
       "First queued prompt",
@@ -454,26 +454,26 @@ describe("single conversation-order authority across live, reload, cache, and lo
       rowSource: "pact",
       clientMessageId: "cm_p1",
       mine: true,
-      author: "Owner",
+      author: "Supervisor",
       authorKind: "human",
       sessionId: lane,
       body: "First queued prompt",
       when: 1_797_521_000_500,
       order: { kind: "proxy", index: 14, tsMs: 1_797_521_000_500 },
-      pactOrder: { kind: "pact", fileIdentity: "pact_triage", revision: 3, ordinal: 0 },
+      pactOrder: { kind: "pact", fileIdentity: "pact_planner", revision: 3, ordinal: 0 },
     });
     const pactP2 = makeRow({
       key: "u_p2",
       rowSource: "pact",
       clientMessageId: "cm_p2",
       mine: true,
-      author: "Owner",
+      author: "Supervisor",
       authorKind: "human",
       sessionId: lane,
       body: "Post-compaction prompt",
       when: 1_797_521_002_500,
       order: { kind: "proxy", index: 15, tsMs: 1_797_521_002_500 },
-      pactOrder: { kind: "pact", fileIdentity: "pact_triage", revision: 2, ordinal: 0 },
+      pactOrder: { kind: "pact", fileIdentity: "pact_planner", revision: 2, ordinal: 0 },
     });
     const orderedDisagree = orderConversationRows([busyReply, pactP2, pactP1]);
     expect(orderedDisagree.map((r) => r.clientMessageId)).toEqual([undefined, "cm_p1", "cm_p2"]);
@@ -490,37 +490,37 @@ describe("single conversation-order authority across live, reload, cache, and lo
       rowSource: "pact",
       clientMessageId: "cm_2342",
       mine: true,
-      author: "Owner",
+      author: "Supervisor",
       authorKind: "human",
-      sessionId: "s_triage",
+      sessionId: "s_planner",
       body: "proxy should always be the authority",
       when: 1_797_522_120_000,
-      order: { kind: "pact", fileIdentity: "pact_triage", revision: 100, ordinal: 0 },
-      pactOrder: { kind: "pact", fileIdentity: "pact_triage", revision: 100, ordinal: 0 },
+      order: { kind: "pact", fileIdentity: "pact_planner", revision: 100, ordinal: 0 },
+      pactOrder: { kind: "pact", fileIdentity: "pact_planner", revision: 100, ordinal: 0 },
     });
     const u2 = makeRow({
       key: "u_2345",
       rowSource: "pact",
       clientMessageId: "cm_2345",
       mine: true,
-      author: "Owner",
+      author: "Supervisor",
       authorKind: "human",
-      sessionId: "s_triage",
+      sessionId: "s_planner",
       body: "what about the frames?",
       when: 1_797_522_300_000,
-      order: { kind: "pact", fileIdentity: "pact_triage", revision: 101, ordinal: 0 },
-      pactOrder: { kind: "pact", fileIdentity: "pact_triage", revision: 101, ordinal: 0 },
+      order: { kind: "pact", fileIdentity: "pact_planner", revision: 101, ordinal: 0 },
+      pactOrder: { kind: "pact", fileIdentity: "pact_planner", revision: 101, ordinal: 0 },
     });
     const framesReply = makeRow({
       key: "a_2348",
       rowSource: "pact",
-      author: "triage",
+      author: "planner",
       authorKind: "claude",
-      sessionId: "s_triage",
+      sessionId: "s_planner",
       body: "The Frames answer is ready.",
       when: 1_797_522_480_000,
-      order: { kind: "pact", fileIdentity: "pact_triage", revision: 102, ordinal: 0 },
-      pactOrder: { kind: "pact", fileIdentity: "pact_triage", revision: 102, ordinal: 0 },
+      order: { kind: "pact", fileIdentity: "pact_planner", revision: 102, ordinal: 0 },
+      pactOrder: { kind: "pact", fileIdentity: "pact_planner", revision: 102, ordinal: 0 },
     });
 
     // Save to localChatCache (must preserve order, pactOrder, clientMessageId, rowSource, and non-zero when).
@@ -554,11 +554,11 @@ describe("single conversation-order authority across live, reload, cache, and lo
       events: { on: () => () => {} },
     } as never);
     const authority: NexusSessionLaneAuthority = {
-      agentId: "a_timber",
-      sessionId: "s_timber",
+      agentId: "a_drafter",
+      sessionId: "s_drafter",
       gatewayUrl: "http://127.0.0.1:4100",
     };
-    const key = ui.sessionLaneKey("Timber", authority);
+    const key = ui.sessionLaneKey("Drafter", authority);
     const savedRows: NexusStreamRow[] = [
       pactHookStreamRow(
         1,
@@ -585,12 +585,12 @@ describe("single conversation-order authority across live, reload, cache, and lo
       hasBefore: false,
       hasAfter: false,
       beforeCursor: null,
-      headRootId: "pact_t1803_file",
+      headRootId: "pact_order_file",
       headRevision: savedRows.length,
     });
     ui.sessionStream.setFollowingHistory(key, true);
 
-    const projected = ui.sessionConversationRows("Timber", "Owner", authority);
+    const projected = ui.sessionConversationRows("Drafter", "Supervisor", authority);
     expect(projected.map((r) => r.body)).toEqual([
       "Show real timestamp",
       "Stamped from PACT created_at_ns.",
@@ -662,7 +662,7 @@ describe("single conversation-order authority across live, reload, cache, and lo
       body: "Reply",
       when: 2000,
     });
-    auditor.observe([rB, rA], { session: "s_timber", harness: "codex" });
+    auditor.observe([rB, rA], { session: "s_drafter", harness: "codex" });
     auditor.observe(
       [
         {
@@ -671,7 +671,7 @@ describe("single conversation-order authority across live, reload, cache, and lo
         },
         rB,
       ],
-      { session: "s_timber", harness: "codex" },
+      { session: "s_drafter", harness: "codex" },
     );
 
     expect(getChatOrderAuditSnapshot().totalMisplacements).toBe(1);
@@ -715,7 +715,7 @@ describe("single conversation-order authority across live, reload, cache, and lo
       key: "u1",
       rowSource: "pact",
       mine: true,
-      author: "Owner",
+      author: "Supervisor",
       authorKind: "human",
       clientMessageId: "cm_u1",
       body: "Earlier prompt (proxy 0)",
@@ -727,7 +727,7 @@ describe("single conversation-order authority across live, reload, cache, and lo
       key: "u2",
       rowSource: "pact",
       mine: true,
-      author: "Owner",
+      author: "Supervisor",
       authorKind: "human",
       clientMessageId: "cm_u2",
       body: "Later prompt (proxy 2)",
@@ -750,7 +750,7 @@ describe("single conversation-order authority across live, reload, cache, and lo
       key: "t_u1",
       rowSource: "live",
       mine: true,
-      author: "Owner",
+      author: "Supervisor",
       authorKind: "human",
       body: "Proxy 0 skewed ts",
       when: 3000,
@@ -760,7 +760,7 @@ describe("single conversation-order authority across live, reload, cache, and lo
       key: "t_u2",
       rowSource: "live",
       mine: true,
-      author: "Owner",
+      author: "Supervisor",
       authorKind: "human",
       body: "Proxy 2 skewed ts",
       when: 1500,
@@ -826,10 +826,10 @@ describe("single conversation-order authority across live, reload, cache, and lo
   });
 
   it("9. Mid-turn sends replay (operator repro): 3 queued follow-ups with relative transcript index resets interleave live identically to reload", () => {
-    const lane = "s_triage_midturn_1206";
+    const lane = "s_planner_midturn_1206";
     const auditor = new SessionOrderAuditor();
 
-    // Live state around 12:07:01: Owner queued 3 messages mid-turn on a >256KB transcript.
+    // Live state around 12:07:01: Operator queued 3 messages mid-turn on a >256KB transcript.
     // Nexus snapshot_transcript_baseline fell back to line_count=0, emitting relative post-baseline
     // transcript indices (3, 2, 0) where the newest message got native_index=0.
     // Before this fix, comparePrimaryEntries sorted 0 < 2 < 3 and findPrimaryPositionSlot pushed
@@ -840,25 +840,25 @@ describe("single conversation-order authority across live, reload, cache, and lo
       clientMessageId: "mxsgs3rg",
       rowSource: "pact",
       mine: true,
-      author: "Owner",
+      author: "Supervisor",
       authorKind: "human",
       sessionId: lane,
       body: "also I can't hear anything",
       when: 1_797_566_770_000,
       order: { kind: "transcript", index: 3, tsMs: 1_797_566_770_000 },
-      pactOrder: { kind: "pact", fileIdentity: "pact_triage", revision: 859, ordinal: 0 },
+      pactOrder: { kind: "pact", fileIdentity: "pact_planner", revision: 859, ordinal: 0 },
     });
     const a1Live = makeRow({
       key: "pact:861",
       messageId: "a_reply_1",
       rowSource: "pact",
-      author: "triage",
+      author: "planner",
       authorKind: "claude",
       sessionId: lane,
       body: "Reply to audio question.",
       when: 1_797_566_782_000,
-      order: { kind: "pact", fileIdentity: "pact_triage", revision: 861, ordinal: 0 },
-      pactOrder: { kind: "pact", fileIdentity: "pact_triage", revision: 861, ordinal: 0 },
+      order: { kind: "pact", fileIdentity: "pact_planner", revision: 861, ordinal: 0 },
+      pactOrder: { kind: "pact", fileIdentity: "pact_planner", revision: 861, ordinal: 0 },
     });
     const u2Live = makeRow({
       key: "pact:863",
@@ -866,25 +866,25 @@ describe("single conversation-order authority across live, reload, cache, and lo
       clientMessageId: "mxsguky0",
       rowSource: "pact",
       mine: true,
-      author: "Owner",
+      author: "Supervisor",
       authorKind: "human",
       sessionId: lane,
       body: "why doesn't mention work",
       when: 1_797_566_800_000,
       order: { kind: "transcript", index: 2, tsMs: 1_797_566_800_000 },
-      pactOrder: { kind: "pact", fileIdentity: "pact_triage", revision: 863, ordinal: 0 },
+      pactOrder: { kind: "pact", fileIdentity: "pact_planner", revision: 863, ordinal: 0 },
     });
     const a2Live = makeRow({
       key: "pact:865",
       messageId: "a_reply_2",
       rowSource: "pact",
-      author: "triage",
+      author: "planner",
       authorKind: "claude",
       sessionId: lane,
       body: "Reply to mention question.",
       when: 1_797_566_812_000,
-      order: { kind: "pact", fileIdentity: "pact_triage", revision: 865, ordinal: 0 },
-      pactOrder: { kind: "pact", fileIdentity: "pact_triage", revision: 865, ordinal: 0 },
+      order: { kind: "pact", fileIdentity: "pact_planner", revision: 865, ordinal: 0 },
+      pactOrder: { kind: "pact", fileIdentity: "pact_planner", revision: 865, ordinal: 0 },
     });
     const u3LiveUnrecorded = makeRow({
       key: "outgoing:mxsgvfoj",
@@ -892,7 +892,7 @@ describe("single conversation-order authority across live, reload, cache, and lo
       clientMessageId: "mxsgvfoj",
       rowSource: "live",
       mine: true,
-      author: "Owner",
+      author: "Supervisor",
       authorKind: "human",
       sessionId: lane,
       body: "I need a hot fix",
@@ -915,20 +915,20 @@ describe("single conversation-order authority across live, reload, cache, and lo
       ...u3LiveUnrecorded,
       key: "pact:867",
       rowSource: "pact",
-      order: { kind: "pact", fileIdentity: "pact_triage", revision: 867, ordinal: 0 },
-      pactOrder: { kind: "pact", fileIdentity: "pact_triage", revision: 867, ordinal: 0 },
+      order: { kind: "pact", fileIdentity: "pact_planner", revision: 867, ordinal: 0 },
+      pactOrder: { kind: "pact", fileIdentity: "pact_planner", revision: 867, ordinal: 0 },
     });
     const a3Pact = makeRow({
       key: "pact:869",
       messageId: "a_reply_3",
       rowSource: "pact",
-      author: "triage",
+      author: "planner",
       authorKind: "claude",
       sessionId: lane,
       body: "Hotfix is on the way.",
       when: 1_797_566_835_000,
-      order: { kind: "pact", fileIdentity: "pact_triage", revision: 869, ordinal: 0 },
-      pactOrder: { kind: "pact", fileIdentity: "pact_triage", revision: 869, ordinal: 0 },
+      order: { kind: "pact", fileIdentity: "pact_planner", revision: 869, ordinal: 0 },
+      pactOrder: { kind: "pact", fileIdentity: "pact_planner", revision: 869, ordinal: 0 },
     });
     const reloadOrdered = orderConversationRows([
       { ...u1Live, order: u1Live.pactOrder! },
@@ -1029,14 +1029,14 @@ describe("single conversation-order authority across live, reload, cache, and lo
   });
 
   it("10. transcript/proxy user prompt with PACT order never teleports above PACT predecessors or drifts below live assistant replies", () => {
-    const file = "f_t1891";
+    const file = "f_order";
     // Earlier PACT history row at index 0 whose `when` is skewed AFTER the user's transcript tsMs.
     const earlierReplySkewed = makeRow({
       key: "a_early",
       messageId: "a_early",
       rowSource: "pact",
       mine: false,
-      author: "triage",
+      author: "planner",
       authorKind: "agent",
       body: "Earlier answer",
       when: 90_000,
@@ -1048,7 +1048,7 @@ describe("single conversation-order authority across live, reload, cache, and lo
       messageId: "u_prev",
       rowSource: "pact",
       mine: true,
-      author: "owner",
+      author: "supervisor",
       authorKind: "human",
       body: "Previous prompt",
       when: 15_000,
@@ -1058,11 +1058,11 @@ describe("single conversation-order authority across live, reload, cache, and lo
     // Current user message confirmed by transcript AND recorded in PACT rev 30.
     const currentPrompt = makeRow({
       key: "u_curr",
-      clientMessageId: "lens:nexus:triage:mxtp583d:qa5v9k8d",
+      clientMessageId: "lens:nexus:planner:mxtp583d:qa5v9k8d",
       messageId: "u_curr",
       rowSource: "pact",
       mine: true,
-      author: "owner",
+      author: "supervisor",
       authorKind: "human",
       body: "Current prompt",
       when: 20_000,
@@ -1076,7 +1076,7 @@ describe("single conversation-order authority across live, reload, cache, and lo
       messageId: "a_live_1",
       rowSource: "live",
       mine: false,
-      author: "triage",
+      author: "planner",
       authorKind: "agent",
       body: "Live chunk 1",
       when: 0,
@@ -1087,7 +1087,7 @@ describe("single conversation-order authority across live, reload, cache, and lo
       messageId: "a_live_2",
       rowSource: "live",
       mine: false,
-      author: "triage",
+      author: "planner",
       authorKind: "agent",
       body: "Live chunk 2",
       when: 20_000,
@@ -1097,16 +1097,16 @@ describe("single conversation-order authority across live, reload, cache, and lo
     const auditor = new SessionOrderAuditor();
     const promptsOnlyOrder = orderConversationRows([earlierReplySkewed, earlierPrompt, currentPrompt]);
     expect(promptsOnlyOrder.map((r) => r.key)).toEqual(["a_early", "u_prev", "u_curr"]);
-    auditor.observe(promptsOnlyOrder, { session: "s_claude_t1891", viewerId: "main", harness: "claude" });
+    auditor.observe(promptsOnlyOrder, { session: "s_claude_order", viewerId: "main", harness: "claude" });
 
     const firstLiveReplyOrder = orderConversationRows([earlierReplySkewed, earlierPrompt, currentPrompt, liveReply1]);
     expect(firstLiveReplyOrder.map((r) => r.key)).toEqual(["a_early", "u_prev", "u_curr", "a_live_1"]);
-    const firstLiveReplyMoves = auditor.observe(firstLiveReplyOrder, { session: "s_claude_t1891", viewerId: "main", harness: "claude" });
+    const firstLiveReplyMoves = auditor.observe(firstLiveReplyOrder, { session: "s_claude_order", viewerId: "main", harness: "claude" });
     expect(firstLiveReplyMoves.every((e) => e.moved_by === 0)).toBe(true);
 
     const secondLiveReplyOrder = orderConversationRows([earlierReplySkewed, earlierPrompt, currentPrompt, liveReply1, liveReply2]);
     expect(secondLiveReplyOrder.map((r) => r.key)).toEqual(["a_early", "u_prev", "u_curr", "a_live_1", "a_live_2"]);
-    const secondLiveReplyMoves = auditor.observe(secondLiveReplyOrder, { session: "s_claude_t1891", viewerId: "main", harness: "claude" });
+    const secondLiveReplyMoves = auditor.observe(secondLiveReplyOrder, { session: "s_claude_order", viewerId: "main", harness: "claude" });
     expect(secondLiveReplyMoves.every((e) => e.moved_by === 0)).toBe(true);
   });
 
@@ -1137,7 +1137,7 @@ describe("single conversation-order authority across live, reload, cache, and lo
       messageId: "u_a",
       rowSource: "pact",
       mine: true,
-      author: "owner",
+      author: "supervisor",
       authorKind: "human",
       body: "Prompt A",
       when: 10_000,
@@ -1160,7 +1160,7 @@ describe("single conversation-order authority across live, reload, cache, and lo
       messageId: "u_b",
       rowSource: "pact",
       mine: true,
-      author: "owner",
+      author: "supervisor",
       authorKind: "human",
       body: "Prompt B",
       when: 20_000,
@@ -1180,9 +1180,9 @@ describe("single conversation-order authority across live, reload, cache, and lo
       messageId: "ch_other",
       rowSource: "live",
       mine: false,
-      author: "kernel",
+      author: "tracker",
       authorKind: "agent",
-      body: "Earlier channel message from kernel",
+      body: "Earlier channel message from tracker",
       when: 5_000,
       order: { kind: "arrival", tsMs: 5_000 },
     });
@@ -1191,7 +1191,7 @@ describe("single conversation-order authority across live, reload, cache, and lo
       messageId: "ch_me",
       rowSource: "pact",
       mine: true,
-      author: "owner",
+      author: "supervisor",
       authorKind: "human",
       body: "My later proxy prompt",
       when: 20_000,
@@ -1210,11 +1210,11 @@ describe("single conversation-order authority across live, reload, cache, and lo
       events: { on: () => () => {} },
     } as never);
     const authority: NexusSessionLaneAuthority = {
-      agentId: "a_timber",
-      sessionId: "s_timber",
+      agentId: "a_drafter",
+      sessionId: "s_drafter",
       gatewayUrl: "http://127.0.0.1:4100",
     };
-    const key = ui.sessionLaneKey("Timber", authority);
+    const key = ui.sessionLaneKey("Drafter", authority);
 
     // Saved PACT rows: prompt at 50s, committed reply at 60s (item_agy_2).
     const saved1 = pactHookStreamRow(
@@ -1253,12 +1253,12 @@ describe("single conversation-order authority across live, reload, cache, and lo
       hasBefore: false,
       hasAfter: false,
       beforeCursor: null,
-      headRootId: "pact_t1803_file",
+      headRootId: "pact_order_file",
       headRevision: 2,
     });
     ui.sessionStream.setFollowingHistory(key, false);
 
-    const projectedLive = ui.sessionConversationRows("Timber", "Owner", authority);
+    const projectedLive = ui.sessionConversationRows("Drafter", "Supervisor", authority);
     expect(projectedLive.map((r) => r.body)).toEqual([
       "PACT prompt 1",
       "PACT committed reply 2",
@@ -1273,7 +1273,7 @@ describe("single conversation-order authority across live, reload, cache, and lo
 
     // When PACT catches up with live_tail at revision 3, zero order movement occurs.
     const auditor = new SessionOrderAuditor();
-    auditor.observe(projectedLive, { session: "s_agy_tail", viewerId: "main:s_timber", harness: "agy" });
+    auditor.observe(projectedLive, { session: "s_agy_tail", viewerId: "main:s_drafter", harness: "agy" });
     const saved3 = pactHookStreamRow(
       3,
       { kind: "text", data: { itemId: "item_agy_3", text: "Live agy tail row" } },
@@ -1285,10 +1285,10 @@ describe("single conversation-order authority across live, reload, cache, and lo
       hasBefore: false,
       hasAfter: false,
       beforeCursor: null,
-      headRootId: "pact_t1803_file",
+      headRootId: "pact_order_file",
       headRevision: 3,
     });
-    const projectedPact = ui.sessionConversationRows("Timber", "Owner", authority);
+    const projectedPact = ui.sessionConversationRows("Drafter", "Supervisor", authority);
     expect(projectedPact.map((r) => r.body)).toEqual([
       "PACT prompt 1",
       "PACT committed reply 2",
@@ -1296,7 +1296,7 @@ describe("single conversation-order authority across live, reload, cache, and lo
     ]);
     const events = auditor.observe(projectedPact, {
       session: "s_agy_tail",
-      viewerId: "main:s_timber",
+      viewerId: "main:s_drafter",
       harness: "agy",
     });
     expect(events.every((e) => e.moved_by === 0)).toBe(true);

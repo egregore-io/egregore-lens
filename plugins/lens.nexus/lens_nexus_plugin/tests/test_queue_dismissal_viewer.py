@@ -1,5 +1,5 @@
 """A dismissed Unconfirmed row stays dismissed across Lens restarts
-(Owner 2026-11-25: "lens should keep track of what is 'x' even though its
+("lens should keep track of what is 'x' even though its
 unconfirmed, its annoying to see them pop up each time I restart lens").
 
 The local operator's Gateway access token is minted again on every start,
@@ -40,7 +40,7 @@ class _Operator:
         return None
 
 
-def _started(tmp_path, token: str, identity=("Owner", "lens"), gateway: str = _GATEWAY):
+def _started(tmp_path, token: str, identity=("Director", "lens"), gateway: str = _GATEWAY):
     """One Lens start in local-operator mode: no stored credentials."""
     host = SimpleNamespace(storage_dir=tmp_path, storage=SimpleNamespace(get=lambda key, default=None: default))
     backend = NexusBackend(host)
@@ -92,7 +92,7 @@ async def test_a_dismissal_survives_a_restart_that_mints_a_new_operator_token(tm
 async def test_another_operator_or_gateway_never_sees_it(tmp_path):
     await _dismiss(_started(tmp_path, "token-1"), "cmd_1", "lens:nexus:c1")
     selector = {"commandId": "cmd_1", "clientMessageId": "lens:nexus:c1"}
-    assert await _restored(_started(tmp_path, "token-2", identity=("Ray", "lens")), selector) == []
+    assert await _restored(_started(tmp_path, "token-2", identity=("Relayer", "lens")), selector) == []
     assert await _restored(_started(tmp_path, "token-3", gateway="http://localhost:20000"), selector) == []
 
 

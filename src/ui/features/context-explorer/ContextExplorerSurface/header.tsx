@@ -54,7 +54,7 @@ export function ContextExplorerHeader({
   runtime: ContextExplorerRuntime;
   sessionOptions: SessionMeta[];
   snapshotLabel: string;
-  /** Analytics / Egregore Context switch (T-1632). */
+  /** Analytics / Egregore Context switch. */
   sourceSwitch?: ReactNode;
   windowMode: boolean;
 }) {

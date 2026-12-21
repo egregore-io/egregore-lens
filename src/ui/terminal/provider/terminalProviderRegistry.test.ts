@@ -12,7 +12,7 @@ describe("terminalProviderRegistry", () => {
 
   const endpoint: TerminalEndpointRef = {
     providerId: "lens.plugins.nexus.terminal",
-    endpointId: "agent:harbor",
+    endpointId: "agent:helper",
     writable: true,
   };
 

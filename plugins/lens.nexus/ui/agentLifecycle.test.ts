@@ -22,16 +22,16 @@ const OPERATOR_STATUS: NexusStatus = {
   gatewayUrl: GATEWAY,
   writeAuthenticated: true,
   agentLifecycleAuthorized: true,
-  localOperatorName: "Owner",
+  localOperatorName: "Principal",
   localOperatorProject: "egregore",
   sourceGeneration: "gen-1",
 };
 
 const MEMBER_LIVE: NexusMember = {
-  agentId: "a_rover",
-  sessionId: "s_rover",
+  agentId: "a_reviewer",
+  sessionId: "s_reviewer",
   kind: "agent",
-  name: "rover",
+  name: "reviewer",
   agent: "claude",
   role: null,
   presence: "online",
@@ -42,8 +42,8 @@ const INC_OLD = { id: `ri_${"a".repeat(64)}`, startedAt: 100 };
 const INC_NEW = { id: `ri_${"b".repeat(64)}`, startedAt: 200 };
 
 const RUNTIME_LIVE: NexusRuntime = {
-  agentId: "a_rover",
-  runtimeId: "s_rover",
+  agentId: "a_reviewer",
+  runtimeId: "s_reviewer",
   active: true,
   presence: "online",
   harness: "claude",
@@ -52,8 +52,8 @@ const RUNTIME_LIVE: NexusRuntime = {
 };
 
 const RUNTIME_OPERATOR_STOPPED: NexusRuntime = {
-  agentId: "a_rover",
-  runtimeId: "s_rover",
+  agentId: "a_reviewer",
+  runtimeId: "s_reviewer",
   active: false,
   presence: "offline",
   harness: "claude",
@@ -64,7 +64,7 @@ const RUNTIME_OPERATOR_STOPPED: NexusRuntime = {
 const CONTEXT: LifecycleAuthorityContext = {
   authorityKey: "auth-1",
   gatewayUrl: GATEWAY,
-  expectedOperator: { localOperatorName: "Owner", localOperatorProject: "egregore" },
+  expectedOperator: { localOperatorName: "Principal", localOperatorProject: "egregore" },
   expectedSourceGeneration: "gen-1",
 };
 
@@ -130,8 +130,8 @@ describe("operator lifecycle authority & availability", () => {
       runtime: RUNTIME_LIVE,
       operation: {
         gatewayUrl: GATEWAY,
-        agentId: "a_rover",
-        sessionId: "s_rover",
+        agentId: "a_reviewer",
+        sessionId: "s_reviewer",
         action: "restart",
         idempotencyKey: "k1",
         commandId: "cmd_1",
@@ -177,14 +177,14 @@ describe("operator lifecycle authority & availability", () => {
       parseLifecycleStatus(
         {
           commandId: "cmd_1",
-          agentId: "a_rover",
-          sessionId: "s_rover",
+          agentId: "a_reviewer",
+          sessionId: "s_reviewer",
           action: "restart",
           phase: "resumed",
           revision: 2,
           memoryFreed: 500,
         },
-        { commandId: "cmd_1", agentId: "a_rover", sessionId: "s_rover", action: "restart" },
+        { commandId: "cmd_1", agentId: "a_reviewer", sessionId: "s_reviewer", action: "restart" },
       ),
     ).toThrow(/Unexpected lifecycle status field/);
 
@@ -193,12 +193,12 @@ describe("operator lifecycle authority & availability", () => {
         {
           commandId: "cmd_1",
           agentId: "a_other",
-          sessionId: "s_rover",
+          sessionId: "s_reviewer",
           action: "restart",
           phase: "resumed",
           revision: 2,
         },
-        { commandId: "cmd_1", agentId: "a_rover", sessionId: "s_rover", action: "restart" },
+        { commandId: "cmd_1", agentId: "a_reviewer", sessionId: "s_reviewer", action: "restart" },
       ),
     ).toThrow(/agentId mismatch/);
   });
@@ -225,8 +225,8 @@ describe("operator lifecycle authority & availability", () => {
     for (const reason of reasons) {
       const display = formatAgentLifecycleStatus({
         gatewayUrl: GATEWAY,
-        agentId: "a_rover",
-        sessionId: "s_rover",
+        agentId: "a_reviewer",
+        sessionId: "s_reviewer",
         action: "restart",
         idempotencyKey: "k",
         commandId: "cmd_1",
@@ -246,8 +246,8 @@ describe("operator lifecycle authority & availability", () => {
 
     const resumed = formatAgentLifecycleStatus({
       gatewayUrl: GATEWAY,
-      agentId: "a_rover",
-      sessionId: "s_rover",
+      agentId: "a_reviewer",
+      sessionId: "s_reviewer",
       action: "restart",
       idempotencyKey: "k",
       commandId: "cmd_1",
@@ -266,8 +266,8 @@ describe("operator lifecycle authority & availability", () => {
 
     const resumedWithMemory = formatAgentLifecycleStatus({
       gatewayUrl: GATEWAY,
-      agentId: "a_rover",
-      sessionId: "s_rover",
+      agentId: "a_reviewer",
+      sessionId: "s_reviewer",
       action: "restart",
       idempotencyKey: "k",
       commandId: "cmd_1",
@@ -293,8 +293,8 @@ describe("operator lifecycle authority & availability", () => {
     // Unavailable memory never fabricates 0 B freed.
     const resumedUnavailable = formatAgentLifecycleStatus({
       gatewayUrl: GATEWAY,
-      agentId: "a_rover",
-      sessionId: "s_rover",
+      agentId: "a_reviewer",
+      sessionId: "s_reviewer",
       action: "restart",
       idempotencyKey: "k",
       commandId: "cmd_1",
@@ -316,8 +316,8 @@ describe("operator lifecycle authority & availability", () => {
     const ok = parseLifecycleStatus(
       {
         commandId: "cmd_1",
-        agentId: "a_rover",
-        sessionId: "s_rover",
+        agentId: "a_reviewer",
+        sessionId: "s_reviewer",
         action: "restart",
         phase: "resumed",
         revision: 4,
@@ -330,7 +330,7 @@ describe("operator lifecycle authority & availability", () => {
           memoryFreedBytes: 200,
         },
       },
-      { commandId: "cmd_1", agentId: "a_rover", sessionId: "s_rover", action: "restart" },
+      { commandId: "cmd_1", agentId: "a_reviewer", sessionId: "s_reviewer", action: "restart" },
     );
     expect(ok.reboundIncarnation).toEqual(INC_NEW);
     expect(ok.memory?.state).toBe("available");
@@ -340,14 +340,14 @@ describe("operator lifecycle authority & availability", () => {
       parseLifecycleStatus(
         {
           commandId: "cmd_2",
-          agentId: "a_rover",
-          sessionId: "s_rover",
+          agentId: "a_reviewer",
+          sessionId: "s_reviewer",
           action: "stop",
           phase: "stopped",
           revision: 2,
           reboundIncarnation: INC_NEW,
         },
-        { commandId: "cmd_2", agentId: "a_rover", sessionId: "s_rover", action: "stop" },
+        { commandId: "cmd_2", agentId: "a_reviewer", sessionId: "s_reviewer", action: "stop" },
       ),
     ).toThrow(/reboundIncarnation/i);
 
@@ -356,28 +356,28 @@ describe("operator lifecycle authority & availability", () => {
       parseLifecycleStatus(
         {
           commandId: "cmd_1",
-          agentId: "a_rover",
-          sessionId: "s_rover",
+          agentId: "a_reviewer",
+          sessionId: "s_reviewer",
           action: "restart",
           phase: "resumed",
           revision: 4,
           reboundIncarnation: { id: "not-a-valid-ri", startedAt: 200 },
         },
-        { commandId: "cmd_1", agentId: "a_rover", sessionId: "s_rover", action: "restart" },
+        { commandId: "cmd_1", agentId: "a_reviewer", sessionId: "s_reviewer", action: "restart" },
       ),
     ).toThrow(/reboundIncarnation\.id/i);
     expect(() =>
       parseLifecycleStatus(
         {
           commandId: "cmd_1",
-          agentId: "a_rover",
-          sessionId: "s_rover",
+          agentId: "a_reviewer",
+          sessionId: "s_reviewer",
           action: "restart",
           phase: "resumed",
           revision: 4,
           memory: { state: "available", method: "bogus", rssBeforeBytes: 10, rssAfterBytes: 5, memoryFreedBytes: 5 },
         },
-        { commandId: "cmd_1", agentId: "a_rover", sessionId: "s_rover", action: "restart" },
+        { commandId: "cmd_1", agentId: "a_reviewer", sessionId: "s_reviewer", action: "restart" },
       ),
     ).toThrow(/memory method/i);
   });
@@ -389,13 +389,13 @@ describe("AgentLifecycleTracker", () => {
     async (loss) => {
     vi.useFakeTimers();
     const responses = [
-      { commandId: "cmd_1", agentId: "a_rover", sessionId: "s_rover", action: "restart", phase: "waiting_for_idle", reason: "busy", revision: 2 },
+      { commandId: "cmd_1", agentId: "a_reviewer", sessionId: "s_reviewer", action: "restart", phase: "waiting_for_idle", reason: "busy", revision: 2 },
       // Stale out-of-order lower revision must be ignored!
-      { commandId: "cmd_1", agentId: "a_rover", sessionId: "s_rover", action: "restart", phase: "queued", revision: 1 },
+      { commandId: "cmd_1", agentId: "a_reviewer", sessionId: "s_reviewer", action: "restart", phase: "queued", revision: 1 },
       {
         commandId: "cmd_1",
-        agentId: "a_rover",
-        sessionId: "s_rover",
+        agentId: "a_reviewer",
+        sessionId: "s_reviewer",
         action: "restart",
         phase: "resumed",
         reboundIncarnation: INC_NEW,
@@ -426,14 +426,14 @@ describe("AgentLifecycleTracker", () => {
       onTerminal,
     });
 
-    await tracker.submit({ gatewayUrl: GATEWAY, agentId: "a_rover", sessionId: "s_rover" }, "restart", CONTEXT);
+    await tracker.submit({ gatewayUrl: GATEWAY, agentId: "a_reviewer", sessionId: "s_reviewer" }, "restart", CONTEXT);
     await vi.advanceTimersByTimeAsync(0);
 
-    // Must keep original s_rover (never s_UNRELATED_GENERIC from generic receipt).
+    // Must keep original s_reviewer (never s_UNRELATED_GENERIC from generic receipt).
     expect(transport.readStatus).toHaveBeenCalledWith(
-      expect.objectContaining({ agentId: "a_rover", sessionId: "s_rover", commandId: "cmd_1", action: "restart" }),
+      expect.objectContaining({ agentId: "a_reviewer", sessionId: "s_reviewer", commandId: "cmd_1", action: "restart" }),
     );
-    expect(tracker.getOperation(GATEWAY, "a_rover", "s_rover")).toMatchObject({
+    expect(tracker.getOperation(GATEWAY, "a_reviewer", "s_reviewer")).toMatchObject({
       phase: "waiting_for_idle",
       reason: "busy",
       revision: 2,
@@ -443,8 +443,8 @@ describe("AgentLifecycleTracker", () => {
     tracker.applyPushedLifecycleEvent(GATEWAY, {
       t: "agent.lifecycle",
       commandId: "cmd_1",
-      agentId: "a_rover",
-      sessionId: "s_rover",
+      agentId: "a_reviewer",
+      sessionId: "s_reviewer",
       action: "restart",
       phase: "starting",
       revision: 1,
@@ -455,7 +455,7 @@ describe("AgentLifecycleTracker", () => {
       ts: "2026-12-08T14:00:00.000Z",
     });
     await vi.advanceTimersByTimeAsync(0);
-    expect(tracker.getOperation(GATEWAY, "a_rover", "s_rover")).toMatchObject({
+    expect(tracker.getOperation(GATEWAY, "a_reviewer", "s_reviewer")).toMatchObject({
       phase: "waiting_for_idle",
       revision: 2,
     });
@@ -464,8 +464,8 @@ describe("AgentLifecycleTracker", () => {
     tracker.applyPushedLifecycleEvent(GATEWAY, {
       t: "agent.lifecycle",
       commandId: "cmd_1",
-      agentId: "a_rover",
-      sessionId: "s_rover",
+      agentId: "a_reviewer",
+      sessionId: "s_reviewer",
       action: "restart",
       phase: "ready",
       revision: 2,
@@ -476,7 +476,7 @@ describe("AgentLifecycleTracker", () => {
       ts: "2026-12-08T14:00:01.000Z",
     });
     await vi.advanceTimersByTimeAsync(0);
-    expect(tracker.getOperation(GATEWAY, "a_rover", "s_rover")).toMatchObject({
+    expect(tracker.getOperation(GATEWAY, "a_reviewer", "s_reviewer")).toMatchObject({
       phase: "resumed",
       reboundIncarnation: INC_NEW,
       revision: 4,
@@ -485,20 +485,20 @@ describe("AgentLifecycleTracker", () => {
 
     // Offline runtime or old incarnation or busy new incarnation do NOT clear resumed banner.
     tracker.reconcileCanonicalRuntimes(GATEWAY, [RUNTIME_OPERATOR_STOPPED]);
-    expect(tracker.getOperation(GATEWAY, "a_rover", "s_rover")?.phase).toBe("resumed");
+    expect(tracker.getOperation(GATEWAY, "a_reviewer", "s_reviewer")?.phase).toBe("resumed");
     tracker.reconcileCanonicalRuntimes(GATEWAY, [{ ...RUNTIME_LIVE, incarnation: INC_OLD, incarnationRevision: 2 }]);
-    expect(tracker.getOperation(GATEWAY, "a_rover", "s_rover")?.phase).toBe("resumed");
+    expect(tracker.getOperation(GATEWAY, "a_reviewer", "s_reviewer")?.phase).toBe("resumed");
     tracker.reconcileCanonicalRuntimes(GATEWAY, [
       { ...RUNTIME_LIVE, presence: "busy", incarnation: INC_NEW, incarnationRevision: 3 },
     ]);
-    expect(tracker.getOperation(GATEWAY, "a_rover", "s_rover")?.phase).toBe("resumed");
+    expect(tracker.getOperation(GATEWAY, "a_reviewer", "s_reviewer")?.phase).toBe("resumed");
 
     // Matching INC_NEW + authoritative native idle ("online") clears awaiting-runtime and retains settled memory freed.
     tracker.reconcileCanonicalRuntimes(GATEWAY, [
       { ...RUNTIME_LIVE, presence: "online", incarnation: INC_NEW, incarnationRevision: 4 },
     ]);
-    expect(tracker.getOperation(GATEWAY, "a_rover", "s_rover")).toBeNull();
-    const settled = tracker.getSettledResult(GATEWAY, "a_rover", "s_rover");
+    expect(tracker.getOperation(GATEWAY, "a_reviewer", "s_reviewer")).toBeNull();
+    const settled = tracker.getSettledResult(GATEWAY, "a_reviewer", "s_reviewer");
     expect(settled?.memory.memoryFreedBytes).toBe(120 * 1024 * 1024);
     expect(formatAgentLifecycleStatus(null, settled)?.shortLabel).toBe("Restarted · 120 MB freed");
 
@@ -508,7 +508,7 @@ describe("AgentLifecycleTracker", () => {
       [{ ...RUNTIME_LIVE, incarnation: undefined, incarnationRevision: 0 }],
       { authoritativeFleet: true },
     );
-    expect(tracker.getSettledResult(GATEWAY, "a_rover", "s_rover")?.memory.memoryFreedBytes).toBe(
+    expect(tracker.getSettledResult(GATEWAY, "a_reviewer", "s_reviewer")?.memory.memoryFreedBytes).toBe(
       120 * 1024 * 1024,
     );
 
@@ -521,12 +521,12 @@ describe("AgentLifecycleTracker", () => {
         : [{ ...RUNTIME_LIVE, incarnation: undefined, incarnationRevision: 5 }],
       { authoritativeFleet: true },
     );
-    expect(tracker.getSettledResult(GATEWAY, "a_rover", "s_rover")).toBeNull();
+    expect(tracker.getSettledResult(GATEWAY, "a_reviewer", "s_reviewer")).toBeNull();
   });
 
   it("review: a delayed fleet online sample cannot override the exact busy watch of the same rebound", async () => {
     vi.useFakeTimers();
-    const target = { gatewayUrl: GATEWAY, agentId: "a_rover", sessionId: "s_rover" };
+    const target = { gatewayUrl: GATEWAY, agentId: "a_reviewer", sessionId: "s_reviewer" };
     const transport: LifecycleTransport = {
       submit: vi.fn(async () => ({ commandId: "cmd_review", status: "pending", createdAt: 100, revision: 1, seq: 1 })),
       readStatus: vi.fn(async () => ({
@@ -551,7 +551,7 @@ describe("AgentLifecycleTracker", () => {
     "retires a superseded rebound when the terminal status arrives %s",
     async (order) => {
       vi.useFakeTimers();
-      const target = { gatewayUrl: GATEWAY, agentId: "a_rover", sessionId: "s_rover" };
+      const target = { gatewayUrl: GATEWAY, agentId: "a_reviewer", sessionId: "s_reviewer" };
       const transport: LifecycleTransport = {
         submit: vi.fn(async () => ({ commandId: "cmd_sup", status: "pending", createdAt: 100, revision: 1, seq: 1 })),
         readStatus: vi.fn(async () => ({
@@ -589,7 +589,7 @@ describe("AgentLifecycleTracker", () => {
 
   it("retiring one watch witness preserves another active watch and partial REST fleet cannot borrow watch priority", async () => {
     vi.useFakeTimers();
-    const target = { gatewayUrl: GATEWAY, agentId: "a_rover", sessionId: "s_rover" };
+    const target = { gatewayUrl: GATEWAY, agentId: "a_reviewer", sessionId: "s_reviewer" };
     const transport: LifecycleTransport = {
       submit: vi.fn(async () => ({ commandId: "cmd_w", status: "pending", createdAt: 100, revision: 1, seq: 1 })),
       readStatus: vi.fn(async () => ({
@@ -651,8 +651,8 @@ describe("AgentLifecycleTracker", () => {
         if (args.commandId === "cmd_restart") {
           return {
             commandId: "cmd_restart",
-            agentId: "a_rover",
-            sessionId: "s_rover",
+            agentId: "a_reviewer",
+            sessionId: "s_reviewer",
             action: "restart",
             phase: "waiting_for_idle",
             reason: "draft_present",
@@ -661,8 +661,8 @@ describe("AgentLifecycleTracker", () => {
         }
         return {
           commandId: "cmd_stop",
-          agentId: "a_rover",
-          sessionId: "s_rover",
+          agentId: "a_reviewer",
+          sessionId: "s_reviewer",
           action: "stop",
           phase: "stopped",
           reason: "operator_stopped",
@@ -672,20 +672,20 @@ describe("AgentLifecycleTracker", () => {
     };
     const tracker = new AgentLifecycleTracker(transport);
 
-    await tracker.submit({ gatewayUrl: GATEWAY, agentId: "a_rover", sessionId: "s_rover" }, "restart", CONTEXT);
+    await tracker.submit({ gatewayUrl: GATEWAY, agentId: "a_reviewer", sessionId: "s_reviewer" }, "restart", CONTEXT);
     await vi.advanceTimersByTimeAsync(0);
-    expect(tracker.getOperation(GATEWAY, "a_rover", "s_rover")).toMatchObject({
+    expect(tracker.getOperation(GATEWAY, "a_reviewer", "s_reviewer")).toMatchObject({
       action: "restart",
       phase: "waiting_for_idle",
       reason: "draft_present",
     });
 
     // Stop preempts without blocking on Restart.
-    await tracker.submit({ gatewayUrl: GATEWAY, agentId: "a_rover", sessionId: "s_rover" }, "stop", CONTEXT);
+    await tracker.submit({ gatewayUrl: GATEWAY, agentId: "a_reviewer", sessionId: "s_reviewer" }, "stop", CONTEXT);
     await vi.advanceTimersByTimeAsync(0);
     expect(keys).toHaveLength(2);
     expect(keys[0]).not.toBe(keys[1]);
-    expect(tracker.getOperation(GATEWAY, "a_rover", "s_rover")).toMatchObject({
+    expect(tracker.getOperation(GATEWAY, "a_reviewer", "s_reviewer")).toMatchObject({
       action: "stop",
       commandId: "cmd_stop",
       phase: "stopped",
@@ -703,7 +703,7 @@ describe("AgentLifecycleTracker", () => {
       readStatus: vi.fn(),
     };
     const tracker = new AgentLifecycleTracker(transport, { generateKey: () => `request-${keys.length + 1}` });
-    const target = { gatewayUrl: GATEWAY, agentId: "a_rover", sessionId: "s_rover" };
+    const target = { gatewayUrl: GATEWAY, agentId: "a_reviewer", sessionId: "s_reviewer" };
     expect((await tracker.submit(target, "restart", CONTEXT)).phase).toBe("unknown");
     await tracker.submit(target, "restart", CONTEXT);
     expect(new Set(keys).size).toBe(1);
@@ -716,24 +716,24 @@ describe("AgentLifecycleTracker", () => {
         commandId: "cmd_rebound", status: "pending", createdAt: 100, revision: 1, seq: 1,
       })),
       readStatus: vi.fn(async () => ({
-        commandId: "cmd_rebound", agentId: "a_rover", sessionId: "s_rover",
+        commandId: "cmd_rebound", agentId: "a_reviewer", sessionId: "s_reviewer",
         action: "restart", phase: "resumed", reboundIncarnation: INC_NEW, revision: 2,
       })),
     };
     const tracker = new AgentLifecycleTracker(transport);
     const heldBeforeRestart = { ...RUNTIME_LIVE, incarnation: INC_OLD };
     tracker.reconcileCanonicalRuntimes(GATEWAY, [heldBeforeRestart]);
-    await tracker.submit({ gatewayUrl: GATEWAY, agentId: "a_rover", sessionId: "s_rover" }, "restart", CONTEXT);
+    await tracker.submit({ gatewayUrl: GATEWAY, agentId: "a_reviewer", sessionId: "s_reviewer" }, "restart", CONTEXT);
     await vi.advanceTimersByTimeAsync(0);
-    expect(tracker.getOperation(GATEWAY, "a_rover", "s_rover")?.phase).toBe("resumed");
+    expect(tracker.getOperation(GATEWAY, "a_reviewer", "s_reviewer")?.phase).toBe("resumed");
     tracker.reconcileCanonicalRuntimes(GATEWAY, [heldBeforeRestart]);
-    expect(tracker.getOperation(GATEWAY, "a_rover", "s_rover")?.phase).toBe("resumed");
+    expect(tracker.getOperation(GATEWAY, "a_reviewer", "s_reviewer")?.phase).toBe("resumed");
 
     // A genuinely fresh post-restart runtime carrying matching reboundIncarnation clears the rebound wait.
     tracker.reconcileCanonicalRuntimes(GATEWAY, [
       { ...RUNTIME_LIVE, incarnation: INC_NEW, incarnationRevision: 2 },
     ]);
-    expect(tracker.getOperation(GATEWAY, "a_rover", "s_rover")).toBeNull();
+    expect(tracker.getOperation(GATEWAY, "a_reviewer", "s_reviewer")).toBeNull();
   });
 
   it.each([
@@ -744,7 +744,7 @@ describe("AgentLifecycleTracker", () => {
     "%s cannot satisfy the restart rebound wait",
     async (scenario) => {
       vi.useFakeTimers();
-      const target = { gatewayUrl: GATEWAY, agentId: "a_rover", sessionId: "s_rover" };
+      const target = { gatewayUrl: GATEWAY, agentId: "a_reviewer", sessionId: "s_reviewer" };
       const status = {
         commandId: "cmd_rebound", agentId: target.agentId, sessionId: target.sessionId,
         action: "restart" as const,
@@ -806,7 +806,7 @@ describe("AgentLifecycleTracker", () => {
 
   it("a cold Resume settles immediately when the new incarnation arrived idle before status reached resumed", async () => {
     vi.useFakeTimers();
-    const target = { gatewayUrl: GATEWAY, agentId: "a_rover", sessionId: "s_rover" };
+    const target = { gatewayUrl: GATEWAY, agentId: "a_reviewer", sessionId: "s_reviewer" };
     const status = {
       commandId: "cmd_cold", agentId: target.agentId, sessionId: target.sessionId, action: "resume" as const,
     };
@@ -834,7 +834,7 @@ describe("AgentLifecycleTracker", () => {
 
   it("ignores out-of-order lower incarnationRevision rows and rejects stale replays after stop", async () => {
     vi.useFakeTimers();
-    const target = { gatewayUrl: GATEWAY, agentId: "a_rover", sessionId: "s_rover" };
+    const target = { gatewayUrl: GATEWAY, agentId: "a_reviewer", sessionId: "s_reviewer" };
     const status = {
       commandId: "cmd_fleet", agentId: target.agentId, sessionId: target.sessionId,
       action: "restart" as const,
@@ -885,8 +885,8 @@ describe("AgentLifecycleTracker", () => {
         if (args.commandId === "cmd_known") {
           return {
             commandId: "cmd_known",
-            agentId: "a_rover",
-            sessionId: "s_rover",
+            agentId: "a_reviewer",
+            sessionId: "s_reviewer",
             action: "restart",
             phase: pollAttempt === 1 ? "unknown" : "waiting_for_idle",
             reason: pollAttempt === 1 ? "exit_unconfirmed" : "busy",
@@ -895,8 +895,8 @@ describe("AgentLifecycleTracker", () => {
         }
         return {
           commandId: "cmd_stop_preempt",
-          agentId: "a_rover",
-          sessionId: "s_rover",
+          agentId: "a_reviewer",
+          sessionId: "s_reviewer",
           action: "stop",
           phase: "stopped",
           reason: "operator_stopped",
@@ -907,23 +907,23 @@ describe("AgentLifecycleTracker", () => {
     const tracker = new AgentLifecycleTracker(transport, {
       generateKey: (action) => `${action}-${keys.length + 1}`,
     });
-    const target = { gatewayUrl: GATEWAY, agentId: "a_rover", sessionId: "s_rover" };
+    const target = { gatewayUrl: GATEWAY, agentId: "a_reviewer", sessionId: "s_reviewer" };
 
     await tracker.submit(target, "restart", CONTEXT);
     await vi.advanceTimersByTimeAsync(0);
-    expect(tracker.getOperation(GATEWAY, "a_rover", "s_rover")?.phase).toBe("unknown");
+    expect(tracker.getOperation(GATEWAY, "a_reviewer", "s_reviewer")?.phase).toBe("unknown");
 
     // Second Restart with already-known commandId polls cmd_known instead of POSTing a second command.
     await tracker.submit(target, "restart", CONTEXT);
     await vi.advanceTimersByTimeAsync(0);
     expect(transport.submit).toHaveBeenCalledTimes(1);
-    expect(tracker.getOperation(GATEWAY, "a_rover", "s_rover")?.phase).toBe("waiting_for_idle");
+    expect(tracker.getOperation(GATEWAY, "a_reviewer", "s_reviewer")?.phase).toBe("waiting_for_idle");
 
     // Independent Stop still preempts cleanly with its own key.
     await tracker.submit(target, "stop", CONTEXT);
     await vi.advanceTimersByTimeAsync(0);
     expect(transport.submit).toHaveBeenCalledTimes(2);
-    expect(tracker.getOperation(GATEWAY, "a_rover", "s_rover")).toMatchObject({
+    expect(tracker.getOperation(GATEWAY, "a_reviewer", "s_reviewer")).toMatchObject({
       action: "stop",
       phase: "stopped",
     });
@@ -941,8 +941,8 @@ describe("AgentLifecycleTracker", () => {
       })),
       readStatus: vi.fn(async () => ({
         commandId: "cmd_u",
-        agentId: "a_rover",
-        sessionId: "s_rover",
+        agentId: "a_reviewer",
+        sessionId: "s_reviewer",
         action: "restart",
         phase: "unknown",
         reason: "exit_unconfirmed",
@@ -951,18 +951,18 @@ describe("AgentLifecycleTracker", () => {
     };
     const tracker = new AgentLifecycleTracker(transport);
 
-    await tracker.submit({ gatewayUrl: GATEWAY, agentId: "a_rover", sessionId: "s_rover" }, "restart", CONTEXT);
+    await tracker.submit({ gatewayUrl: GATEWAY, agentId: "a_reviewer", sessionId: "s_reviewer" }, "restart", CONTEXT);
     await vi.advanceTimersByTimeAsync(200);
 
     // Submitted exactly once — never auto-retried!
     expect(transport.submit).toHaveBeenCalledTimes(1);
-    expect(tracker.getOperation(GATEWAY, "a_rover", "s_rover")).toMatchObject({
+    expect(tracker.getOperation(GATEWAY, "a_reviewer", "s_reviewer")).toMatchObject({
       phase: "unknown",
       reason: "exit_unconfirmed",
     });
 
     tracker.syncAuthority("auth-2");
-    expect(tracker.getOperation(GATEWAY, "a_rover", "s_rover")).toBeNull();
+    expect(tracker.getOperation(GATEWAY, "a_reviewer", "s_reviewer")).toBeNull();
   });
 
   it.each(["stop", "dismissed", "new_turn", "ready", "in_context"] as const)("reports the terminal outcome and respects %s evidence", async (reason) => {
@@ -997,8 +997,8 @@ describe("AgentLifecycleTracker", () => {
           if (verb === "agent_lifecycle_status") {
             return {
               commandId: "cmd_rt_1",
-              agentId: "a_rover",
-              sessionId: "s_rover",
+              agentId: "a_reviewer",
+              sessionId: "s_reviewer",
               action,
               phase: action === "stop" ? "stopped" : "failed",
               reason: action === "stop" ? "operator_stopped" : "busy",
@@ -1034,54 +1034,54 @@ describe("AgentLifecycleTracker", () => {
       expect(op?.commandId).toBe("cmd_rt_1");
       const submitCall = calls.find((c) => c.verb === "agent_lifecycle_submit");
       expect(submitCall?.args).toMatchObject({
-        agentId: "a_rover",
-        sessionId: "s_rover",
+        agentId: "a_reviewer",
+        sessionId: "s_reviewer",
         action,
         expectedGatewayUrl: GATEWAY,
         expectedSourceGeneration: "gen-1",
-        expectedOperator: { localOperatorName: "Owner", localOperatorProject: "egregore" },
+        expectedOperator: { localOperatorName: "Principal", localOperatorProject: "egregore" },
       });
       const statusCall = calls.find((c) => c.verb === "agent_lifecycle_status");
       expect(statusCall?.args).toMatchObject({
-        agentId: "a_rover",
+        agentId: "a_reviewer",
         commandId: "cmd_rt_1",
-        sessionId: "s_rover",
+        sessionId: "s_reviewer",
         action,
         expectedGatewayUrl: GATEWAY,
       });
-      expect(ui.agentLifecycle.getOperation(GATEWAY, "a_rover", "s_rover")).toMatchObject({
+      expect(ui.agentLifecycle.getOperation(GATEWAY, "a_reviewer", "s_reviewer")).toMatchObject({
         phase: action === "stop" ? "stopped" : "failed",
         reason: action === "stop" ? "operator_stopped" : "busy",
       });
       if (action === "restart") {
-        const failure = ui.agentLifecycle.getOperation(GATEWAY, "a_rover", "s_rover")!;
+        const failure = ui.agentLifecycle.getOperation(GATEWAY, "a_reviewer", "s_reviewer")!;
         const fresh = { observedAt: failure.updatedAt + 1 };
         ui.agentLifecycle.reconcileCanonicalRuntimes(GATEWAY, [RUNTIME_LIVE], fresh);
-        expect(ui.agentLifecycle.getOperation(GATEWAY, "a_rover", "s_rover")).toBe(failure);
+        expect(ui.agentLifecycle.getOperation(GATEWAY, "a_reviewer", "s_reviewer")).toBe(failure);
         ui.agentLifecycle.clearFailure({ ...failure }, "dismissed");
-        expect(ui.agentLifecycle.getOperation(GATEWAY, "a_rover", "s_rover")).toBe(failure);
+        expect(ui.agentLifecycle.getOperation(GATEWAY, "a_reviewer", "s_reviewer")).toBe(failure);
         ui.agentLifecycle.reconcileCanonicalRuntimes(GATEWAY, [{ ...RUNTIME_LIVE, presence: "busy", turnActive: false }], fresh);
         ui.agentLifecycle.reconcileCanonicalRuntimes(GATEWAY, [RUNTIME_LIVE], {
           observedAt: failure.updatedAt - 1, source: "fleet",
         });
-        expect(ui.agentLifecycle.getOperation(GATEWAY, "a_rover", "s_rover")).toBe(failure);
+        expect(ui.agentLifecycle.getOperation(GATEWAY, "a_reviewer", "s_reviewer")).toBe(failure);
         if (reason === "dismissed") ui.agentLifecycle.clearFailure(failure, "dismissed");
         if (reason === "ready") ui.agentLifecycle.reconcileCanonicalRuntimes(GATEWAY, [RUNTIME_LIVE], fresh);
         if (reason === "new_turn") ui.agentLifecycle.reconcileCanonicalRuntimes(GATEWAY, [{ ...RUNTIME_LIVE, presence: "busy", turnActive: true }], fresh);
         if (reason === "in_context") {
           for (const delta of [-1, 1]) {
-            receive({ op: "delivery_status", session: "rover", gateway: GATEWAY, agentId: "a_rover", runtimeSessionId: "s_rover",
+            receive({ op: "delivery_status", session: "reviewer", gateway: GATEWAY, agentId: "a_reviewer", runtimeSessionId: "s_reviewer",
               delivery: { state: "in_context", tier: "pact", kind: "pact_recorded", clientMessageId: "msg", ts: failure.updatedAt + delta } });
             await vi.advanceTimersByTimeAsync(20);
-            if (delta < 0) expect(ui.agentLifecycle.getOperation(GATEWAY, "a_rover", "s_rover")).toBe(failure);
+            if (delta < 0) expect(ui.agentLifecycle.getOperation(GATEWAY, "a_reviewer", "s_reviewer")).toBe(failure);
           }
         }
         expect(log).toHaveBeenCalledWith(expect.objectContaining({
           event: "agent.lifecycle.failure_cleared", data: expect.objectContaining({ reason }),
         }));
-        expect(ui.agentLifecycle.getOperation(GATEWAY, "a_rover", "s_rover")).toBeNull();
+        expect(ui.agentLifecycle.getOperation(GATEWAY, "a_reviewer", "s_reviewer")).toBeNull();
         expect(ctx.fail).toHaveBeenCalledTimes(1);
-        expect(ctx.fail).toHaveBeenCalledWith("Restart rover", expect.objectContaining({
+        expect(ctx.fail).toHaveBeenCalledWith("Restart reviewer", expect.objectContaining({
           message: expect.stringContaining("active turn or prompt"),
         }));
       } else {

@@ -158,7 +158,7 @@ export function resetPhonePushRegistrationForTests(): void {
 }
 
 /**
- * Explicit opt-in toggle for background phone Web Push notifications (T-1252).
+ * Explicit opt-in toggle for background phone Web Push notifications.
  * Shown only on the mobile web PWA when PushManager + desktop push doors exist.
  */
 export function PhoneNotificationOptIn() {

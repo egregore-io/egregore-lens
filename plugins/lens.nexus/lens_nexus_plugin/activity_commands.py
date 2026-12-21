@@ -1,5 +1,5 @@
-"""Agent activity reads for the agents list, agent brief sparklines (T-1525)
-and the finished delegated tasks on Agent activity (T-1523).
+"""Agent activity reads for the agents list, agent brief sparklines
+and the finished delegated tasks on Agent activity.
 
 Routes through the authenticated Nexus Gateway HTTP API:
   - GET /api/v1/agents/:agentId/activity?buckets=42&bucket=1h
@@ -110,7 +110,7 @@ class AgentActivityCommands:
         }
 
     async def session_subagents(self, body: SessionSubagentsArgs) -> dict[str, Any]:
-        """Recently finished delegated tasks of one session (T-1523)."""
+        """Recently finished delegated tasks of one session."""
         client = await self._get_nexus()
         transport = await client._transport()
         session_id = body.session_id.strip()

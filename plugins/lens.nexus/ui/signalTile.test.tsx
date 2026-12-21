@@ -6,9 +6,9 @@ import { makeNexusSignalTurn } from "./signalTile";
 const SignalTurn = makeNexusSignalTurn();
 
 const BATCH = [
-  '<nexus-batch dms="1" thread="1" total="2" receiver="s_prism">',
-  '  <nexus from="Bravo" kind="agent" scope="dm" id="m_dm" target="dm:s_prism" receiver="s_prism">DM update body</nexus>',
-  '  <nexus from="prism" kind="agent" scope="thread" id="m_thread" target="thread:Lens Team" receiver="s_prism" thread="Lens Team">Thread update body</nexus>',
+  '<nexus-batch dms="1" thread="1" total="2" receiver="s_auditor">',
+  '  <nexus from="Checker" kind="agent" scope="dm" id="m_dm" target="dm:s_auditor" receiver="s_auditor">DM update body</nexus>',
+  '  <nexus from="auditor" kind="agent" scope="thread" id="m_thread" target="thread:Lens Team" receiver="s_auditor" thread="Lens Team">Thread update body</nexus>',
   "</nexus-batch>",
 ].join("\n");
 
@@ -31,9 +31,9 @@ describe("nexus signal tile (D5)", () => {
       expect(tile.querySelector(".nx-signal-body")).toBeNull();
     }
     const heads = rendered.map((tile) => tile.querySelector(".nx-signal-head"));
-    expect(heads[0]?.querySelector(".lens-tool-envelope-person")?.textContent).toContain("Bravo");
-    expect(heads[1]?.querySelector(".lens-tool-envelope-person")?.textContent).toContain("prism");
-    // The message text reads without expanding (Owner, 2026-11-25).
+    expect(heads[0]?.querySelector(".lens-tool-envelope-person")?.textContent).toContain("Checker");
+    expect(heads[1]?.querySelector(".lens-tool-envelope-person")?.textContent).toContain("auditor");
+    // The message text reads without expanding.
     expect(rendered[0]!.querySelector(".nx-signal-preview")?.textContent).toBe("DM update body");
     expect(rendered[1]!.querySelector(".nx-signal-preview")?.textContent).toBe("Thread update body");
   });
@@ -42,7 +42,7 @@ describe("nexus signal tile (D5)", () => {
     const { container } = render(
       <SignalTurn content={BATCH} role="user" timestamp={1} />,
     );
-    const toggle = screen.getByRole("button", { name: /nexus message from paul/i });
+    const toggle = screen.getByRole("button", { name: /nexus message from auditor/i });
     expect(toggle.tagName).toBe("BUTTON");
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
 
@@ -65,7 +65,7 @@ describe("nexus signal tile (D5)", () => {
     const { container, rerender } = render(
       <SignalTurn content={BATCH} role="user" timestamp={1} />,
     );
-    fireEvent.click(screen.getByRole("button", { name: /nexus message from Bob/i }));
+    fireEvent.click(screen.getByRole("button", { name: /nexus message from Checker/i }));
     rerender(
       <SignalTurn content={`${BATCH}\nmore streamed text`} role="user" timestamp={1} />,
     );

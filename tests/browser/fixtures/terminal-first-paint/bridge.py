@@ -1,7 +1,7 @@
 """Private native fixture; no live Nexus home, agent, Gateway, credentials or vendor launch.
 
 Replays a sanitized captured screen via the product TerminalAttach class. The early mode
-reproduces f7cf4ada's reader-before-IPC-result ordering. The deferred mode uses C18 readiness.
+reproduces f7cf4developer's reader-before-IPC-result ordering. The deferred mode uses C18 readiness.
 """
 import asyncio
 import base64

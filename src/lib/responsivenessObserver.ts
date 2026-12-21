@@ -1,5 +1,5 @@
 /**
- * Always-on structured responsiveness telemetry for Lens desktop & phone (T-1888).
+ * Always-on structured responsiveness telemetry for Lens desktop & phone.
  *
  * Captures:
  * - Click/keypress to next visible paint frame (`interaction_paint`) on interactive controls

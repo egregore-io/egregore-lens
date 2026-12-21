@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 //
-// T-969: the renderer's invokeBackend over the actual Electron preload and
+// the renderer's invokeBackend over the actual Electron preload and
 // main's actual lens:invoke answer (electron/invokeErrors.cjs). Only the
 // Electron seam is stubbed. The backend's typed refusal reaches the renderer
 // as BackendNotAdmittedError through invokeEnvelope; the plain invoke path

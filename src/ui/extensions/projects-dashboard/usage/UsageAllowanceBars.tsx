@@ -30,7 +30,7 @@ export function projectedAllowanceLayers(windows: readonly UsageStripWindow[]): 
   });
 }
 
-/** T-553's shared track. The foreground layer never paints over the back track. */
+/** 's shared track. The foreground layer never paints over the back track. */
 export function UsageAllowanceTrack({ layers, rail = false }: {
   layers: readonly AllowanceLayer[]; rail?: boolean;
 }) {

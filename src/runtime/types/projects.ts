@@ -174,6 +174,7 @@ export type {
   NeedsYouPushSubscribeResult,
   NeedsYouPushUnsubscribeInput,
   NeedsYouPushUnsubscribeResult,
+  ProjectsNeedsBadgeCountResult,
 } from "../implementations/tauriDomains";
 
 export type {

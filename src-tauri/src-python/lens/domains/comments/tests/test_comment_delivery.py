@@ -1,4 +1,4 @@
-"""Send-side wire verbs (T-981): ``comments.entry_address`` records who a saved
+"""Send-side wire verbs: ``comments.entry_address`` records who a saved
 comment is sent to and returns the exact message for each; ``comments.receipt_record``
 records Nexus's returned evidence. Nothing here sends anything, and nothing is
 admitted, frozen or replayed.
@@ -42,15 +42,15 @@ def _credential(request_id: str) -> str:
 
 def _setup(title: str = "Fix the login redirect") -> dict[str, Any]:
     proj = project("Nexus")
-    link(proj.id, "a_triage")
+    link(proj.id, "a_triager")
     work = task(proj.id, title=title)
-    thread = open_thread(work.id, [identity(proj.id, "a_triage")])
+    thread = open_thread(work.id, [identity(proj.id, "a_triager")])
     entry = append(thread.id, "Can you check the query string?", kind="note")
     (recipient,) = thread_recipients(thread.id)
     return {"project": proj, "task": work, "thread": thread, "entry": entry, "recipient": recipient}
 
 
-def _send_args(s: dict[str, Any], label: str = "triage") -> Any:
+def _send_args(s: dict[str, Any], label: str = "triager") -> Any:
     """The Send of ``s["entry"]`` to the thread's recipient, as the renderer resolves it."""
     from lens.schemas import CommentEntryAddressArgs
 
@@ -79,7 +79,7 @@ def test_send_records_recipients_and_returns_exact_envelope(store, monkeypatch):
     result = _send(_send_args(s))
     assert (result.entry_id, result.entry_ref) == (s["entry"].id, "TH-1#1")
     (recipient,) = result.recipients
-    assert recipient.label == "triage" and recipient.recipient.target_id == "a_triage"
+    assert recipient.label == "triager" and recipient.recipient.target_id == "a_triager"
     assert recipient.delivery_state is None
     expected = {"type": "message-thread", "source": "action-board", "payload": {
         "id": "T-1/TH-1", "type": "task", "seq": 0, "content": "Can you check the query string?",
@@ -94,7 +94,7 @@ def test_send_records_recipients_and_returns_exact_envelope(store, monkeypatch):
     assert not (home / "comment-reply" / "credentials").exists()
 
     s["entry"] = append(s["thread"].id, 'line 1\n"line 2" \\ ✓')
-    # T-1073/T-979: entry #1 was sent without an accepted receipt, so the
+    # entry #1 was sent without an accepted receipt, so the
     # reply command stays present until the first actual accepted delivery.
     expected["payload"].update(seq=1, content=s["entry"].body)
     second = _send(_send_args(s))
@@ -111,7 +111,7 @@ def test_send_records_recipients_and_returns_exact_envelope(store, monkeypatch):
     ), _FakeHandle()))
 
     s["entry"] = append(s["thread"].id, "Follow-up after first accepted delivery")
-    # T-1073/T-979: once an accepted receipt exists for this recipient, later
+    # once an accepted receipt exists for this recipient, later
     # messages stay minimal (history command only; it prints the reply command).
     expected["payload"].update(seq=2, content=s["entry"].body)
     del expected["payload"]["reply"]
@@ -145,7 +145,7 @@ def test_a_send_after_a_legacy_admission_reuses_its_row_and_keeps_its_credential
     from lens.domains.comments.tests.test_comment_admission import admit
 
     s = _setup()
-    legacy = admit(store["db"], s["entry"].id, [{"thread_recipient_id": s["recipient"].id, "label": "triage"}])
+    legacy = admit(store["db"], s["entry"].id, [{"thread_recipient_id": s["recipient"].id, "label": "triager"}])
     (legacy_row,) = legacy.recipients
     credential = Path(_credential(legacy_row.request_id))
     before = credential.read_bytes()
@@ -240,7 +240,7 @@ def _receive(message_id, body, **overrides):
     from lens.domains.comments.delivery import file_thread_reply
 
     fields = dict(provider_id="lens.nexus", integration_id="agents", kind="nexus-agent", source=GATEWAY,
-                  sender_id="a_triage", message_id=message_id, body=body)
+                  sender_id="a_triager", message_id=message_id, body=body)
     return run(file_thread_reply(**{**fields, **overrides}, app_handle=_FakeHandle()))
 
 
@@ -274,14 +274,14 @@ def test_replay_after_the_first_receipt_files_a_previously_unmatched_message_onc
     assert (reply.number, reply.body) == (2, content)
     assert (reply.relay.provider_id, reply.relay.message_id) == ("lens.nexus", message_id)
     assert reply.created_at > 0
-    # T-1170 B3: a ticket discussion's reply is queued once on the board lane.
+    # B3: a ticket discussion's reply is queued once on the board lane.
     assert len([p for _, p in thread_changes(store["lane"]) if p.get("change") == "reply"]) == 1
     assert [p for _, p in store["events"] if p.get("change") == "reply"] == []
 
 
 def test_reversed_replies_file_once_by_thread_with_local_sequence_and_gateway_evidence(store):
     first = _setup()
-    other_thread = open_thread(first["task"].id, [identity(first["project"].id, "a_triage")])
+    other_thread = open_thread(first["task"].id, [identity(first["project"].id, "a_triager")])
     second = {**first, "thread": other_thread, "entry": append(other_thread.id),
               "recipient": thread_recipients(other_thread.id)[0]}
     for s in (first, second):
@@ -299,10 +299,10 @@ def test_reversed_replies_file_once_by_thread_with_local_sequence_and_gateway_ev
         original, reply = _entries(s["thread"])
         assert (original.number, reply.number, reply.body) == (1, 2, expected)
         assert (reply.source, reply.kind, reply.author.id, reply.author.label) == (
-            "relay", "reply", "a_triage", "triage")
+            "relay", "reply", "a_triager", "triager")
         assert reply.created_at > 0
         assert (reply.relay.provider_id, reply.relay.message_id) == ("lens.nexus", key)
-    # T-1170 B3: a ticket discussion's replies are queued on the board lane.
+    # B3: a ticket discussion's replies are queued on the board lane.
     assert len([p for _, p in thread_changes(store["lane"]) if p.get("change") == "reply"]) == 2
     assert [p for _, p in store["events"] if p.get("change") == "reply"] == []
 
@@ -317,19 +317,19 @@ def test_only_an_accepted_send_to_a_current_link_admits_its_enveloped_reply(stor
     assert not _receive("not-sent", body)
     _accepted(s)
     link(s["project"].id, "a_other")
-    for overrides in [dict(sender_id="a_other"), dict(sender_id="triage"), dict(source="elsewhere"),
+    for overrides in [dict(sender_id="a_other"), dict(sender_id="triager"), dict(source="elsewhere"),
                       dict(provider_id="wrong"), dict(kind="wrong")]:
         assert not _receive("wrong", body, **overrides)
     for invalid in ["plain", "{bad", "prefix " + body, body + "\ntrailing text",
                     _message("T-9/TH-1", content="Unknown task"), _message("T-1/TH-9", content="Unknown thread"),
                     _message(content=["not a string"]), _message(type="other", content="Wrong subject")]:
         assert not _receive("invalid", invalid)
-    link_id = next(row[0] for row in db_rows(store["db"], "project_runtime_links") if "a_triage" in row)
+    link_id = next(row[0] for row in db_rows(store["db"], "project_runtime_links") if "a_triager" in row)
     run(remove_project_runtime_link_impl(
         RemoveProjectRuntimeLinkArgs(project_id=s["project"].id, link_id=link_id), _FakeHandle()))
     assert not _receive("unlinked", body)
     assert len(_entries(s["thread"])) == 1
-    link(s["project"].id, "a_triage")
+    link(s["project"].id, "a_triager")
     assert _receive("relinked", body)
 
 
@@ -338,7 +338,7 @@ def test_owner_stamped_link_accepts_only_its_integration(store):
     from lens.schemas import AddScopedProjectRuntimeLinkArgs
 
     proj = project("Nexus")
-    agent = identity(proj.id, "a_triage")
+    agent = identity(proj.id, "a_triager")
     run(add_scoped_project_runtime_link_impl(AddScopedProjectRuntimeLinkArgs(
         **agent, owner={"provider_id": "lens.nexus", "integration_id": "agents"},
     ), _FakeHandle()))

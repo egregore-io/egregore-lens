@@ -667,7 +667,7 @@ describe("FileViewer visible Read | Edit switch", () => {
   });
 
   it("edits and saves a file outside any project-linked folder and clears dirty state", async () => {
-    const outsideFile = fileOf("/home/owner/Downloads/scratch.md", "# Scratch\n");
+    const outsideFile = fileOf("/home/operator/Downloads/scratch.md", "# Scratch\n");
     const saveFile = vi.fn(async (_binding: FileEditBinding, contents: string) => ({
       ...outsideFile,
       contents,
@@ -693,7 +693,7 @@ describe("FileViewer visible Read | Edit switch", () => {
     await waitFor(() => expect(saveFile).toHaveBeenCalledTimes(1));
     expect(saveFile.mock.calls[0]?.[0]).toMatchObject({
       writer: "workspace",
-      path: "/home/owner/Downloads/scratch.md",
+      path: "/home/operator/Downloads/scratch.md",
     });
     expect(saveFile.mock.calls[0]?.[1]).toContain("Updated outside project");
     await waitFor(() => {

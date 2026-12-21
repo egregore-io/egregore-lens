@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// The file viewer in the surface frame (surface header v2, screens 2 and 5):
+// The file viewer in the surface frame (surface header revision 2, screens 2 and 5):
 // The frame supplies identity and Find; the file pane keeps the labeled
 // Read | Edit switch so it remains usable in the desktop right rail.
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";

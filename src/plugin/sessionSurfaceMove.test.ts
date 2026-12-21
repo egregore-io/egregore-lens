@@ -115,12 +115,12 @@ const binding = {
   target: {
     mode: "session",
     gatewayUrl: "http://127.0.0.1:4100",
-    agentId: "a_alpha",
-    sessionId: "s_alpha",
+    agentId: "a_ace",
+    sessionId: "s_ace",
   },
   bindingRef: {
-    subject: { kind: "lens.plugins.nexus.agent", id: "a_alpha", label: "alpha" },
-    title: "alpha",
+    subject: { kind: "lens.plugins.nexus.agent", id: "a_ace", label: "ace" },
+    title: "ace",
   },
 };
 
@@ -128,15 +128,15 @@ const sideChatInput: SurfaceOpenInput = {
   kind: "extension",
   extensionId: "lens.nexus",
   extensionSurfaceId: "nexus-side-chat",
-  surfaceId: "extension:lens.nexus:nexus-side-chat:right:chat-alpha",
-  title: "alpha",
+  surfaceId: "extension:lens.nexus:nexus-side-chat:right:chat-ace",
+  title: "ace",
   placement: "tab",
   regionAffinity: "right",
   params: {
     mode: "session",
-    target: "alpha",
-    agentId: "a_alpha",
-    sessionId: "s_alpha",
+    target: "ace",
+    agentId: "a_ace",
+    sessionId: "s_ace",
     gatewayUrl: "http://127.0.0.1:4100",
   },
   chatBinding: binding,
@@ -194,8 +194,8 @@ describe("Float from a project or rail row", () => {
 });
 
 describe("openOrMoveBoundChatSurface", () => {
-  // T-910 (replaces "moves an open right-rail agent session into main"):
-  // Owner's rule, clicking an agent opens its main session, focused if already
+  // (replaces "moves an open right-rail agent session into main"):
+  // the rule, clicking an agent opens its main session, focused if already
   // open. An open session is focused where it lives, never moved or copied.
   it("focuses an open right-rail agent session where it is (no move), and an explicit rail open moves a main one back, with zero duplicates", () => {
     const layout = makeLayoutHarness();
@@ -207,16 +207,16 @@ describe("openOrMoveBoundChatSurface", () => {
       layout,
       extensionId: "lens.nexus",
       targetRegion: "main",
-      params: { ...sideChatInput.params, target: "alpha-renamed" },
+      params: { ...sideChatInput.params, target: "ace-renamed" },
       chatBinding: binding,
-      title: "alpha-renamed",
+      title: "ace-renamed",
     });
     expect(focused).toBe("moved");
     expect(findSurfaceRegion(layout.state, sideId)).toBe("right");
     expect(layout.state.regions.right.activeSurfaceId).toBe(sideId);
     expect(layout.state.activeSurfaceId).toBe(sideId);
     expect(surfaceIdsInTree(layout.state.regions.main.tree)).not.toContain(sideId);
-    expect(layout.state.surfaces[sideId]?.title).toBe("alpha-renamed");
+    expect(layout.state.surfaces[sideId]?.title).toBe("ace-renamed");
     expect(allSurfaceIdsForSpecialist(layout.state)).toEqual([sideId]);
 
     // The user drags it into main (a tab move), then an explicit rail open
@@ -229,9 +229,9 @@ describe("openOrMoveBoundChatSurface", () => {
       layout,
       extensionId: "lens.nexus",
       targetRegion: "right",
-      params: { ...sideChatInput.params, target: "alpha-renamed" },
+      params: { ...sideChatInput.params, target: "ace-renamed" },
       chatBinding: binding,
-      title: "alpha-renamed",
+      title: "ace-renamed",
       openInputs: [sideChatInput],
     });
     expect(movedToRail).toBe("moved");
@@ -248,15 +248,15 @@ describe("openOrMoveBoundChatSurface", () => {
       extensionId: "lens.nexus",
       extensionSurfaceId: "nexus-conversation",
       surfaceId: "extension:lens.nexus:nexus-conversation:main",
-      title: "alpha",
+      title: "ace",
       placement: "tab",
       regionAffinity: "main",
       navProvenance: markNavDriven("to"),
       params: {
         mode: "session",
-        target: "alpha",
-        agentId: "a_alpha",
-        sessionId: "s_alpha",
+        target: "ace",
+        agentId: "a_ace",
+        sessionId: "s_ace",
         gatewayUrl: "http://127.0.0.1:4100",
       },
     });
@@ -268,7 +268,7 @@ describe("openOrMoveBoundChatSurface", () => {
       targetRegion: "right",
       params: { ...sideChatInput.params },
       chatBinding: binding,
-      title: "alpha",
+      title: "ace",
       openInputs: [sideChatInput],
     });
     expect(handled).toBe("moved");
@@ -290,7 +290,7 @@ describe("openOrMoveBoundChatSurface", () => {
       targetRegion: "main",
       params: { ...sideChatInput.params },
       chatBinding: binding,
-      title: "alpha",
+      title: "ace",
     });
     expect(movedToMain).toBe("moved");
     expect(layout.state.floating).toHaveLength(0);
@@ -307,7 +307,7 @@ describe("openOrMoveBoundChatSurface", () => {
         targetRegion: "main",
         params: { ...sideChatInput.params },
         chatBinding: binding,
-        title: "alpha",
+        title: "ace",
       }),
     ).toBe("not-found");
     expect(
@@ -317,7 +317,7 @@ describe("openOrMoveBoundChatSurface", () => {
         targetRegion: "right",
         params: { ...sideChatInput.params },
         chatBinding: binding,
-        title: "alpha",
+        title: "ace",
         openInputs: [sideChatInput],
       }),
     ).toBe("not-found");
@@ -362,7 +362,7 @@ describe("openOrMoveBoundChatSurface", () => {
       targetRegion: "right",
       params: { ...sideChatInput.params },
       chatBinding: binding,
-      title: "alpha",
+      title: "ace",
       openInputs: [sideChatInput],
     });
     expect(moved).toBe("refused");
@@ -392,7 +392,7 @@ describe("openOrMoveBoundChatSurface", () => {
       targetRegion: "right",
       params: { ...sideChatInput.params },
       chatBinding: binding,
-      title: "alpha",
+      title: "ace",
       openInputs: [sideChatInput],
     });
     expect(moved).toBe("moved");
@@ -421,15 +421,15 @@ describe("openOrMoveBoundChatSurface", () => {
       extensionId: "lens.nexus",
       extensionSurfaceId: "nexus-conversation",
       surfaceId: "extension:lens.nexus:nexus-conversation:main",
-      title: "alpha",
+      title: "ace",
       placement: "tab",
       regionAffinity: "main",
       navProvenance: markNavDriven("to"),
       params: {
         mode: "session",
-        target: "alpha",
-        agentId: "a_alpha",
-        sessionId: "s_alpha",
+        target: "ace",
+        agentId: "a_ace",
+        sessionId: "s_ace",
         gatewayUrl: "http://127.0.0.1:4100",
       },
     });
@@ -440,7 +440,7 @@ describe("openOrMoveBoundChatSurface", () => {
       targetRegion: "right",
       params: { ...sideChatInput.params },
       chatBinding: binding,
-      title: "alpha",
+      title: "ace",
       openInputs: [sideChatInput],
     });
     expect(moved).toBe("refused");
@@ -509,9 +509,9 @@ describe("openOrMoveBoundChatSurface", () => {
       layout: snapshotPort,
       extensionId: "lens.nexus",
       targetRegion: "right",
-      params: { ...sideChatInput.params, target: "alpha-renamed" },
+      params: { ...sideChatInput.params, target: "ace-renamed" },
       chatBinding: binding,
-      title: "alpha-renamed",
+      title: "ace-renamed",
       openInputs: [sideChatInput],
     });
 
@@ -519,14 +519,14 @@ describe("openOrMoveBoundChatSurface", () => {
     expect(updateSurfaceParamsSpy).not.toHaveBeenCalled();
     expect(closeSurfaceSpy).not.toHaveBeenCalled();
     expect(focusSurfaceSpy).not.toHaveBeenCalled();
-    expect(liveState.surfaces[opened.surfaceId]?.title).toBe("alpha");
+    expect(liveState.surfaces[opened.surfaceId]?.title).toBe("ace");
     expect(findSurfaceRegion(liveState, opened.surfaceId)).toBe("main");
   });
 
   it("PluginNavBridge refuses right-rail moves into an exclusive or locked-closed rail without falling through to openSurface (Hold 1)", () => {
     const disposeResolver = registerChatPaneBindingResolver({
       id: "lens.nexus.conversation",
-      resolve: (b) => ({ binding: b, chatId: "a_alpha/s_alpha" }),
+      resolve: (b) => ({ binding: b, chatId: "a_ace/s_ace" }),
     });
     registerBundledExtension(
       {
@@ -604,7 +604,7 @@ describe("openOrMoveBoundChatSurface", () => {
           extensionId: "lens.nexus",
           extensionSurfaceId: "nexus-conversation",
           surfaceId: "extension:lens.nexus:nexus-conversation:main",
-          title: "alpha",
+          title: "ace",
           placement: "tab",
           regionAffinity: "main",
           navProvenance: markNavDriven("to"),
@@ -621,7 +621,7 @@ describe("openOrMoveBoundChatSurface", () => {
               surfaceId: "nexus-side-chat",
               params: { ...sideChatInput.params },
               placement: {
-                title: "alpha",
+                title: "ace",
                 chatBinding: binding,
                 moveToRegion: true,
               },
@@ -646,7 +646,7 @@ describe("openOrMoveBoundChatSurface", () => {
               surfaceId: "nexus-side-chat",
               params: { ...sideChatInput.params },
               placement: {
-                title: "alpha",
+                title: "ace",
                 chatBinding: binding,
                 moveToRegion: true,
               },
@@ -668,9 +668,9 @@ describe("openOrMoveBoundChatSurface", () => {
     const layout = makeLayoutHarness();
     const unboundParams = {
       mode: "session",
-      target: "alpha",
-      agentId: "a_alpha",
-      sessionId: "s_alpha",
+      target: "ace",
+      agentId: "a_ace",
+      sessionId: "s_ace",
       gatewayUrl: "http://127.0.0.1:4100",
     };
     const mainSingletonId = layout.openSurface({
@@ -678,7 +678,7 @@ describe("openOrMoveBoundChatSurface", () => {
       extensionId: "lens.nexus",
       extensionSurfaceId: "nexus-conversation",
       surfaceId: "extension:lens.nexus:nexus-conversation:main",
-      title: "alpha",
+      title: "ace",
       placement: "tab",
       regionAffinity: "main",
       navProvenance: markNavDriven("to"),
@@ -688,7 +688,7 @@ describe("openOrMoveBoundChatSurface", () => {
       kind: "extension",
       extensionId: "lens.nexus",
       extensionSurfaceId: "nexus-conversation",
-      title: "alpha",
+      title: "ace",
       placement: "tab",
       regionAffinity: "main",
       params: unboundParams,
@@ -701,7 +701,7 @@ describe("openOrMoveBoundChatSurface", () => {
       targetRegion: "right",
       params: { ...sideChatInput.params },
       chatBinding: binding,
-      title: "alpha",
+      title: "ace",
       openInputs: [sideChatInput],
     });
 
@@ -722,7 +722,7 @@ describe("openOrMoveBoundChatSurface", () => {
       extensionId: "lens.nexus",
       extensionSurfaceId: "nexus-conversation",
       surfaceId: "extension:lens.nexus:nexus-conversation:main",
-      title: "alpha",
+      title: "ace",
       placement: "tab",
       regionAffinity: "main",
       navProvenance: markNavDriven("to"),
@@ -737,7 +737,7 @@ describe("openOrMoveBoundChatSurface", () => {
       targetRegion: "right",
       params: { ...sideChatInput.params },
       chatBinding: binding,
-      title: "alpha",
+      title: "ace",
       openInputs: [sideChatInput],
     });
 
@@ -774,7 +774,7 @@ describe("openOrMoveBoundChatSurface", () => {
       extensionId: "lens.nexus",
       extensionSurfaceId: "nexus-conversation",
       surfaceId: "extension:lens.nexus:nexus-conversation:main",
-      title: "alpha",
+      title: "ace",
       placement: "tab",
       regionAffinity: "main",
       navProvenance: markNavDriven("to"),
@@ -788,7 +788,7 @@ describe("openOrMoveBoundChatSurface", () => {
       targetRegion: "right",
       params: { ...sideChatInput.params },
       chatBinding: binding,
-      title: "alpha",
+      title: "ace",
       openInputs: [sideChatInput],
     });
     expect(exclusiveOutcome).toBe("refused");
@@ -805,7 +805,7 @@ describe("openOrMoveBoundChatSurface", () => {
       extensionId: "lens.nexus",
       extensionSurfaceId: "nexus-conversation",
       surfaceId: "extension:lens.nexus:nexus-conversation:main",
-      title: "alpha",
+      title: "ace",
       placement: "tab",
       regionAffinity: "main",
       navProvenance: markNavDriven("to"),
@@ -820,7 +820,7 @@ describe("openOrMoveBoundChatSurface", () => {
       targetRegion: "right",
       params: { ...sideChatInput.params },
       chatBinding: binding,
-      title: "alpha",
+      title: "ace",
       openInputs: [sideChatInput],
     });
     expect(lockedOutcome).toBe("refused");
@@ -841,15 +841,15 @@ describe("openOrMoveBoundChatSurface", () => {
       layout: railLayout,
       extensionId: "lens.nexus",
       targetRegion: "right",
-      params: { ...sideChatInput.params, target: "alpha-rail" },
+      params: { ...sideChatInput.params, target: "ace-rail" },
       chatBinding: binding,
-      title: "alpha-rail",
+      title: "ace-rail",
       openInputs: [sideChatInput],
     });
     expect(movedToRail).toBe("moved");
     expect(railLayout.state.floating).toHaveLength(0);
     expect(findSurfaceRegion(railLayout.state, sideIdRail)).toBe("right");
-    expect(railLayout.state.surfaces[sideIdRail]?.title).toBe("alpha-rail");
+    expect(railLayout.state.surfaces[sideIdRail]?.title).toBe("ace-rail");
     expect(allSurfaceIdsForSpecialist(railLayout.state)).toEqual([sideIdRail]);
 
     // 2) Floating bound nexus-side-chat -> Open in main
@@ -862,14 +862,14 @@ describe("openOrMoveBoundChatSurface", () => {
       layout: mainLayout,
       extensionId: "lens.nexus",
       targetRegion: "main",
-      params: { ...sideChatInput.params, target: "alpha-main" },
+      params: { ...sideChatInput.params, target: "ace-main" },
       chatBinding: binding,
-      title: "alpha-main",
+      title: "ace-main",
     });
     expect(movedToMain).toBe("moved");
     expect(mainLayout.state.floating).toHaveLength(0);
     expect(findSurfaceRegion(mainLayout.state, sideIdMain)).toBe("main");
-    expect(mainLayout.state.surfaces[sideIdMain]?.title).toBe("alpha-main");
+    expect(mainLayout.state.surfaces[sideIdMain]?.title).toBe("ace-main");
     expect(allSurfaceIdsForSpecialist(mainLayout.state)).toEqual([sideIdMain]);
   });
 
@@ -880,7 +880,7 @@ describe("openOrMoveBoundChatSurface", () => {
       extensionId: "lens.nexus",
       extensionSurfaceId: "nexus-conversation",
       surfaceId: "extension:lens.nexus:nexus-conversation:main",
-      title: "alpha",
+      title: "ace",
       placement: "tab",
       regionAffinity: "main",
       navProvenance: markNavDriven("to"),
@@ -893,23 +893,23 @@ describe("openOrMoveBoundChatSurface", () => {
       layout,
       extensionId: "lens.nexus",
       targetRegion: "main",
-      params: { ...sideChatInput.params, target: "alpha-docked" },
+      params: { ...sideChatInput.params, target: "ace-docked" },
       chatBinding: binding,
-      title: "alpha-docked",
+      title: "ace-docked",
     });
 
     expect(movedToMain).toBe("moved");
     expect(layout.state.floating).toHaveLength(0);
     expect(findSurfaceRegion(layout.state, mainConvId)).toBe("main");
-    expect(layout.state.surfaces[mainConvId]?.title).toBe("alpha-docked");
+    expect(layout.state.surfaces[mainConvId]?.title).toBe("ace-docked");
     expect(allSurfaceIdsForSpecialist(layout.state)).toEqual([mainConvId]);
   });
 
   it.each(["unbound-conversation", "bound-side-chat"] as const)(
-    // T-910: a floating BOUND chat is the same thing already open, so it is
+    // a floating BOUND chat is the same thing already open, so it is
     // focused where it floats (not docked; main and history unchanged). The
     // unbound legacy conversation still docks into main and records history.
-    "opening a floating %s through PluginNavBridge: unbound docks into main and records Back/Forward (T-638 R4 P2); bound is focused in its float (T-910)",
+    "opening a floating %s through PluginNavBridge: unbound docks into main and records Back/Forward; bound is focused in its float",
     async (variant) => {
       const nextAnimationFrame = () =>
         new Promise<void>((resolve) => {
@@ -918,7 +918,7 @@ describe("openOrMoveBoundChatSurface", () => {
 
       const disposeResolver = registerChatPaneBindingResolver({
         id: "lens.nexus.conversation",
-        resolve: (b) => ({ binding: b, chatId: "a_alpha/s_alpha" }),
+        resolve: (b) => ({ binding: b, chatId: "a_ace/s_ace" }),
       });
       registerBundledExtension(
         {
@@ -1024,7 +1024,7 @@ describe("openOrMoveBoundChatSurface", () => {
               extensionId: "lens.nexus",
               extensionSurfaceId: "nexus-conversation",
               surfaceId: "extension:lens.nexus:nexus-conversation:main",
-              title: "alpha",
+              title: "ace",
               placement: "tab",
               regionAffinity: "main",
               navProvenance: markNavDriven("to"),
@@ -1044,8 +1044,8 @@ describe("openOrMoveBoundChatSurface", () => {
         expect(layout.getState!().regions.main.activeSurfaceId).toBe(dashboardId);
         expect(navigation.canGoBack).toBe(false);
 
-        const updatedParams = { ...sideChatInput.params, target: `alpha-${variant}` };
-        const updatedTitle = `alpha-${variant}`;
+        const updatedParams = { ...sideChatInput.params, target: `ace-${variant}` };
+        const updatedTitle = `ace-${variant}`;
         act(() => {
           window.dispatchEvent(
             new CustomEvent("lens:plugin-nav-open-surface", {
@@ -1068,7 +1068,7 @@ describe("openOrMoveBoundChatSurface", () => {
 
         const afterDock = layout.getState!();
         if (variant === "bound-side-chat") {
-          // Replaces the docking assertions for the bound chat (T-910).
+          // Replaces the docking assertions for the bound chat.
           expect(afterDock.floating.map((f) => f.ref.surfaceId)).toEqual([poppedChatId]);
           expect(afterDock.activeSurfaceId).toBe(poppedChatId);
           expect(afterDock.regions.main.activeSurfaceId).toBe(dashboardId);
@@ -1333,18 +1333,18 @@ describe("openOrMoveBoundChatSurface", () => {
         companionOf: { extensionId: "lens.nexus", extensionSurfaceId: "nexus" },
         exit: { kind: "close-surface", surfaceId: "extension:lens.nexus:nexus-pane:right" },
       });
-      const dmParams = { ...sideChatInput.params, mode: "dm", target: "alpha@test-peer", node: "test-peer" };
+      const dmParams = { ...sideChatInput.params, mode: "dm", target: "ace@test-peer", node: "test-peer" };
       const dmBinding = {
         resolverId: "lens.nexus.conversation",
         target: dmParams,
-        bindingRef: { subject: { kind: "lens.plugins.nexus.dm", id: "alpha@test-peer" } },
+        bindingRef: { subject: { kind: "lens.plugins.nexus.dm", id: "ace@test-peer" } },
       };
       const dmConvInput: SurfaceOpenInput = {
         kind: "extension",
         extensionId: "lens.nexus",
         extensionSurfaceId: "nexus-conversation",
-        surfaceId: "extension:lens.nexus:nexus-conversation:right:chat-alpha",
-        title: "alpha",
+        surfaceId: "extension:lens.nexus:nexus-conversation:right:chat-ace",
+        title: "ace",
         placement: "tab",
         regionAffinity: "right",
         params: dmParams,
@@ -1352,7 +1352,7 @@ describe("openOrMoveBoundChatSurface", () => {
       };
       const floatingDmId = layout.openSurface({
         ...dmConvInput,
-        surfaceId: "extension:lens.nexus:nexus-conversation:main:chat-alpha",
+        surfaceId: "extension:lens.nexus:nexus-conversation:main:chat-ace",
         regionAffinity: "main",
         navProvenance: markNavDriven("to"),
       });
@@ -1371,7 +1371,7 @@ describe("openOrMoveBoundChatSurface", () => {
         targetRegion: "right",
         params: dmParams,
         chatBinding: dmBinding,
-        title: "alpha",
+        title: "ace",
         openInputs: [dmConvInput],
       });
 
@@ -1871,18 +1871,18 @@ describe("openOrMoveBoundChatSurface", () => {
       companionOf: { extensionId: "lens.nexus", extensionSurfaceId: "nexus" },
       exit: { kind: "close-surface", surfaceId: "extension:lens.nexus:nexus-pane:right" },
     });
-    const dmParams = { ...sideChatInput.params, mode: "dm", target: "alpha@test-peer", node: "test-peer" };
+    const dmParams = { ...sideChatInput.params, mode: "dm", target: "ace@test-peer", node: "test-peer" };
     const dmBinding = {
       resolverId: "lens.nexus.conversation",
       target: dmParams,
-      bindingRef: { subject: { kind: "lens.plugins.nexus.dm", id: "alpha@test-peer" } },
+      bindingRef: { subject: { kind: "lens.plugins.nexus.dm", id: "ace@test-peer" } },
     };
     const tiledMainDmId = layout.split(homeId, {
       kind: "extension",
       extensionId: "lens.nexus",
       extensionSurfaceId: "nexus-conversation",
       surfaceId: "extension:lens.nexus:nexus-conversation:main:split-1",
-      title: "alpha",
+      title: "ace",
       placement: "tab",
       regionAffinity: "main",
       params: dmParams,
@@ -1893,7 +1893,7 @@ describe("openOrMoveBoundChatSurface", () => {
       extensionId: "lens.nexus",
       extensionSurfaceId: "nexus-conversation",
       surfaceId: "extension:lens.nexus:nexus-conversation:main:split-2",
-      title: "alpha",
+      title: "ace",
       placement: "tab",
       regionAffinity: "main",
       params: dmParams,
@@ -1908,7 +1908,7 @@ describe("openOrMoveBoundChatSurface", () => {
       targetRegion: "right",
       params: dmParams,
       chatBinding: dmBinding,
-      title: "alpha",
+      title: "ace",
     });
 
     expect(outcome).toBe("moved");
@@ -1997,18 +1997,18 @@ describe("openOrMoveBoundChatSurface", () => {
         surfaceId: "extension:lens.other:exclusive-inspector:right",
       },
     });
-    const dmParams = { ...sideChatInput.params, mode: "dm", target: "alpha@test-peer", node: "test-peer" };
+    const dmParams = { ...sideChatInput.params, mode: "dm", target: "ace@test-peer", node: "test-peer" };
     const dmBinding = {
       resolverId: "lens.nexus.conversation",
       target: dmParams,
-      bindingRef: { subject: { kind: "lens.plugins.nexus.dm", id: "alpha@test-peer" } },
+      bindingRef: { subject: { kind: "lens.plugins.nexus.dm", id: "ace@test-peer" } },
     };
     const dmId = layoutClosedOther.openSurface({
       kind: "extension",
       extensionId: "lens.nexus",
       extensionSurfaceId: "nexus-conversation",
-      surfaceId: "extension:lens.nexus:nexus-conversation:main:dm-alpha",
-      title: "alpha",
+      surfaceId: "extension:lens.nexus:nexus-conversation:main:dm-ace",
+      title: "ace",
       placement: "tab",
       regionAffinity: "main",
       navProvenance: markNavDriven("to"),
@@ -2025,7 +2025,7 @@ describe("openOrMoveBoundChatSurface", () => {
         targetRegion: "right",
         params: dmParams,
         chatBinding: dmBinding,
-        title: "alpha",
+        title: "ace",
       }),
     ).toBe("refused");
     expect(findSurfaceRegion(layoutClosedOther.state, dmId)).toBe("main");
@@ -2056,14 +2056,14 @@ describe("openOrMoveBoundChatSurface", () => {
         targetRegion: "right",
         params: dmParams,
         chatBinding: dmBinding,
-        title: "alpha",
+        title: "ace",
         openInputs: [
           {
             kind: "extension",
             extensionId: "lens.nexus",
             extensionSurfaceId: "nexus-conversation",
-            surfaceId: "extension:lens.nexus:nexus-conversation:right:dm-alpha",
-            title: "alpha",
+            surfaceId: "extension:lens.nexus:nexus-conversation:right:dm-ace",
+            title: "ace",
             placement: "tab",
             regionAffinity: "right",
             params: dmParams,

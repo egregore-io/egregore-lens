@@ -15,7 +15,7 @@ that exact selected path in this visit (``record_visit_read``), its target is
 not restricted by Lens's internal project-home rules (``<data home>/projects/``)
 and no covering most-specific C44 workspace link marks its folder read-only.
 Any ordinary file the user opens outside linked folders is editable by the
-user (T-578); agent access rules remain separate and unchanged. When several
+user; agent access rules remain separate and unchanged. When several
 projects link the same folder and any of them is read-only, editing is denied,
 in any row order: no project is distinguished in Files. The selected path stays
 distinct from the resolved preview, so a link is still declined.
@@ -40,7 +40,7 @@ only if a new file and folder sync succeeds, never by a matching read alone,
 and never renames again. The rename is not compare-and-set: a write by another
 program between the final check and the rename is replaced (stated in C30).
 
-Whole text (T-517). The opened text crosses the Electron bridge whole or not
+Whole text. The opened text crosses the Electron bridge whole or not
 at all; a save whose text carries more of the bridge's truncation notes than
 the opened file did is a shortened preview coming back, and is refused
 (``incomplete``) before anything is staged.
@@ -89,7 +89,7 @@ from lens.schemas import (
 # Same bound as the Files preview: a larger file never reaches the editor whole.
 # It bounds the opened file, the current file at save, and the bytes written.
 MAX_EDIT_BYTES = 2 * 1024 * 1024
-# Binary workspace editor cap (T-519 / T-584): staged privately on disk so
+# Binary workspace editor cap: staged privately on disk so
 # multi-megabyte binary packages never cross the Electron JSON stdio bridge.
 MAX_BINARY_EDIT_BYTES = 50 * 1024 * 1024
 MAX_BINARY_CHUNK_BYTES = 1024 * 1024
@@ -326,7 +326,7 @@ def _link_reason(canonical: str, selected: str | None = None) -> str | None:
     """Why current project or link restrictions do not let this file be edited, or None.
 
     Files outside Lens's internal projects home and outside any read-only linked
-    folder are editable by the user (T-578). Inside C44 linked folders, the most
+    folder are editable by the user. Inside C44 linked folders, the most
     specific covering links decide; when several (one folder linked by several
     projects) disagree and any is read-only, editing is denied: Files names no
     project.
@@ -361,7 +361,7 @@ _MOCKUP_EDIT_RE = re.compile(r"^(?P<base>.+?)-edit-(?P<n>\d{1,6})(?P<ext>\.html?
 
 
 def _mockup_edit_copy(canonical: str, dest: str | None) -> bool:
-    """T-1773: Mock-ups' "Save as new version" may create one new file beside a reviewed page in a
+    """Mock-ups' "Save as new version" may create one new file beside a reviewed page in a
     project's own ``mockups/`` folder: ``<stem>-edit-N.html`` or its ``<stem>-edit-N.html.edits.json``.
 
     Only that. The source is an existing HTML page directly in ``<projects>/<id>/mockups/`` or one folder
@@ -396,7 +396,7 @@ def _mockup_edit_copy(canonical: str, dest: str | None) -> bool:
 
 def _copy_link_reason(canonical: str, selected: str | None, dest: str | None) -> str | None:
     """`_link_reason` for a new sibling copy: a Mock-ups edit version is admitted in a project's mockups
-    folder (T-1773); a read-only link covering the folder still refuses it."""
+    folder; a read-only link covering the folder still refuses it."""
     if _mockup_edit_copy(canonical, dest):
         covering = [
             trust.strip().lower()
@@ -920,7 +920,7 @@ def save_file_edit(
         if grant.visit_id is not None and visit_id != grant.visit_id:
             return _refused(requested, "retired", f"This edit belongs to an earlier visit of {name}. {_KEEP} Copy it, then edit the file again.")
         if count_transport_truncation_markers(content) > grant.transport_markers:
-            # Defence in depth (T-517): the baseline crosses to the editor whole
+            # Defence in depth: the baseline crosses to the editor whole
             # or not at all, but a text carrying the bridge's truncation note is
             # a shortened copy, and saving it would cut the file's tail.
             return _refused(
@@ -1776,7 +1776,7 @@ def _record_copy(
     return result
 
 
-# --- binary edit (C30 binary-safe seam, 50 MiB cap: T-584 / T-519) -------------
+# --- binary edit (C30 binary-safe seam, 50 MiB cap) -------------
 
 
 def _uploaded_binary_declined(path: str, reason: str) -> WorkspaceBinaryFileEditBeginResult:

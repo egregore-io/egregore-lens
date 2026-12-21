@@ -1,4 +1,4 @@
-"""Semantic + lexical ticket duplicate detection, derived vector cache, and non-destructive archive (T-1335, T-1757).
+"""Semantic + lexical ticket duplicate detection, derived vector cache, and non-destructive archive.
 
 Product data lives in ``ui-cache.sqlite3`` (``action_items`` archive columns,
 ``action_item_links``, ``board_links``, ``action_item_updates``). The vector/FTS

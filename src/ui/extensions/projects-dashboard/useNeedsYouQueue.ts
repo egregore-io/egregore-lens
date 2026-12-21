@@ -22,7 +22,7 @@ export type NeedsYouQueue = Readonly<{
   counts: NeedsYouCounts;
   error: string | null;
   refetch(): void;
-  /** Done/dismiss for an item; Done on an action item is verified and tells the agent (T-1649). Null without a door. */
+  /** Done/dismiss for an item; Done on an action item is verified and tells the agent. Null without a door. */
   resolve: ((input: NeedsYouResolveInput) => Promise<NeedsYouResolveResult>) | null;
 }>;
 
@@ -42,7 +42,7 @@ function readNotice(detail: unknown): NeedsYouNotice | null {
 }
 
 /**
- * The cross-project Needs-you list (T-1638), oldest first. Read once, then
+ * The cross-project Needs-you list, oldest first. Read once, then
  * again on every `lens:needs-you-refresh`; `onNotify` runs only for
  * `lens:needs-you-notify` (a new or superseded item), after the list it names
  * has been read again.

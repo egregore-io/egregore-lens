@@ -30,7 +30,7 @@ export const DOC = [
   "",
   "| Step | Owner |",
   "| ---- | ----- |",
-  "| Build | Alpha |",
+  "| Build | Ace |",
   "| Test | Grace |",
   "",
   "> | A | B |",

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Bravo's round-two display controls (bravo-witnesses-round2), kept verbatim as the required behaviour.
+// Reviewer's round-two display controls (reviewer-witnesses-round2), kept verbatim as the required behaviour.
 import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { installLensRuntime } from "@/runtime/LensRuntimeProvider";

@@ -1,4 +1,4 @@
-"""Lens event bus (T-1170): Lens's own transient delivery queue with lanes.
+"""Lens event bus: Lens's own transient delivery queue with lanes.
 
 One process-wide :class:`LaneBus` per data home. Plugins reach it only through
 ``host.lanes`` (gated by their manifest's ``lanes`` / ``laneUses``).

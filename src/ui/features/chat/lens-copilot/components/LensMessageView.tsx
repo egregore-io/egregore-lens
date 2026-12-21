@@ -104,6 +104,7 @@ export function LensMessageView({
   // large streaming chunk doesn't read a stale "far from bottom" height.
   const pinnedRef = useRef(true);
   const lastScrollTop = useRef(0);
+  const lastScrollHeight = useRef(0);
   const wasHiddenRef = useRef(false);
   const seenOutgoingIdsRef = useRef<Set<string> | null>(null);
   const scrollControllerRef = useRef<ChatScrollController | null>(null);
@@ -146,7 +147,7 @@ export function LensMessageView({
 
   // Defer large transcript row-array updates through React's concurrent scheduler
   // so 300-row hydrations time-slice cleanly without blocking input, while still
-  // committing the full initial screenful in one atomic DOM commit (T-1838/T-1909).
+  // committing the full initial screenful in one atomic DOM commit.
   const liveViewInput = useMemo(
     () => ({
       threadKey,
@@ -159,9 +160,15 @@ export function LensMessageView({
   );
   const deferredViewInput = useDeferredValue(liveViewInput);
   const sameDeferredThread = deferredViewInput.threadKey === threadKey;
-  const deferredRowsAligned =
-    sameDeferredThread && deferredViewInput.rows === viewModel.rows;
-  const activeRows = sameDeferredThread ? deferredViewInput.rows : EMPTY_ROWS;
+  // On chat switch, keep warm/initial pages (<= 100 rows) synchronous so a
+  // seen chat never flashes EMPTY_ROWS ("Start with an instruction.") for one
+  // frame before React flushes the deferred value.
+  const activeRows = sameDeferredThread
+    ? deferredViewInput.rows
+    : viewModel.rows.length <= 100
+      ? viewModel.rows
+      : EMPTY_ROWS;
+  const deferredRowsAligned = activeRows === viewModel.rows;
 
   const turns = useMemo(
     () =>
@@ -183,26 +190,42 @@ export function LensMessageView({
     ],
   );
 
-  // T-1823 / T-1838: measure viewport height and render enough newest turns to
+  // measure viewport height and render enough newest turns to
   // fill the first screenful in ONE commit (batches of 5 up to 20, falling back
   // to 20 when layout height is 0), pinned bottom-up, paging older turns on scroll-up.
+  // Keep the initial turn limit monotonic per threadKey so viewport twitches
+  // (e.g. phone chrome/drawer resize or +1 live row) never shrink 10 -> 5 -> 10.
   const initialScreenfulCount = useMemo(
     () => computeInitialScreenfulTurnCount(turns, viewportHeight, contentWidth),
     [contentWidth, turns, viewportHeight],
   );
+  const latchedInitialLimitRef = useRef<{ threadKey: string; limit: number }>({
+    threadKey,
+    limit: 0,
+  });
+  if (latchedInitialLimitRef.current.threadKey !== threadKey) {
+    latchedInitialLimitRef.current = { threadKey, limit: 0 };
+  }
+  const effectiveInitialCount =
+    turns.length > 0
+      ? Math.max(latchedInitialLimitRef.current.limit, initialScreenfulCount)
+      : initialScreenfulCount;
+  if (turns.length > 0 && effectiveInitialCount > latchedInitialLimitRef.current.limit) {
+    latchedInitialLimitRef.current.limit = effectiveInitialCount;
+  }
   const [turnWindow, setTurnWindow] = useState<{
     threadKey: string;
     limit: number;
     userExpanded: boolean;
   }>(() => ({
     threadKey,
-    limit: initialScreenfulCount,
+    limit: effectiveInitialCount,
     userExpanded: false,
   }));
   const visibleTurnLimit =
     turnWindow.threadKey === threadKey && turnWindow.userExpanded
-      ? turnWindow.limit
-      : initialScreenfulCount;
+      ? Math.max(effectiveInitialCount, turnWindow.limit)
+      : effectiveInitialCount;
   const {
     turns: visibleTurns,
     hiddenBeforeCount,
@@ -322,11 +345,12 @@ export function LensMessageView({
       // Both paths have a full-height wrapper. A virtual scrollToIndex would
       // keep reconciling on later frames, even after a reader scrolled away.
       // Read scrollHeight/clientHeight before writing scrollTop so we avoid a
-      // write-then-read forced layout flush (T-1909).
+      // write-then-read forced layout flush.
       const height = scrollEl.scrollHeight;
       const maxTop = Math.max(0, height - scrollEl.clientHeight);
       scrollEl.scrollTop = height;
       lastScrollTop.current = maxTop;
+      lastScrollHeight.current = height;
     },
     [scrollEl, activeRows.length],
   );
@@ -334,7 +358,7 @@ export function LensMessageView({
   // Measure content width AND viewport height synchronously before first paint
   // (useLayoutEffect) so narrow panes/phones never flash at the 720px default
   // and the first screenful turn count matches the live viewport height.
-  // T-648: Defer width re-measurement while a split drag is active, then flush once
+  // Defer width re-measurement while a split drag is active, then flush once
   // when the drag finishes so transcripts never storm-rerender at 180 Hz.
   useLayoutEffect(() => {
     const column = contentRef.current;
@@ -376,10 +400,10 @@ export function LensMessageView({
       }
       measure();
     };
-    // Both phone and desktop initialize viewportHeight/contentWidth from
-    // documentElement on mount; skip forcing synchronous layout inside commit
-    // when ResizeObserver will deliver exact contentRect on the layout pass.
-    if (typeof ResizeObserver === "undefined") {
+    // Measure live column width and scroller height synchronously before first
+    // paint so narrow/phone viewports never flash at window.innerHeight or
+    // 720px default and jump once ResizeObserver delivers contentRect.
+    if (column.clientWidth > 0 || scrollEl.clientHeight > 0 || typeof ResizeObserver === "undefined") {
       measure();
     }
     const observer = new ResizeObserver(onResize);
@@ -533,12 +557,26 @@ export function LensMessageView({
   useLayoutEffect(() => {
     if (!scrollEl) return;
     lastScrollTop.current = scrollEl.scrollTop;
+    lastScrollHeight.current = scrollEl.scrollHeight;
     let towardEnd: { until: number; height: number; viewport: number } | undefined;
     let touchY: number | undefined;
     const applyUserScrollPosition = (scrollTop: number, previousTop: number) => {
       const { scrollHeight, clientHeight } = scrollEl;
+      const previousHeight = lastScrollHeight.current;
+      lastScrollHeight.current = scrollHeight;
       if (!isNearBottom(scrollHeight, scrollTop, clientHeight, BOTTOM_ROUNDING_PX)) {
-        follow(false);
+        // While pinned at the bottom, a browser-emitted downward scrollTop shift
+        // during content/occlusion expansion (e.g. lazy Markdown hydration before
+        // ResizeObserver runs) is not an upward user scroll-away.
+        const isGrowthAnchorShift =
+          pinnedRef.current &&
+          previousTop > 0 &&
+          scrollTop > previousTop &&
+          previousHeight > 0 &&
+          scrollHeight > previousHeight;
+        if (!isGrowthAnchorShift) {
+          follow(false);
+        }
       } else if (
         towardEnd && scrollTop > previousTop && performance.now() < towardEnd.until &&
         scrollHeight === towardEnd.height && clientHeight === towardEnd.viewport
@@ -972,7 +1010,7 @@ export function LensMessageView({
   // Re-pin and scroll to the bottom whenever the operator submits a new local
   // outgoing message in this pane (e.g. after mobile keyboard/DPR unpin).
   // Run in passive useEffect so smooth scroll measurement never forces a
-  // synchronous layout flush inside the Send click commit (T-1909).
+  // synchronous layout flush inside the Send click commit.
   useEffect(() => {
     const currentSentIds = new Set<string>();
     for (const msg of viewModel.messages) {
@@ -1167,7 +1205,7 @@ export function LensMessageView({
   );
 
   // "Expand all" is scoped to ONE group: it opens that group plus every
-  // call inside it — never the whole transcript (Owner, 2026-07-05).
+  // call inside it — never the whole transcript.
   const isToolGroupFullyOpen = useCallback(
     (group: ToolCallGroup) =>
       toolLayout.openGroups.has(group.id) &&

@@ -501,7 +501,7 @@ class QueueCommand(WireModel):
     created_at: int = Field(default=0, alias="createdAt")
     error: str | None = None
     error_code: StrictInt | None = Field(default=None, alias="errorCode", ge=-2147483648, le=2147483647)
-    # T-1021: the Gateway's structured terminal reason (error_json.reason), e.g.
+    # the Gateway's structured terminal reason (error_json.reason), e.g.
     # "interrupted" for a prompt Stop cut off before any reply. A malformed value
     # is dropped, never a reason to refuse the whole queue read.
     error_reason: str | None = Field(
@@ -639,6 +639,16 @@ class QueueSnapshot(WireModel):
         return self
 
 
+class DeliveryConfirmation(WireModel):
+    session_id: StrictStr = Field(alias="sessionId", min_length=1)
+    client_message_id: StrictStr = Field(alias="clientMessageId", min_length=1)
+    confirmed_by: StrictStr = Field(alias="confirmedBy", min_length=1)
+    tier: StrictStr | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    state: Literal["sent", "delivered", "completed", "in_context", "accepted"] = "sent"
+
+
 class PromptOutcome(WireModel):
     disposition: Literal["acknowledged", "ack_pending_uncertain", "terminal_uncertain"]
     session_id: StrictStr = Field(alias="sessionId", min_length=1)
@@ -652,6 +662,9 @@ class PromptOutcome(WireModel):
     queue_terminal: QueueCommand | None = Field(
         default=None, alias="queueTerminal", exclude_if=lambda value: value is None
     )
+    delivery: DeliveryConfirmation | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     source_generation: StrictStr | None = Field(
         default=None, alias="sourceGeneration", exclude_if=lambda value: value is None
     )
@@ -659,7 +672,8 @@ class PromptOutcome(WireModel):
     @model_validator(mode="after")
     def validate_evidence(self):
         evidence = [
-            item for item in (self.receipt, self.terminal, self.queue_terminal)
+            item
+            for item in (self.receipt, self.terminal, self.queue_terminal, self.delivery)
             if item is not None
         ]
         if self.disposition == "ack_pending_uncertain":
@@ -686,7 +700,11 @@ class PromptOutcome(WireModel):
             self.terminal.error.get("code") if self.terminal and self.terminal.error
             else self.queue_terminal.error_code if self.queue_terminal else None
         )
-        uncertain = item.state == "failed" and code == -32011
+        uncertain = (
+            not isinstance(item, DeliveryConfirmation)
+            and item.state == "failed"
+            and code == -32011
+        )
         if uncertain != (self.disposition == "terminal_uncertain"):
             raise ValueError("terminal uncertainty requires structured durable code")
         return self

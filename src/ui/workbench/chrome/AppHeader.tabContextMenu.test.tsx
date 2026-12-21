@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-598: Right-rail tab context menu targeting, pointer-hit / clipped-tab
+// Right-rail tab context menu targeting, pointer-hit / clipped-tab
 // guards, "Move to center" label, and single-surface move behavior.
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -313,7 +313,7 @@ function mockRect(el: HTMLElement, rect: { left: number; top: number; width: num
 
 describe("right-rail tab context menu targeting", () => {
   it("right-clicking nel opens nel's menu with Move to center and moves only nel to main", async () => {
-    const names = ["Von", "Orbit", "nel", "ivory", "rover"] as const;
+    const names = ["Von", "Observer", "nel", "intern", "scout"] as const;
     const { current, idsByName } = mountRightRailTabs(names);
 
     const nelTab = screen.getByRole("tab", { name: /nel/i });
@@ -333,13 +333,13 @@ describe("right-rail tab context menu targeting", () => {
     expect(state.regions.main.activeSurfaceId).toBe(idsByName.nel);
     expect(surfaceIdsInTree(state.regions.main.tree)).toContain(idsByName.nel);
     expect(surfaceIdsInTree(state.regions.right.tree)).not.toContain(idsByName.nel);
-    for (const survivor of ["Von", "Orbit", "ivory", "rover"] as const) {
+    for (const survivor of ["Von", "Observer", "intern", "scout"] as const) {
       expect(surfaceIdsInTree(state.regions.right.tree)).toContain(idsByName[survivor]);
     }
     expect(surfaceIdsInTree(state.regions.main.tree)).not.toContain(idsByName.Von);
   });
 
-  // T-910 r2 (Owner, 134eb14b3): the menu's header and its move items read the
+  // (Operator, 134eb14b3): the menu's header and its move items read the
   // tab's placement from ONE lookup (the layout), and every tab menu has
   // both "Move to center" and "Move to right rail".
   it("a tab in the right rail: the header says right rail, Move to center is enabled, Move to right rail is disabled", async () => {
@@ -356,7 +356,7 @@ describe("right-rail tab context menu targeting", () => {
     expect(surfaceIdsInTree(current().state.regions.right.tree)).toContain(idsByName.nel);
   });
 
-  // T-910 r2 (Owner, item 4): a tab elsewhere tabs into main deliberately,
+  // (Operator, item 4): a tab elsewhere tabs into main deliberately,
   // beside main's one thing, from its own menu.
   it("a tab in the right rail: Open as tab in main adds it beside main's one thing", async () => {
     const { current, idsByName } = mountRightRailTabs(["Von", "nel"]);
@@ -375,12 +375,12 @@ describe("right-rail tab context menu targeting", () => {
   });
 
   it("never opens a menu for a clipped/scrolled-off tab, mismatched elementFromPoint, Session, +, or empty strip", () => {
-    const names = ["Von", "Orbit", "nel", "ivory", "rover"] as const;
+    const names = ["Von", "Observer", "nel", "intern", "scout"] as const;
     mountRightRailTabs(names);
 
     const strip = document.querySelector<HTMLElement>(".lens-header-side-tabs")!;
     const vonTab = screen.getByRole("tab", { name: /Von/i });
-    const integratorTab = screen.getByRole("tab", { name: /Orin/i });
+    const integratorTab = screen.getByRole("tab", { name: /Observer/i });
     const nelTab = screen.getByRole("tab", { name: /nel/i });
     // The ⓘ Brief tab is only in the strip while a chat owns the main window.
     const sessionTab = screen.queryByRole("tab", { name: "Session" });
@@ -395,7 +395,7 @@ describe("right-rail tab context menu targeting", () => {
     fireEvent.contextMenu(vonTab, { clientX: 140, clientY: 16 });
     expect(screen.queryByRole("menu")).toBeNull();
 
-    // 2. Clipped left portion of partially scrolled Orbit (x=190 < strip.left=200) -> must NOT open.
+    // 2. Clipped left portion of partially scrolled Author (x=190 < strip.left=200) -> must NOT open.
     fireEvent.contextMenu(integratorTab, { clientX: 190, clientY: 16 });
     expect(screen.queryByRole("menu")).toBeNull();
 
@@ -435,7 +435,7 @@ describe("right-rail tab context menu targeting", () => {
   });
 
   it("keeps the + New pane button outside the scrollable tab strip as a pinned sibling", () => {
-    mountRightRailTabs(["Von", "Orbit", "nel", "ivory"]);
+    mountRightRailTabs(["Von", "Observer", "nel", "intern"]);
     const tabArea = document.querySelector<HTMLElement>(".lens-header-side-tab-area")!;
     const strip = tabArea.querySelector<HTMLElement>(".lens-header-side-tabs")!;
     const addButton = screen.getByTestId("header-add-pane");

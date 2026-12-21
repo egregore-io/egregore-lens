@@ -75,13 +75,13 @@ describe("buildHeaderContract", () => {
       mainSurface,
       mainContribution: chatContribution,
       layout: layoutWith({ mainSurface }),
-      sessionTitle: "Owner's session",
+      sessionTitle: "Host's session",
       cycle: 9,
     });
 
     expect(contract.title).toEqual({
       kind: "chat",
-      sessionTitle: "Owner's session",
+      sessionTitle: "Host's session",
       cycle: 9,
     });
   });

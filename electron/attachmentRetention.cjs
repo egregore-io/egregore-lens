@@ -170,7 +170,7 @@ async function normalizeActivePartPaths(activePartPaths) {
 }
 
 /**
- * Prune chat attachment files strictly inside the provided attachment roots (T-1893):
+ * Prune chat attachment files strictly inside the provided attachment roots:
  *  1. Delete files older than `maxAgeMs` (default 30 days) -> reason `"age_ttl"`.
  *  2. Cap total remaining bytes to `maxTotalBytes` (default 2 GiB), deleting oldest first
  *     -> reason `"size_cap"`.

@@ -127,7 +127,7 @@ describe("design token registry", () => {
       .toContain("var(--lens-warning)");
   });
 
-  // T-1717: these names were registered as foundation tokens with no
+  // these names were registered as foundation tokens with no
   // definition, so error text inherited body ink and PDF Find lost its ring.
   // Chromium computes the cascade in tests/browser/error-focus-tokens.test.mjs.
   it("defines the status-danger and focus-ring aliases in both palettes", () => {
@@ -199,7 +199,7 @@ describe("design token registry", () => {
 
     for (const name of writes) {
       expect(tokenByName.get(name)?.runtimeWriter, name).toEqual({
-        file: "/home/developer/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
+        file: "src/lib/appearance.ts",
         function: "applyAppearanceSettings",
       });
     }

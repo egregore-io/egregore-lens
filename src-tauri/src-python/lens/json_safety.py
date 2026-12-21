@@ -23,7 +23,7 @@ _JSON_PRIMITIVES = (str, int, float, bool, type(None))
 
 # The note the Electron bridge appends where it shortens a string for UI
 # transport. One format, so a writer can recognise a shortened buffer coming
-# back (T-517: a save once wrote this preview over the whole file).
+# back (a save once wrote this preview over the whole file).
 _TRANSPORT_TRUNCATION_RE = re.compile(
     r"\n\.\.\.\[truncated [0-9,]+ chars for Electron UI transport; backend data unchanged\]"
 )
@@ -43,7 +43,7 @@ class JsonReadyDict(dict):
     values are already strictly JSON-safe.
 
     Allows ``to_jsonable`` and ``electron_bridge.serialize`` to skip redundant
-    O(N) recursive tree walks on large cached responses (T-373). Optionally
+    O(N) recursive tree walks on large cached responses. Optionally
     memoizes its compacted JSON wire string atomically as ``(limits_key, json)``
     (invalidated automatically on top-level dict mutation).
     """

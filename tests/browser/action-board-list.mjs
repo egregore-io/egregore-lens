@@ -168,7 +168,7 @@ try {
     for (const width of [1400, 1080, 890, 760, 630, 480, 360]) {
       const page = await open(width, "tab");
       const expected = await page.evaluate(() => window.__expected);
-      // The header fits (hand check 2026-11-25 at 890 and 630): title whole, search (a field, or its
+      // The header fits (hand check at 890 and 630): title whole, search (a field, or its
       // icon when narrow), Group switch (gone below 480), List/Board and New, none cut or outside.
       const header = await page.evaluate(() => {
         const bar = document.querySelector(".lens-board-project-view-toolbar");
@@ -351,7 +351,7 @@ try {
       await page.close();
     }
 
-    // The Board card's owner (hand check 2026-11-25: "p.", "no o..."): the whole name, or the
+    // The Board card's owner (hand check "p.", "no o..."): the whole name, or the
     // avatar alone when there is no room for it; never a cut name.
     for (const width of [1400, 1180, 1100, 1040, 980, 940, 890, 630]) {
       const page = await browser.newPage({ viewport: { width, height: 900 } });
@@ -398,7 +398,7 @@ try {
         await page.locator(".lens-abc").nth(1).click({ position: { x: 20, y: 40 } });
         await page.waitForTimeout(150);
         await page.screenshot({ path: join(shots, `chromium-board-${width}.png`) });
-        // Ctrl+click: the pop-up over the board (v4 screen 18).
+        // Ctrl+click: the pop-up over the board (revision 4 screen 18).
         await page.locator(".lens-abc").nth(1).click({ position: { x: 20, y: 40 }, modifiers: ["Control"] });
         await page.locator(".lens-ticket-popup").waitFor();
         await page.waitForTimeout(400);
@@ -407,7 +407,7 @@ try {
       }
     }
 
-    // The Overview's Actionables (Owner 2026-11-25): at the top of the widget, every kind, longest
+    // The Overview's Actionables: at the top of the widget, every kind, longest
     // waiting first, each row one line inside the block with its mark, who, how long and action.
     for (const width of [360, 630, 1400]) {
       for (const empty of [false, true]) {
@@ -478,7 +478,7 @@ try {
         switches: [...document.querySelectorAll("button")].filter((node) => /^(List|Board|Calendar)( view)?$/.test(node.getAttribute("aria-label") ?? node.textContent.trim())).length,
         sideways: document.documentElement.scrollWidth > window.innerWidth + 1,
       }));
-      // The header's link to the tab: a visible "Open board" (hand check 2026-11-25: an icon only at 360).
+      // The header's link to the tab: a visible "Open board" (hand check an icon only at 360).
       const link = await page.evaluate(() => {
         const button = document.querySelector(".lens-project-integration-goto");
         const head = button?.closest("header")?.getBoundingClientRect();

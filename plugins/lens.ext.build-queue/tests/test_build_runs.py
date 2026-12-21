@@ -33,13 +33,13 @@ def test_exact_multiple_refs_and_host_receipt(tmp_path):
 
 def test_running_colab_then_failure(tmp_path):
     run = "b" * 32
-    job = hashlib.sha256(b"Bravo\x00test").hexdigest()[:32]
+    job = hashlib.sha256(b"Builder\x00test").hexdigest()[:32]
     record(tmp_path / "routes" / run / "route.json", tickets=["T-1"], runId=run,
-           state="COLAB_SEND_ARMED", actor={"name": "Bravo"}, colabRequest={"requestId": "test"})
+           state="COLAB_SEND_ARMED", actor={"name": "Builder"}, colabRequest={"requestId": "test"})
     path = tmp_path / "colab" / "jobs" / job / "job.json"
-    record(path, jobId=job, owner="Bravo", state="running")
+    record(path, jobId=job, owner="Builder", state="running")
     assert list_runs(tmp_path, "T-1").runs[0].status == "running"
-    record(path, jobId=job, owner="Bravo", state="failed", result={"testTotals": {"passed": 7, "failed": 1}})
+    record(path, jobId=job, owner="Builder", state="failed", result={"testTotals": {"passed": 7, "failed": 1}})
     row, = list_runs(tmp_path, "T-1").runs
     assert (row.status, row.passed, row.failed) == ("failed", 7, 1)
 
@@ -63,7 +63,7 @@ def test_section10_bq_attribution_precedence_and_latest_chip(tmp_path):
         runId=run_branch,
         state="CLOUD_COMPLETE",
         exitCode=0,
-        branch="fix/t42-slug-vector",
+        branch="fix/t42-slug-validator",
         source={"sourceSha": "1" * 40},
     )
     assert list_runs(tmp_path, "T-42").runs[0].status == "passed"
@@ -75,8 +75,8 @@ def test_section10_bq_attribution_precedence_and_latest_chip(tmp_path):
 
     # Active ticket fallback when neither tickets nor branch ref present
     tickets, rule = attribute_route_tickets(
-        {"runId": "e" * 32, "actor": {"name": "vector"}, "createdAt": 1000},
-        active_ticket_resolver=lambda agent, ts_ms: "T-77" if agent == "vector" else None,
+        {"runId": "e" * 32, "actor": {"name": "validator"}, "createdAt": 1000},
+        active_ticket_resolver=lambda agent, ts_ms: "T-77" if agent == "validator" else None,
     )
     assert tickets == ["T-77"]
     assert rule == "active_ticket"

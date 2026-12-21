@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// The Overview's Actionables (Owner 2026-11-25): at the very top of the Action
+// The Overview's Actionables: at the very top of the Action
 // Board widget, never folded, every kind of thing waiting on the person,
 // longest waiting first; each row its kind mark, title, who asks, how long
 // and its one action (hover: why). A click opens it where it lives. Empty:
@@ -19,13 +19,13 @@ const list = projectActionables({
   now: NOW,
   tickets: [
     { id: "t1", ref: "T-1", title: "Gateway r9 fixes", description: "", status: "in_review", egregoreProjectId: "p1",
-      assignee: { id: "owner" }, origin: { id: "triage" }, createdAt: NOW - 9 * HOUR, updatedAt: NOW - HOUR, statusChangedAt: NOW - 5 * HOUR },
+      assignee: { id: "operator" }, origin: { id: "triage" }, createdAt: NOW - 9 * HOUR, updatedAt: NOW - HOUR, statusChangedAt: NOW - 5 * HOUR },
     { id: "t2", ref: "T-2", title: "Recorder window", description: "", status: "todo", egregoreProjectId: "p1",
-      assignee: { id: "nimbus" }, createdAt: NOW - 9 * HOUR, updatedAt: NOW - HOUR },
+      assignee: { id: "navigator" }, createdAt: NOW - 9 * HOUR, updatedAt: NOW - HOUR },
   ],
   decisions: [{ id: "d1", ref: "D-45", title: "Which recorder owns the window?", askedBy: { label: "triage" }, createdAt: NOW - 8 * HOUR }],
   discussions: [{ taskId: "t2", threadId: "th1", state: "open",
-    latest: { id: "e1", preview: "Is 4 GB per agent?", author: { kind: "agent", label: "nimbus" }, createdAt: NOW - 3 * HOUR, addressedToPerson: true } },
+    latest: { id: "e1", preview: "Is 4 GB per agent?", author: { kind: "agent", label: "navigator" }, createdAt: NOW - 3 * HOUR, addressedToPerson: true } },
     // An agent's note sent to nobody: never an actionable.
     { taskId: "t2", threadId: "th2", state: "open",
       latest: { id: "e2", preview: "Moved: history of T-2", author: { kind: "agent", label: "triage" }, createdAt: NOW - 6 * HOUR } }],
@@ -45,7 +45,7 @@ describe("ActionablesBlock", () => {
     expect(rows[0]!.querySelector("[data-action]")!.textContent).toBe("Decide");
     expect(rows[1]!.querySelector("[data-action]")!.textContent).toBe("Review");
     expect(rows[2]!.querySelector("[data-action]")!.textContent).toBe("Answer");
-    expect(rows[2]!.getAttribute("title")).toMatch(/neon asked: Is 4 GB per agent\?/);
+    expect(rows[2]!.getAttribute("title")).toMatch(/navigator asked: Is 4 GB per agent\?/);
     // The reason is on the row.
     expect(rows.map((row) => row.querySelector(".lens-actionables-reason")!.textContent)).toEqual(["Open decision", "In review with you", "Asked you"]);
   });

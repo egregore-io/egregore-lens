@@ -1,4 +1,4 @@
-"""T-1519 regression tests: Lens event bus SQLite contention & batched maintenance."""
+"""regression tests: Lens event bus SQLite contention & batched maintenance."""
 
 from __future__ import annotations
 

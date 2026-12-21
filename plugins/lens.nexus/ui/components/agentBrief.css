@@ -1,7 +1,7 @@
-/* Agent Brief (agent-brief-v9). The hero, tabs, sections, key-value rows,
+/* Agent Brief (agent-brief design). The hero, tabs, sections, key-value rows,
    library and Access come from agentProfile.css; this file holds only what
    the brief adds: the summary grid, messages, artifact rows, readings and the
-   live-turn chart. Lens tokens only; type follows the v9 mock-up. */
+   live-turn chart. Lens tokens only; type follows the mock-up. */
 /* Keep the compact scale local to the brief. The profile shares its markup. */
 .nx-page.nx-ab {
   --nx-ab-label: 0.8125rem;

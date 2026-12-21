@@ -1,5 +1,5 @@
 /**
- * A work-area pane's tab strip (T-910 story 1, main-v3 / narrow-v3 / jump-v3).
+ * A work-area pane's tab strip (story 1, main design / narrow design / jump design).
  *
  *   [mark title ×] [mark title] … [⋯ n more]
  *
@@ -153,7 +153,7 @@ export function PaneTabStrip({
     event.dataTransfer.effectAllowed = "move";
     beginPaneTabDrag();
   };
-  // T-1806 (T-910 story 4, popout-v5 A): a tab let go outside the window, with no pane
+  // (story 4, popout design A): a tab let go outside the window, with no pane
   // taking it, moves to a new OS window of its own, where it was dropped.
   const onDragEnd = (event: DragEvent<HTMLElement>, surface: SurfaceInstance) => {
     setDropIndex(null);

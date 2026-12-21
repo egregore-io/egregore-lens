@@ -1,7 +1,7 @@
 /**
- * T-1205: Classify injected Nexus system/transport session input turns that
+ * Classify injected Nexus system/transport session input turns that
  * must render as compact system/agent rows with their real sender rather than
- * as Owner's own user bubbles.
+ * as Operator's own user bubbles.
  *
  * Conservative by design: plain prose mentioning system names or `<nexus-batch>`
  * stays untouched as the user's own message.

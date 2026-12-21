@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useSyncExternalStore } from "react";
+import { needsOversight } from "@/runtime/types/boardStatus";
 import {
   actionItemKind, countedActionItems, createExtensionStorage, flushExtensionStorage, updateProject,
   type PersistedActionItem, type ProjectMeta,
@@ -44,7 +45,7 @@ function ticketCounts(tickets: readonly CardTicket[]) {
     if (kind === "done" || kind === "dropped") continue;
     if (ticket.status === "todo") todo++;
     if (ticket.status === "backlog") backlog++;
-    if (ticket.status === "ready" || ticket.status === "ready_for_earl") ready++;
+    if (needsOversight(ticket.status)) ready++;
     else if (kind === "review" && ticket.status !== "ready_for_pm") review++;
     else if (kind === "active") progress++;
     if ((kind === "waiting" && ticket.status !== "paused") || ticket.blocked) blocked++;

@@ -119,7 +119,7 @@ describe("case catalog", () => {
     }
   });
   it("mechanism gates require WS frame evidence", () => {
-    // O12 included per Prism (m_a918aef3): daemon restart must prove the
+    // O12 included per Maintainer (m_a918aef3): daemon restart must prove the
     // subscriptions reconnect, not pass via REST-only hydration.
     for (const id of ["O3", "O4", "O11", "O12"]) {
       const c = CASES.find((x) => x.id === id);
@@ -235,7 +235,7 @@ describe("corrected case mapping (O13-O16)", () => {
     expect(byId.O14.title).toMatch(/Bit-flipped/);
     expect(byId.O14.fixture).toBe("pactbin2-bitflip");
     expect(byId.O15.title).toMatch(/credential/i);
-    // Prism (m_a918aef3): O16 stays daemon down/up recovery; session-load
+    // Maintainer (m_a918aef3): O16 stays daemon down/up recovery; session-load
     // failure surfaces are folded into O13/O14.
     expect(byId.O16.title).toMatch(/Daemon down.*offline affordance.*without Lens reload/i);
     expect(byId.O16.title).not.toMatch(/Session load failure/i);
@@ -289,7 +289,7 @@ describe("deterministic fixture manifest (no globbing)", () => {
     expect(() => resolveFixtureSession(m, "pactbin2-bitflip")).toThrow(/no session/);
     expect(() => resolveFixtureSession(m, "pactbin1-old")).toThrow(/unknown fixture kind/);
   });
-  // Run/candidate binding (Prism, thread:lens-live-blockers): a same-version
+  // Run/candidate binding (Maintainer, thread:lens-live-blockers): a same-version
   // manifest left over from a previous burn must fail BEFORE O13/O14 resolve.
   it("requires runId and candidate identity in the manifest", () => {
     const unbound = JSON.parse(good);
@@ -316,7 +316,7 @@ describe("deterministic fixture manifest (no globbing)", () => {
 });
 
 // O13/O14 must EXECUTE the approved lab-fixture hook before resolving the
-// manifest (Prism, m_5117745c): a fresh packed lab has no fixtures.json until
+// manifest (Maintainer, m_5117745c): a fresh packed lab has no fixtures.json until
 // the runner installs. The install id is deterministic, run-bound, and safe.
 describe("run-bound fixture install ids", () => {
   it("derives a deterministic, run-bound, safe session id", () => {
@@ -328,7 +328,7 @@ describe("run-bound fixture install ids", () => {
     expect(fixtureSessionIdFor("pactbin2-bitflip", "burn-20260719")).not.toBe(a);
     expect(fixtureSessionIdFor("pactbin2-truncated", "burn-20260720")).not.toBe(a);
   });
-  // Producer boundary (Bravo): lab-fixture's SAFE_ID caps ids at 128 chars. The
+  // Producer boundary (Reviewer): lab-fixture's SAFE_ID caps ids at 128 chars. The
   // id must be a bounded digest so even a max-length valid runId cannot
   // overflow the producer contract — and reruns stay idempotent.
   it("stays within the producer 128-char SAFE_ID bound for any runId", () => {
@@ -372,7 +372,7 @@ describe("WebUI companion gate", () => {
   });
 });
 
-// ---- Prism's cross-repo audit blockers (m_e79a06e8) ----
+// ---- Maintainer's cross-repo audit blockers (m_e79a06e8) ----
 
 describe("artifactDir accepts WebUI companion ids (audit blocker 5)", () => {
   it("W ids resolve to timestamped dirs like O ids", () => {
@@ -482,7 +482,7 @@ describe("release verdict is strict across O1-O18 (audit blocker 4)", () => {
   });
 });
 
-// ---- Bravo blocker 4: fixtures.json read must be root-contained + no-follow ----
+// ---- Reviewer blocker 4: fixtures.json read must be root-contained + no-follow ----
 import fs from "node:fs";
 import os from "node:os";
 import nodePath from "node:path";
@@ -515,7 +515,7 @@ describe("readFixtureManifestText containment", () => {
   });
 });
 
-// ---- run-bound primary PACTBIN2 source (Prism m_2dce9627) ----
+// ---- run-bound primary PACTBIN2 source (Maintainer m_2dce9627) ----
 import {
   PACTBIN2_MAGIC, hasPactbin2Magic, sessionsRootFor,
   snapshotSessionPacts, bindPrimaryPact, collectLabLogs,
@@ -607,7 +607,7 @@ describe("primary PACTBIN2 source binding", () => {
   });
 });
 
-// ---- shared no-follow containment (Prism m_6a1ad52f) ----
+// ---- shared no-follow containment (Maintainer m_6a1ad52f) ----
 import { assertContainedSessionPact } from "./helpers.mjs";
 
 describe("assertContainedSessionPact", () => {

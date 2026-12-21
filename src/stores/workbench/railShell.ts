@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 import type { LeftRailChromeMode, LeftRailDomain } from "@/ui/workbench/protocol";
 
-// Rail shell facade for the collapsible-spine left rail (T-639 Step 5).
+// Rail shell facade for the collapsible-spine left rail (Step 5).
 //
 // Persisted preference (`mode: "expanded" | "spine"`, `domain`) is owned by
 // `LayoutStore.regions.left.{chromeMode, railDomain}` inside the single
@@ -11,7 +11,7 @@ import type { LeftRailChromeMode, LeftRailDomain } from "@/ui/workbench/protocol
 // straight into `LayoutStore.setLeftRailChrome(...)`; standalone unit tests
 // without a mounted layout store keep clean in-memory state.
 //
-// v23 X-001 narrow form (the redesign): below NARROW_WORKBENCH_MAX_WIDTH the
+// X-001 narrow form (the redesign): below NARROW_WORKBENCH_MAX_WIDTH the
 // rail is held to its spine and its panel opens as an overlay ("peek").
 // `narrow` and `peek` are window-derived view state, never persisted and never
 // sent to the layout sink; readers get the EFFECTIVE state.
@@ -22,7 +22,7 @@ export type RailDomain = LeftRailDomain;
 export type RailShellState = {
   mode: RailShellMode;
   domain: RailDomain;
-  /** v23 X-001: the window is narrow, so the rail is held to its spine and
+  /** X-001: the window is narrow, so the rail is held to its spine and
    * the persisted mode is left untouched. */
   narrow?: boolean;
   /** While narrow, the panel is open as an overlay above the content. */
@@ -95,7 +95,7 @@ if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
     const query = window.matchMedia(NARROW_QUERY);
     // Defer matchMedia narrow/wide transitions by one animation frame + macrotask
     // so viewport breakpoint crossings (phone <-> desktop resize) let phoneViewport
-    // + usePhoneLayout paint before mounting/unmounting the desktop left rail (T-1909).
+    // + usePhoneLayout paint before mounting/unmounting the desktop left rail.
     let pendingNarrowTimer: ReturnType<typeof setTimeout> | null = null;
     let pendingNarrowRaf: number | null = null;
     const onChange = () => {

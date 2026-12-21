@@ -40,7 +40,7 @@ export type ProjectSkillFileVersionBody = Readonly<{
   body: string;
 }>;
 
-/** A project's role policy (idle alerts and thresholds per role, T-1297). */
+/** A project's role policy (idle alerts and thresholds per role). */
 export type ProjectRolePolicy = Readonly<{
   idleThresholdSec?: number;
   roleOverrides?: Readonly<Record<string, Readonly<{ idleAlerts?: boolean; idleThresholdSec?: number }>>>;

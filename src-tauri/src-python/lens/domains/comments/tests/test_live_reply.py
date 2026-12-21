@@ -1,5 +1,5 @@
-"""T-1288: lens_thread.py reply routes through the running Lens (never SQLite)
-and publishes comment.added on the T-1170 Lens event bus (lens.core/comments)."""
+"""lens_thread.py reply routes through the running Lens (never SQLite)
+and publishes comment.added on the Lens event bus (lens.core/comments)."""
 from __future__ import annotations
 
 import asyncio
@@ -95,7 +95,7 @@ def test_reply_refuses_when_lens_is_not_running_and_never_opens_sqlite(store):
     append(thread.id, "First note")
     discussion = f"{work.ref}/{thread.ref}"
 
-    res = _cli_no_sqlite(store["home"], "reply", discussion, "Hello", who="kernel")
+    res = _cli_no_sqlite(store["home"], "reply", discussion, "Hello", who="engineer")
     assert res.returncode != 0
     assert "sqlite3.connect" not in res.stderr
     assert "not running" in res.stderr.lower() or "start lens" in res.stderr.lower()
@@ -114,14 +114,14 @@ def test_reply_routes_through_running_lens_and_publishes_comment_added_on_bus(st
 
     handle = _FakeHandle()
     with _RunningIngress(handle):
-        res = _cli_no_sqlite(store["home"], "reply", discussion, "Checked and fixed.", who="kernel")
+        res = _cli_no_sqlite(store["home"], "reply", discussion, "Checked and fixed.", who="engineer")
 
     assert res.returncode == 0, res.stderr
     assert res.stdout.strip() == f"Replied on {discussion}."
     entries = _entries(thread.id).entries
     assert len(entries) == 2
     assert entries[-1].body == "Checked and fixed."
-    assert entries[-1].author.label == "kernel"
+    assert entries[-1].author.label == "engineer"
 
     added = [ev for ev in seen if ev.type == "comment.added"]
     assert len(added) == 1
@@ -160,7 +160,7 @@ def test_file_comment_reply_routes_through_lens_and_publishes_comment_added(stor
     bus.subscribe("lens.core", "lens.core/comments", seen.append)
 
     with _RunningIngress(handle):
-        res = _cli_no_sqlite(store["home"], "reply", thread.ref, "Tightened it.", who="kernel")
+        res = _cli_no_sqlite(store["home"], "reply", thread.ref, "Tightened it.", who="engineer")
 
     assert res.returncode == 0, res.stderr
     entries = _entries(thread.id).entries
@@ -192,7 +192,7 @@ def test_stale_socket_refuses_cleanly_without_opening_sqlite(store):
     os.chmod(sock_path, 0o600)
     s.close()  # Leave a stale socket file behind with no listener.
 
-    res = _cli_no_sqlite(store["home"], "reply", discussion, "Stale check", who="kernel")
+    res = _cli_no_sqlite(store["home"], "reply", discussion, "Stale check", who="engineer")
     assert res.returncode != 0
     assert "sqlite3.connect" not in res.stderr
     assert "not running" in res.stderr.lower()
@@ -212,8 +212,8 @@ def test_closed_or_unknown_thread_refuses_without_publishing_comment_added(store
 
     handle = _FakeHandle()
     with _RunningIngress(handle):
-        closed_res = _cli_no_sqlite(store["home"], "reply", discussion, "Late reply", who="kernel")
-        unknown_res = _cli_no_sqlite(store["home"], "reply", "T-9999/TH-9999", "Wrong target", who="kernel")
+        closed_res = _cli_no_sqlite(store["home"], "reply", discussion, "Late reply", who="engineer")
+        unknown_res = _cli_no_sqlite(store["home"], "reply", "T-9999/TH-9999", "Wrong target", who="engineer")
 
     assert closed_res.returncode != 0
     assert unknown_res.returncode != 0

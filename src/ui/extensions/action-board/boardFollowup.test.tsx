@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Board follow-up (Bravo 2026-11-24, after the live check of e13366d8):
+// Board follow-up (after the live check of e13366d8):
 // - deleting OR re-kinding the board's last done-kind column says first that
 //   Mark done becomes unavailable, and never picks a replacement itself;
 // - renaming an empty column (a strip) opens it, so the field does not lie

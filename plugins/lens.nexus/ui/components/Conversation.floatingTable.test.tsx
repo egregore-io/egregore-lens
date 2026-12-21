@@ -79,7 +79,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-// T-910 story 1 retired FloatingChatWindow: a chat is a pane tab now, so the
+// story 1 retired FloatingChatWindow: a chat is a pane tab now, so the
 // conversation is rendered as its tab body is (the frame adds no markup to
 // the transcript). Same property: one table, one assistant turn.
 it("a chat tab renders a multi-line unkeyed Claude Markdown table as a single table in one assistant turn", async () => {
@@ -103,12 +103,12 @@ it("a chat tab renders a multi-line unkeyed Claude Markdown table as a single ta
     savedHookEvent(3, { kind: "text", data: { text: "|---|---|\n" } }, 12),
     savedHookEvent(
       4,
-      { kind: "text", data: { text: "| **@vector** | Unkeyed text coalescing |\n" } },
+      { kind: "text", data: { text: "| **@checker** | Unkeyed text coalescing |\n" } },
       13,
     ),
     savedHookEvent(
       5,
-      { kind: "text", data: { text: "| **@nel** | Review and integration |\n" } },
+      { kind: "text", data: { text: "| **@mentor** | Review and integration |\n" } },
       14,
     ),
     savedHookEvent(6, { kind: "turn_end", data: { reason: "completed" } }, 15),
@@ -130,7 +130,7 @@ it("a chat tab renders a multi-line unkeyed Claude Markdown table as a single ta
           return {
             members: [
               {
-                name: "triage",
+                name: "coordinator",
                 ...authority,
                 agent: "claude",
                 presence: "online",
@@ -182,14 +182,14 @@ it("a chat tab renders a multi-line unkeyed Claude Markdown table as a single ta
   const Conversation = makeConversation(ui);
 
   const surface: SurfaceInstance = {
-    id: "chat-tab:triage",
+    id: "chat-tab:coordinator",
     kind: "extension",
     extensionId: "lens.nexus",
     extensionSurfaceId: "nexus-conversation",
     presentation: "chat",
-    title: "triage",
+    title: "coordinator",
     closePolicy: "close-leaf",
-    params: { mode: "session", target: "triage", ...authority },
+    params: { mode: "session", target: "coordinator", ...authority },
     regionAffinity: "main",
   };
 
@@ -214,9 +214,9 @@ it("a chat tab renders a multi-line unkeyed Claude Markdown table as a single ta
     td.textContent?.trim(),
   );
   expect(bodyCells).toEqual([
-    "@vector",
+    "@checker",
     "Unkeyed text coalescing",
-    "@nel",
+    "@mentor",
     "Review and integration",
   ]);
 

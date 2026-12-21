@@ -181,40 +181,40 @@ def test_console_entry_round_trip_uses_canonical_store(console_entry, cdp_store)
 
     created = ticket(
         "create", "--title", "Quartz routing repair", "--project", cdp_store.project.id,
-        "--assignee", "Owner", "--priority", "high", "--label", "transport", "--who", "Timber",
+        "--assignee", "Operator", "--priority", "high", "--label", "transport", "--who", "Tester",
         stdin="Current scope: repair the quartz route.\n",
     )
     ref = created.stdout.strip().splitlines()[-1]
     assert ref == "T-1171"
     item = lookup(ref)
-    assert (item.egregoreProjectId, item.origin.id, item.assignee.id) == (cdp_store.project.id, "Timber", "Owner")
+    assert (item.egregoreProjectId, item.origin.id, item.assignee.id) == (cdp_store.project.id, "Tester", "Operator")
     assert item.description == "Current scope: repair the quartz route."
     assert "Quartz routing repair" in ticket("show", ref).stdout
 
-    update = json.loads(ticket("update", ref, "  Work   started ", "--kind", "started", "--who", "Timber").stdout)
-    assert (update["kind"], update["body"], update["author"]) == ("started", "Work started", "Timber")
-    ticket("status", ref, "in_progress", "--who", "Timber")
-    ticket("describe", ref, "--who", "Timber", stdin="Revised quartz scope.\nSecond paragraph.\n")
-    ticket("title", ref, "Quartz transport completion", "--who", "Timber")
-    ticket("assign", ref, "Beacon", "--who", "Timber")
+    update = json.loads(ticket("update", ref, "  Work   started ", "--kind", "started", "--who", "Tester").stdout)
+    assert (update["kind"], update["body"], update["author"]) == ("started", "Work started", "Tester")
+    ticket("status", ref, "in_progress", "--who", "Tester")
+    ticket("describe", ref, "--who", "Tester", stdin="Revised quartz scope.\nSecond paragraph.\n")
+    ticket("title", ref, "Quartz transport completion", "--who", "Tester")
+    ticket("assign", ref, "Auditor", "--who", "Tester")
     item = lookup(ref)
-    assert (item.status, item.title, item.assignee.id) == ("in_progress", "Quartz transport completion", "Beacon")
+    assert (item.status, item.title, item.assignee.id) == ("in_progress", "Quartz transport completion", "Auditor")
     assert item.description == "Revised quartz scope.\nSecond paragraph."
     updates = run(dispatch("projects.action_item_updates_list", {"item_id": item.id}, _FakeHandle())).updates
     assert len(updates) == 5
-    assert all(update.author == "Timber" for update in updates)
+    assert all(update.author == "Tester" for update in updates)
     assert {update.kind for update in updates} >= {"started", "note", "status_change", "assignee_change"}
 
-    target = ticket("create", "--title", "Secondary latch inspection", "--who", "Timber", stdin="Inspect the latch.\n")
+    target = ticket("create", "--title", "Secondary latch inspection", "--who", "Tester", stdin="Inspect the latch.\n")
     target_ref = target.stdout.strip().splitlines()[-1]
-    link = json.loads(ticket("link", ref, "blocks", target_ref, "--who", "Timber").stdout)
-    assert link["created_by"] == "Timber" and link["target_ref"] == target_ref
+    link = json.loads(ticket("link", ref, "blocks", target_ref, "--who", "Tester").stdout)
+    assert link["created_by"] == "Tester" and link["target_ref"] == target_ref
     target_item = lookup(target_ref)
     associations = run(dispatch("projects.action_item_associations_list", {"item_id": target_item.id}, _FakeHandle()))
     assert associations.blocked is True and associations.blocked_by_refs == [ref]
     found = ticket("search", "quartz scope").stdout
     assert ref in found and target_ref not in found
-    listed = ticket("list", "--status", "in_progress", "--assignee", "beacon").stdout
+    listed = ticket("list", "--status", "in_progress", "--assignee", "auditor").stdout
     assert re.findall(r"T-\d+", listed) == [ref]
 
     thread = open_thread(item.id)
@@ -224,16 +224,16 @@ def test_console_entry_round_trip_uses_canonical_store(console_entry, cdp_store)
     records = [json.loads(line) for line in history.stdout.splitlines()]
     assert records[0]["id"] == thread.id and records[1]["id"] == question.id
     replied = launch(console_entry, cdp_store, "thread", "reply", discussion,
-                     "--who", "Timber", stdin="  Verified quartz route.\n    indented detail\n")
+                     "--who", "Tester", stdin="  Verified quartz route.\n    indented detail\n")
     reply = json.loads(replied.stdout)
     assert (reply["kind"], reply["source"], reply["author"]["type"], reply["author"]["id"]) == (
-        "reply", "local_script", "agent", "Timber",
+        "reply", "local_script", "agent", "Tester",
     )
     assert reply["body"] == "  Verified quartz route.\n    indented detail\n"
     history = launch(console_entry, cdp_store, "thread", "history", discussion)
     assert json.loads(history.stdout.splitlines()[-1])["id"] == reply["id"]
     show = ticket("show", ref).stdout
-    assert "Timber: Work started" in show and thread.ref in show
+    assert "Tester: Work started" in show and thread.ref in show
     assert all(method in _METHODS for method, _ in cdp_store.server.calls)
 
 
@@ -243,7 +243,7 @@ def test_console_wrong_home_sends_no_mutation(console_entry, cdp_store, tmp_path
     before = lookup("T-1170").model_dump()
     cdp_store.server.calls.clear()
     result = launch(console_entry, cdp_store, "ticket", "title", "T-1170", "Wrong destination",
-                    "--who", "Timber", home=wrong, ok=False)
+                    "--who", "Tester", home=wrong, ok=False)
     assert "no write sent" in result.stderr
     assert [method for method, _ in cdp_store.server.calls] == ["projects.cli_context"]
     assert lookup("T-1170").model_dump() == before

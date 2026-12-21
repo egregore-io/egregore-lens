@@ -1,21 +1,20 @@
 # Composer Attachments Contract - standard-contract spec
 
-Status: RATIFIED (liv, 2026-07-04) - authored ellie - countersigned cara
-Tracker row: C11 in /home/developer/Projects/egregore-lens/internal/trackers/missing-contracts-hunt.md
-Reference implementation of the pattern: /home/developer/Projects/egregore-lens/internal/design/header-contract.md
+Status: RATIFIED (editor, 2026-07-04) - authored builder - countersigned author
+Tracker row: C11
 
-> **Tracker** · row C11 · stage: **🟦 QUEUED** · spec: ellie · build: ⏸ paused (percy overflow)
+> **Tracker** · row C11 · stage: **🟦 QUEUED** · spec: builder · build: ⏸ paused (maintainer overflow)
 > 🟦 gate queued
 > Hub: [00-index.md](./00-index.md) · Burn-down: [PROD-READINESS.md](./PROD-READINESS.md)
 
 ## 0. Decision - what owns this seam
 
 Composer attachments are core chat-plane state. The attachment lifecycle is
-owned by /home/developer/Projects/egregore-lens/src/ui/features/chat/attachments/useImageAttachment.ts;
+owned by src/ui/features/chat/attachments/useImageAttachment.ts;
 the submit payload is owned by
-/home/developer/Projects/egregore-lens/src/ui/features/chat/composer/ComposerInput.tsx;
+src/ui/features/chat/composer/ComposerInput.tsx;
 the transport record is owned by
-/home/developer/Projects/egregore-lens/src/ports/chat/ChatPort.ts.
+src/ports/chat/ChatPort.ts.
 
 Any UI that behaves as a chat/agent composer must either render the shared
 `ComposerInput`/`Composer` path or consume the same attachment hook and submit
@@ -116,18 +115,18 @@ type ComposerSurfaceAttachmentRecord = {
 
 Current record producers:
 
-- /home/developer/Projects/egregore-lens/src/ui/features/chat/attachments/useImageAttachment.ts:34
+- src/ui/features/chat/attachments/useImageAttachment.ts:34
   derives attachment capability, selected attachments, preview cleanup, and
   outgoing `ChatMediaAttachment` payloads.
-- /home/developer/Projects/egregore-lens/src/ui/features/chat/composer/ComposerInput.tsx:62
+- src/ui/features/chat/composer/ComposerInput.tsx:62
   owns the shared composer submit UI.
-- /home/developer/Projects/egregore-lens/src/ui/features/chat/composer/ComposerInput.tsx:164
+- src/ui/features/chat/composer/ComposerInput.tsx:164
   sends attachments on both custom and contract submit paths.
-- /home/developer/Projects/egregore-lens/src/ports/chat/ChatPort.ts:73
+- src/ports/chat/ChatPort.ts:73
   defines `ChatInput.attachments`.
-- /home/developer/Projects/egregore-lens/src/stores/session/sessions/runtime/useSessionTurnActions.ts:424
+- src/stores/session/sessions/runtime/useSessionTurnActions.ts:424
   accepts attachments on send and
-  /home/developer/Projects/egregore-lens/src/stores/session/sessions/runtime/useSessionTurnActions.ts:673
+  src/stores/session/sessions/runtime/useSessionTurnActions.ts:673
   drains queued attachments to the backend.
 
 ## 2. Derivation rules
@@ -135,9 +134,9 @@ Current record producers:
 Inputs:
 
 1. Runtime model capability from
-   /home/developer/Projects/egregore-lens/src/ui/features/chat/attachments/useImageAttachment.ts:174.
+   src/ui/features/chat/attachments/useImageAttachment.ts:174.
 2. Runtime attachment storage from
-   /home/developer/Projects/egregore-lens/src/ui/features/chat/attachments/useImageAttachment.ts:77.
+   src/ui/features/chat/attachments/useImageAttachment.ts:77.
 3. Selected local draft attachments and preview URLs.
 4. `ComposerInput` submit path and any custom `onSubmit` prop.
 5. The chat port payload and pending-message queue.
@@ -158,31 +157,31 @@ Rules:
    transport cannot submit attachments.
 4. `ComposerInput` must pass `outgoingAttachments` through every successful
    submit path. Current evidence: custom submit at
-   /home/developer/Projects/egregore-lens/src/ui/features/chat/composer/ComposerInput.tsx:182
+   src/ui/features/chat/composer/ComposerInput.tsx:182
    and contract submit at
-   /home/developer/Projects/egregore-lens/src/ui/features/chat/composer/ComposerInput.tsx:201.
+   src/ui/features/chat/composer/ComposerInput.tsx:201.
 5. `ComposerInput` clears draft text and attachments only after submit
    resolves. A rejected send keeps both the draft text and the selected
    attachments. Current evidence:
-   /home/developer/Projects/egregore-lens/src/ui/features/chat/composer/ComposerInput.attachments.test.tsx:257.
+   src/ui/features/chat/composer/ComposerInput.attachments.test.tsx:257.
 6. Attachment-only messages are legal when the model/runtime can attach
    images. Current evidence:
-   /home/developer/Projects/egregore-lens/src/ui/features/chat/composer/ComposerInput.tsx:229.
+   src/ui/features/chat/composer/ComposerInput.tsx:229.
 7. Mid-turn queueing preserves attachments. The queue records attachment count
-   at /home/developer/Projects/egregore-lens/src/stores/session/sessions/runtime/useSessionTurnActions.ts:440,
+   at src/stores/session/sessions/runtime/useSessionTurnActions.ts:440,
    stores attachments at
-   /home/developer/Projects/egregore-lens/src/stores/session/sessions/runtime/useSessionTurnActions.ts:450,
+   src/stores/session/sessions/runtime/useSessionTurnActions.ts:450,
    and drains them at
-   /home/developer/Projects/egregore-lens/src/stores/session/sessions/runtime/useSessionTurnActions.ts:673.
+   src/stores/session/sessions/runtime/useSessionTurnActions.ts:673.
 8. A custom `onSubmit` supplied to `ComposerInput` must accept the second
    `attachments?: ChatMediaAttachment[]` argument. Current evidence:
-   /home/developer/Projects/egregore-lens/src/ui/features/chat/composer/ComposerInput.tsx:76
+   src/ui/features/chat/composer/ComposerInput.tsx:76
    and the fixture at
-   /home/developer/Projects/egregore-lens/src/ui/features/chat/composer/ComposerInput.attachments.test.tsx:361.
+   src/ui/features/chat/composer/ComposerInput.attachments.test.tsx:361.
 9. A composer-like surface that does not use `ComposerInput`, `Composer`, or
    `useImageAttachment` must be enumerated as `declared-unavailable` and must
    not render image attachment affordances. Current text-only evidence to audit:
-   /home/developer/Projects/egregore-lens/src/ui/extensions/chat.tsx:21.
+   src/ui/extensions/chat.tsx:21.
 10. Dropping a selected attachment during submit, queueing, handoff, failure,
    or reload is illegal unless the user sees an explicit unsupported-attachment
    error from the same composer.
@@ -251,7 +250,7 @@ The known footgun is a new composer surface that looks like chat but implements
 `onSubmit(text)` by hand. It can accept or appear to accept image content in
 the surrounding UI and then silently send only text. The current
 `ExtensionAssistantComposer` shape in
-/home/developer/Projects/egregore-lens/src/ui/extensions/chat.tsx:21 is the
+src/ui/extensions/chat.tsx:21 is the
 class to audit: it is text-only, while `ComposerInput` has already grown the
 core attachment payload.
 
@@ -271,5 +270,5 @@ stored thumbnail back in the thread row.
   attachment files.
 - This contract does not define multimodal model catalog semantics beyond the
   boolean image capability consumed by
-  /home/developer/Projects/egregore-lens/src/ui/features/chat/attachments/useImageAttachment.ts:174.
+  src/ui/features/chat/attachments/useImageAttachment.ts:174.
 - This contract does not require non-chat form inputs to support attachments.

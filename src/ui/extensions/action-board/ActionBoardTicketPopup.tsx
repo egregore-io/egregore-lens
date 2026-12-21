@@ -1,10 +1,10 @@
-// The dedicated ticket pop-up (Owner approved 2026-11-25, mock-ups v4 screens
+// The dedicated ticket pop-up (Operator approved mock-ups revision 4 screens
 // 18 to 24): the same ticket component as the rail, over the board at
 // reading width, the board dimmed behind. It wears the ONE surface frame
-// (surface header v2): the ticket's own row, Dock in right rail (v27, C-119)
+// (surface header revision 2): the ticket's own row, Dock in right rail (C-119)
 // and close. Close, Esc or a click outside puts a ticket back in the pane it
 // came from; Dock puts it in the right rail. Hosted by the single centralized OverlayHost
-// (T-639 Step 6: no separate createPortal or competing host registry).
+// (Step 6: no separate createPortal or competing host registry).
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef } from "react";
 import { useLensRuntimeOptional } from "@/runtime";
 import {
@@ -109,7 +109,7 @@ function TicketPopup({
     closeTicketPopupToOrigin(popup, dialog.current);
   }, [popup]);
 
-  // Dock in right rail (v27, C-119): back to the rail tab it came from, or into the board's rail tab.
+  // Dock in right rail (C-119): back to the rail tab it came from, or into the board's rail tab.
   const dock = useMemo(
     () => (canDockTicketPopup(popup) ? () => void dockTicketPopup(popup, dialog.current) : undefined),
     [popup],

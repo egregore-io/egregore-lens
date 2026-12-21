@@ -2,7 +2,7 @@
 // rail toggle) names the main pane it is for: its contribution, surface id and
 // params. The brief opened is that pane's, never a global "last active" lane:
 // a side or floating conversation can be the active one while the header still
-// belongs to main (Bravo, 2026-12-02).
+// belongs to main.
 
 export type InspectGestureDetail = {
   mainContributionId?: string | null;
@@ -35,7 +35,7 @@ function text(value: unknown): string | undefined {
 
 /** Validate a stamped resolver-owned ChatPaneBinding against the surface params.
  *  Returns false if the binding belongs to another resolver or contradicts any
- *  identity field carried in params (Bravo follow-up, 2026-12-02). */
+ * identity field carried in params (Reviewer follow-up). */
 function bindingMatchesParams(
   binding: NonNullable<InspectGestureDetail["mainChatBinding"]>,
   params: Record<string, unknown>,

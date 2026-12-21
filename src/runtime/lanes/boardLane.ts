@@ -1,5 +1,5 @@
 /**
- * T-1170 B3: the Action Board's change feed, `lens.action-board/items`, into
+ * B3: the Action Board's change feed, `lens.action-board/items`, into
  * the window. It feeds the EXISTING board refresh events (C38): one shared
  * listener per store still does one coalesced re-read, so nothing else in the
  * window changes. The old agui `action_items_changed` / `comment_threads_changed`
@@ -22,6 +22,7 @@ const REFRESH_BY_TYPE: Record<string, string> = {
   "item.assigned": LENS_ACTION_ITEMS_REFRESH_EVENT,
   "item.reassigned": LENS_ACTION_ITEMS_REFRESH_EVENT,
   "item.status_changed": LENS_ACTION_ITEMS_REFRESH_EVENT,
+  "item.planning_moved": LENS_ACTION_ITEMS_REFRESH_EVENT,
   "item.priority_changed": LENS_ACTION_ITEMS_REFRESH_EVENT,
   "item.commented": LENS_ACTION_ITEMS_REFRESH_EVENT,
   "item.deleted": LENS_ACTION_ITEMS_REFRESH_EVENT,
@@ -37,8 +38,22 @@ const REFRESH_BY_TYPE: Record<string, string> = {
   "inbox.changed": LENS_ACTION_ITEMS_REFRESH_EVENT,
 };
 
-function dispatch(name: string, detail: unknown): void {
-  window.dispatchEvent(new CustomEvent(name, { detail }));
+const boardLaneEventMeta = new WeakMap<Event, { eventType: string; laneSeq: number }>();
+
+export function getBoardLaneEventMeta(
+  event?: Event,
+): { eventType: string; laneSeq: number } | undefined {
+  return event ? boardLaneEventMeta.get(event) : undefined;
+}
+
+function dispatch(
+  name: string,
+  detail: unknown,
+  meta?: { eventType: string; laneSeq: number },
+): void {
+  const customEvent = new CustomEvent(name, { detail });
+  if (meta) boardLaneEventMeta.set(customEvent, meta);
+  window.dispatchEvent(customEvent);
 }
 
 /** Subscribe as Lens core (kernel views may read any lane). Returns a stop. */
@@ -49,7 +64,8 @@ export function subscribeBoardLane(): () => void {
     BOARD_LANE,
     (event) => {
       const name = REFRESH_BY_TYPE[event.type];
-      if (name) dispatch(name, event.payload);
+      if (!name) return;
+      dispatch(name, event.payload, { eventType: event.type, laneSeq: event.seq });
     },
     {
       pluginId: "lens.core",

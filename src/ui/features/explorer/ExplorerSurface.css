@@ -314,7 +314,7 @@
 }
 
 /* Independent left seat (Tree or Versions) and right seat (Comments) so all
-   three can sit side-by-side in wide view (v27 B-179, B-194, B-202). */
+   three can sit side-by-side in wide view (B-179, B-194, B-202). */
 .file-preview-body[data-left-pane-open="true"][data-comments-pane-open="false"] {
   grid-template-columns:
     minmax(180px, var(--explorer-tree-width, 220px))
@@ -1790,7 +1790,7 @@
   }
 }
 
-/* T-1019 files-v5a: Files is one rail element. One sub-tab row (Up, All
+/* files-v5a: Files is one rail element. One sub-tab row (Up, All
    files, then a tab per open file); the body shows what is highlighted;
    the path and owner strip shows on hover and docks when pinned. */
 .file-preview[data-files-browsing="true"] > :not(.files-rail-head):not(.files-rail-all) {

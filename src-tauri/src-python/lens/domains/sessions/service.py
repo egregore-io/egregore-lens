@@ -91,7 +91,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 class SendNotAdmittedError(RuntimeError):
-    """T-969: a send/inject refused BEFORE admission: no turn, nothing queued.
+    """a send/inject refused BEFORE admission: no turn, nothing queued.
 
     The one machine-readable proof that a user message was not admitted. The
     Electron bridge maps this exception TYPE (never its text) to the error
@@ -214,7 +214,7 @@ class SessionsService(CommandService):
         session_id = body.session_id or self._current_session_id()
         task_id = uuid.uuid4().hex
 
-        # T-969: everything up to create_task runs BEFORE admission: no turn
+        # everything up to create_task runs BEFORE admission: no turn
         # exists yet, so any failure here is a proven refusal.
         try:
             bus_relay.attach(app_handle)
@@ -519,7 +519,7 @@ class SessionsService(CommandService):
             in_flight,
             len(body.text or ""),
         )
-        # T-969: before the runtime enqueue nothing is queued: a proven refusal.
+        # before the runtime enqueue nothing is queued: a proven refusal.
         try:
             agent = ensure_session_agent(str(session_id), self.store)
             from lens.runtime.egregore_adapter.stream_bridge import attach_agent_stream_bridge

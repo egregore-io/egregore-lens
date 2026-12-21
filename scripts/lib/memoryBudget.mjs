@@ -4,7 +4,7 @@ import fs from "node:fs";
 export const DEFAULT_LENS_MEMORY_BUDGET_MB = 750;
 
 /**
- * Classify a process belonging to the Lens runtime tree (T-662).
+ * Classify a process belonging to the Lens runtime tree.
  * Browser `<webview>` guest pages are explicitly excluded from the Lens budget.
  */
 export function classifyLensProcess(proc, rootPid = null) {

@@ -198,7 +198,7 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
   }, [version]);
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
-  // T-1035 slice 1 / T-981: the Send island's sending phase and the last send's report.
+  // slice 1 / the Send island's sending phase and the last send's report.
   const island = useReviewSendIsland();
   const visible = notes.filter((note) => note.version <= version);
   const visibleAuthors = [
@@ -456,7 +456,7 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
         onValueChange={(next) => {
           if (activeCardKey) setComposerText(activeCardKey, next);
         }}
-        // T-981: the owner's chip trails in the box while the text names nobody.
+        // the owner's chip trails in the box while the text names nobody.
         mentions={withMentionOwner(props.mentions, props.recipientLabel)}
         mentionHint={props.mentionHint}
         autoFocusMinimizedPin={handoffMinimizedPinFocus}
@@ -491,7 +491,7 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
         }}
         onSubmit={(body) =>
           perform(async () => {
-            // T-1035 slice 1: Save stores the note and never sends it; the Send island sends.
+            // slice 1: Save stores the note and never sends it; the Send island sends.
             if (draft) {
               const submittingSerial = draft.serial;
               const submittingKey = "draft-" + submittingSerial;
@@ -695,7 +695,7 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
           <div className="review-bar" role="status">
             <Check aria-hidden size={14} />
             {sentToAll.length ? (
-              // Every recipient it was sent to, owner first: the same "Sent to" chips (T-981).
+              // Every recipient it was sent to, owner first: the same "Sent to" chips.
               <span className="review-sent-to" aria-label={`Delivered to ${sentToAll.map((who) => who.label).join(", ")}`}>
                 Delivered to{" "}
                 {sentToAll.map((who) => (

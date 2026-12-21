@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Hand check 2026-11-25: "Go to source" from a chip while an agent's lane
+// Hand check "Go to source" from a chip while an agent's lane
 // fills the centre switched only the left sidebar on the first try. The chip's
 // menu (or peek) is still closing and handing focus back into the lane's pane
 // when the navigation ran. Go to source waits for that to finish (one frame

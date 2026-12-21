@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Measured Lens memory budget qualification gate (T-662).
+ * Measured Lens memory budget qualification gate.
  *
  * Scope: Electron main + renderer + GPU + utilities + zygotes, the Lens Python
  * bridge, and lens-mcp helpers together (RSS + Swap). Browser `<webview>` guest

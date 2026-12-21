@@ -1,6 +1,6 @@
-"""Bravo's second board round (store), as the behaviour it requires.
+"""Reviewer's second board round (store), as the behaviour it requires.
 
-Adapted from his witnesses (bravo-witnesses-round2/test_edge_controls.py),
+Adapted from his witnesses (reviewer-witnesses-round2/test_edge_controls.py),
 which pinned the faulty behaviour: a stored " done " read as done and a
 title-only edit stamped completion; the concierge counted after capping its
 sample, so newer subtasks hid an open story; the columns read door took

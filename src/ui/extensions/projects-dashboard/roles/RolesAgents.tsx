@@ -29,7 +29,7 @@ export type RolesAgent = Readonly<{
   gatewayUrl: string | null;
   /** Effective per-project role id (or legacy fleet fallback when absent). */
   jobRole: string | null;
-  /** True when an explicit `(projectId, agentId)` membership entry exists (T-1770). */
+  /** True when an explicit `(projectId, agentId)` membership entry exists. */
   memberPresent?: boolean;
   activity: "working" | "waiting" | "idle" | null;
   online: boolean;
@@ -38,7 +38,7 @@ export type RolesAgent = Readonly<{
   harnessMark?: PresentationMark;
   /** The agent's live session, when it reports one. */
   sessionId?: string | null;
-  /** The provider's avatar (T-1615); an identicon of the name when absent. */
+  /** The provider's avatar; an identicon of the name when absent. */
   avatar?: ProjectFleetAvatar;
 }>;
 

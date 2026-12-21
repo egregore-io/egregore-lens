@@ -7,7 +7,7 @@ import { openProjectWork } from "./projectWorkLink";
 
 /**
  * Ticket details link into Analytics. Per-ticket usage lives in Projects
- * analytics (the project's Statistics page, Work, by ticket; T-1776), not on
+ * analytics (the project's Statistics page, Work, by ticket), not on
  * the ticket itself and not in Nexus Analytics, so the ticket shows only this
  * link. Hidden when Lens has no analytics runtime or the ticket no project.
  */

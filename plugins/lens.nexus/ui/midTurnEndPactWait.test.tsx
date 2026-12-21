@@ -4,13 +4,13 @@ import { NexusSessionStreamStore } from "./sessionStreamStore";
 import type { NexusConversationRow } from "./chatContract";
 
 const GATEWAY = "http://127.0.0.1:4720";
-const LANE = "session:s_triage";
+const LANE = "session:s_planner";
 
 function makeCanonicalRow(overrides: Partial<NexusConversationRow> = {}): NexusConversationRow {
   return {
     key: "canonical:1",
-    sessionId: "s_triage",
-    author: "triage",
+    sessionId: "s_planner",
+    author: "planner",
     authorKind: "agent",
     mine: false,
     body: "Working on it",
@@ -36,8 +36,8 @@ describe("mid-turn message waits for PACT instead of failing on turn end", () =>
     outgoing.begin(LANE, {
       clientMessageId: "cmsg_midturn_1",
       gateway: GATEWAY,
-      agentId: "a_triage",
-      sessionId: "s_triage",
+      agentId: "a_planner",
+      sessionId: "s_planner",
       text: "for now just attached this as notes to the ticket",
       canonical: [makeCanonicalRow()],
       isCurrent: () => true,
@@ -49,7 +49,7 @@ describe("mid-turn message waits for PACT instead of failing on turn end", () =>
     outgoing.confirmTier(LANE, "cmsg_midturn_1", "hook", {
       turnEndRevision: stream.getSnapshot(LANE).turnEndRevision,
     });
-    expect(outgoing.project(LANE, [makeCanonicalRow()], "Owner")[1]?.outgoingStatus).toBe("sent");
+    expect(outgoing.project(LANE, [makeCanonicalRow()], "Supervisor")[1]?.outgoingStatus).toBe("sent");
 
     // Running turn finishes before PACT records the mid-turn input (turnEndRevision 0 -> >0)
     busy = false;
@@ -59,7 +59,7 @@ describe("mid-turn message waits for PACT instead of failing on turn end", () =>
     outgoing.observe(stream);
 
     // Must NOT immediately flip to failed ("Turn ended before input was recorded")
-    const afterTurnEnd = outgoing.project(LANE, [makeCanonicalRow()], "Owner")[1];
+    const afterTurnEnd = outgoing.project(LANE, [makeCanonicalRow()], "Supervisor")[1];
     expect(afterTurnEnd?.outgoingStatus).toBe("sent");
     expect(afterTurnEnd?.outgoingReason).toBeUndefined();
 
@@ -73,14 +73,14 @@ describe("mid-turn message waits for PACT instead of failing on turn end", () =>
           kind: "pact_recorded",
           tier: "pact",
           state: "in_context",
-          sessionId: "s_triage",
+          sessionId: "s_planner",
           clientMessageId: "cmsg_midturn_1",
           ts: Date.now(),
         },
       },
     ]);
     outgoing.observe(stream);
-    const settled = outgoing.project(LANE, [makeCanonicalRow()], "Owner")[1];
+    const settled = outgoing.project(LANE, [makeCanonicalRow()], "Supervisor")[1];
     expect(settled?.outgoingStatus).toBe("in_context");
     expect(settled?.outgoingTier).toBe("pact");
     expect(settled?.outgoingRetryable).toBe(false);
@@ -96,8 +96,8 @@ describe("mid-turn message waits for PACT instead of failing on turn end", () =>
     outgoing.begin(LANE, {
       clientMessageId: "cmsg_midturn_lost",
       gateway: GATEWAY,
-      agentId: "a_triage",
-      sessionId: "s_triage",
+      agentId: "a_planner",
+      sessionId: "s_planner",
       text: "lost message",
       canonical: [makeCanonicalRow()],
       isCurrent: () => true,
@@ -112,11 +112,11 @@ describe("mid-turn message waits for PACT instead of failing on turn end", () =>
     busy = false;
     stream.applyBatch([{ session: LANE, op: "turn_active", turnActive: false }]);
     outgoing.observe(stream);
-    expect(outgoing.project(LANE, [makeCanonicalRow()], "Owner")[1]?.outgoingStatus).toBe("sent");
+    expect(outgoing.project(LANE, [makeCanonicalRow()], "Supervisor")[1]?.outgoingStatus).toBe("sent");
 
     // After 30s idle with no PACT record, watchdog fails cleanly with Retry
     vi.advanceTimersByTime(30_000);
-    const failed = outgoing.project(LANE, [makeCanonicalRow()], "Owner")[1];
+    const failed = outgoing.project(LANE, [makeCanonicalRow()], "Supervisor")[1];
     expect(failed?.outgoingStatus).toBe("failed");
     expect(failed?.outgoingReason).toBe("Not recorded in agent context after 30s");
     expect(failed?.outgoingRetryable).toBe(true);

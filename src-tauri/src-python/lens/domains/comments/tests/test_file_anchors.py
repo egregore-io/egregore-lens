@@ -10,7 +10,7 @@ Intro paragraph that explains the plan.
 
 | Step | Owner |
 | ---- | ----- |
-| One  | Alpha   |
+| One  | Analyst   |
 
 ```py
 print("hi")
@@ -24,14 +24,14 @@ def lines(text: str) -> list[str]:
 
 def test_unchanged_file_keeps_the_placement():
     old = lines(DOC)
-    anchor = "| Step | Owner |\n| ---- | ----- |\n| One  | Alpha   |"
+    anchor = "| Step | Owner |\n| ---- | ----- |\n| One  | Analyst   |"
     assert relocate(anchor, 5, 7, old, old) == Placement(5, 7, "placed")
 
 
 def test_lines_shift_and_the_anchor_text_finds_the_block():
     old = lines(DOC)
     new = lines("Preface line.\n\nAnother line.\n" + DOC)
-    anchor = "| Step | Owner |\n| ---- | ----- |\n| One  | Alpha   |"
+    anchor = "| Step | Owner |\n| ---- | ----- |\n| One  | Analyst   |"
     assert relocate(anchor, 5, 7, old, new) == Placement(8, 10, "placed")
 
 
@@ -108,10 +108,10 @@ def test_truncated_anchor_keeps_the_original_extent():
 
 def test_short_diff_is_bounded_and_counts_lines():
     old = lines(DOC)
-    new = lines(DOC.replace("| One  | Alpha   |", "| One  | Beacon   |\n| Two  | Cy    |"))
+    new = lines(DOC.replace("| One  | Analyst   |", "| One  | Auditor   |\n| Two  | Cy    |"))
     diff = short_diff(old, new)
     assert (diff.added, diff.removed) == (2, 1)
-    assert "-| One  | Alpha   |" in diff.text.splitlines()
+    assert "-| One  | Analyst   |" in diff.text.splitlines()
     assert "+| Two  | Cy    |" in diff.text.splitlines()
     assert not diff.text.startswith("---")
     big = short_diff([], [f"line {n}" for n in range(1000)], max_lines=20)
@@ -136,7 +136,7 @@ SECTION = [
 def test_highlighted_words_are_found_after_their_section_is_rewritten_around_them():
     old = ["## 10. Questions", "", *SECTION, "", "**Q2. Next.**"]
     new = ["## 10. Questions", "", "Rewritten opening.", "Another new line.", SECTION[2],
-           "", "> **Owner (answer: a).** Only the Gateway, and keep reactions.", "", "**Q2. Next.**"]
+           "", "> **Operator (answer: a).** Only the Gateway, and keep reactions.", "", "**Q2. Next.**"]
     anchor = "\n".join(SECTION)
     assert relocate(anchor, 3, 7, old, new) == Placement(3, 7, "drifted")
     assert relocate(anchor, 3, 7, old, new, quote="keep saving it in both") == Placement(5, 5, "placed")

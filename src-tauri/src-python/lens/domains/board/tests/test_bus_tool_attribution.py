@@ -169,7 +169,7 @@ def test_bus_attribution_ids_ack_watermark_malformed_rejection_and_ack_failure_r
     item = board_store.create_item(title="Event driven attribution", item_type="ticket", actor="test")
     item_id = item["id"]
     item_ref = item["ref"]
-    branch = f"feat/{item_ref.lower()}-bus-attr-rover"
+    branch = f"feat/{item_ref.lower()}-bus-attr-researcher"
     wt_path = f"/tmp/{item_ref.lower()}-bus-wt"
 
     nexus_home = tmp_path / "nexus"
@@ -187,11 +187,11 @@ def test_bus_attribution_ids_ack_watermark_malformed_rejection_and_ack_failure_r
             "payload": _b64_json(
                 {
                     "schemaVersion": 1,
-                    "idempotencyKey": "pact-bus:a_s_rover:c1",
+                    "idempotencyKey": "pact-bus:a_s_researcher:c1",
                     "timestampMs": 1_700_000_001_000,
                     "source": "pact.bus",
-                    "agentId": "a_s_rover",
-                    "sessionId": "s_rover",
+                    "agentId": "a_s_researcher",
+                    "sessionId": "s_researcher",
                     "kind": "cmd.exec",
                     "exitCode": 0,
                     "cwd": "/tmp",
@@ -206,11 +206,11 @@ def test_bus_attribution_ids_ack_watermark_malformed_rejection_and_ack_failure_r
             "payload": _b64_json(
                 {
                     "schemaVersion": 1,
-                    "idempotencyKey": "pact-bus:a_s_rover:c2",
+                    "idempotencyKey": "pact-bus:a_s_researcher:c2",
                     "timestampMs": 1_700_000_002_000,
                     "source": "pact.bus",
-                    "agentId": "a_s_rover",
-                    "sessionId": "s_rover",
+                    "agentId": "a_s_researcher",
+                    "sessionId": "s_researcher",
                     "kind": "cmd.exec",
                     "exitCode": 1,
                     "cwd": "/tmp",
@@ -228,8 +228,8 @@ def test_bus_attribution_ids_ack_watermark_malformed_rejection_and_ack_failure_r
                     "idempotencyKey": "forged:1",
                     "timestampMs": 1_700_000_003_000,
                     "source": "evil.agent",
-                    "agentId": "a_s_rover",
-                    "sessionId": "s_rover",
+                    "agentId": "a_s_researcher",
+                    "sessionId": "s_researcher",
                     "kind": "cmd.exec",
                     "exitCode": 0,
                     "payload": {"command": f"git worktree remove {wt_path}"},
@@ -277,11 +277,11 @@ def test_bus_attribution_ids_ack_watermark_malformed_rejection_and_ack_failure_r
                 "payload": _b64_json(
                     {
                         "schemaVersion": 1,
-                        "idempotencyKey": "pact-bus:a_s_rover:c5",
+                        "idempotencyKey": "pact-bus:a_s_researcher:c5",
                         "timestampMs": 1_700_000_005_000,
                         "source": "pact.bus",
-                        "agentId": "a_s_rover",
-                        "sessionId": "s_rover",
+                        "agentId": "a_s_researcher",
+                        "sessionId": "s_researcher",
                         "kind": "cmd.exec",
                         "exitCode": 0,
                         "cwd": "/tmp",
@@ -332,7 +332,7 @@ def test_push_wake_watcher_has_zero_idle_ipc_and_wakes_on_datagram(
     item = board_store.create_item(title="Push wake test", item_type="ticket", actor="test")
     item_id = item["id"]
     item_ref = item["ref"]
-    branch = f"feat/{item_ref.lower()}-push-wake-rover"
+    branch = f"feat/{item_ref.lower()}-push-wake-researcher"
     wt_path = f"/tmp/{item_ref.lower()}-push-wt"
 
     nexus_home = tmp_path / "nexus"
@@ -368,11 +368,11 @@ def test_push_wake_watcher_has_zero_idle_ipc_and_wakes_on_datagram(
                 "payload": _b64_json(
                     {
                         "schemaVersion": 1,
-                        "idempotencyKey": "pact-bus:a_s_rover:wake1",
+                        "idempotencyKey": "pact-bus:a_s_researcher:wake1",
                         "timestampMs": 1_700_000_010_000,
                         "source": "pact.bus",
-                        "agentId": "a_s_rover",
-                        "sessionId": "s_rover",
+                        "agentId": "a_s_researcher",
+                        "sessionId": "s_researcher",
                         "kind": "cmd.exec",
                         "exitCode": 0,
                         "cwd": "/tmp",
@@ -438,7 +438,7 @@ def test_watcher_recovers_failed_ack_multi_row_lease_without_later_wake(
 
     item = board_store.create_item(title="Lease recovery test", item_type="ticket", actor="test")
     item_ref = item["ref"]
-    branch = f"feat/{item_ref.lower()}-lease-rec-rover"
+    branch = f"feat/{item_ref.lower()}-lease-rec-researcher"
     wt_path = f"/tmp/{item_ref.lower()}-lease-wt"
 
     nexus_home = tmp_path / "nexus"
@@ -459,11 +459,11 @@ def test_watcher_recovers_failed_ack_multi_row_lease_without_later_wake(
             "payload": _b64_json(
                 {
                     "schemaVersion": 1,
-                    "idempotencyKey": "pact-bus:a_s_rover:l1",
+                    "idempotencyKey": "pact-bus:a_s_researcher:l1",
                     "timestampMs": 1_700_000_020_000,
                     "source": "pact.bus",
-                    "agentId": "a_s_rover",
-                    "sessionId": "s_rover",
+                    "agentId": "a_s_researcher",
+                    "sessionId": "s_researcher",
                     "kind": "cmd.exec",
                     "exitCode": 0,
                     "cwd": "/tmp",
@@ -478,11 +478,11 @@ def test_watcher_recovers_failed_ack_multi_row_lease_without_later_wake(
             "payload": _b64_json(
                 {
                     "schemaVersion": 1,
-                    "idempotencyKey": "pact-bus:a_s_rover:l2",
+                    "idempotencyKey": "pact-bus:a_s_researcher:l2",
                     "timestampMs": 1_700_000_021_000,
                     "source": "pact.bus",
-                    "agentId": "a_s_rover",
-                    "sessionId": "s_rover",
+                    "agentId": "a_s_researcher",
+                    "sessionId": "s_researcher",
                     "kind": "cmd.exec",
                     "exitCode": 0,
                     "cwd": wt_path,
@@ -535,7 +535,7 @@ def test_watcher_drains_backlog_beyond_max_batches_cap_without_sleeping(
 
     item = board_store.create_item(title="Backlog cap test", item_type="ticket", actor="test")
     item_ref = item["ref"]
-    branch = f"feat/{item_ref.lower()}-backlog-rover"
+    branch = f"feat/{item_ref.lower()}-backlog-researcher"
 
     nexus_home = tmp_path / "nexus"
     nexus_home.mkdir()
@@ -552,11 +552,11 @@ def test_watcher_drains_backlog_beyond_max_batches_cap_without_sleeping(
             "payload": _b64_json(
                 {
                     "schemaVersion": 1,
-                    "idempotencyKey": f"pact-bus:a_s_rover:cap_{i}",
+                    "idempotencyKey": f"pact-bus:a_s_researcher:cap_{i}",
                     "timestampMs": 1_700_000_030_000 + i * 1000,
                     "source": "pact.bus",
-                    "agentId": "a_s_rover",
-                    "sessionId": "s_rover",
+                    "agentId": "a_s_researcher",
+                    "sessionId": "s_researcher",
                     "kind": "cmd.exec",
                     "exitCode": 0,
                     "cwd": "/tmp",
@@ -641,7 +641,7 @@ def test_watcher_one_shot_startup_recovery_and_dropped_receive_reply_recover_wit
 
     item = board_store.create_item(title="Dropped receive and restart lease test", item_type="ticket", actor="test")
     item_ref = item["ref"]
-    branch = f"feat/{item_ref.lower()}-dropped-recv-rover"
+    branch = f"feat/{item_ref.lower()}-dropped-recv-researcher"
 
     nexus_home = tmp_path / "nexus"
     nexus_home.mkdir()
@@ -658,11 +658,11 @@ def test_watcher_one_shot_startup_recovery_and_dropped_receive_reply_recover_wit
             "payload": _b64_json(
                 {
                     "schemaVersion": 1,
-                    "idempotencyKey": "pact-bus:a_s_rover:crash1",
+                    "idempotencyKey": "pact-bus:a_s_researcher:crash1",
                     "timestampMs": 1_700_000_040_000,
                     "source": "pact.bus",
-                    "agentId": "a_s_rover",
-                    "sessionId": "s_rover",
+                    "agentId": "a_s_researcher",
+                    "sessionId": "s_researcher",
                     "kind": "cmd.exec",
                     "exitCode": 0,
                     "cwd": "/tmp",
@@ -711,11 +711,11 @@ def test_watcher_one_shot_startup_recovery_and_dropped_receive_reply_recover_wit
                 "payload": _b64_json(
                     {
                         "schemaVersion": 1,
-                        "idempotencyKey": "pact-bus:a_s_rover:drop2",
+                        "idempotencyKey": "pact-bus:a_s_researcher:drop2",
                         "timestampMs": 1_700_000_041_000,
                         "source": "pact.bus",
-                        "agentId": "a_s_rover",
-                        "sessionId": "s_rover",
+                        "agentId": "a_s_researcher",
+                        "sessionId": "s_researcher",
                         "kind": "cmd.exec",
                         "exitCode": 0,
                         "cwd": "/tmp",
@@ -761,7 +761,7 @@ def test_watcher_startup_straddle_continues_once_and_returns_to_idle(
 
     item = board_store.create_item(title="Startup straddle test", item_type="ticket", actor="test")
     item_ref = item["ref"]
-    branch = f"feat/{item_ref.lower()}-straddle-rover"
+    branch = f"feat/{item_ref.lower()}-straddle-researcher"
 
     nexus_home = tmp_path / "nexus"
     nexus_home.mkdir()
@@ -778,11 +778,11 @@ def test_watcher_startup_straddle_continues_once_and_returns_to_idle(
             "payload": _b64_json(
                 {
                     "schemaVersion": 1,
-                    "idempotencyKey": "pact-bus:a_s_rover:straddle1",
+                    "idempotencyKey": "pact-bus:a_s_researcher:straddle1",
                     "timestampMs": 1_700_000_050_000,
                     "source": "pact.bus",
-                    "agentId": "a_s_rover",
-                    "sessionId": "s_rover",
+                    "agentId": "a_s_researcher",
+                    "sessionId": "s_researcher",
                     "kind": "cmd.exec",
                     "exitCode": 0,
                     "cwd": "/tmp",

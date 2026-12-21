@@ -3,8 +3,8 @@
  * until the gate mechanizes B5 (within-plugin contribution-id uniqueness) +
  * B6 (plugin namespace / last-segment uniqueness).
  *
- * Source: internal/design/plugin-contracts-v1.md §6 (single-renderer /
- * single-source) + internal/plans/p1-6-entry-points.md (B5/B6). The error
+ * Source: the design notes §6 (single-renderer /
+ * single-source) + the design notes (B5/B6). The error
  * contract is contract §6: `[plugin-gate] <id>: <locus> <violation>. <fix>.`
  */
 import { afterEach, describe, expect, it } from "vitest";

@@ -1,5 +1,5 @@
 // Project Team (Settings / Team): one member's layered skills and MCP tools in
-// this project, read from the agent-config cascade (T-1610) and written to the
+// this project, read from the agent-config cascade and written to the
 // member-in-project scope `project:<pid>/agent:<aid>` only.
 import {
   BASE_SKILL,
@@ -12,6 +12,7 @@ import {
   type RoleAgentConfigReadResult,
   type RoleAgentConfigSetScopeInput,
   type RoleAgentDriver,
+  type RoleMcpGrantEffectiveResult,
 } from "@/ui/extensions/host";
 
 /** Where an item comes from, as its tag reads. */
@@ -27,16 +28,18 @@ export type TeamItem = Readonly<{
   tag: TeamTag;
   state: TeamItemState;
   on: boolean;
-  /** Always on here (project base skills, library-locked items). */
+  /** Always on or locked by global/wildcard MCP Hub policy. */
   locked: boolean;
+  /** Optional Hub block explanation when locked by live MCP Hub. */
+  blockedBy?: string | null;
 }>;
 
 // --- Library, access and identity ------------------------------------------
 
-/** The library a member can turn on: T-1612 `agent_config_library`. */
+/** The library a member can turn on: `agent_config_library`. */
 export type TeamConfigLibrary = Omit<RoleAgentConfigLibraryResult, "harness">;
 
-/** The member's access as the Access tab shows it, read-only (T-1613, D-119a). */
+/** The member's access as the Access tab shows it, read-only (D-119a). */
 export type TeamAccessSummary = Readonly<{
   notice: string | null;
   folders: readonly Readonly<{ path: string; mode: "r" | "rw"; tag: TeamTag; state: TeamItemState; locked?: boolean; note?: string }>[];
@@ -48,7 +51,7 @@ export type TeamDriver = RoleAgentDriver;
 export const EMPTY_LIBRARY: TeamConfigLibrary = { skills: [], hubProviders: [], customMcpServers: [] };
 
 /** The library of skills and tools a member can turn on (agent_config_library,
- *  T-1612). An older backend without it gets this machine's skills
+ * ). An older backend without it gets this machine's skills
  *  (session_skills) and no extra MCP tools. */
 export async function loadTeamLibrary(
   driver: TeamDriver | null,
@@ -78,7 +81,7 @@ export async function loadTeamLibrary(
   };
 }
 
-/** The Access tab's rows from agent_access_summary (T-1613). Everything is
+/** The Access tab's rows from agent_access_summary. Everything is
  *  read-only; nothing here is changed per project, so no row is added or
  *  removed here. */
 export function teamAccess(result: RoleAgentAccessSummaryResult): TeamAccessSummary {
@@ -239,9 +242,14 @@ export function teamSkills(
   return out.map((item) => (lockedLib.has(item.name) ? { ...item, locked: true, on: true } : item));
 }
 
-/** A member's MCP tools: custom MCP servers and MCP Hub providers from the
- *  cascade, then the rest of the library switched off. */
-export function teamTools(read: RoleAgentConfigReadResult | null, library: TeamConfigLibrary): TeamItem[] {
+/** A member's MCP tools: custom MCP servers from the config cascade and live
+ *  MCP Hub providers from authoritative `mcp_grants_effective`. Never reads
+ *  agentConfig `hubGrants` as authority. */
+export function teamTools(
+  read: RoleAgentConfigReadResult | null,
+  library: TeamConfigLibrary,
+  liveEffective?: RoleMcpGrantEffectiveResult | null,
+): TeamItem[] {
   const out: TeamItem[] = [];
   const seen = new Set<string>();
   const push = (item: TeamItem) => {
@@ -250,40 +258,74 @@ export function teamTools(read: RoleAgentConfigReadResult | null, library: TeamC
     out.push(item);
   };
   const servers = read?.effective.provenance.mcpServers ?? {};
-  const grants = read?.effective.provenance.hubGrants ?? {};
   for (const [name, p] of Object.entries(servers)) push(rowFromProv(name, "mcpServers", { ...p, on: p.enabled }, false));
-  for (const [target, p] of Object.entries(grants)) {
-    if (target === "*" || target.includes("/")) continue;
-    push(rowFromProv(target, "hubGrants", { ...p, on: p.effect === "allow" }, false));
-  }
   const locked = new Set(library.customMcpServers.filter((s) => s.locked).map((s) => s.name));
   for (const server of library.customMcpServers) push({ name: server.name, channel: "mcpServers", tag: "library", state: "off", on: false, locked: false });
-  for (const provider of library.hubProviders) push({ name: provider.id, channel: "hubGrants", tag: "library", state: "off", on: false, locked: false });
+
+  const liveByProvider = new Map(
+    (liveEffective?.providers ?? []).map((p) => [p.providerId, p]),
+  );
+  const hubIds = new Set<string>();
+  for (const provider of library.hubProviders) {
+    hubIds.add(provider.id);
+    const live = liveByProvider.get(provider.id);
+    const isLocked = Boolean(provider.locked) || live?.globalEnabled === false || live?.canGrantForAgent === false;
+    const on = Boolean(provider.locked) || Boolean(live?.allowed);
+    push({
+      name: provider.id,
+      channel: "hubGrants",
+      tag: live?.isOverride ? "agent" : live ? "default" : "library",
+      state: on ? "on" : "off",
+      on,
+      locked: isLocked,
+      ...(live?.blockedBy ? { blockedBy: live.blockedBy } : {}),
+    });
+  }
+  for (const live of liveEffective?.providers ?? []) {
+    if (hubIds.has(live.providerId)) continue;
+    const isLocked = live.providerId === "nexus-bus" || live.globalEnabled === false || live.canGrantForAgent === false;
+    push({
+      name: live.providerId,
+      channel: "hubGrants",
+      tag: live.isOverride ? "agent" : "default",
+      state: live.allowed ? "on" : "off",
+      on: live.allowed,
+      locked: isLocked,
+      ...(live.blockedBy ? { blockedBy: live.blockedBy } : {}),
+    });
+  }
   return out.map((item) => (locked.has(item.name) ? { ...item, locked: true, on: true } : item));
 }
 
 /** Items changed for this member in this project only. The backend's
- *  hasMemberOverrides (T-1612) settles it when there is no override at all. */
+ * hasMemberOverrides settles it when there is no override at all. */
 export function changedHere(items: readonly TeamItem[], read?: RoleAgentConfigReadResult | null): TeamItem[] {
   if (read?.effective.hasMemberOverrides === false) return [];
-  return items.filter((item) => item.state === "added" || item.state === "removed");
+  return items.filter((item) => item.channel !== "hubGrants" && (item.state === "added" || item.state === "removed"));
 }
 
-/** The one write that flips an item in this project only. A change made here
- *  is undone by clearing it; anything else is turned on or off here. */
-export function flipWrite(projectId: string, agentId: string, item: TeamItem): RoleAgentConfigSetScopeInput {
+/** The one config scope write that flips a skill or custom MCP server in this
+ *  project only. Hub providers (`hubGrants`) never write to agentConfig; they
+ *  mutate live Nexus MCP Hub directly via `grantMcpAccess` / `revokeMcpAccess`. */
+export function flipWrite(projectId: string, agentId: string, item: TeamItem): RoleAgentConfigSetScopeInput | null {
+  if (item.channel === "hubGrants") return null;
   const scope = memberScope(projectId, agentId);
   const clear = item.state === "added" || item.state === "removed";
   const turnOn = !item.on;
-  if (item.channel === "hubGrants") {
-    return { scope, hubGrants: { [item.name]: clear ? null : turnOn ? "allow" : "deny" } };
-  }
   const value = clear ? null : { enabled: turnOn };
   return item.channel === "skills" ? { scope, skills: { [item.name]: value } } : { scope, mcpServers: { [item.name]: value } };
 }
 
-/** A skill that needs an MCP tool that is off here; `write` is its Turn on. */
-export type ToolWarning = Readonly<{ skill: string; tool: string; write: RoleAgentConfigSetScopeInput | null }>;
+/** A skill that needs an MCP tool that is off here; custom servers write to
+ *  agentConfig while Hub servers grant live via `nexus.mcp_grants_grant`. */
+export type ToolWarning = Readonly<{
+  skill: string;
+  tool: string;
+  write: RoleAgentConfigSetScopeInput | null;
+  hubGrantTarget?: string;
+  canGrantForAgent?: boolean;
+  blockedBy?: string | null;
+}>;
 
 function neededTools(skill: TeamConfigLibrary["skills"][number]): string[] {
   const out = new Set(skill.requiredMcpServers);
@@ -294,9 +336,7 @@ function neededTools(skill: TeamConfigLibrary["skills"][number]): string[] {
   return [...out];
 }
 
-/** D-120a: an on skill whose tools need an MCP tool that is off here. The
- *  backend's skillWarnings (T-1612) and their action when it reports them;
- *  an older backend gets the same rows worked out here. */
+/** D-120a: an on skill whose tools need an MCP tool that is off here. */
 export function toolWarnings(
   read: RoleAgentConfigReadResult | null,
   skills: readonly TeamItem[],
@@ -305,23 +345,49 @@ export function toolWarnings(
   projectId: string,
   agentId: string,
 ): ToolWarning[] {
+  const on = new Set(skills.filter((s) => s.on).map((s) => s.name));
+  const toolByName = new Map(tools.map((t) => [t.name, t]));
+  const out: ToolWarning[] = [];
+  const seen = new Set<string>();
+  const addWarning = (skill: string, toolName: string, actionWrite: RoleAgentConfigSetScopeInput | null) => {
+    const key = `${skill}:${toolName}`;
+    if (seen.has(key)) return;
+    const item = toolByName.get(toolName) ?? null;
+    if (item?.on) return;
+    seen.add(key);
+    if (item?.channel === "hubGrants") {
+      out.push({
+        skill,
+        tool: toolName,
+        write: null,
+        hubGrantTarget: item.name,
+        canGrantForAgent: !item.locked,
+        blockedBy: item.blockedBy ?? null,
+      });
+    } else {
+      out.push({
+        skill,
+        tool: toolName,
+        write: actionWrite ?? (item ? flipWrite(projectId, agentId, item) : null),
+      });
+    }
+  };
   const reported = read?.effective.skillWarnings;
   if (reported) {
-    return reported.map((w) => ({ skill: w.skill, tool: w.server, write: w.action ? skillWarningWrite(w.action) : null }));
+    for (const w of reported) {
+      addWarning(w.skill, w.server, w.action ? skillWarningWrite(w.action) : null);
+    }
   }
-  const on = new Set(skills.filter((s) => s.on).map((s) => s.name));
-  const out: ToolWarning[] = [];
   for (const skill of library.skills) {
     if (!on.has(skill.name)) continue;
     for (const tool of neededTools(skill)) {
-      const item = tools.find((t) => t.name === tool) ?? null;
-      if (!item?.on) out.push({ skill: skill.name, tool, write: item ? flipWrite(projectId, agentId, item) : null });
+      addWarning(skill.name, tool, null);
     }
   }
   return out;
 }
 
-// --- Extra instructions (T-1614) ---------------------------------------------
+// --- Extra instructions ---------------------------------------------
 
 /** The description line and body of a SKILL.md. */
 export function splitSkillFile(text: string): { description: string; body: string } {
@@ -343,7 +409,7 @@ type Effective = RoleAgentConfigReadResult["effective"];
 export type InstructionsMeta = NonNullable<Effective["memberInstructionsMeta"]>;
 export type InstructionsVersion = NonNullable<Effective["memberInstructionsHistory"]>[number];
 
-/** The latest version of the member's extra instructions (T-1643): the meta,
+/** The latest version of the member's extra instructions: the meta,
  *  null when nothing was ever saved, undefined on an older backend. */
 export function instructionsMeta(read: RoleAgentConfigReadResult): InstructionsMeta | null | undefined {
   return read.effective.memberInstructionsMeta;
@@ -354,9 +420,9 @@ export function instructionsHistory(read: RoleAgentConfigReadResult): readonly I
   return read.effective.memberInstructionsHistory ?? [];
 }
 
-// --- Identity (T-1644) --------------------------------------------------------
+// --- Identity --------------------------------------------------------
 
-/** The member's account and join date in this project, as T-1644 reports them.
+/** The member's account and join date in this project, as the prior implementation reports them.
  *  account: the attached account's label, null when none is attached (or it
  *  is mismatched or offline), undefined when unknown (older backend, or the
  *  read has not landed). since: epoch ms, null for a legacy membership,
@@ -380,14 +446,14 @@ export function sinceDate(at: number): string {
 }
 
 /** True when a save failed because the instructions changed since the
- *  editor opened (T-1643 expectedInstructionsVersion guard). */
+ * editor opened (expectedInstructionsVersion guard). */
 export function isInstructionsConflict(error: unknown): boolean {
   const text = error instanceof Error ? error.message : typeof error === "string" ? error : "";
   return /instructions changed since you opened them/i.test(text);
 }
 
 /** The one write that saves or clears a member's extra instructions in this
- *  project only; null when the draft changes nothing. With `guard` (a T-1643
+ * project only; null when the draft changes nothing. With `guard` (a
  *  backend) the write names the version it replaces and who wrote it. */
 export function instructionsWrite(
   projectId: string, agentId: string, original: string, draft: string,

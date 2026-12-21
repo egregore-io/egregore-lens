@@ -1,4 +1,4 @@
-"""Durable project role setup and global role defaults tests (T-1611, D-116, D-117a)."""
+"""Durable project role setup and global role defaults tests (D-116, D-117a)."""
 from __future__ import annotations
 
 import os
@@ -111,15 +111,15 @@ def test_global_role_defaults_and_project_roles_round_trip_0600_and_conflict(hom
         jobs=[{"name": "lens-audit", "kind": "routine", "when": "daily", "summary": "Audit"}],
         changes=[
             {
-                "id": "1-a_vector",
-                "agentId": "a_vector",
-                "agentName": "vector",
+                "id": "1-a_validator",
+                "agentId": "a_validator",
+                "agentName": "validator",
                 "fromRoleId": None,
                 "fromLabel": "No role",
                 "toRoleId": "builder-backend",
                 "toLabel": "Builder backend",
                 "at": 1000,
-                "by": "owner",
+                "by": "operator",
                 "note": "Assigned",
                 "noteStatus": "accepted",
             }
@@ -215,7 +215,7 @@ def test_fail_closed_validation_refuses_reserved_nexus_bus_and_symlinks(home):
 
 
 def test_per_project_role_definitions_isolation_retired_history_and_lossless_migration(home):
-    # Pre-T-1769 project p1 has durable role setup (no definitions key yet).
+    # Pre-project p1 has durable role setup (no definitions key yet).
     p1_pre = save_project_roles(
         "p1",
         base_skills=["nexus-bus", "lens-commands"],
@@ -324,11 +324,11 @@ def test_member_roles_import_and_explicit_empty_clear(home):
         roles={},
         jobs=[],
         changes=[],
-        member_roles={"a_kernel": "reviewer", "a_timber": None},
+        member_roles={"a_engineer": "reviewer", "a_tester": None},
         now_ms=1000,
     )
-    assert imported.member_roles == {"a_kernel": "reviewer", "a_timber": None}
-    assert read_project_roles("p1").member_roles == {"a_kernel": "reviewer", "a_timber": None}
+    assert imported.member_roles == {"a_engineer": "reviewer", "a_tester": None}
+    assert read_project_roles("p1").member_roles == {"a_engineer": "reviewer", "a_tester": None}
 
     # Omitting member_roles (None) preserves existing memberRoles on disk.
     preserved = save_project_roles(
@@ -341,7 +341,7 @@ def test_member_roles_import_and_explicit_empty_clear(home):
         expected_revision=imported.revision,
         now_ms=2000,
     )
-    assert preserved.member_roles == {"a_kernel": "reviewer", "a_timber": None}
+    assert preserved.member_roles == {"a_engineer": "reviewer", "a_tester": None}
 
     # Passing explicit empty dict ({}) clears memberRoles on disk (prevents resurrection on reload).
     cleared = save_project_roles(

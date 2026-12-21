@@ -18,7 +18,7 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => ({
   }),
   listProjectActivity: vi.fn(async () => ({
     items: [
-      { id: "a", kind: "minor", summary: "Moved T-1", actor: "Alpha", created_at: mocks.now - 60_000 },
+      { id: "a", kind: "minor", summary: "Moved T-1", actor: "Ace", created_at: mocks.now - 60_000 },
       { id: "b", kind: "minor", summary: "Moved T-2", actor: "Bo", created_at: mocks.now - 2 * 86_400_000 },
     ],
     has_more: false,
@@ -51,13 +51,13 @@ function ticket(id: string, status: string, extra: Partial<PersistedActionItem> 
 }
 
 it("folds Working now into Active agents: three names, then +N opening the rest; a waiting agent keeps its dot", async () => {
-  const rows = [row("Alpha"), row("Bo"), row("Cy", "waiting"), row("Di"), row("Ed")];
+  const rows = [row("Ace"), row("Bo"), row("Cy", "waiting"), row("Di"), row("Ed")];
   render(<OverviewTiles fleet={fleet(rows)} projectId="p1" tickets={[]} ticketsUnavailable={false} onOpenTicket={vi.fn()} />);
   const tiles = within(screen.getByRole("group", { name: "Project counts" }));
   // Every agent the bar marks live counts (gate 2, fix 2); the waiting one is named first.
   expect(tiles.getByLabelText("5 agents active")).toBeTruthy();
-  expect([...document.querySelectorAll(".lens-glance-name button")].map((name) => name.textContent)).toEqual(["Cy", "Alpha", "Bo"]);
-  fireEvent.click(tiles.getByRole("button", { name: "Alpha" }));
+  expect([...document.querySelectorAll(".lens-glance-name button")].map((name) => name.textContent)).toEqual(["Cy", "Ace", "Bo"]);
+  fireEvent.click(tiles.getByRole("button", { name: "Ace" }));
   expect(rows[0]!.open).toHaveBeenCalledOnce();
   expect(tiles.queryByRole("button", { name: "Di" })).toBeNull();
   expect(tiles.getByLabelText("waiting on you")).toBeTruthy();
@@ -100,7 +100,7 @@ it("says a stale board is unavailable instead of counting it", () => {
 });
 
 it("counts agents with a live presence but no work report, as the Projects bar's Fleet shows them (gate 2, fix 2)", () => {
-  const rows = [row("Orbit", "online"), row("Timber", "online"), row("Bravo", "working"), row("vector", "online")];
+  const rows = [row("Observer", "online"), row("Tech", "online"), row("Bot", "working"), row("verifier", "online")];
   render(<OverviewTiles fleet={fleet(rows)} projectId="p1" tickets={[]} ticketsUnavailable={false} onOpenTicket={vi.fn()} />);
   const tiles = within(screen.getByRole("group", { name: "Project counts" }));
   expect(tiles.getByLabelText("4 agents active")).toBeTruthy();
@@ -110,7 +110,7 @@ it("counts agents with a live presence but no work report, as the Projects bar's
 });
 
 it("keeps what it knows while the session list is unread, as a floor", () => {
-  render(<OverviewTiles fleet={fleet([row("Orbit", "online")], true)} projectId="p1" tickets={[]} ticketsUnavailable={false} onOpenTicket={vi.fn()} />);
+  render(<OverviewTiles fleet={fleet([row("Observer", "online")], true)} projectId="p1" tickets={[]} ticketsUnavailable={false} onOpenTicket={vi.fn()} />);
   expect(screen.getByLabelText("1+ agents active")).toBeTruthy();
 });
 
@@ -136,18 +136,18 @@ it("lists tickets in flight as cards with stage pips, newest first, and opens th
 });
 
 it("identifies the assigned profile, not its owner category, and shows time in phase", () => {
-  const work = ticket("1", "in_progress", { owner: "agent", assignee: { type: "profile", id: "Alpha" }, statusChangedAt: mocks.now - 240000 });
+  const work = ticket("1", "in_progress", { owner: "agent", assignee: { type: "profile", id: "Ace" }, statusChangedAt: mocks.now - 240000 });
   const newer = Array.from({length: 10}, (_, index) => ticket(String(index + 2), "in_review"));
   render(<OverviewActiveWork projectId="p1" tickets={[...newer, work]} ticketsUnavailable={false}
     trackNames={new Map()} now={mocks.now} onOpenTicket={vi.fn()} />);
-  expect(screen.getAllByRole("button")[0]?.textContent).toContain("Alpha");
-  expect(screen.getByText("Alpha")).toBeTruthy();
+  expect(screen.getAllByRole("button")[0]?.textContent).toContain("Ace");
+  expect(screen.getByText("Ace")).toBeTruthy();
   expect(screen.getByText(/4m in phase/)).toBeTruthy();
 });
 
 it("projects only current project holds and recent decisions without presenting round as failure count", () => {
   const open = vi.fn();
-  const activeReview = { round: 3, roundRef: "r3", reviewerId: "Alpha", verdict: "HOLD" };
+  const activeReview = { round: 3, roundRef: "r3", reviewerId: "Ace", verdict: "HOLD" };
   render(<OverviewOutcomes projectId="p1" tickets={[ticket("1", "in_review", { activeReview }),
     ticket("3", "in_review", { activeReview: { ...activeReview, round: 2, holdCount: 2 } }),
     ticket("2", "in_review", { activeReview, egregoreProjectId: "p2" })]}
@@ -200,8 +200,8 @@ it("shows activity placeholders without creating agent identities", async () => 
   expect(view.container.querySelector(".person, svg")).toBeNull();
   view.rerender(<HorizonPerson name="unassigned" />);
   expect(screen.getByText("Unassigned").tagName).toBe("SMALL");
-  view.rerender(<HorizonPerson name="Alpha" />);
-  expect(screen.getByText("Alpha").closest(".person")?.querySelector("svg")).toBeTruthy();
+  view.rerender(<HorizonPerson name="Ace" />);
+  expect(screen.getByText("Ace").closest(".person")?.querySelector("svg")).toBeTruthy();
 });
 
 it("offers the latest project review first, without counting ideas or other projects", async () => {

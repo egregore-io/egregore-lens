@@ -28,18 +28,18 @@ function makeGridHarness() {
     threads: [],
     members: [
       {
-        agentId: "a_prism",
-        name: "prism",
-        sessionId: "s_prism",
+        agentId: "a_inspector",
+        name: "inspector",
+        sessionId: "s_inspector",
         agent: "claude",
         role: null,
         presence: "busy",
         currentWork: "working",
       },
       {
-        agentId: "a_bravo",
-        name: "bravo",
-        sessionId: "s_bravo",
+        agentId: "a_implementer",
+        name: "implementer",
+        sessionId: "s_implementer",
         agent: "codex",
         role: null,
         presence: "offline",
@@ -80,30 +80,30 @@ it("keeps harnesses searchable and named when displayed as icons", () => {
   const search = screen.getByRole("searchbox", { name: "Search agents, roles or harnesses" });
   expect(screen.getByRole("img", { name: "Claude Code" }).getAttribute("title")).toBe("Claude Code");
   fireEvent.change(search, { target: { value: " CODEX " } });
-  expect(screen.getByText("bravo")).toBeTruthy();
-  expect(screen.queryByText("prism")).toBeNull();
+  expect(screen.getByText("implementer")).toBeTruthy();
+  expect(screen.queryByText("inspector")).toBeNull();
   expect(screen.getByRole("img", { name: "Codex" })).toBeTruthy();
   fireEvent.change(search, { target: { value: "unknown harness" } });
   expect(screen.getByRole("status").textContent).toBe("No matching agents.");
   fireEvent.change(search, { target: { value: "" } });
-  expect(screen.getByText("prism")).toBeTruthy();
+  expect(screen.getByText("inspector")).toBeTruthy();
 });
 
 describe("AgentsGrid live compaction badge", () => {
   it("renders compacting badge with spinner and waiting count on online card, and clears offline", () => {
     const { ui, stream, snapshot, setSnapshot } = makeGridHarness();
-    const exactLane = "exact:a_prism:s_prism";
-    const offlineLane = "exact:a_bravo:s_bravo";
-    stream.bindRuntimeSession(exactLane, "s_prism");
-    stream.bindRuntimeSession(offlineLane, "s_bravo");
+    const onlineLane = "exact:a_inspector:s_inspector";
+    const offlineLane = "exact:a_implementer:s_implementer";
+    stream.bindRuntimeSession(onlineLane, "s_inspector");
+    stream.bindRuntimeSession(offlineLane, "s_implementer");
 
     render(<AgentsGrid ui={ui} />);
     expect(screen.queryByTestId("nexus-agent-card-compacting")).toBeNull();
 
     act(() => {
       stream.apply({
-        session: exactLane,
-        runtimeSessionId: "s_prism",
+        session: onlineLane,
+        runtimeSessionId: "s_inspector",
         op: "compaction_state",
         state: "active",
         compaction: { operationId: "cmp-grid", phase: "started", source: "claude", trigger: "auto" },
@@ -111,14 +111,14 @@ describe("AgentsGrid live compaction badge", () => {
       // Offline member must never render a live compacting badge.
       stream.apply({
         session: offlineLane,
-        runtimeSessionId: "s_bravo",
+        runtimeSessionId: "s_implementer",
         op: "compaction_state",
         state: "active",
-        compaction: { operationId: "cmp-bravo", phase: "started", source: "codex", trigger: "manual" },
+        compaction: { operationId: "cmp-implementer", phase: "started", source: "codex", trigger: "manual" },
       });
       stream.apply({
-        session: exactLane,
-        runtimeSessionId: "s_prism",
+        session: onlineLane,
+        runtimeSessionId: "s_inspector",
         op: "queue_snapshot",
         queueRevision: 1,
         queueSequence: 1,
@@ -144,7 +144,7 @@ describe("AgentsGrid live compaction badge", () => {
       setSnapshot({
         ...snapshot,
         members: snapshot.members.map((m) =>
-          m.name === "prism" ? { ...m, presence: "offline" } : m,
+          m.name === "inspector" ? { ...m, presence: "offline" } : m,
         ),
       });
     });
@@ -159,8 +159,8 @@ describe("AgentsGrid live compaction badge", () => {
 
   it("vetoes live badge and waiting count when exact runtime is stopped despite online roster, ignores foreign runtimes, and recovers on fresh live evidence", () => {
     const { ui, stream, snapshot, setSnapshot } = makeGridHarness();
-    const exactLane = "exact:a_prism:s_prism";
-    stream.bindRuntimeSession(exactLane, "s_prism");
+    const exactLane = "exact:a_inspector:s_inspector";
+    stream.bindRuntimeSession(exactLane, "s_inspector");
 
     render(<AgentsGrid ui={ui} />);
     act(() => {
@@ -168,8 +168,8 @@ describe("AgentsGrid live compaction badge", () => {
         ...snapshot,
         runtimes: [
           {
-            agentId: "a_prism",
-            runtimeId: "s_prism",
+            agentId: "a_inspector",
+            runtimeId: "s_inspector",
             active: true,
             presence: "online",
             harness: "claude",
@@ -179,14 +179,14 @@ describe("AgentsGrid live compaction badge", () => {
       });
       stream.apply({
         session: exactLane,
-        runtimeSessionId: "s_prism",
+        runtimeSessionId: "s_inspector",
         op: "compaction_state",
         state: "active",
         compaction: { operationId: "cmp-grid-1", phase: "started", source: "claude", trigger: "auto" },
       });
       stream.apply({
         session: exactLane,
-        runtimeSessionId: "s_prism",
+        runtimeSessionId: "s_inspector",
         op: "queue_snapshot",
         queueRevision: 1,
         queueSequence: 1,
@@ -198,7 +198,7 @@ describe("AgentsGrid live compaction badge", () => {
     expect(screen.getAllByTestId("nexus-agent-card-compacting")).toHaveLength(1);
     expect(screen.getByTestId("nexus-agent-card-compacting-waiting").textContent).toContain("1");
 
-    // Foreign stopped runtime (even with matching display name) must not veto prism's exact lane.
+    // Foreign stopped runtime (even with matching display name) must not veto maintainer's exact lane.
     act(() => {
       setSnapshot({
         ...snapshot,
@@ -206,15 +206,15 @@ describe("AgentsGrid live compaction badge", () => {
           {
             agentId: "a_other",
             runtimeId: "s_other",
-            name: "prism",
+            name: "inspector",
             active: false,
             presence: "offline",
             stoppedAt: 2,
             harness: "claude",
           },
           {
-            agentId: "a_prism",
-            runtimeId: "s_prism",
+            agentId: "a_inspector",
+            runtimeId: "s_inspector",
             active: true,
             presence: "online",
             harness: "claude",
@@ -225,14 +225,14 @@ describe("AgentsGrid live compaction badge", () => {
     });
     expect(screen.getAllByTestId("nexus-agent-card-compacting")).toHaveLength(1);
 
-    // Contradictory stopped canonical runtime for (a_prism, s_prism) vetoes badge & waiting count.
+    // Contradictory stopped canonical runtime for (a_proctor, s_proctor) vetoes badge & waiting count.
     act(() => {
       setSnapshot({
         ...snapshot,
         runtimes: [
           {
-            agentId: "a_prism",
-            runtimeId: "s_prism",
+            agentId: "a_inspector",
+            runtimeId: "s_inspector",
             active: false,
             presence: "offline",
             stoppedAt: 2,
@@ -251,8 +251,8 @@ describe("AgentsGrid live compaction badge", () => {
         ...snapshot,
         runtimes: [
           {
-            agentId: "a_prism",
-            runtimeId: "s_prism",
+            agentId: "a_inspector",
+            runtimeId: "s_inspector",
             active: true,
             presence: "online",
             harness: "claude",
@@ -265,7 +265,7 @@ describe("AgentsGrid live compaction badge", () => {
     act(() => {
       stream.apply({
         session: exactLane,
-        runtimeSessionId: "s_prism",
+        runtimeSessionId: "s_inspector",
         op: "compaction_state",
         state: "active",
         compaction: { operationId: "cmp-grid-2", phase: "started", source: "claude", trigger: "manual" },
@@ -294,14 +294,14 @@ describe("AgentsGrid live compaction badge", () => {
     expect(heads[0]?.querySelector(".nx-lane-tag")).toBeNull();
     expect(heads[1]?.querySelector(".nx-lane-tag")).toBeNull();
 
-    const builderRoleMeta = screen.getByTestId("nexus-agent-card-job-role-prism");
+    const builderRoleMeta = screen.getByTestId("nexus-agent-card-job-role-inspector");
     expect(builderRoleMeta.textContent).toContain("Builder UI");
-    expect(screen.queryByTestId("nexus-agent-card-job-role-bravo")).toBeNull();
+    expect(screen.queryByTestId("nexus-agent-card-job-role-implementer")).toBeNull();
 
     act(() => {
       updateJobRole("builder-ui", { label: "Frontend Craft" });
     });
-    expect(screen.getByTestId("nexus-agent-card-job-role-prism").textContent).toContain(
+    expect(screen.getByTestId("nexus-agent-card-job-role-inspector").textContent).toContain(
       "Frontend Craft",
     );
   });

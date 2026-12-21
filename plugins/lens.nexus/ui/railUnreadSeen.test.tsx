@@ -37,14 +37,14 @@ afterEach(() => {
 
 type Entry = { messageId: string; from: string; when: number; body: string };
 const DEFAULT_ENTRIES: Entry[] = [
-  { messageId: "m_1", from: "alpha", when: 1_000, body: "first" },
-  { messageId: "m_2", from: "alpha", when: 2_000, body: "second" },
+  { messageId: "m_1", from: "helper", when: 1_000, body: "first" },
+  { messageId: "m_2", from: "helper", when: 2_000, body: "second" },
 ];
 
 async function harness(options: {
   operator?: string | null; head?: { root_id: string; revision: number }; entries?: Entry[];
 } = {}) {
-  const operator = options.operator === undefined ? "Operator" : options.operator;
+  const operator = options.operator === undefined ? "Human Supervisor" : options.operator;
   const invoke = vi.fn(async (verb: string, _args?: Record<string, unknown>) => {
     if (verb === "status") {
       return {
@@ -53,11 +53,11 @@ async function harness(options: {
       };
     }
     if (verb === "members") {
-      return { members: [{ name: "alpha", agentId: "a_alpha", sessionId: "s_1", agent: "claude", presence: "online" }] };
+      return { members: [{ name: "helper", agentId: "a_helper", sessionId: "s_1", agent: "claude", presence: "online" }] };
     }
-    if (verb === "threads") return { threads: [{ name: "Nexus", members: ["Operator", "alpha"], lastAt: 2_000 }] };
+    if (verb === "threads") return { threads: [{ name: "Nexus", members: ["Human Supervisor", "helper"], lastAt: 2_000 }] };
     if (verb === "thread_history") return { entries: options.entries ?? DEFAULT_ENTRIES };
-    if (verb === "channel_roster") return { members: [{ name: "alpha", kind: "agent", sessionId: "s_1", presence: "online" }] };
+    if (verb === "channel_roster") return { members: [{ name: "helper", kind: "agent", sessionId: "s_1", presence: "online" }] };
     if (verb === "observe_tail") return { events: [], turnActive: false };
     if (verb === "session_transcript") {
       return { events: [], has_before: false, has_after: false, cursors: { before: null, after: null },
@@ -108,8 +108,8 @@ it("records the newest shown channel message for the rail once it is on screen",
 // Review M1: the later of two same-millisecond messages, by page order.
 it("records the later of two channel messages shown in the same millisecond", async () => {
   const { ui, invoke } = await harness({ entries: [
-    { messageId: "m_ffff1111", from: "alpha", when: 3_000, body: "first" },
-    { messageId: "m_00012222", from: "alpha", when: 3_000, body: "second" },
+    { messageId: "m_ffff1111", from: "helper", when: 3_000, body: "first" },
+    { messageId: "m_00012222", from: "helper", when: 3_000, body: "second" },
   ] });
   openThread(ui);
   await vi.waitFor(() => expect(seen(invoke)).toEqual([
@@ -141,29 +141,29 @@ it("records nothing when the operator is not proved", async () => {
 
 it("records the saved-history head an agent's chat has shown", async () => {
   const { ui, invoke } = await harness({ head: { root_id: "root_1", revision: 7 } });
-  const target = exactAgentSideChatTarget({ gatewayUrl: GATEWAY, agentId: "a_alpha", sessionId: "s_1" }, "alpha", "project-7");
+  const target = exactAgentSideChatTarget({ gatewayUrl: GATEWAY, agentId: "a_helper", sessionId: "s_1" }, "helper", "project-7");
   const SideChat = makeConversation(ui);
   render(<SideChat params={target.params} chatBinding={target.chatBinding} active updateParams={() => {}} />);
   await vi.waitFor(() => expect(seen(invoke)).toEqual([
-    { expectedGatewayUrl: GATEWAY, kind: "agent", agentId: "a_alpha", sessionId: "s_1", rootId: "root_1", revision: 7 },
+    { expectedGatewayUrl: GATEWAY, kind: "agent", agentId: "a_helper", sessionId: "s_1", rootId: "root_1", revision: 7 },
   ]), { timeout: 3_000 });
 });
 
 it("records the saved-history head when the operator leaves a live agent chat", async () => {
   const { ui, invoke } = await harness({ head: { root_id: "root_1", revision: 7 } });
-  const target = exactAgentSideChatTarget({ gatewayUrl: GATEWAY, agentId: "a_alpha", sessionId: "s_1" }, "alpha", "project-7");
+  const target = exactAgentSideChatTarget({ gatewayUrl: GATEWAY, agentId: "a_helper", sessionId: "s_1" }, "helper", "project-7");
   const SideChat = makeConversation(ui);
   const view = render(<SideChat params={target.params} chatBinding={target.chatBinding} active updateParams={() => {}} />);
   await vi.waitFor(() => expect(seen(invoke)).toHaveLength(1), { timeout: 3_000 });
   view.unmount();
   await vi.waitFor(() => expect(seen(invoke)[1]).toEqual(
-    { expectedGatewayUrl: GATEWAY, kind: "agent", agentId: "a_alpha", sessionId: "s_1", atHead: true },
+    { expectedGatewayUrl: GATEWAY, kind: "agent", agentId: "a_helper", sessionId: "s_1", atHead: true },
   ), { timeout: 3_000 });
 });
 
 it("records nothing for an agent's chat that has shown no saved history", async () => {
   const { ui, invoke } = await harness();
-  const target = exactAgentSideChatTarget({ gatewayUrl: GATEWAY, agentId: "a_alpha", sessionId: "s_1" }, "alpha", "project-7");
+  const target = exactAgentSideChatTarget({ gatewayUrl: GATEWAY, agentId: "a_helper", sessionId: "s_1" }, "helper", "project-7");
   const SideChat = makeConversation(ui);
   render(<SideChat params={target.params} chatBinding={target.chatBinding} active updateParams={() => {}} />);
   await wait();

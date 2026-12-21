@@ -21,8 +21,8 @@ describe("localFileLink opaque HTML self-closing and comment handling", () => {
     expect(linkifyBareLocalFilePaths("<svg /> /tmp/after-svg.md")).toBe(
       "<svg /> [/tmp/after-svg.md](/tmp/after-svg.md)",
     );
-    expect(linkifyBareLocalFilePaths('<SVG width="16" /> (note, /home/developer/Downloads/temp/x.md):')).toBe(
-      '<SVG width="16" /> (note, [/home/developer/Downloads/temp/x.md](/home/developer/Downloads/temp/x.md)):',
+    expect(linkifyBareLocalFilePaths('<SVG width="16" /> (note, /home/operator/Downloads/temp/x.md):')).toBe(
+      '<SVG width="16" /> (note, [/home/operator/Downloads/temp/x.md](/home/operator/Downloads/temp/x.md)):',
     );
     expect(linkifyBareLocalFilePaths("<math /> /tmp/after-math.md")).toBe(
       "<math /> [/tmp/after-math.md](/tmp/after-math.md)",

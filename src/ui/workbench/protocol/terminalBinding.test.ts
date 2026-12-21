@@ -9,8 +9,8 @@ describe("terminalBinding", () => {
   const binding: TerminalPaneBinding = {
     endpoint: {
       providerId: "lens.plugins.nexus.terminal",
-      endpointId: "agent:harbor:runtime:rt-1",
-      title: "harbor",
+      endpointId: "agent:helper:runtime:rt-1",
+      title: "helper",
       writable: true,
       resizePty: false,
     },
@@ -25,7 +25,7 @@ describe("terminalBinding", () => {
       isTerminalPaneBinding({
         endpoint: {
           providerId: "lens.plugins.nexus.terminal",
-          endpointId: "agent:harbor",
+          endpointId: "agent:helper",
           metadata: { live: () => true },
         },
       }),
@@ -65,7 +65,7 @@ describe("terminalBinding", () => {
       isTerminalPaneBinding({
         endpoint: {
           providerId: "lens.plugins.nexus.terminal",
-          endpointId: "agent:harbor",
+          endpointId: "agent:helper",
           resizePty: false,
         },
       }),
@@ -74,7 +74,7 @@ describe("terminalBinding", () => {
       isTerminalPaneBinding({
         endpoint: {
           providerId: "lens.plugins.nexus.terminal",
-          endpointId: "agent:harbor",
+          endpointId: "agent:helper",
           resizePty: "yes",
         },
       }),

@@ -1,4 +1,4 @@
-// Agent Brief (agent-brief-v8): one page per agent session. The hero and the
+// Agent Brief (agent-brief design): one page per agent session. The hero and the
 // Skills and tools, Access, account and avatar sections are the profile's own
 // (agentShared.tsx); Overview, Artifacts, Usage and Session draw the brief's
 // contract and facts from agentBrief.tsx. Real data only: what Nexus does not
@@ -95,7 +95,7 @@ const TABS: readonly [AgentBriefTab, string, typeof LayoutGrid][] = [
   ["access", "Access", Lock],
 ];
 
-/** Older callers name the v5 tabs; each maps to its v7 home. */
+/** Older callers name the tabs; each maps to its home. */
 export function briefTab(initial: unknown): AgentBriefTab {
   const legacy: Record<LegacyTab, AgentBriefTab> = { drilldown: "overview", tasks: "overview", details: "session" };
   if (typeof initial !== "string") return "overview";
@@ -1139,8 +1139,13 @@ export function AgentBriefView({
           <SkillsAndTools
             library={grants.library}
             config={grants.config}
+            hubEffective={grants.hubEffective}
+            toolRequirements={grants.toolRequirements}
             readOnly={grants.readOnly}
+            hubReadOnly={grants.hubReadOnly}
             write={grants.write}
+            onHubGrant={grants.hubGrant}
+            onResetHubTools={grants.resetHubTools}
             agentId={member.agentId ?? ""}
             ui={ui}
             agentName={member.name}

@@ -7,7 +7,7 @@ import {
 } from "@/ui/design/patterns/badges/jobRoleVisuals";
 
 /**
- * Per-project role definitions & setup (T-646, T-1611, T-1769). Each project
+ * Per-project role definitions & setup. Each project
  * owns its own role definitions (id, label, icon, colour, retired tombstones)
  * alongside what each role means inside that project (base skills, per-role
  * skills, MCP servers, Hub tool grants, Jobs, and role-change history),
@@ -89,15 +89,15 @@ export type RoleChange = Readonly<{
 export type ProjectRolesState = Readonly<{
   /** Skills every agent in this project preloads, after the base skill. */
   baseSkills: readonly string[];
-  /** Per-project role definitions (names, icons, colours) (T-1769). */
+  /** Per-project role definitions (names, icons, colours). */
   definitions?: readonly ProjectRoleDefinition[];
-  /** Role IDs retired (deleted) inside this project only (T-1769). */
+  /** Role IDs retired (deleted) inside this project only. */
   retiredRoleIds?: readonly string[];
-  /** Preserved metadata for retired role IDs so history stays resolvable (T-1769). */
+  /** Preserved metadata for retired role IDs so history stays resolvable. */
   retiredDefinitions?: readonly ProjectRoleDefinition[];
   /** True once this project's role definitions were explicitly stored/migrated. */
   definitionsMigrated?: boolean;
-  /** Per-project agent role assignments preserving three-state semantics (T-1770):
+  /** Per-project agent role assignments preserving three-state semantics:
    *  absent key = legacy fallback; key -> null = explicitly unassigned; key -> roleId = assigned. */
   memberRoles?: Readonly<Record<string, string | null>>;
   roles: Readonly<Record<string, ProjectRoleSetup>>;
@@ -530,7 +530,7 @@ function markDefinitionsMigrated(projectId: string): void {
   }
 }
 
-/** Update per-project role definitions & retired tombstones atomically with durable persistence (T-1769). */
+/** Update per-project role definitions & retired tombstones atomically with durable persistence. */
 export function updateProjectRoleDefinitionsState(
   projectId: string,
   change: (current: {
@@ -798,7 +798,7 @@ export type EffectiveProjectMemberRole = Readonly<{
   effectiveRoleId: string | null;
 }>;
 
-/** Resolve one agent's three-state role assignment in one project (T-1770):
+/** Resolve one agent's three-state role assignment in one project:
  *  - Absent entry: falls back to `legacyFleetRole` (unless retired in this project).
  *  - Explicit `null`: unassigned (`effectiveRoleId: null`), NEVER falls back to legacy fleet role.
  *  - Explicit role ID: assigned (`effectiveRoleId: roleId`). */
@@ -837,7 +837,7 @@ export function resolveEffectiveProjectMemberRole(
   };
 }
 
-/** Persist one agent's explicit per-project role assignment (including explicit `null` for unassigned) (T-1770). */
+/** Persist one agent's explicit per-project role assignment (including explicit `null` for unassigned). */
 export function setProjectMemberRole(
   projectId: string,
   agentId: string,
@@ -869,7 +869,7 @@ export function clearProjectMemberRoleEntry(projectId: string, agentId: string):
 
 /** Reconcile authoritative `agent_config.projectMembers[projectId]` into the local project store
  *  (adding/updating present entries AND pruning removed members) without redundant writes when
- *  values already match (T-1770). */
+ * values already match. */
 export function syncProjectMemberRoles(
   projectId: string,
   members: Readonly<Record<string, Readonly<{ roleId: string | null }>>> | null | undefined,

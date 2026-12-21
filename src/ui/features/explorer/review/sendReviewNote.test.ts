@@ -5,11 +5,11 @@ import type { CommentEntry } from "@/runtime/types/comments";
 import { reviewSendReportLines, sendWaitingReviewNotes, type WaitingReviewNote } from "./sendReviewNote";
 import { addressingPort, kitDelivery, nexusSend, rosterAgent } from "./reviewSendTestKit";
 
-// T-981 (Owner 12-10): the review Send is a parser. Each waiting note goes to its owner plus the
+// the review Send is a parser. Each waiting note goes to its owner plus the
 // agents its own text mentions, resolved at Send, one ordinary Nexus send each; no Retry.
 
 const owner = rosterAgent("triage-id", "triage");
-const worker = rosterAgent("bravo-id", "bravo");
+const worker = rosterAgent("bot-id", "bot");
 
 function run({
   bodies,
@@ -39,17 +39,17 @@ function run({
 it("sends a note to its owner then to the agent it mentions, one Nexus send each with the note's text", async () => {
   const nexus = nexusSend();
   const delivery = kitDelivery([], { rosterTargets: [owner, worker], owner, send: nexus.send });
-  const { result, port } = run({ bodies: { t1: "@triage ask @bravo to tighten this" }, delivery });
+  const { result, port } = run({ bodies: { t1: "@triage ask @bot to tighten this" }, delivery });
   const report = await result;
   expect(nexus.calls).toEqual([
-    ["triage", "@triage ask @bravo to tighten this"],
-    ["bravo", "@triage ask @bravo to tighten this"],
+    ["triage", "@triage ask @bot to tighten this"],
+    ["bot", "@triage ask @bot to tighten this"],
   ]);
   expect(port.addressEntry).toHaveBeenCalledExactlyOnceWith("entry-t1", [
     expect.objectContaining({ label: "triage" }),
-    expect.objectContaining({ label: "bravo" }),
+    expect.objectContaining({ label: "bot" }),
   ]);
-  expect(reviewSendReportLines(report)).toEqual({ sent: "Sent to @triage @bravo", problems: [] });
+  expect(reviewSendReportLines(report)).toEqual({ sent: "Sent to @triage @bot", problems: [] });
 });
 
 it("sends to the owner once when the note mentions the owner, and to nobody else", async () => {
@@ -60,12 +60,12 @@ it("sends to the owner once when the note mentions the owner, and to nobody else
 });
 
 it("shows Nexus's error for one recipient, still sends the other, and never sends again", async () => {
-  const nexus = nexusSend({ trisha: "Gateway refused: session closed" });
+  const nexus = nexusSend({ triage: "Gateway refused: session closed" });
   const delivery = kitDelivery([], { rosterTargets: [owner, worker], owner, send: nexus.send });
-  const report = await run({ bodies: { t1: "@triage and @bravo" }, delivery }).result;
+  const report = await run({ bodies: { t1: "@triage and @bot" }, delivery }).result;
   expect(nexus.send).toHaveBeenCalledTimes(2);
   expect(reviewSendReportLines(report)).toEqual({
-    sent: "Sent to @bravo",
+    sent: "Sent to @bot",
     problems: ["Not sent to @triage: Gateway refused: session closed"],
   });
 });
@@ -74,10 +74,10 @@ it("sends nothing to an owner id that is not a live agent, says so, and still re
   const nexus = nexusSend();
   const gone = rosterAgent("triage-id", "triage", "unavailable");
   const delivery = kitDelivery([], { rosterTargets: [gone, worker], owner: gone, send: nexus.send });
-  const report = await run({ bodies: { t1: "@triage @bravo fix the label, cc @zed" }, delivery }).result;
-  expect(nexus.calls.map(([label]) => label)).toEqual(["bravo"]);
+  const report = await run({ bodies: { t1: "@triage @bot fix the label, cc @zed" }, delivery }).result;
+  expect(nexus.calls.map(([label]) => label)).toEqual(["bot"]);
   const lines = reviewSendReportLines(report);
-  expect(lines.sent).toBe("Sent to @bravo");
+  expect(lines.sent).toBe("Sent to @bot");
   expect(lines.problems).toEqual([
     "The owner triage isn't a live agent, so it was not sent to them.",
     "@zed isn't a live agent.",
@@ -98,14 +98,14 @@ it("an owner stored by id with no target at all is unreachable; it is never foun
 it("resolves each note at Send from the delivery current then, not one captured earlier", async () => {
   const nexus = nexusSend();
   const before = kitDelivery([], { rosterTargets: [owner, worker], owner, send: nexus.send });
-  const newWorker = rosterAgent("bravo-2", "bravo");
+  const newWorker = rosterAgent("bot-2", "bot");
   const after = kitDelivery([], { rosterTargets: [owner, newWorker], owner, send: nexus.send });
   let current = before;
   const port = addressingPort();
-  // The roster changes while the first note's entry is being picked: both notes go to the live bravo.
+  // The roster changes while the first note's entry is being picked: both notes go to the live reviewer.
   const entryFor = vi.fn(async ({ threadId }: WaitingReviewNote) => {
     current = after;
-    return { id: `entry-${threadId}`, body: "@bravo note" } as CommentEntry;
+    return { id: `entry-${threadId}`, body: "@bot note" } as CommentEntry;
   });
   await sendWaitingReviewNotes({
     port: port as unknown as CommentsPort,
@@ -114,7 +114,7 @@ it("resolves each note at Send from the delivery current then, not one captured 
     entryFor,
   });
   const sentTo = nexus.send.mock.calls.map(([target]) => target.direct?.agentId);
-  expect(sentTo).toEqual(["triage-id", "bravo-2", "triage-id", "bravo-2"]);
+  expect(sentTo).toEqual(["triage-id", "bot-2", "triage-id", "bot-2"]);
 });
 
 it("a note with no owner and no mention is not sent and says why", async () => {

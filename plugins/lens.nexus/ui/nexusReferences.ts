@@ -1,4 +1,4 @@
-// The Nexus native references (Owner 2026-11-25): `@agent`, `#channel` and a
+// The Nexus native references: `@agent`, `#channel` and a
 // message id in any chat or document. They are this plugin's declared
 // reference kinds (lens-plugin.json contributes.referenceKinds): the host
 // finds the tokens with its own grammar; this module answers, for ONE
@@ -241,7 +241,7 @@ function agentsFor(snapshot: NexusSnapshot, scope: ReferenceScope): {
     return scope.gateway === gateway ? { gateway, members: roster, collisionPool: roster } : null;
   }
 
-  // A projectless surface's lookup-only agent links (T-968): agents only.
+  // A projectless surface's lookup-only agent links: agents only.
   const lookup = !scope.projectId && scope.agentLinks ? scope.agentLinks : null;
   const projectId = scope.projectId ?? lookup?.projectId;
   const links = scope.projectId ? scope.links : lookup?.links;
@@ -515,7 +515,7 @@ export function createNexusReferenceOwners(deps: {
     if (!bySnapshot.has(key)) bySnapshot.set(key, build(snapshot));
     return bySnapshot.get(key) ?? null;
   };
-  // T-1154: Reference resolution depends ONLY on structural identity/naming
+  // Reference resolution depends ONLY on structural identity/naming
   // fields — never on live presence, currentWork, subagents, or unrelated
   // channel conversationRevisions. Filtering store notifications by structural
   // signature prevents 20 Hz fleet status updates from bumping global

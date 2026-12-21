@@ -13,8 +13,8 @@ describe("design run text edits (5.3)", () => {
     expect(u1.change).toBe(second);
     h = u1.history;
     expect(takeUndo(h)!.change).toBe(first);
-    const r1 = takeRedo(h)!;
-    expect(r1.change).toBe(second);
+    const firstResult = takeRedo(h)!;
+    expect(firstResult.change).toBe(second);
     expect(recordChange(h, first).redo).toEqual([]);
     expect(takeUndo(emptyHistory)).toBeNull();
     expect(takeRedo(emptyHistory)).toBeNull();

@@ -1,5 +1,5 @@
 /**
- * T-1170 B2: the renderer's view of `lens.nexus/asks`.
+ * B2: the renderer's view of `lens.nexus/asks`.
  *
  * The asks table (plugin backend) is the state; this ledger loads it with
  * `asks_list`, follows the lane for live changes, and resumes from the table

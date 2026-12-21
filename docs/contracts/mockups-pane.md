@@ -178,13 +178,13 @@ Enforcement (R1–R3): `lens/domains/design_runs/tests/test_manifest.py`, with t
     `src/ui/features/comments/CommentMentions.tsx`, with `MENTION_START`/`MENTION_END`: an "@" at
     the start or after whitespace or an opening bracket or quote, so "(@ray)" counts;
     case-insensitive, "@RAY"; not followed by more name characters, so an email or a dotted name
-    like @bravo.ops@agent-box is no mention and shows no chip). The owner's chip is always FIRST:
+    like @reviewer.ops@agent-box is no mention and shows no chip). The owner's chip is always FIRST:
     while writing it leads the field (the first line indented by its width so the mirror stays
     aligned). The guidance `"Mention @agent to route this note; Send sends all waiting notes"` is
     the field's tooltip, not a line in the box. **Saving stores (T-1035 slices 1–2).** Saving a
     note or a reply never sends and never captures, whether or not it names an agent; the note
     waits for N2's Send island. The saved text leads with the owner's `@name` through the shared
-    `withOwnerLead` ("@coordinator I need this to change"); text that already mentions the owner keeps
+    `withOwnerLead` ("@manager I need this to change"); text that already mentions the owner keeps
     it where written. Each known `@mention` renders in place as the agent's chip (`MentionText`),
     at the note text's size and on its line. The card head shows the version (`v3`). Every saved note
     still waiting shows a `"Not sent yet"` badge and an unsent dot on its rail row and pin, and
@@ -233,9 +233,9 @@ Enforcement (R1–R3): `lens/domains/design_runs/tests/test_manifest.py`, with t
     notes). At Send, from the host's CURRENT delivery (live roster and links), each note goes to
     the file's assigned owner (by exact id, if it is a live agent now) plus the agents THAT note's
     text @mentions, de-duplicated, owner first: one ordinary Nexus send each, the note's text only.
-    A name that is not exactly one live agent is not sent ("@bravo isn't a live agent"); an owner id
+    A name that is not exactly one live agent is not sent ("@reviewer isn't a live agent"); an owner id
     that is not live gets nothing and is shown not reachable; never a name fallback. A reply that
-    mentions @discussion goes to discussion plus the owner; the thread's earlier mentions do not route it.
+    mentions @peer goes to peer plus the owner; the thread's earlier mentions do not route it.
     Nobody else is a default: the project manager receives only if mentioned. Mentioning an agent
     never makes it a standing recipient of the note's thread.
   - **Nexus's result, per recipient, is what is shown**: "Sent to @a @b", "Not sent to @c: <Nexus's
@@ -291,7 +291,7 @@ resolved live at Send (one Nexus send each, text only, Nexus's error shown, no R
 refusal, @mention candidates and delivery outside projects, and the file-owned island: a same-path
 re-selection keeps a pending send's island, another path's island stays idle when the old send
 settles),
-`src/ui/features/comments/mentionRoutingEnforcement.test.tsx` (Operator's routing rule of 2026-12-10, Tester's
+`src/ui/features/comments/mentionRoutingEnforcement.test.tsx` (Operator's routing rule of 2026-12-10, Sender's
 HOLD H1-H3 and the real-app bugs: owner plus mentions, the owner's chip first and leading the
 saved text, one tokenizer, no sticky membership, a reply routed by itself, no PM default),
 `openMockup.test.ts` (`sourceAgent` carried; `chatRowSourceAgent`), `MockupCanvas.test.tsx`, and the
@@ -307,5 +307,5 @@ Stages: H (with `MOCKUP_SCRIPTS = true`), P1–P4 (v23 pane header via `useSurfa
 Look/Note, All mock-ups list view, Switch mock-up menu, and Approve; floating bottom-left zoom/Fit +
 `Sandboxed`; and docked Notes panel), N1, N1b (Versions & Compare), and N3 (Approve
 recorded on ticket) are built and tested. N2 (the Send island, owner-plus-@mention sends resolved
-live at Send per Operator's rule of 2026-12-10, owner defaults; T-1172, T-981 simplified) is built and
+live at Send per the rule of 2026-12-10, owner defaults; T-1172, T-981 simplified) is built and
 unit-tested. Screenshots on send are out of scope here (T-1035, to be rebuilt).

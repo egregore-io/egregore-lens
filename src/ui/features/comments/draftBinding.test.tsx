@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
-// T-981 (Owner 2026-12-10) replaces the r2 draft binding (Timber S2): a draft's @mention is NOT
+// replaces the r2 draft binding (Sender S2): a draft's @mention is NOT
 // bound to the identity it was written for. The draft text still survives a panel remount in
-// the runtime/port/subject-owned seat (`CommentPanelStateProvider`, C40 T-572), and at Send
-// every @name is resolved again from live data: "@bravo" goes to whichever agent is bravo when
+// the runtime/port/subject-owned seat (`CommentPanelStateProvider`, C40), and at Send
+// every @name is resolved again from live data: "@reviewer" goes to whichever agent is reviewer when
 // Send is pressed. Through the REAL comments port and runtime bindings, the fake backend
 // behind `window.lensElectron`, and a real unmount/remount of `CommentThreads` under one
 // retained seat.
@@ -39,7 +39,7 @@ function agent(name: string, targetId = `a_${name}`, linkId = `link-${name}`, ex
   };
 }
 const COORDINATOR = agent("triage");
-const WORKER = agent("bravo");
+const WORKER = agent("bot");
 
 function delivery(fields: Partial<CommentDelivery> = {}): CommentDelivery & { send: ReturnType<typeof vi.fn> } {
   const send = vi.fn(async (_target: CommentDeliveryTarget, _message: { text: string; key: string }) =>
@@ -123,25 +123,25 @@ describe("a preserved draft is resolved at Send, across a remount (replaces the 
     const host = delivery();
     const view = render(<Host open host={host} />);
     fireEvent.change(await screen.findByRole("textbox", { name: "Comment on TH-1" }), { target: { value: "Hello" } });
-    await mention("Comment on TH-1", "bravo");
-    await composerButton("Send to bravo");
+    await mention("Comment on TH-1", "bot");
+    await composerButton("Send to bot");
 
-    // The row collapses (the panel unmounts; the seat keeps the draft), bravo is relinked to a
+    // The row collapses (the panel unmounts; the seat keeps the draft), reviewer is relinked to a
     // namesake on another Gateway, and the row opens again.
     view.rerender(<Host open={false} host={host} />);
     await flush();
     expect(document.querySelector(".lens-comments-composer")).toBeNull();
-    const namesake = agent("bravo", "a_bravo_2", "link-bravo-2", { source: "http://127.0.0.1:4200" });
+    const namesake = agent("bot", "a_bot_2", "link-bot-2", { source: "http://127.0.0.1:4200" });
     const relinked = { ...host, targets: [COORDINATOR, namesake] } as typeof host;
     view.rerender(<Host open host={relinked} />);
     await flush();
 
     const box = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Comment on TH-1" });
-    expect(box.value).toBe("Hello @bravo ");
+    expect(box.value).toBe("Hello @bot ");
     expect(screen.queryByRole("img", { name: /different link/ })).toBeNull();
-    fireEvent.click(await composerButton("Send to bravo"));
+    fireEvent.click(await composerButton("Send to bot"));
     await waitFor(() => expect(host.send).toHaveBeenCalledTimes(1));
-    expect(host.send.mock.calls.map(([target]) => (target as CommentDeliveryTarget).linkId)).toEqual(["link-bravo-2"]);
+    expect(host.send.mock.calls.map(([target]) => (target as CommentDeliveryTarget).linkId)).toEqual(["link-bot-2"]);
     // Sending adds nobody to the thread.
     expect(wire("comments.recipient_add")).toEqual([]);
     expect(await members(thread.id)).toEqual([]);
@@ -153,11 +153,11 @@ describe("a preserved draft is resolved at Send, across a remount (replaces the 
     const host = delivery();
     const view = render(<Host open host={host} />);
     fireEvent.change(await screen.findByRole("textbox", { name: "Comment on TH-1" }), { target: { value: "Hello" } });
-    await mention("Comment on TH-1", "bravo");
+    await mention("Comment on TH-1", "bot");
     view.rerender(<Host open={false} host={host} />);
     await flush();
     view.rerender(<Host open host={host} />);
-    fireEvent.click(await composerButton("Send to bravo"));
+    fireEvent.click(await composerButton("Send to bot"));
     await waitFor(() => expect(host.send).toHaveBeenCalledTimes(1));
     expect(host.send.mock.calls.map(([target]) => (target as CommentDeliveryTarget).linkId)).toEqual([WORKER.linkId]);
     expect(await members(thread.id)).toEqual([]);
@@ -169,12 +169,12 @@ describe("a preserved draft is resolved at Send, across a remount (replaces the 
     const host = delivery();
     const view = render(<Host open host={host} />);
     fireEvent.change(await screen.findByRole("textbox", { name: "Comment on TH-1" }), { target: { value: "Hello" } });
-    await mention("Comment on TH-1", "bravo");
+    await mention("Comment on TH-1", "bot");
     view.rerender(<Host open={false} host={host} />);
     await flush();
     view.rerender(<Host open host={{ ...host, targets: [COORDINATOR] } as typeof host} />);
     fireEvent.click(await composerButton("Save"));
-    await screen.findByText("Not sent to @bravo: @bravo isn't a live agent.");
+    await screen.findByText("Not sent to @bot: @bot isn't a live agent.");
     expect(host.send).not.toHaveBeenCalled();
     expect(await members(thread.id)).toEqual([]);
   });

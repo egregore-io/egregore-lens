@@ -49,20 +49,20 @@ describe("createNavigationEffects.enterView", () => {
     const terminalBinding = {
       endpoint: {
         providerId: "lens.plugins.nexus.terminal",
-        endpointId: "agent:harbor",
-        title: "harbor",
+        endpointId: "agent:helper",
+        title: "helper",
         writable: true,
       },
     };
     createNavigationEffects(deps).enterView({
       kind: "terminal",
       terminalBinding,
-      title: "harbor terminal",
+      title: "helper terminal",
     } as ViewRef);
     expect(deps.closePane).toHaveBeenCalled();
     expect(deps.openTerminalSurface).toHaveBeenCalledWith({
       terminalBinding,
-      title: "harbor terminal",
+      title: "helper terminal",
     });
   });
 

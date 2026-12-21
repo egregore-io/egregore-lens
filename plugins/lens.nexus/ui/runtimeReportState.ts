@@ -8,7 +8,7 @@ export type RuntimeReportState = {
   revision: number;
   report?: RuntimeModelReport;
   /**
-   * T-562: Last accepted immutable model report for the current present runtime,
+   * Last accepted immutable model report for the current present runtime,
    * retained separately from `report` across omitted-report frames so an exact
    * replay at the same revision can recover without allowing conflicting content.
    * Cleared when the runtime is absent/retired or the high-water mark advances on error.

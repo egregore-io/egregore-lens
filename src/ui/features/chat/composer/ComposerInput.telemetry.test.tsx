@@ -294,7 +294,7 @@ describe("ComposerInput context and usage affordance", () => {
     expect(color(".lens-composer-usage-ring:hover")).toBeUndefined();
   });
 
-  // T-910 story 2: one composer for every chat (the slim variant retired).
+  // story 2: one composer for every chat (the slim variant retired).
   it(
     "uses supplied context percentage and opens account usage without a profile",
     async () => {

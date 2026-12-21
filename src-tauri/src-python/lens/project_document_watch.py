@@ -72,7 +72,7 @@ def _guide(issue: Issue) -> dict[str, str]:
         return {"guide_ref": "docs/nerve-center/README.md#write-the-source",
                 "example": '---\nplugins: [action-board]\n---\n# References\n\n<Ticket id="T-12" />\n<Decision id="D-7" />'}
     if issue.rule == "table":
-        example = "| Field | Value |\n| --- | --- |\n| Agent | Theo |"
+        example = "| Field | Value |\n| --- | --- |\n| Agent | reviewer |"
     elif issue.rule == "sections":
         example = "## Goals\n\n## Tasks"
     elif issue.rule in {"component", "props", "version", "markup"}:

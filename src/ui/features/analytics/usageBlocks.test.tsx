@@ -123,16 +123,16 @@ describe("Project team usage", () => {
   it("draws each row's sparkline from dailyTokens and matches agents by id, then name", () => {
     const summary = fixtureSummary({ window: "7d", projectId: "p_lens" });
     const team = teamUsageFrom(summary.byAgent);
-    const analyst = summary.byAgent.find((a) => a.agentName === "kernel")!;
-    expect(team.forAgent("a_kernel", null)).toEqual(expect.objectContaining({ dailyTokens: analyst.dailyTokens }));
-    expect(team.forAgent("unknown-target", "Kernel")?.tokens).toBe(analyst.totals.totalTokens);
+    const analyst = summary.byAgent.find((a) => a.agentName === "journalist")!;
+    expect(team.forAgent("a_journalist", null)).toEqual(expect.objectContaining({ dailyTokens: analyst.dailyTokens }));
+    expect(team.forAgent("unknown-target", "Journalist")?.tokens).toBe(analyst.totals.totalTokens);
     // An unknown agent reads as no usage, not missing.
     expect(team.forAgent("x", "y")).toEqual(expect.objectContaining({ tokens: 0 }));
     expect(team.forAgent("x", "y")).toBe(team.forAgent("z", "w"));
 
-    render(<TeamUsageCells usage={team.forAgent("a_kernel", null)!} name="kernel" />);
+    render(<TeamUsageCells usage={team.forAgent("a_journalist", null)!} name="journalist" />);
     const cells = screen.getByTestId("team-usage-cells");
-    const spark = within(cells).getByRole("img", { name: "kernel tokens per day, last 7 days" });
+    const spark = within(cells).getByRole("img", { name: "journalist tokens per day, last 7 days" });
     expect(spark.getAttribute("data-points")).toBe(analyst.dailyTokens.join(","));
     expect(analyst.dailyTokens).toHaveLength(7);
     expect(cells.textContent).toBe("12.7M11h 05m");
@@ -164,9 +164,9 @@ describe("Project Statistics · Model usage", () => {
 describe("Session Brief usage card", () => {
   it("switches range, offers 90d as weekly and shows the agent's daily budget", async () => {
     const api = spied();
-    render(<AgentUsageCard api={api} agentId="a_orbit" agentName="Orbit" />);
+    render(<AgentUsageCard api={api} agentId="a_orator" agentName="Orator" />);
     await screen.findByText("Hourly");
-    expect(api.agentUsage).toHaveBeenLastCalledWith(expect.objectContaining({ agentId: "a_orbit", window: "24h" }));
+    expect(api.agentUsage).toHaveBeenLastCalledWith(expect.objectContaining({ agentId: "a_orator", window: "24h" }));
     expect(screen.getByText("1.72M")).toBeTruthy();
     expect(screen.getByText("56% of daily")).toBeTruthy();
     const range = screen.getByRole("group", { name: "Range" });
@@ -183,14 +183,14 @@ describe("Session Brief usage card", () => {
   });
 
   it("shows a dash and No price for an unpriced agent", async () => {
-    render(<AgentUsageCard api={spied()} agentId="a_prism" agentName="prism" initialWindow="7d" />);
+    render(<AgentUsageCard api={spied()} agentId="a_proctor" agentName="proctor" initialWindow="7d" />);
     await screen.findByText("Daily");
     expect(screen.getByTestId("agent-usage-spend").textContent).toBe("Est. spend—");
     expect(screen.getByText("No price")).toBeTruthy();
   });
 
   it("deep-links to the checker filtered to the agent", async () => {
-    render(<AgentUsageCard api={spied()} agentId="a_orbit" agentName="Orbit" />);
+    render(<AgentUsageCard api={spied()} agentId="a_orator" agentName="Orator" />);
     await screen.findByText("Hourly");
     fireEvent.click(screen.getByRole("button", { name: /View in analytics/ }));
     await waitFor(() => expect(requestPaneActivation).toHaveBeenCalledWith("context_explorer"));

@@ -37,12 +37,12 @@ const decisions = (state: "current" | "loading" = "current") => ({
 }) as unknown as ProjectOpenDecisions;
 const actions = [
   { id: "t1", ref: "T-1", title: "Gateway r9 fixes", description: "", status: "in_review", egregoreProjectId: "p1",
-    assignee: { type: "user", id: "owner" }, origin: { type: "agent", id: "triage" }, createdAt: now - 9 * HOUR, updatedAt: now - HOUR, statusChangedAt: now - 5 * HOUR },
+    assignee: { type: "user", id: "operator" }, origin: { type: "agent", id: "triage" }, createdAt: now - 9 * HOUR, updatedAt: now - HOUR, statusChangedAt: now - 5 * HOUR },
   { id: "t2", ref: "T-2", title: "Recorder window", description: "", status: "todo", egregoreProjectId: "p1",
-    assignee: { type: "user", id: "nimbus" }, createdAt: now - 9 * HOUR, updatedAt: now - HOUR },
+    assignee: { type: "user", id: "navigator" }, createdAt: now - 9 * HOUR, updatedAt: now - HOUR },
 ] as never;
 const threads = [{ taskId: "t2", threadId: "th1", state: "open", count: 1, createdAt: now - 4 * HOUR,
-  latest: { id: "e1", preview: "Is 4 GB per agent?", author: { kind: "agent", label: "nimbus" }, createdAt: now - 3 * HOUR, addressedToPerson: true } }] as never;
+  latest: { id: "e1", preview: "Is 4 GB per agent?", author: { kind: "agent", label: "navigator" }, createdAt: now - 3 * HOUR, addressedToPerson: true } }] as never;
 
 afterEach(() => {
   cleanup();
@@ -126,6 +126,6 @@ it("keeps the Widget decision outcome warning and Retry after the popup closes",
   expect(mark.getAttribute("title")).toBe("Gateway offline");
   expect(screen.queryByRole("dialog")).toBeNull();
   fireEvent.click(screen.getByRole("button",{name:"Retry decision notification"}));
-  expect(await screen.findByText(/sent to trisha/)).toBeTruthy();
+  expect(await screen.findByText(/sent to triage/)).toBeTruthy();
   expect(send).toHaveBeenCalledTimes(2);
 });

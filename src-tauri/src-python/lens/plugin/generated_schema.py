@@ -1,4 +1,4 @@
-# Generated from src/plugin/schema/lens-plugin-manifest.v1.schema.json.
+# Generated from src/plugin/schema/lens-plugin-manifest.schema.json.
 # Do not edit by hand. Run: node scripts/generate-plugin-schema.mjs
 
 from __future__ import annotations
@@ -1048,7 +1048,7 @@ class PluginManifest(_Model):
     requires: list[str] = Field(default_factory=list)
     data: dict | None = None
     uses: list[str] = Field(default_factory=list)
-    # T-1170 lanes: validated with the gate error contract by lens.bus.declarations.
+    # lanes: validated with the gate error contract by lens.bus.declarations.
     lanes: list[dict] = Field(default_factory=list)
     lane_uses: list[dict] = Field(default_factory=list, alias="laneUses")
 

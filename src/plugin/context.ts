@@ -9,7 +9,7 @@
  * Enforcement note: nav "own surfaces only" + backend auto-namespace are
  * runtime-enforced by the kernel impl (P1-8) and the gate (P1-6). A generic
  * `PluginContext<TSelf>` that makes those inexpressible at the type level is a
- * possible strengthening for P1-8; v1 ships the faithful non-generic shape
+ * possible strengthening for P1-8; revision 1 ships the faithful non-generic shape
  * (matches the contract signature exactly).
  */
 import type { ComponentType } from "react";
@@ -43,7 +43,7 @@ import type { PaletteItemSource } from "@/ports/palette";
 /** Surface params — the restorable identity keys declared in the manifest. */
 export type Params = Readonly<Record<string, unknown>>;
 
-/** Props every surface renderer receives (v1 minimal; aligned with builtins in P1-7). */
+/** Props every surface renderer receives (revision 1 minimal; aligned with builtins in P1-7). */
 export interface SurfaceRenderProps {
   /** Current surface params (only manifest-declared `restorableParams` survive). */
   params: Params;
@@ -75,7 +75,7 @@ export interface SurfaceRenderProps {
   inMain?: boolean;
 }
 
-/** Props every rail-section renderer receives (v1 minimal). */
+/** Props every rail-section renderer receives (revision 1 minimal). */
 export interface RailRenderProps {
   /** Active surface params when rendered as a takeover rail for a surface. */
   params?: Params;
@@ -125,7 +125,7 @@ export type PluginNavSurfacePlacement = Readonly<{
   moveToRegion?: boolean;
   floating?: boolean;
   regionAffinity?: RegionId;
-  /** T-910 r2.1: "Open as tab in main". The open goes the usual way but tabs
+  /** "Open as tab in main". The open goes the usual way but tabs
    *  in beside main's one thing instead of replacing it (a deliberate tab);
    *  a thing already open elsewhere joins main as a tab. */
   asTab?: boolean;
@@ -165,7 +165,7 @@ export interface PluginContext {
     bind(id: string, owner: ScopedReferenceProvider): void;
   };
   /**
-   * Shared peek protocol binding (T-1739) for manifest-declared `contributes.peeks`
+   * Shared peek protocol binding for manifest-declared `contributes.peeks`
    * entries (especially components without a text reference grammar).
    */
   peeks?: {
@@ -191,7 +191,7 @@ export interface PluginContext {
   /** Typed event streams (present iff a matching `events:<stream>` declared). */
   events?: PluginEvents;
 
-  /** The Lens event bus (T-1170): present iff the manifest declares `lanes` or `laneUses`. */
+  /** The Lens event bus: present iff the manifest declares `lanes` or `laneUses`. */
   lanes?: PluginLanes;
 
   /** Publish pending hook offers (capability `events:hook-requests`). */

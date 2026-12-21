@@ -1,4 +1,4 @@
-"""T-1467 (G2) regression tests: CLI status/assign dedup, human labels, and board hook digests."""
+"""(G2) regression tests: CLI status/assign dedup, human labels, and board hook digests."""
 from __future__ import annotations
 
 import asyncio
@@ -23,7 +23,7 @@ from lens.schemas import (
     ActionItemUpdateArgs,
     ActionItemUpdatesListArgs,
 )
-from lens.stores.board_schema import ensure_board_v2_schema
+from lens.stores.board_schema import ensure_board_schema
 from lens.stores.scaffold_cache import _connect_ui_cache_db
 
 
@@ -63,7 +63,7 @@ def test_redundant_cli_update_note_is_suppressed_while_real_notes_persist():
             ActionItemUpdateArgs(
                 id=item.id,
                 patch={"status": "in_review"},
-                update_author="vector",
+                update_author="validator",
                 update_note="Status todo -> in_review",
                 update_source="cli",
             ),
@@ -74,7 +74,7 @@ def test_redundant_cli_update_note_is_suppressed_while_real_notes_persist():
     assert len(listed.updates) == 1
     assert listed.updates[0].kind == "status_change"
     assert listed.updates[0].auto is True
-    assert listed.updates[0].author == "vector"
+    assert listed.updates[0].author == "validator"
     assert listed.updates[0].body == "Todo → In Review"
     assert updated.latestUpdate is not None
     assert updated.latestUpdate.kind == "status_change"
@@ -85,9 +85,9 @@ def test_redundant_cli_update_note_is_suppressed_while_real_notes_persist():
         items_mod.action_item_update_impl(
             ActionItemUpdateArgs(
                 id=item.id,
-                patch={"assignee": {"type": "user", "id": "kernel"}},
-                update_author="triage",
-                update_note="Assigned - -> kernel",
+                patch={"assignee": {"type": "user", "id": "engineer"}},
+                update_author="triager",
+                update_note="Assigned - -> engineer",
                 update_source="cli",
             ),
             _FakeHandle(),
@@ -96,7 +96,7 @@ def test_redundant_cli_update_note_is_suppressed_while_real_notes_persist():
     listed2 = _run(updates_mod.action_item_updates_list_impl(ActionItemUpdatesListArgs(item_id=item.id), _FakeHandle()))
     assert len(listed2.updates) == 2
     assert listed2.updates[0].kind == "assignee_change"
-    assert listed2.updates[0].body == "Assigned to kernel"
+    assert listed2.updates[0].body == "Assigned to engineer"
 
     # A substantive human note alongside a status change IS kept.
     _run(
@@ -104,7 +104,7 @@ def test_redundant_cli_update_note_is_suppressed_while_real_notes_persist():
             ActionItemUpdateArgs(
                 id=item.id,
                 patch={"status": "done"},
-                update_author="kernel",
+                update_author="engineer",
                 update_note="All 295 tests green and merged.",
                 update_source="cli",
             ),
@@ -124,7 +124,7 @@ def test_historical_cli_duplicate_notes_are_folded_out_of_lists_and_summaries():
                 item_id=item.id,
                 kind="sent_to_review",
                 body="Ready for review with full test coverage.",
-                author="kernel",
+                author="engineer",
                 source="cli",
             ),
             _FakeHandle(),
@@ -137,8 +137,8 @@ def test_historical_cli_duplicate_notes_are_folded_out_of_lists_and_summaries():
         conn.execute(
             """
             INSERT INTO action_item_updates (id, item_id, kind, body, findings_json, author, source, auto, created_at)
-            VALUES (?, ?, 'note', 'Status in_progress -> in_review', '[]', 'kernel', 'cli', 0, ?),
-                   (?, ?, 'note', 'Assigned - -> kernel', '[]', 'triage', 'cli', 0, ?)
+            VALUES (?, ?, 'note', 'Status in_progress -> in_review', '[]', 'engineer', 'cli', 0, ?),
+                   (?, ?, 'note', 'Assigned - -> engineer', '[]', 'triager', 'cli', 0, ?)
             """,
             ("upd_leg_1", item.id, now_s, "upd_leg_2", item.id, now_s + 1.0),
         )
@@ -160,7 +160,7 @@ def test_historical_cli_duplicate_notes_are_folded_out_of_lists_and_summaries():
 def test_board_hook_topics_short_shas_and_resolved_idle_alerts(tmp_path: Path):
     conn = _connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         proj_id = "proj-1467-uuid"
         conn.execute(
             "INSERT OR REPLACE INTO projects (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)",
@@ -171,14 +171,14 @@ def test_board_hook_topics_short_shas_and_resolved_idle_alerts(tmp_path: Path):
             INSERT OR REPLACE INTO project_runtime_links (id, project_id, kind, target_id, role, metadata_json, created_at, updated_at)
             VALUES (?, ?, 'nexus-agent', ?, 'member', ?, 1000.0, 1000.0)
             """,
-            ("lnk_agent_1", proj_id, "a_s_vector_durable", json.dumps({"label": "Vector"})),
+            ("lnk_agent_1", proj_id, "a_s_validator_durable", json.dumps({"label": "Validator"})),
         )
         item_id = "board-deadbeef1234"
         now_s = time.time()
         conn.execute(
             """
             INSERT INTO board_items (id, type, title, status, priority, owner, project_id, revision, created_at, updated_at, status_changed_at)
-            VALUES (?, 'ticket', 'Humanize activity feed', 'in_review', 'high', 'kernel', ?, 1, ?, ?, ?)
+            VALUES (?, 'ticket', 'Humanize activity feed', 'in_review', 'high', 'engineer', ?, 1, ?, ?, ?)
             """,
             (item_id, proj_id, now_s, now_s, now_s),
         )
@@ -193,10 +193,10 @@ def test_board_hook_topics_short_shas_and_resolved_idle_alerts(tmp_path: Path):
     role_policies.set_policy(
         proj_id,
         {
-            "pm": "triage",
+            "pm": "triager",
             "members": {
-                "a_s_vector_durable": {"roles": ["builder"], "idleAlerts": True},
-                "runner": {"roles": ["reviewer"]},
+                "a_s_validator_durable": {"roles": ["builder"], "idleAlerts": True},
+                "reviewer": {"roles": ["reviewer"]},
             },
         },
     )
@@ -215,15 +215,15 @@ def test_board_hook_topics_short_shas_and_resolved_idle_alerts(tmp_path: Path):
                 "itemRef": "T-1467",
                 "title": "Humanize activity feed",
                 "projectId": proj_id,
-                "actor": "kernel",
-                "reviewerId": "runner",
-                "builderId": "kernel",
+                "actor": "engineer",
+                "reviewerId": "reviewer",
+                "builderId": "engineer",
                 "pin": full_sha,
             },
         },
         now_ms=now_ms,
     )
-    # 2. Legacy intent without topic in payload_json still resolves T-1467 + title on flush.
+    # 2. Legacy intent without topic in payload_json still resolves + title on flush.
     conn = _connect_ui_cache_db()
     try:
         conn.execute(
@@ -231,7 +231,7 @@ def test_board_hook_topics_short_shas_and_resolved_idle_alerts(tmp_path: Path):
             INSERT INTO board_hook_intents
             (delivery_key, event_id, item_id, recipient_id, rule, priority, payload_json,
              state, send_after_ms, attempts, created_at_ms, updated_at_ms)
-            VALUES ('legacy-no-topic', 'ev_leg', ?, 'triage', 'pass', 'normal', ?, 'pending', ?, 0, ?, ?)
+            VALUES ('legacy-no-topic', 'ev_leg', ?, 'triager', 'pass', 'normal', ?, 'pending', ?, 0, ?, ?)
             """,
             (item_id, json.dumps({"body": "PASS on T-1467 (Humanize activity feed)", "rule": "pass", "priority": "normal"}), now_ms, now_ms, now_ms),
         )
@@ -250,25 +250,25 @@ def test_board_hook_topics_short_shas_and_resolved_idle_alerts(tmp_path: Path):
     # Flush inbox digests and check zero raw `enters_review (board-...)`, zero 40-char SHA.
     board_inbox.evaluate_inbox_digests(
         runtime_facts={
-            "runner": {"fresh": True, "turnActive": True, "backgroundTasks": 0, "liveSubagents": 0},
-            "triage": {"fresh": True, "turnActive": True, "backgroundTasks": 0, "liveSubagents": 0},
+            "reviewer": {"fresh": True, "turnActive": True, "backgroundTasks": 0, "liveSubagents": 0},
+            "triager": {"fresh": True, "turnActive": True, "backgroundTasks": 0, "liveSubagents": 0},
         },
         sender=_sender,
         now_ms=now_ms + 2_000_000,
         digest_interval_sec=60,
         overflow_dir=tmp_path,
     )
-    builder_msgs = [m["body"] for m in sent if m["recipient"] == "runner"]
-    lead_msgs = [m["body"] for m in sent if m["recipient"] == "triage"]
+    builder_msgs = [m["body"] for m in sent if m["recipient"] == "reviewer"]
+    lead_msgs = [m["body"] for m in sent if m["recipient"] == "triager"]
     assert builder_msgs and all(full_sha not in m for m in builder_msgs)
     assert any("a1b2c3d4" in m and "Ready for review: T-1467" in m for m in builder_msgs)
     assert all("enters_review (" not in m and "board-deadbeef1234" not in m for m in builder_msgs)
     assert lead_msgs and all("pass (" not in m and "board-deadbeef1234" not in m for m in lead_msgs)
 
-    # 3. Idle availability reminder resolves project name ("Lens") and agent label ("Vector").
+    # 3. Idle availability reminder resolves project name ("Lens") and agent label ("Worker").
     sent.clear()
     idle_facts = {
-        "a_s_vector_durable": {
+        "a_s_validator_durable": {
             "fresh": True,
             "turnActive": False,
             "backgroundTasks": 0,
@@ -279,6 +279,6 @@ def test_board_hook_topics_short_shas_and_resolved_idle_alerts(tmp_path: Path):
     board_hooks.evaluate_reminders(sender=_sender, runtime_facts=idle_facts, now_ms=now_ms + 3_600_000)
     idle_msgs = [m["body"] for m in sent if "Idle availability" in m["body"]]
     assert idle_msgs
-    assert "Idle availability (Lens): Vector" in idle_msgs[0]
+    assert "Idle availability (Lens): Validator" in idle_msgs[0]
     assert proj_id not in idle_msgs[0]
-    assert "a_s_vector_durable" not in idle_msgs[0]
+    assert "a_s_validator_durable" not in idle_msgs[0]

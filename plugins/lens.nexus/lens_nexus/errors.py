@@ -95,6 +95,10 @@ class NexusModelConfigureRefused(NexusProtocolError):
     responses, and post-dispatch reads cannot establish this guarantee.
     """
 
+    def __init__(self, message: str, *, catalog_changed: bool = False) -> None:
+        super().__init__(message)
+        self.catalog_changed = catalog_changed
+
 
 class NexusUpstreamError(NexusError):
     def __init__(

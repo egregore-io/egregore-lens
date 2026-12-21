@@ -1,4 +1,4 @@
-"""T-1170 audit step 2, B7: Lens consumes the Gateway's roster change stream.
+"""audit step 2, B7: Lens consumes the Gateway's roster change stream.
 
 The Gateway already pushes ``roster.changed {keys}`` (fleet-roster, runtimes,
 peer-links) on ``GET /api/v1/members/events`` (SSE). Lens never read it, so the
@@ -190,7 +190,7 @@ def test_the_topic_reader_runs_the_member_stream_beside_its_socket(monkeypatch):
 @pytest.mark.loopback
 @pytest.mark.parametrize("status", [401, 403])
 def test_a_refused_stream_retries_after_the_credentials_change(monkeypatch, status):
-    """Timber r1 (1): a 401/403 waits for new credentials. A same-Gateway token
+    """Sender r1 (1): a 401/403 waits for new credentials. A same-Gateway token
     refresh only swaps the reader's headers in place (backend.py), so the stream
     must come back on that, not on an unrelated socket drop."""
     from aiohttp import web
@@ -281,7 +281,7 @@ def test_rotation_during_the_refused_request_is_not_lost(monkeypatch):
 
 @pytest.mark.loopback
 def test_the_resync_survives_a_topic_socket_restart(monkeypatch):
-    """Timber r1 (2): the member stream is restarted with each topic socket; the
+    """Sender r1 (2): the member stream is restarted with each topic socket; the
     first roster.ready after that restart must still ask for a full re-read."""
     from aiohttp import web
 

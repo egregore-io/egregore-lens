@@ -7,7 +7,7 @@ parent repository with staged work; a staged change to another page or to
 the same page; a commit made outside Lens; another branch or a detached
 HEAD; a merge or rebase in progress; a held index.lock or ref lock; hooks,
 signing and a missing identity; a missing git; a save whose commit fails;
-concurrent and outside edits. After Bravo's hold at 562f0085 also: a process
+concurrent and outside edits. After Reviewer's hold at 562f0085 also: a process
 death right after a git step (SimulatedCrash, a BaseException), a branch
 switch to the same tip just before publication, a mode-only staged change
 and a tracked executable page, more than 200 intervening commits, a copied
@@ -60,7 +60,7 @@ DEFAULT_PAGES = {
     "docs/b.md": "# Doc B\n\nfirst\n",
     "reports/c.md": "# Report C\n\nfirst\n",
 }
-EXTERNAL_AUTHOR = ("discussion", "discussion@agents.example")
+EXTERNAL_AUTHOR = ("moderator", "moderator@agents.example")
 HOOK_NAMES = (
     "pre-commit",
     "prepare-commit-msg",
@@ -493,7 +493,7 @@ def repo_state(repo: Path) -> dict[str, Any]:
     }
 
 
-# --- Bravo's required fixtures -----------------------------------------------------
+# --- Reviewer's required fixtures -----------------------------------------------------
 
 
 @dataclass
@@ -636,7 +636,7 @@ def moving_tip_at_update_ref(runner: Any, home: Path, path: str, text: str) -> T
     return mover
 
 
-# --- more situations Bravo required (hold at 562f0085) ----------------------------
+# --- more situations Reviewer required (hold at 562f0085) ----------------------------
 
 
 def tree_entry(home: Path, commit: str, path: str) -> tuple[str, str, str] | None:
@@ -693,8 +693,8 @@ def many_outside_commits(home: Path, count: int, rel: str = "docs/b.md") -> str:
         body = f"# outside {n}\n".encode()
         msg = f"outside commit {n}\n".encode()
         parts.append(b"commit " + BRANCH_REF.encode() + b"\n")
-        parts.append(b"author discussion <discussion@agents.example> 1795500000 +0000\n")
-        parts.append(b"committer discussion <discussion@agents.example> 1795500000 +0000\n")
+        parts.append(b"author moderator <moderator@agents.example> 1795500000 +0000\n")
+        parts.append(b"committer moderator <moderator@agents.example> 1795500000 +0000\n")
         parts.append(b"data %d\n" % len(msg) + msg)
         if n == 0 and tip:
             parts.append(b"from " + tip.encode() + b"\n")
@@ -761,7 +761,7 @@ def out_of_bounds_history(home: Path) -> tuple[str, str]:
     return link_commit, big_commit
 
 
-# --- a paused publisher in a second process (Bravo's hold at 2fc128fe, point 1) ---------
+# --- a paused publisher in a second process (Reviewer's hold at 2fc128fe, point 1) ---------
 
 _PAUSED_CHILD = r'''
 import json, os, sys, time
@@ -901,7 +901,7 @@ def start_paused_publisher(
     return PausedPublisher(process=process, signals=signals)
 
 
-# --- Bravo's hold at e051ac72 ----------------------------------------------------------
+# --- Reviewer's hold at e051ac72 ----------------------------------------------------------
 
 
 def lost_result_after_reset(runner: Any, home: Path, exc_factory: Callable[[], BaseException]) -> InterceptingRunner:
@@ -943,7 +943,7 @@ def payload_sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-# --- Bravo's hold at 234b95f0 ----------------------------------------------------------
+# --- Reviewer's hold at 234b95f0 ----------------------------------------------------------
 
 
 def _tree_with(home: Path, parent: str, changes: dict[str, str]) -> str:
@@ -1015,7 +1015,7 @@ def leave_interrupted_setup(home: Path) -> Path:
     return leftover
 
 
-# --- Bravo's hold at 83254fbe (CP1 inventory) ----------------------------------------------
+# --- Reviewer's hold at 83254fbe (CP1 inventory) ----------------------------------------------
 
 
 LENS_REPOSITORY_ID = "0123456789abcdef0123456789abcdef"
@@ -1047,7 +1047,7 @@ def many_pages(folder: Path, count: int) -> None:
         (folder / f"p{n}.md").write_bytes(b"")
 
 
-# --- second implementation pin: set-up and enrollment (Bravo, after CP1 passed at 07df00f9) ------
+# --- second implementation pin: set-up and enrollment (Reviewer, after CP1 passed at 07df00f9) ------
 
 # Section 3's block, copied from the contract text, not from the door.
 EXCLUDE_RULES = (

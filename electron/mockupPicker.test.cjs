@@ -107,7 +107,7 @@ test("a design run board's saved text edits reach the guest only as bounded key/
   assert.doesNotMatch(code, /y{4001}/);
 });
 
-// T-1773: Edit (an element). Lens arms the guest with a checked change set; the page reports what the
+// Edit (an element). Lens arms the guest with a checked change set; the page reports what the
 // inspector shows, bounded; inspect reports pass only while Edit is on.
 test("an edit spec reaches the page checked: unknown kinds, unsafe values and bad keys are dropped", async () => {
   const { sanitizeEditSpec } = require("./mockupPicker.cjs");

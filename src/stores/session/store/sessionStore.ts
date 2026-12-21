@@ -3,7 +3,7 @@ import type { ActiveProfileResult } from "@/runtime/types/profiles";
 import type { SessionMeta } from "@/runtime/types/sessions";
 import type { ChatMessage } from "@/lib/types";
 
-// Session-store refactor (see internal/plans/session-store/PLAN.md). The global
+// Session-store refactor (see the design notes). The global
 // singleton in SessionRuntimeProvider (one sessionId, one activeProfile) moves onto a
 // map keyed by sessionId. The chip, the agent, and writers all touch ONE slice → model
 // sync is bidirectional by construction, and per-pane sessions become representable.

@@ -1,4 +1,4 @@
-// v5 detail pages (T-1522 batch "Session and agent detail pages"): More,
+// detail pages (batch "Session and agent detail pages"): More,
 // Agent actions, Session controls and the focused Restart dialog. Each page
 // is bound to the exact agent/session ids it was opened with and calls the
 // same handlers the rail's agent menu uses.
@@ -581,7 +581,7 @@ function SessionControls({ ui, member: m }: { ui: NexusUi; member: NexusMember }
 
 // ── Restart dialog ──────────────────────────────────────────────────────
 
-/** The focused "Restart Timber?" review: the agent row, its current task,
+/** The focused "Restart Sender?" review: the agent row, its current task,
  * "Using X of Y" from the Gateway memory reading, and Confirm restart. */
 export function RestartAgentDialog({
   ui,

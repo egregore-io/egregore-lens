@@ -91,7 +91,7 @@ import { ChannelScopeFooter, WorkingDirectoryScopeBar } from "./WorkingDirectory
 import { selectOperatorQueue, withoutBusQueueMessages } from "./operatorQueue";
 import "./composer.css";
 
-/** T-479: the write-in box on every question card, in place of the harness description. */
+/** the write-in box on every question card, in place of the harness description. */
 const WRITE_IN_PROMPT = "Type your own answer...";
 
 export type HeldControlPressInput = AuxActionCardPressInput;
@@ -470,7 +470,7 @@ function ContractAuxiliaryChatBar({
       : null;
   const controls = contract.addOns.controlRequests;
   const allHealthAlerts = useAgentHealthAlerts();
-  // Plank T-480 ruling (A-chat.md): fold actionable agent health alerts into
+  // Visitor ruling (A-chat.md): fold actionable agent health alerts into
   // the single Needs You card after blocked approvals/questions, oldest first.
   // Match strictly on durable agentId and (on source-witnessed lanes) the exact
   // proved Gateway URL — never fall back to display name or sessionId, and
@@ -607,8 +607,8 @@ function ContractAuxiliaryChatBar({
                   Retry
                 </Button>
               ) : null}
-              {/* T-969: Stop lives beside Send only (T-963); this strip
-                  shows the turn status and Retry if Stop didn't take (T-1744). */}
+              {/* Stop lives beside Send only; this strip
+                  shows the turn status and Retry if Stop didn't take. */}
             </div>
           ) : null}
           {children}
@@ -649,7 +649,7 @@ function SessionAuxiliaryChatBar({
   const chat = useChatPort();
   const { sessionId } = chat;
   const { inFlight, toolCalls } = chat;
-  // T-974: the queue bar shows only what the operator queued.
+  // the queue bar shows only what the operator queued.
   const pending = useMemo(
     () => withoutBusQueueMessages(chat.pendingMessages),
     [chat.pendingMessages],
@@ -840,7 +840,7 @@ function SessionAuxiliaryChatBar({
                   ) : null}
 
                   <div className="lens-composer-auxbar-actions u-row u-shrink-0">
-                    {/* T-969: Stop lives beside Send only (T-963). */}
+                    {/* Stop lives beside Send only. */}
                     {canShowDetails && (
                       <IconButton
                         type="button"
@@ -897,7 +897,7 @@ function SessionAuxiliaryChatBar({
 
           {children}
 
-          {/* T-969: every session host owns its project picker. */}
+          {/* every session host owns its project picker. */}
           <ProjectScopeBar />
         </div>
       </ComposerHostProvider>
@@ -917,7 +917,7 @@ function DurableQueueRows({
 }) {
   const [sending, setSending] = useState(false);
   const sendingRef = useRef(false);
-  // T-974: bus deliveries never show in the queue bar or its counts.
+  // bus deliveries never show in the queue bar or its counts.
   const queue = selectOperatorQueue(sourceQueue);
   const { sendQueuedNow, sendNowDisabledReason, nativeQueueSummary } = queue;
   if (
@@ -1097,6 +1097,11 @@ function DurableQueueRows({
                 ? () => queue.retryQueuedMessage!(message.id)
                 : undefined
             }
+            onDiscard={
+              message.discardable && queue.discardQueuedMessage
+                ? () => queue.discardQueuedMessage!(message.id)
+                : undefined
+            }
             onEdit={
               queue.editQueuedMessage
                 ? (content) =>
@@ -1176,6 +1181,7 @@ function DurableQueueRow({
   onCancel,
   onDismiss,
   onRetry,
+  onDiscard,
   onEdit,
   onRedirect,
   onMove,
@@ -1188,6 +1194,7 @@ function DurableQueueRow({
   onCancel?: () => Promise<void> | void;
   onDismiss?: () => Promise<void> | void;
   onRetry?: () => Promise<void> | void;
+  onDiscard?: () => Promise<void> | void;
   onEdit?: (content: string) => Promise<void> | void;
   onRedirect?: () => Promise<void> | void;
   onMove?: (offset: -1 | 1) => Promise<void> | void;
@@ -1207,7 +1214,7 @@ function DurableQueueRow({
   onDismissRef.current = onDismiss;
   const state = message.state ?? "queued";
   const redirected = state === "queued" && message.mode === "redirect";
-  // T-539: the agent holds this input in its own queue. It is still waiting,
+  // the agent holds this input in its own queue. It is still waiting,
   // so it keeps the calm queued look whatever the command ledger says.
   const nativeQueued = message.deliveryEvidence === "native_queued";
   const nexusOverflow = message.deliveryEvidence === "nexus_overflow";
@@ -1224,7 +1231,7 @@ function DurableQueueRow({
   );
   const parsedReply = parseReplyMessage(message.content);
   const displayContent = parsedReply.reply ? parsedReply.body : message.content;
-  // T-974: bus rows never reach here (selectOperatorQueue drops them).
+  // bus rows never reach here (selectOperatorQueue drops them).
   const originBadge = message.queueOrigin === "terminal" ? "TUI" : null;
   const uncertain =
     message.deliveryEvidence === "reconciling" ||
@@ -1251,7 +1258,9 @@ function DurableQueueRow({
                   : message.queueLocation === "agent_tray"
                     ? "In queue"
                     : "Queued"
-                : durableQueueStateLabel(displayState);
+                : state === "failed" && message.failureReason
+                  ? message.failureReason
+                  : durableQueueStateLabel(displayState);
   const readOnlyTerminalNote =
     message.deliveryEvidence === "native_queued" && message.readOnly
       ? "Edit in terminal"
@@ -1282,12 +1291,13 @@ function DurableQueueRow({
   const cancelLabel = isClientQueue
     ? "Remove queued message"
     : "Cancel queued message";
-  // T-969: a client-queue row is the user's own unsent input, not a status
+  // a client-queue row is the user's own unsent input, not a status
   // projection. A failed one is held until the user retries or removes it; a
   // claimed one is mid-send. Neither is ever dismissed on a timer (removing a
   // held row would also release the rows queued behind it). The timed
   // dismissal is only for runtime-queue status rows.
-  const autoDismissible = !isClientQueue && state === "failed" && !uncertain;
+  const autoDismissible =
+    !isClientQueue && state === "failed" && !uncertain && !onRetry && !onDiscard;
   useEffect(() => {
     setDismissing(false);
     if (!autoDismissible || !onDismissRef.current) return;
@@ -1392,6 +1402,15 @@ function DurableQueueRow({
       >
         {displayLabel}
       </span>
+      {message.actionError ? (
+        <span
+          role="alert"
+          className="lens-composer-auxbar-meta lens-composer-queue-state lens-composer-queue-action-error"
+          title={message.actionError}
+        >
+          {message.actionError}
+        </span>
+      ) : null}
       {readOnlyTerminalNote ? (
         <span
           className="lens-composer-auxbar-meta lens-composer-queue-state"
@@ -1537,6 +1556,46 @@ function DurableQueueRow({
               size="icon-xs"
               aria-label="Remove failed message"
               title="Remove this message from the queue"
+            >
+              <Trash2 className="lens-composer-icon-sm" />
+            </IconButton>
+          ) : null}
+        </>
+      ) : !isClientQueue && state === "failed" && ((onRetry && !uncertain) || onDismiss || onDiscard) ? (
+        <>
+          {onRetry && !uncertain ? (
+            <Button
+              type="button"
+              disabled={pendingAction !== null}
+              onClick={() => invoke(onRetry, "retry")}
+              variant="ghost"
+              size="xs"
+              title="Retry sending this message with the same client message id"
+            >
+              Retry
+            </Button>
+          ) : null}
+          {onDiscard ? (
+            <IconButton
+              type="button"
+              disabled={pendingAction !== null}
+              onClick={() => invoke(onDiscard, "discard")}
+              variant="ghost"
+              size="icon-xs"
+              aria-label="Discard undelivered message"
+              title="Discard this undelivered message"
+            >
+              <X className="lens-composer-icon-sm" />
+            </IconButton>
+          ) : onDismiss ? (
+            <IconButton
+              type="button"
+              disabled={pendingAction !== null}
+              onClick={() => void onDismiss()}
+              variant="ghost"
+              size="icon-xs"
+              aria-label="Dismiss queue message"
+              title="Dismiss this queue status from the composer"
             >
               <Trash2 className="lens-composer-icon-sm" />
             </IconButton>

@@ -7,7 +7,7 @@ import { readJobRoles } from "@/ui/extensions/host";
 import { TeamView } from "./ProjectTeam";
 import { changedHere, flipWrite, harnessKey, loadTeamLibrary, sinceDate, teamSkills, teamTools, toolWarnings } from "./teamModel";
 import {
-  FIXTURE_AGENTS, FIXTURE_IDENTITY, FIXTURE_LIBRARY, FIXTURE_PROJECT, FIXTURE_ROLES_STATE, fixtureRead, fixtureTeamDriver, fixtureTickets,
+  FIXTURE_AGENTS, FIXTURE_IDENTITY, FIXTURE_LIBRARY, FIXTURE_PROJECT, FIXTURE_ROLES_STATE, fixtureHubEffective, fixtureRead, fixtureTeamDriver, fixtureTickets,
 } from "./teamFixtures";
 
 vi.mock("@/ui/extensions/host", async (importOriginal) => ({
@@ -25,10 +25,10 @@ afterEach(cleanup);
 
 describe("team model", () => {
   const skills = teamSkills(FIXTURE_ROLES_STATE, "builder-backend", fixtureRead(ANALYST), FIXTURE_LIBRARY);
-  const tools = teamTools(fixtureRead(ANALYST), FIXTURE_LIBRARY);
+  const tools = teamTools(fixtureRead(ANALYST), FIXTURE_LIBRARY, fixtureHubEffective(ANALYST));
   const by = (items: typeof skills, name: string) => items.find((i) => i.name === name)!;
 
-  it("layers project, role, agent, here and library items with their tags", () => {
+  it("layers project, role, agent, here skills and live Hub tools with their tags", () => {
     expect(skills.map((s) => [s.name, s.tag, s.state])).toEqual([
       ["lens-projects", "project", "on"], ["nexus-bus", "project", "on"], ["lens-commands", "project", "on"],
       ["role-builder-backend", "role", "on"], ["security-review", "role", "on"],
@@ -36,35 +36,54 @@ describe("team model", () => {
       ["mockup-review", "library", "off"], ["frontend-design", "library", "off"], ["speak", "library", "off"], ["devtools-marketing", "library", "off"],
     ]);
     expect(by(skills, "lens-projects").locked).toBe(true);
-    expect(tools.map((t) => [t.name, t.tag, t.state])).toEqual([
-      ["playwright", "role", "removed"], ["github", "role", "on"], ["linear", "agent", "on"],
-      ["chrome", "library", "off"], ["pixellab", "library", "off"],
+    expect(tools.map((t) => [t.name, t.tag, t.state, t.on])).toEqual([
+      ["github", "agent", "on", true],
+      ["linear", "agent", "on", true],
+      ["chrome", "default", "off", false],
+      ["pixellab", "default", "off", false],
+      ["playwright", "agent", "off", false],
     ]);
   });
 
-  it("writes only the member-in-project scope: a change here is cleared, anything else set", () => {
+  it("writes only skills/custom MCP to the member-in-project scope and returns null for Hub tools", () => {
     expect(flipWrite(FIXTURE_PROJECT, ANALYST, by(skills, "crit"))).toEqual({ scope, skills: { crit: null } });
     expect(flipWrite(FIXTURE_PROJECT, ANALYST, by(skills, "dataviz"))).toEqual({ scope, skills: { dataviz: { enabled: false } } });
     expect(flipWrite(FIXTURE_PROJECT, ANALYST, by(skills, "speak"))).toEqual({ scope, skills: { speak: { enabled: true } } });
-    expect(flipWrite(FIXTURE_PROJECT, ANALYST, by(tools, "playwright"))).toEqual({ scope, hubGrants: { playwright: null } });
-    expect(flipWrite(FIXTURE_PROJECT, ANALYST, by(tools, "chrome"))).toEqual({ scope, hubGrants: { chrome: "allow" } });
-    expect(flipWrite(FIXTURE_PROJECT, ANALYST, by(tools, "github"))).toEqual({ scope, hubGrants: { github: "deny" } });
+    expect(flipWrite(FIXTURE_PROJECT, ANALYST, by(tools, "playwright"))).toBeNull();
+    expect(flipWrite(FIXTURE_PROJECT, ANALYST, by(tools, "chrome"))).toBeNull();
+    expect(flipWrite(FIXTURE_PROJECT, ANALYST, by(tools, "github"))).toBeNull();
   });
 
-  it("re-enables an agent-off role default here with enabled:true", () => {
-    const architect = teamTools(fixtureRead("a_s_19d0b4aa"), FIXTURE_LIBRARY);
+  it("locks Hub tools when globalEnabled or canGrantForAgent is false", () => {
+    const eff = fixtureHubEffective("a_s_19d0b4aa");
+    const lockedEff = {
+      ...eff,
+      providers: eff.providers.map((p) =>
+        p.providerId === "chrome"
+          ? { ...p, allowed: false, globalEnabled: false, blockedBy: "global_provider", canGrantForAgent: false }
+          : p,
+      ),
+    };
+    const architect = teamTools(fixtureRead("a_s_19d0b4aa"), FIXTURE_LIBRARY, lockedEff);
     const chrome = architect.find((t) => t.name === "chrome")!;
-    expect([chrome.tag, chrome.state, chrome.on]).toEqual(["role", "agentoff", false]);
-    expect(flipWrite(FIXTURE_PROJECT, "a_s_19d0b4aa", chrome).hubGrants).toEqual({ chrome: "allow" });
+    expect([chrome.on, chrome.locked, chrome.blockedBy]).toEqual([false, true, "global_provider"]);
+    expect(flipWrite(FIXTURE_PROJECT, "a_s_19d0b4aa", chrome)).toBeNull();
   });
 
-  it("takes the warnings from the backend's skillWarnings, with the action as the write (D-120a)", () => {
+  it("produces live Hub grant targets for Hub skill warnings (never agentConfig hubGrants)", () => {
     const coordinator = "a_s_7f3c2e91";
     const read = fixtureRead(coordinator);
     const s = teamSkills(FIXTURE_ROLES_STATE, "pm", read, FIXTURE_LIBRARY);
-    const t = teamTools(read, FIXTURE_LIBRARY);
+    const t = teamTools(read, FIXTURE_LIBRARY, fixtureHubEffective(coordinator));
     expect(toolWarnings(read, s, t, FIXTURE_LIBRARY, FIXTURE_PROJECT, coordinator)).toEqual([
-      { skill: "mockup-review", tool: "playwright", write: { scope: `project:${FIXTURE_PROJECT}/agent:${coordinator}`, hubGrants: { playwright: "allow" } } },
+      {
+        skill: "mockup-review",
+        tool: "playwright",
+        write: null,
+        hubGrantTarget: "playwright",
+        canGrantForAgent: true,
+        blockedBy: null,
+      },
     ]);
     expect(toolWarnings(fixtureRead(ANALYST), skills, tools, FIXTURE_LIBRARY, FIXTURE_PROJECT, ANALYST)).toEqual([]);
   });
@@ -73,18 +92,25 @@ describe("team model", () => {
     const coordinator = "a_s_7f3c2e91";
     const read = fixtureRead(coordinator, true);
     const s = teamSkills(FIXTURE_ROLES_STATE, "pm", read, FIXTURE_LIBRARY);
-    const t = teamTools(read, FIXTURE_LIBRARY);
+    const t = teamTools(read, FIXTURE_LIBRARY, fixtureHubEffective(coordinator));
     expect(toolWarnings(read, s, t, FIXTURE_LIBRARY, FIXTURE_PROJECT, coordinator)).toEqual([
-      { skill: "mockup-review", tool: "playwright", write: { scope: `project:${FIXTURE_PROJECT}/agent:${coordinator}`, hubGrants: { playwright: "allow" } } },
+      {
+        skill: "mockup-review",
+        tool: "playwright",
+        write: null,
+        hubGrantTarget: "playwright",
+        canGrantForAgent: true,
+        blockedBy: null,
+      },
     ]);
   });
 
   it("counts no changes here when the backend says the member has no overrides", () => {
     const read = fixtureRead(ANALYST);
-    expect(changedHere([...skills, ...tools], read).map((i) => i.name)).toEqual(["crit", "playwright"]);
+    expect(changedHere([...skills, ...tools], read).map((i) => i.name)).toEqual(["crit"]);
     const none = { ...read, effective: { ...read.effective, hasMemberOverrides: false } };
     expect(changedHere([...skills, ...tools], none)).toEqual([]);
-    expect(changedHere([...skills, ...tools], fixtureRead(ANALYST, true)).map((i) => i.name)).toEqual(["crit", "playwright"]);
+    expect(changedHere([...skills, ...tools], fixtureRead(ANALYST, true)).map((i) => i.name)).toEqual(["crit"]);
   });
 
   it("reads the library from agent_config_library, or session_skills on an older backend", async () => {
@@ -100,7 +126,7 @@ describe("team model", () => {
     });
   });
 
-  it("treats a project-wide add or remove as inherited from the project; flipping writes an explicit member override", () => {
+  it("treats a project-wide skill add as inherited from the project; flipping writes an explicit member override", () => {
     const project = `project:${FIXTURE_PROJECT}`;
     const read = fixtureRead(ANALYST);
     const withProject = {
@@ -109,16 +135,12 @@ describe("team model", () => {
         ...read.effective,
         provenance: {
           skills: { speak: { source: project, sourceKind: "project" as const, enabled: true, overridden: false, state: "added_here" as const } },
-          hubGrants: { github: { source: project, sourceKind: "project" as const, effect: "deny" as const, overridden: false, state: "removed_here" as const, preProjectSource: `project:${FIXTURE_PROJECT}/role:builder-backend` } },
         },
       },
     };
     const speak = teamSkills(FIXTURE_ROLES_STATE, "builder-backend", withProject, FIXTURE_LIBRARY).find((s) => s.name === "speak")!;
-    const github = teamTools(withProject, FIXTURE_LIBRARY).find((t) => t.name === "github")!;
     expect([speak.tag, speak.state, speak.on]).toEqual(["project", "on", true]);
-    expect([github.tag, github.state, github.on]).toEqual(["project", "off", false]);
     expect(flipWrite(FIXTURE_PROJECT, ANALYST, speak)).toEqual({ scope, skills: { speak: { enabled: false } } });
-    expect(flipWrite(FIXTURE_PROJECT, ANALYST, github)).toEqual({ scope, hubGrants: { github: "allow" } });
   });
 
   it("maps harness labels to config keys", () => {
@@ -142,15 +164,17 @@ function renderTeam(
 const skillRows = (card: HTMLElement) => within(card).queryAllByTestId(/^team-item-/).map((row) => row.dataset.testid!.slice("team-item-".length));
 
 describe("Team page", () => {
-  it("opens a member from the list and flips a tool in this project only", async () => {
+  it("opens a member from the list and flips a Hub tool via live MCP Hub (never agentConfig)", async () => {
     const writes: RoleAgentConfigSetScopeInput[] = [];
-    renderTeam(writes);
+    const hubWrites: Array<{ op: "grant" | "revoke" | "reset"; agent: string; target?: string }> = [];
+    renderTeam(writes, null, undefined, { driver: fixtureTeamDriver(writes, false, hubWrites) });
     fireEvent.click(await screen.findByTestId(`team-row-${ANALYST}`));
     const tools = await screen.findByRole("region", { name: "MCP tools" });
     const playwright = await within(tools).findByRole("switch", { name: "playwright" });
     await waitFor(() => expect((playwright as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(playwright);
-    await waitFor(() => expect(writes).toEqual([{ scope, hubGrants: { playwright: null } }]));
+    await waitFor(() => expect(hubWrites).toEqual([{ op: "grant", agent: ANALYST, target: "playwright" }]));
+    expect(writes).toEqual([]);
   });
 
   it("saves and clears extra instructions for this member in this project only", async () => {
@@ -159,10 +183,10 @@ describe("Team page", () => {
     expect((await screen.findByTestId("team-extra-instructions")).textContent).toMatch(/^When you change how accounts attach/);
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
     const box = await screen.findByRole("textbox", { name: "Extra instructions" });
-    fireEvent.change(box, { target: { value: "  Pair with Timber on the rail.  " } });
+    fireEvent.change(box, { target: { value: "  Pair with Steward on the rail.  " } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(writes).toEqual([{ scope, instructions: "Pair with Timber on the rail.", expectedInstructionsVersion: `v1-${ANALYST}` }]));
-    await waitFor(() => expect(screen.getByTestId("team-extra-instructions").textContent).toBe("Pair with Timber on the rail."));
+    await waitFor(() => expect(writes).toEqual([{ scope, instructions: "Pair with Steward on the rail.", expectedInstructionsVersion: `v1-${ANALYST}` }]));
+    await waitFor(() => expect(screen.getByTestId("team-extra-instructions").textContent).toBe("Pair with Steward on the rail."));
 
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
     fireEvent.change(await screen.findByRole("textbox", { name: "Extra instructions" }), { target: { value: " " } });
@@ -185,39 +209,39 @@ describe("Team page", () => {
     await waitFor(() => expect(writes).toEqual([{ scope: `project:${FIXTURE_PROJECT}/agent:${REVIEWER}`, instructions: "Own the migrations.", expectedInstructionsVersion: "" }]));
 
     fireEvent.click(screen.getAllByRole("button", { name: "Switch member" })[0]);
-    fireEvent.click(await screen.findByRole("button", { name: /^Kalman/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Journalist/ }));
     await waitFor(() => expect(screen.getByTestId("team-extra-instructions").textContent).toMatch(/^When you change how accounts attach/));
   });
 
   it("shows who wrote the latest version, and every version in History", async () => {
     const writes: RoleAgentConfigSetScopeInput[] = [];
-    renderTeam(writes, ANALYST, "role", { by: "Owner" });
+    renderTeam(writes, ANALYST, "role", { by: "Director" });
     const meta = await screen.findByTestId("team-extra-meta");
-    expect(meta.textContent).toBe("Owner · yesterdayHistory · v1");
+    expect(meta.textContent).toBe("Director · yesterdayHistory · v1");
     expect(screen.queryByText("History not available yet")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-    fireEvent.change(await screen.findByRole("textbox", { name: "Extra instructions" }), { target: { value: "Pair with Timber on the rail." } });
+    fireEvent.change(await screen.findByRole("textbox", { name: "Extra instructions" }), { target: { value: "Pair with Steward on the rail." } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(writes[0]).toEqual({ scope, instructions: "Pair with Timber on the rail.", expectedInstructionsVersion: `v1-${ANALYST}`, instructionsAuthor: "Owner" }));
-    await waitFor(() => expect(screen.getByTestId("team-extra-meta").textContent).toBe("Owner · just nowHistory · v2"));
+    await waitFor(() => expect(writes[0]).toEqual({ scope, instructions: "Pair with Steward on the rail.", expectedInstructionsVersion: `v1-${ANALYST}`, instructionsAuthor: "Director" }));
+    await waitFor(() => expect(screen.getByTestId("team-extra-meta").textContent).toBe("Director · just nowHistory · v2"));
 
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
     fireEvent.change(await screen.findByRole("textbox", { name: "Extra instructions" }), { target: { value: "" } });
     fireEvent.click(screen.getByRole("button", { name: "Clear instructions" }));
-    await waitFor(() => expect(screen.getByTestId("team-extra-meta").textContent).toBe("Owner · just nowHistory · v3"));
+    await waitFor(() => expect(screen.getByTestId("team-extra-meta").textContent).toBe("Director · just nowHistory · v3"));
     expect(screen.getByText("Using the role instructions as written.")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Extra instruction history for Kernel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Extra instruction history for Journalist" }));
     const dialog = await screen.findByRole("dialog", { name: "Extra instruction history" });
-    expect(within(dialog).getByText("Kernel · Lens")).toBeTruthy();
+    expect(within(dialog).getByText("Journalist · Lens")).toBeTruthy();
     const versions = within(dialog).getAllByTestId(/^team-history-v/);
     expect(versions.map((v) => v.querySelector("summary")!.textContent)).toEqual([
-      "v3 · Owner · just now", "v2 · Owner · just now", "v1 · Owner · yesterday",
+      "v3 · Director · just now", "v2 · Director · just now", "v1 · Director · yesterday",
     ]);
     expect(versions.map((v) => (v as HTMLDetailsElement).open)).toEqual([true, false, false]);
     expect(versions.map((v) => v.querySelector("p")!.textContent)).toEqual([
-      "Extra instructions cleared", "Pair with Timber on the rail.", expect.stringMatching(/^When you change how accounts attach/),
+      "Extra instructions cleared", "Pair with Steward on the rail.", expect.stringMatching(/^When you change how accounts attach/),
     ]);
     expect(within(dialog).queryByRole("button", { name: /restore/i })).toBeNull();
   });
@@ -260,7 +284,7 @@ describe("Team page", () => {
     renderTeam([], ANALYST, "role");
     await waitFor(() => expect(document.querySelector(".tm-acct")?.textContent).toBe("· \u00a0Work account · Pro"));
     fireEvent.click(screen.getByRole("button", { name: "Identity details" }));
-    const dialog = await screen.findByRole("dialog", { name: "Kernel" });
+    const dialog = await screen.findByRole("dialog", { name: "Journalist" });
     expect(within(dialog).getByText("Work account · Pro")).toBeTruthy();
     expect(within(dialog).getByText(sinceDate(FIXTURE_IDENTITY[ANALYST].memberSince!))).toBeTruthy();
     expect(within(dialog).queryByText(/not available yet/i)).toBeNull();
@@ -271,7 +295,7 @@ describe("Team page", () => {
     renderTeam([], REVIEWER, "role");
     await waitFor(() => expect(document.querySelector(".tm-acct")?.textContent).toBe("· \u00a0No account"));
     fireEvent.click(screen.getByRole("button", { name: "Identity details" }));
-    const dialog = await screen.findByRole("dialog", { name: "Rover" });
+    const dialog = await screen.findByRole("dialog", { name: "Sentry" });
     expect(within(dialog).getByText("No account").className).toBe("tm-muted");
     expect(within(dialog).getByText(sinceDate(FIXTURE_IDENTITY[REVIEWER].memberSince!))).toBeTruthy();
   });
@@ -280,7 +304,7 @@ describe("Team page", () => {
     renderTeam([], "a_s_c3a91e02", "role");
     await waitFor(() => expect(document.querySelector(".tm-acct")?.textContent).toBe("· \u00a0Work account"));
     fireEvent.click(screen.getByRole("button", { name: "Identity details" }));
-    const dialog = await screen.findByRole("dialog", { name: "Bravo" });
+    const dialog = await screen.findByRole("dialog", { name: "Clerk" });
     expect(within(dialog).getByText("Not available yet")).toBeTruthy();
     expect(within(dialog).getByText("Work account")).toBeTruthy();
   });
@@ -290,7 +314,7 @@ describe("Team page", () => {
     expect((await screen.findByTestId("team-extra-instructions")).textContent).toMatch(/^When you change how accounts attach/);
     expect(document.querySelector(".tm-acct")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Identity details" }));
-    const dialog = await screen.findByRole("dialog", { name: "Kernel" });
+    const dialog = await screen.findByRole("dialog", { name: "Journalist" });
     expect(within(dialog).getByText("Account not available yet")).toBeTruthy();
     expect(within(dialog).getByText("Not available yet")).toBeTruthy();
   });
@@ -312,12 +336,14 @@ describe("Team page", () => {
     expect(within(card).getByRole("button", { name: /^Show \d+ more$/ })).toBeTruthy();
   });
 
-  it("turns on the tool a skill needs with one click", async () => {
+  it("turns on the Hub tool a skill needs with one click via live MCP Hub (never agentConfig)", async () => {
     const writes: RoleAgentConfigSetScopeInput[] = [];
-    renderTeam(writes, "a_s_7f3c2e91");
+    const hubWrites: Array<{ op: "grant" | "revoke" | "reset"; agent: string; target?: string }> = [];
+    renderTeam(writes, "a_s_7f3c2e91", undefined, { driver: fixtureTeamDriver(writes, false, hubWrites) });
     const warning = await screen.findByTestId("team-warning-mockup-review-playwright");
     fireEvent.click(within(warning).getByRole("button", { name: "Turn on" }));
-    await waitFor(() => expect(writes).toEqual([{ scope: `project:${FIXTURE_PROJECT}/agent:a_s_7f3c2e91`, hubGrants: { playwright: "allow" } }]));
+    await waitFor(() => expect(hubWrites).toEqual([{ op: "grant", agent: "a_s_7f3c2e91", target: "playwright" }]));
+    expect(writes).toEqual([]);
   });
 
   it("keeps a dependency warning visible when its skill is below the preview", async () => {
@@ -338,7 +364,7 @@ describe("Team page", () => {
     const perms = screen.getByRole("region", { name: "Permissions" });
     expect(within(perms).queryAllByRole("switch")).toHaveLength(0);
     expect(within(screen.getByTestId("team-permission-Network · sandboxed")).getByText("Off")).toBeTruthy();
-    expect(screen.getByText(/Read only · Access reported for Kalman in Lens\./)).toBeTruthy();
+    expect(screen.getByText(/Read only · Access reported for Journalist in Lens\./)).toBeTruthy();
   });
 
   it("says access is not available on an older backend", async () => {
@@ -351,7 +377,7 @@ describe("Team page", () => {
     const baseDriver = fixtureTeamDriver(writes);
     const readSpy = vi.spyOn(baseDriver, "readAgentConfig");
 
-    // Kernel has legacy fleet jobRole="builder-backend", but in this project is explicitly cleared (null)
+    // Reviewer has legacy fleet jobRole="builder-backend", but in this project is explicitly cleared (null)
     const clearedRolesState = {
       ...FIXTURE_ROLES_STATE,
       memberRoles: { [ANALYST]: null },

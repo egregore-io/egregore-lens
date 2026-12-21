@@ -1,4 +1,4 @@
-"""Typed schemas for Lens unified proxy & ticket analytics (T-1631 / T-1626).
+"""Typed schemas for Lens unified proxy & ticket analytics.
 
 Strictly counts, timestamps, pricing/budget configs, and opaque IDs — never
 prompt text, response bodies, tool payloads, or credentials.

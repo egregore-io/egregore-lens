@@ -37,10 +37,10 @@ vi.mock("@/lib/phoneCache", () => ({
 }));
 
 const GATEWAY = "https://node.test";
-const LANE = { agentId: "a_triage", sessionId: "s_triage", gatewayUrl: GATEWAY };
+const LANE = { agentId: "a_planner", sessionId: "s_planner", gatewayUrl: GATEWAY };
 const VIEWER = {
   gatewayUrl: GATEWAY,
-  localOperatorName: "owner",
+  localOperatorName: "supervisor",
   localOperatorProject: "egregore",
 };
 
@@ -62,7 +62,7 @@ function savedHookRow(
     evidence: {
       binding: { gateway: GATEWAY, agentId: LANE.agentId, sessionId: LANE.sessionId },
       recordingId: "rec-1",
-      nativeVersion: { fileIdentity: "file-triage", branchId: "main", revision },
+      nativeVersion: { fileIdentity: "file-planner", branchId: "main", revision },
       kind: "text",
       label: "agent hook observation",
       entry: {
@@ -215,7 +215,7 @@ describe("scroll-back cursor consistency, detached live eviction, phone cache, a
       hasAfter: false,
       beforeCursor: { rowId: "opaque-before-81", seq: 81 },
       afterCursor: { rowId: "opaque-after-160", seq: 160 },
-      headRootId: "file-triage",
+      headRootId: "file-planner",
       headRevision: 160,
     });
     store.prependPage("lane", page1, {
@@ -223,7 +223,7 @@ describe("scroll-back cursor consistency, detached live eviction, phone cache, a
       hasBefore: false,
       hasAfter: false,
       beforeCursor: null,
-      headRootId: "file-triage",
+      headRootId: "file-planner",
       headRevision: 160,
     });
 
@@ -330,7 +330,7 @@ describe("scroll-back cursor consistency, detached live eviction, phone cache, a
       hasAfter: false,
       beforeCursor: { rowId: "opaque-b10", seq: 10 },
       afterCursor: { rowId: "opaque-a-end", seq: 1000 },
-      headRootId: "file-triage",
+      headRootId: "file-planner",
       headRevision: 1000,
     });
     expect(store.getSnapshot("lane").rows.has(matchingLive.id)).toBe(true);
@@ -374,7 +374,7 @@ describe("scroll-back cursor consistency, detached live eviction, phone cache, a
       if (verb === "members") {
         return {
           members: [
-            { ...LANE, name: "triage", agent: "claude", role: null, presence: "online", currentWork: null },
+            { ...LANE, name: "planner", agent: "claude", role: null, presence: "online", currentWork: null },
           ],
         };
       }
@@ -414,7 +414,7 @@ describe("scroll-back cursor consistency, detached live eviction, phone cache, a
         events: page2,
         has_before: true,
         has_after: false,
-        head: { root_id: "file-triage", revision: 80 },
+        head: { root_id: "file-planner", revision: 80 },
         cursors: {
           before: { row_id: "opaque-b41", seq: 41 },
           after: { row_id: "opaque-a80", seq: 80 },
@@ -422,12 +422,12 @@ describe("scroll-back cursor consistency, detached live eviction, phone cache, a
       };
     });
     await cold.ui.store.refresh();
-    const key = cold.ui.sessionLaneKey("triage", LANE);
-    const release = cold.ui.retainSessionObserver("triage", LANE.sessionId, LANE);
+    const key = cold.ui.sessionLaneKey("planner", LANE);
+    const release = cold.ui.retainSessionObserver("planner", LANE.sessionId, LANE);
     // Emit queue_snapshot + cursor_reset BEFORE observe_tail ever runs!
     cold.emit({
       gateway: GATEWAY,
-      session: "triage",
+      session: "planner",
       agentId: LANE.agentId,
       runtimeSessionId: LANE.sessionId,
       sourceGeneration: "gen-phone-1",
@@ -439,7 +439,7 @@ describe("scroll-back cursor consistency, detached live eviction, phone cache, a
     });
     cold.emit({
       gateway: GATEWAY,
-      session: "triage",
+      session: "planner",
       agentId: LANE.agentId,
       runtimeSessionId: LANE.sessionId,
       sourceGeneration: "gen-phone-1",
@@ -460,7 +460,7 @@ describe("scroll-back cursor consistency, detached live eviction, phone cache, a
       hasBefore: false,
       hasAfter: false,
       beforeCursor: null,
-      headRootId: "file-triage",
+      headRootId: "file-planner",
       headRevision: 80,
     });
     (cold.ui as unknown as { savePhoneSession(k: string, s: unknown): void }).savePhoneSession(
@@ -477,14 +477,14 @@ describe("scroll-back cursor consistency, detached live eviction, phone cache, a
       events: page2,
       has_before: true,
       has_after: false,
-      head: { root_id: "file-triage", revision: 80 },
+      head: { root_id: "file-planner", revision: 80 },
       cursors: {
         before: { row_id: "opaque-b41", seq: 41 },
         after: { row_id: "opaque-a80", seq: 80 },
       },
     }));
     await reopened.ui.store.refresh();
-    await reopened.ui.restoreKeptSession("triage", LANE);
+    await reopened.ui.restoreKeptSession("planner", LANE);
     expect(reopened.ui.sessionStream.getPageBoundaries(key)).toEqual([
       {
         firstRowId: page2[0]!.id,
@@ -506,7 +506,7 @@ describe("scroll-back cursor consistency, detached live eviction, phone cache, a
       events: singlePageTail,
       has_before: true,
       has_after: false,
-      head: { root_id: "file-triage", revision: 80 },
+      head: { root_id: "file-planner", revision: 80 },
       cursors: {
         before: { row_id: "opaque-b41", seq: 41 },
         after: { row_id: "opaque-a80", seq: 80 },
@@ -521,7 +521,7 @@ describe("scroll-back cursor consistency, detached live eviction, phone cache, a
       hasAfter: false,
       beforeCursor: { rowId: "opaque-b1", seq: 1 },
       afterCursor: { rowId: "opaque-a80", seq: 80 },
-      headRootId: "file-triage",
+      headRootId: "file-planner",
       headRevision: 80,
     });
     const liveOverflow = SESSION_STREAM_ROW_LIMIT - 80 + 20;
@@ -551,16 +551,16 @@ describe("scroll-back cursor consistency, detached live eviction, phone cache, a
       events: singlePageTail,
       has_before: true,
       has_after: false,
-      head: { root_id: "file-triage", revision: 80 },
+      head: { root_id: "file-planner", revision: 80 },
       cursors: {
         before: { row_id: "opaque-b41", seq: 41 },
         after: { row_id: "opaque-a80", seq: 80 },
       },
     }));
     await afterSyntheticReopen.ui.store.refresh();
-    await afterSyntheticReopen.ui.restoreKeptSession("triage", LANE);
+    await afterSyntheticReopen.ui.restoreKeptSession("planner", LANE);
     expect(afterSyntheticReopen.ui.sessionStream.getSnapshot(key).beforeCursorSynthetic).toBe(true);
-    await afterSyntheticReopen.ui.bootstrapSession("triage", LANE.sessionId, true, LANE);
+    await afterSyntheticReopen.ui.bootstrapSession("planner", LANE.sessionId, true, LANE);
     const reopenTranscriptCall = afterSyntheticReopen.invoke.mock.calls.find(
       ([verb]) => verb === "session_transcript",
     );
@@ -578,7 +578,7 @@ describe("scroll-back cursor consistency, detached live eviction, phone cache, a
           events: singlePageEarlier,
           has_before: false,
           has_after: true,
-          head: { root_id: "file-triage", revision: 80 },
+          head: { root_id: "file-planner", revision: 80 },
           cursors: {
             before: { row_id: "opaque-b1", seq: 1 },
             after: { row_id: "opaque-a40", seq: 40 },
@@ -590,7 +590,7 @@ describe("scroll-back cursor consistency, detached live eviction, phone cache, a
         events: singlePageTail,
         has_before: true,
         has_after: false,
-        head: { root_id: "file-triage", revision: 80 },
+        head: { root_id: "file-planner", revision: 80 },
         cursors: {
           before: { row_id: "opaque-b41", seq: 41 },
           after: { row_id: "opaque-a80", seq: 80 },
@@ -606,7 +606,7 @@ describe("scroll-back cursor consistency, detached live eviction, phone cache, a
       hasAfter: false,
       beforeCursor: { rowId: "opaque-b1", seq: 1 },
       afterCursor: { rowId: "opaque-a80", seq: 80 },
-      headRootId: "file-triage",
+      headRootId: "file-planner",
       headRevision: 80,
     });
     for (let i = 0; i < liveOverflow; i += 1) {
@@ -617,7 +617,7 @@ describe("scroll-back cursor consistency, detached live eviction, phone cache, a
       });
     }
     singleUiRebase.invoke.mockClear();
-    await singleUiRebase.ui.loadEarlierSessionPage("triage", LANE);
+    await singleUiRebase.ui.loadEarlierSessionPage("planner", LANE);
     const rebaseCall = singleUiRebase.invoke.mock.calls.find(([verb]) => verb === "session_transcript");
     expect(rebaseCall?.[1]).toMatchObject({ direction: "before", syncLatest: true });
     expect((rebaseCall?.[1] as Record<string, unknown>)?.anchorRowId).toBeUndefined();
@@ -628,7 +628,7 @@ describe("scroll-back cursor consistency, detached live eviction, phone cache, a
 
     // Subsequent Load Earlier uses the authentic rebased cursor and restores singlePage[0..19].
     singleUiRebase.invoke.mockClear();
-    await singleUiRebase.ui.loadEarlierSessionPage("triage", LANE);
+    await singleUiRebase.ui.loadEarlierSessionPage("planner", LANE);
     const loadBeforeCall = singleUiRebase.invoke.mock.calls.find(([verb]) => verb === "session_transcript");
     expect(loadBeforeCall?.[1]).toMatchObject({
       direction: "before",
@@ -646,7 +646,7 @@ describe("scroll-back cursor consistency, detached live eviction, phone cache, a
     const page1 = Array.from({ length: 40 }, (_, i) => savedHookRow(1 + i, `item-${1 + i}`, `old-${i}`));
     const page2 = Array.from({ length: 40 }, (_, i) => savedHookRow(41 + i, `item-${41 + i}`, `new-${i}`));
 
-    // Seed phone IndexedDB with a legacy pre-T-1894 record: has_before=true with stale
+    // Seed phone IndexedDB with a legacy pre-record: has_before=true with stale
     // beforeCursor pointing before evicted rows, and NO page_cuts / before_synthetic fields.
     const legacyKey = JSON.stringify([
       "session-v1",
@@ -660,7 +660,7 @@ describe("scroll-back cursor consistency, detached live eviction, phone cache, a
       events: page2,
       liveEvents: [],
       has_before: true,
-      head: { root_id: "file-triage", revision: 80 },
+      head: { root_id: "file-planner", revision: 80 },
       cursors: {
         before: { row_id: "stale-r0", seq: 1 },
         after: { row_id: "opaque-a80", seq: 80 },
@@ -674,7 +674,7 @@ describe("scroll-back cursor consistency, detached live eviction, phone cache, a
           events: [],
           has_before: true,
           has_after: false,
-          head: { root_id: "file-triage", revision: 80 },
+          head: { root_id: "file-planner", revision: 80 },
           cursors: { after: { row_id: "opaque-a80", seq: 80 } },
         };
       }
@@ -683,7 +683,7 @@ describe("scroll-back cursor consistency, detached live eviction, phone cache, a
         events: page2,
         has_before: true,
         has_after: false,
-        head: { root_id: "file-triage", revision: 80 },
+        head: { root_id: "file-planner", revision: 80 },
         cursors: {
           before: { row_id: "opaque-b41", seq: 41 },
           after: { row_id: "opaque-a80", seq: 80 },
@@ -691,12 +691,12 @@ describe("scroll-back cursor consistency, detached live eviction, phone cache, a
       };
     });
     await firstOpen.ui.store.refresh();
-    const laneKey = firstOpen.ui.sessionLaneKey("triage", LANE);
-    await firstOpen.ui.restoreKeptSession("triage", LANE);
+    const laneKey = firstOpen.ui.sessionLaneKey("planner", LANE);
+    await firstOpen.ui.restoreKeptSession("planner", LANE);
     expect(firstOpen.ui.sessionStream.getSnapshot(laneKey).beforeCursorSynthetic).toBe(true);
 
     // Bootstrap forces a clean direction="before" replace and heals beforeCursor + phone cache.
-    await firstOpen.ui.bootstrapSession("triage", LANE.sessionId, true, LANE);
+    await firstOpen.ui.bootstrapSession("planner", LANE.sessionId, true, LANE);
     const firstCall = firstOpen.invoke.mock.calls.find(([verb]) => verb === "session_transcript");
     expect(firstCall?.[1]).toMatchObject({ direction: "before", syncLatest: true });
     expect((firstCall?.[1] as Record<string, unknown>)?.anchorRowId).toBeUndefined();
@@ -713,7 +713,7 @@ describe("scroll-back cursor consistency, detached live eviction, phone cache, a
           events: [savedHookRow(81, "item-81", "delta-81")],
           has_before: true,
           has_after: false,
-          head: { root_id: "file-triage", revision: 81 },
+          head: { root_id: "file-planner", revision: 81 },
           cursors: { after: { row_id: "opaque-a81", seq: 81 } },
         };
       }
@@ -722,14 +722,14 @@ describe("scroll-back cursor consistency, detached live eviction, phone cache, a
         events: [...page1, ...page2],
         has_before: false,
         has_after: false,
-        head: { root_id: "file-triage", revision: 80 },
+        head: { root_id: "file-planner", revision: 80 },
         cursors: { before: null, after: { row_id: "opaque-a80", seq: 80 } },
       };
     });
     await secondOpen.ui.store.refresh();
-    await secondOpen.ui.restoreKeptSession("triage", LANE);
+    await secondOpen.ui.restoreKeptSession("planner", LANE);
     expect(secondOpen.ui.sessionStream.getSnapshot(laneKey).beforeCursorSynthetic).toBe(false);
-    await secondOpen.ui.bootstrapSession("triage", LANE.sessionId, true, LANE);
+    await secondOpen.ui.bootstrapSession("planner", LANE.sessionId, true, LANE);
     const secondCall = secondOpen.invoke.mock.calls.find(([verb]) => verb === "session_transcript");
     expect(secondCall?.[1]).toMatchObject({
       direction: "after",
@@ -760,18 +760,18 @@ describe("scroll-back cursor consistency, detached live eviction, phone cache, a
       const saved = Array.from({ length: 80 }, (_, i) =>
         savedHookRow(1 + i, `item-${1 + i}`, `saved-${i}`, 1000 + i),
       );
-      store.seed("triage", saved, false, 0, {
+      store.seed("planner", saved, false, 0, {
         canonicalRowIds: saved.map((r) => r.id),
         canonicalContent: saved,
         hasBefore: true,
         hasAfter: false,
         beforeCursor: { rowId: "opaque-b1", seq: 1 },
         afterCursor: { rowId: "opaque-a80", seq: 80 },
-        headRootId: "file-triage",
+        headRootId: "file-planner",
         headRevision: 80,
       });
       store.apply({
-        session: "triage",
+        session: "planner",
         op: "upsert",
         row: {
           id: "live-detached-1",
@@ -785,7 +785,7 @@ describe("scroll-back cursor consistency, detached live eviction, phone cache, a
       });
       for (let i = 0; i < SESSION_STREAM_ROW_LIMIT - 80 + 10; i += 1) {
         store.apply({
-          session: "triage",
+          session: "planner",
           op: "upsert",
           row: { id: `fill-${i}`, occurrenceId: `fill-${i}`, role: "agent", text: `f-${i}`, when: 5000 + i },
         });
@@ -804,7 +804,7 @@ describe("scroll-back cursor consistency, detached live eviction, phone cache, a
         events: saved.slice(40),
         liveEvents: [],
         has_before: true,
-        head: { root_id: "file-triage", revision: 80 },
+        head: { root_id: "file-planner", revision: 80 },
         cursors: {
           before: { row_id: "stale-r0", seq: 1 },
           after: { row_id: "opaque-a80", seq: 80 },
@@ -815,16 +815,16 @@ describe("scroll-back cursor consistency, detached live eviction, phone cache, a
         events: saved.slice(40),
         has_before: true,
         has_after: false,
-        head: { root_id: "file-triage", revision: 80 },
+        head: { root_id: "file-planner", revision: 80 },
         cursors: {
           before: { row_id: "opaque-b41", seq: 41 },
           after: { row_id: "opaque-a80", seq: 80 },
         },
       }));
       await ui.store.refresh();
-      const key = ui.sessionLaneKey("triage", LANE);
-      await ui.restoreKeptSession("triage", LANE);
-      await ui.bootstrapSession("triage", LANE.sessionId, true, LANE);
+      const key = ui.sessionLaneKey("planner", LANE);
+      await ui.restoreKeptSession("planner", LANE);
+      await ui.bootstrapSession("planner", LANE.sessionId, true, LANE);
 
       // Force synthetic state on the mounted lane and trigger Load Earlier -> rebase.
       for (let i = 0; i < SESSION_STREAM_ROW_LIMIT - 40 + 10; i += 1) {
@@ -834,7 +834,7 @@ describe("scroll-back cursor consistency, detached live eviction, phone cache, a
           row: { id: `rb-${i}`, occurrenceId: `rb-${i}`, role: "agent", text: `rb-${i}`, when: 9000 + i },
         });
       }
-      await ui.loadEarlierSessionPage("triage", LANE);
+      await ui.loadEarlierSessionPage("planner", LANE);
 
       for (let i = 0; i < 6; i += 1) flushChatStreamLogsNow();
       const events = new Set(logged.map((entry) => entry.event));

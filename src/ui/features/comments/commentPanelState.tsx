@@ -1,8 +1,8 @@
 // Runtime- and subject-owned UI state for CommentThreads panels hosted inside
-// collapsible rows or switchable inspectors (C40, T-572): preserves unsent
+// collapsible rows or switchable inspectors (C40): preserves unsent
 // drafts and selected thread UI state across
 // unmount/remount (no recipient choice is kept: a comment goes to whom its own
-// text mentions plus the owner, resolved at Send, Owner 12-10), and fences immediately when the
+// text mentions plus the owner, resolved at Send), and fences immediately when the
 // runtime, comments port or subject changes so drafts never bleed into another
 // owner.
 import { createContext, useContext, useMemo, type ReactNode } from "react";

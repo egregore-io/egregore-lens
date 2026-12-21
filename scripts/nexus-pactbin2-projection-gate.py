@@ -18,9 +18,9 @@ DEFAULT_FIXTURE = (
 )
 DEFAULT_SOURCE_PYTHON = ROOT / ".venv/bin/python"
 DEFAULT_CANDIDATE_PYTHON = Path(
-    "/home/developer/.config/superpowers/worktrees/pactree-py/"
+    "~/.config/superpowers/worktrees/pactree-py/"
     "v01-read-handle-compat/.venv/bin/python"
-)
+).expanduser()
 
 PROBE = r'''
 import hashlib

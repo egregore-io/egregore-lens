@@ -1,4 +1,4 @@
-"""Project skill files with versions (T-646 Roles)."""
+"""Project skill files with versions (Roles)."""
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -51,12 +51,12 @@ def test_missing_file_reads_empty_with_no_versions(home):
 
 
 def test_every_changing_save_is_a_version_newest_first(home):
-    first = save_skill_file("p1", "role-pm", "one\n", base_version=None, by="owner", now=1.0)
+    first = save_skill_file("p1", "role-pm", "one\n", base_version=None, by="operator", now=1.0)
     assert first.exists and first.body == "one\n"
     assert [v.seq for v in first.versions] == [1]
-    second = save_skill_file("p1", "role-pm", "two\n", base_version=first.versions[0].id, by="owner", now=2.0)
+    second = save_skill_file("p1", "role-pm", "two\n", base_version=first.versions[0].id, by="operator", now=2.0)
     assert [v.seq for v in second.versions] == [2, 1]
-    assert second.versions[0].at == 2000 and second.versions[0].by == "owner"
+    assert second.versions[0].at == 2000 and second.versions[0].by == "operator"
     # Saving the same text again makes no new version.
     same = save_skill_file("p1", "role-pm", "two\n", base_version=second.versions[0].id)
     assert [v.seq for v in same.versions] == [2, 1]

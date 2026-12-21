@@ -59,7 +59,7 @@ export interface PaneContribution {
   Icon?: PaneContributionIcon;
   /** Optional instance mark. Keep the contribution icon until identity is verified. */
   TabMark?: ComponentType<{ pane: WorkbenchPane; fallback: ReactNode }>;
-  /** Optional live tab activity indicator rendered even while the tab is inactive/unmounted (T-1545). */
+  /** Optional live tab activity indicator rendered even while the tab is inactive/unmounted. */
   TabStatus?: ComponentType<{ pane: WorkbenchPane }>;
   associations?: SurfaceAssociation[];
   defaultPane?: PaneContributionDefault;

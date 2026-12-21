@@ -69,7 +69,7 @@ function member(overrides: Partial<ProjectFleetLinkMember>): ProjectFleetLinkMem
     linkId: "l1",
     extensionId: "lens.nexus",
     integrationId: "nexus",
-    label: "alpha",
+    label: "ace",
     kindLabel: "Nexus agent",
     providerTitle: "Nexus",
     state: "online",
@@ -127,8 +127,8 @@ it("keeps the empty state when there are no running sessions and no linked agent
 
 it("lists linked agents beside running sessions and counts every row it lists", () => {
   linked.members = [
-    member({ linkId: "l1", label: "alpha", state: "online", statusLabel: "online" }),
-    member({ linkId: "l2", label: "alpha", state: "offline", statusLabel: "offline" }),
+    member({ linkId: "l1", label: "ace", state: "online", statusLabel: "online" }),
+    member({ linkId: "l2", label: "ace", state: "offline", statusLabel: "offline" }),
     member({ linkId: "l3", label: "bo", state: "unavailable", statusLabel: "Nexus unavailable", live: false }),
   ];
   renderRail([session("run-1", true)]);
@@ -137,8 +137,8 @@ it("lists linked agents beside running sessions and counts every row it lists", 
   expect(screen.getByRole("button", { name: "session run-1" })).toBeTruthy();
   const rows = within(screen.getByLabelText("Linked agents")).getAllByRole("button");
   expect(rows.map((row) => row.getAttribute("aria-label"))).toEqual([
-    "alpha, Nexus agent, online",
-    "alpha, Nexus agent, offline",
+    "ace, Nexus agent, online",
+    "ace, Nexus agent, offline",
     "bo, Nexus agent, Nexus unavailable",
   ]);
   expect(rows[2]!.getAttribute("data-live")).toBe("false");
@@ -157,7 +157,7 @@ it("shows the provider detail instead of the declared label, and a state word on
   renderRail([]);
   const rows = within(screen.getByLabelText("Linked agents")).getAllByRole("button");
   // Without a provider mark the harness is a neutral mark with its word on
-  // hover, never the word in the row (nimbus's row read "other").
+  // hover, never the word in the row (peer's row read "other").
   expect(rows.map((row) => row.textContent)).toEqual(["triage", "booffline", "cyNexus unavailable"]);
   expect(rows.map((row) => row.querySelector("[data-fleet-neutral-mark]")?.getAttribute("title"))).toEqual([
     "claude", "codex", "Nexus agent",
@@ -167,7 +167,7 @@ it("shows the provider detail instead of the declared label, and a state word on
 });
 
 it("shows the project's agents and channels block, with its + and open, in place of the generic rows", () => {
-  linked.members = [member({ linkId: "l1", label: "alpha" }), member({ linkId: "l2", label: "bo" })];
+  linked.members = [member({ linkId: "l1", label: "ace" }), member({ linkId: "l2", label: "bo" })];
   Object.assign(agentsChannels, {
     ready: true,
     header: <button type="button">Link agent or channel</button>,
@@ -186,7 +186,7 @@ it("shows linked agents instead of the empty state when nothing native is runnin
   linked.members = [member({})];
   renderRail([]);
   expect(screen.queryByText("No working agents in this project.")).toBeNull();
-  expect(screen.getByRole("button", { name: "alpha, Nexus agent, online" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "ace, Nexus agent, online" })).toBeTruthy();
 });
 
 it("opens a linked agent through the integration seat and never the native session controls", () => {
@@ -194,7 +194,7 @@ it("opens a linked agent through the integration seat and never the native sessi
   linked.members = [target, member({ linkId: "legacy", label: "old", state: "unresolved", statusLabel: "unresolved", openable: false })];
   const { onOpenSession } = renderRail([session("run-1", true)]);
 
-  fireEvent.click(screen.getByRole("button", { name: "alpha, Nexus agent, online" }));
+  fireEvent.click(screen.getByRole("button", { name: "ace, Nexus agent, online" }));
   expect(linked.open).toHaveBeenCalledWith(target);
   expect(openProjectProfile).not.toHaveBeenCalled();
   expect(onOpenSession).not.toHaveBeenCalled();
@@ -234,7 +234,7 @@ it("falls back to the detail text for an unknown mark id", () => {
   linked.members = [member({ linkId: "l1", label: "triage", detail: "codex", detailMark: { ...ONLINE_MARK, id: "Claude-Code" } })];
   renderRail([]);
   const row = within(screen.getByLabelText("Linked agents")).getByRole("button");
-  expect(row.textContent).toBe("trishacodex");
+  expect(row.textContent).toBe("triagecodex");
   expect(row.querySelector("svg")).toBeNull();
 });
 

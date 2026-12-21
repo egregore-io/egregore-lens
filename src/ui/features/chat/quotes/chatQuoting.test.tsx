@@ -50,7 +50,7 @@ const ROWS: ChatStreamRow[] = [
     content: "the stall is a queue deadlock on same-second sends",
     timestamp: AT,
     metadata: {
-      author: { id: "s_falcon", name: "falcon", kind: "agent" },
+      author: { id: "s_fixer", name: "fixer", kind: "agent" },
       nexus: { mode: "thread", target: "nexus-dev", messageId: "m_4079e6ae" },
     },
   },
@@ -61,7 +61,7 @@ const ROWS: ChatStreamRow[] = [
     content: "can you prove it?",
     timestamp: AT + 60_000,
     metadata: {
-      author: { id: "owner", name: "owner", kind: "human" },
+      author: { id: "host", name: "host", kind: "human" },
       nexus: { mode: "thread", target: "nexus-dev", messageId: "m_2" },
     },
   },
@@ -113,7 +113,7 @@ it("cannot use an open Quote menu from the old visit when a new source reuses th
   const panel = () => (
     <ChatPanel
       contract={createChatPlaneContract().buildConversation({
-        identity: { chatId: "dm:falcon", scope: "primary", sourceKey: source, sourceKeyNow: () => source },
+        identity: { chatId: "dm:fixer", scope: "primary", sourceKey: source, sourceKeyNow: () => source },
         transcript: { rows: ROWS, messages: [] },
         composer: { submit },
       })}
@@ -135,7 +135,7 @@ it("cannot repick or send a quote from retained rows when the source changes bef
   let source = "gateway-a";
   const submit = vi.fn();
   const contract = createChatPlaneContract().buildConversation({
-    identity: { chatId: "dm:falcon", scope: "primary", sourceKey: source, sourceKeyNow: () => source },
+    identity: { chatId: "dm:fixer", scope: "primary", sourceKey: source, sourceKeyNow: () => source },
     transcript: { rows: ROWS, messages: [] },
     composer: { submit },
   });
@@ -178,7 +178,7 @@ describe("quoting from the transcript", () => {
     await choose("Quote");
 
     const chip = await screen.findByRole("listitem");
-    expect(chip.textContent).toContain("falcon");
+    expect(chip.textContent).toContain("fixer");
     expect(chip.textContent).toContain("stall");
     expect(draftBox().value).toBe("my half-typed reply");
     await waitFor(() => expect(document.activeElement).toBe(draftBox()));
@@ -187,7 +187,7 @@ describe("quoting from the transcript", () => {
     await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
     expect((submit as ReturnType<typeof vi.fn>).mock.calls[0]![0].text).toBe(
       [
-        "> Quoting falcon in #nexus-dev, 2026-11-23 06:02 UTC, message m_4079e6ae:",
+        "> Quoting fixer in #nexus-dev, 2026-11-23 06:02 UTC, message m_4079e6ae:",
         "> stall",
         "",
         "my half-typed reply",
@@ -201,12 +201,12 @@ describe("quoting from the transcript", () => {
     rightClick(words("r2"));
     await choose("Quote message");
     const chip = await screen.findByRole("listitem");
-    expect(chip.textContent).toContain("owner");
+    expect(chip.textContent).toContain("host");
     fireEvent.change(draftBox(), { target: { value: "yes" } });
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
     expect((submit as ReturnType<typeof vi.fn>).mock.calls[0]![0].text).toBe(
-      "> Quoting owner in #nexus-dev, 2026-11-23 06:03 UTC, message m_2:\n> can you prove it?\n\nyes",
+      "> Quoting host in #nexus-dev, 2026-11-23 06:03 UTC, message m_2:\n> can you prove it?\n\nyes",
     );
   });
 
@@ -228,17 +228,17 @@ describe("quoting from the transcript", () => {
     rightClick(words("r2"));
     await choose("Quote message");
     expect((await screen.findAllByRole("listitem")).map((chip) => chip.textContent?.slice(0, 5))).toEqual([
-      "Ffink",
-      "Eearl",
+      "Ffixe",
+      "Hhost",
     ]);
-    fireEvent.click(screen.getByRole("button", { name: "Remove quote from falcon" }));
+    fireEvent.click(screen.getByRole("button", { name: "Remove quote from fixer" }));
     expect(screen.getAllByRole("listitem")).toHaveLength(1);
     fireEvent.change(draftBox(), { target: { value: "ok" } });
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
     const sent = (submit as ReturnType<typeof vi.fn>).mock.calls[0]![0].text as string;
-    expect(sent).not.toContain("falcon");
-    expect(sent.startsWith("> Quoting owner")).toBe(true);
+    expect(sent).not.toContain("fixer");
+    expect(sent.startsWith("> Quoting host")).toBe(true);
   });
 
   it("keeps the quotes when the send fails, and leaves them off a slash command", async () => {

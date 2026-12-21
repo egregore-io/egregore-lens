@@ -1,5 +1,5 @@
-/* T-1733 / T-1768: Jira in Settings > Action Board (connections) and each
-   project's Jira routing (v9), and the Jira chip on tickets. Lens tokens only. */
+/* Jira in Settings > Action Board (connections) and each
+   project's Jira routing, and the Jira chip on tickets. Lens tokens only. */
 
 .lens-board-settings {
   container: board-settings / inline-size;
@@ -150,7 +150,7 @@
 .lens-jira-result { font-size: var(--lens-text-xs); color: var(--lens-text-secondary); }
 .lens-jira-result[data-tone="warn"] { color: var(--lens-warning); }
 
-/* Phone (v9 at 390): drop the mark, icon-only Configure, stacked pairs. */
+/* Phone (at 390): drop the mark, icon-only Configure, stacked pairs. */
 @container board-settings (max-width: 560px) {
   .lens-jira-row { grid-template-columns: minmax(0, 1fr) auto; gap: var(--lens-space-2); padding: var(--lens-space-4); }
   .lens-jira-row > .lens-jira-mark { display: none; }

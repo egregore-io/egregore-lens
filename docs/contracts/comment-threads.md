@@ -275,7 +275,7 @@ live alias. At most 32 are active per thread. Removal is a tombstone
 (`removed_at`); a trigger allows no other change. Adding an active recipient
 again returns it.
 
-**Who a comment was sent to (T-981 simplified, Owner 2026-12-10).** The
+**Who a comment was sent to (T-981 simplified, Operator 2026-12-10).** The
 renderer resolves a comment's recipients at Send from live data (the owner by
 its exact id, then each @mentioned live agent; C40 "Sending to an agent") and
 records them with `comments.entry_address` (below): one
@@ -494,7 +494,7 @@ the legacy reply listener and credentials.
 message_id?, detail?}` records the provider's returned evidence. Accepted
 receipts retain the Nexus message ID and recorded timestamp.
 
-## Discussion lifecycle (Owner 2026-11-25)
+## Discussion lifecycle (Operator 2026-11-25)
 
 "Threads should be considered closed when a ticket is done ... a new thread
 can only be registered if opened again from done." The rules live in
@@ -646,7 +646,7 @@ and a capability never answers another thread (`invalid_capability`).
 | `comments.thread_open` | `{subject, title?, recipients?, expect_project_id?}` | `CommentThread` |
 | `comments.entry_append` | `{thread_id, kind, body, author?, metadata?}` | `CommentEntry` |
 | `comments.thread_close` / `comments.thread_reopen` | `{thread_id}` | `CommentThread` (idempotent) |
-| `comments.recipients_list` | `{thread_id, include_removed?}` | `{thread_id, recipients, repliers}`; `repliers`: who replied on the thread, one per way of arriving (`relay`, `local_reply_door`, `local_script`: a relay row under the script provider whose message id is its own entry id) and stored author id, `{source, author_id, author_label, last_reply_at}`, newest first, at most 32 over the newest 500 agent replies. A SUGGESTION source only (Bravo 2026-11-24): no identity is bound, and a reply never makes its author a recipient. A read: nobody is registered by it |
+| `comments.recipients_list` | `{thread_id, include_removed?}` | `{thread_id, recipients, repliers}`; `repliers`: who replied on the thread, one per way of arriving (`relay`, `local_reply_door`, `local_script`: a relay row under the script provider whose message id is its own entry id) and stored author id, `{source, author_id, author_label, last_reply_at}`, newest first, at most 32 over the newest 500 agent replies. A SUGGESTION source only (Reviewer 2026-11-24): no identity is bound, and a reply never makes its author a recipient. A read: nobody is registered by it |
 | `comments.recipient_add` | `{thread_id, recipient}` | `CommentThreadRecipient` |
 | `comments.recipient_remove` | `{thread_id, recipient_id}` | the tombstoned recipient |
 | `comments.entry_address` | `{entry_id, recipients: [{recipient, label, agent_id?}]}` (1-32) | `{entry_id, entry_ref, recipients: [{snapshot_id, recipient, label, delivery_state, message}]}` |
@@ -731,7 +731,7 @@ recognises it. The renderer supplies neither reply credentials nor inbound sende
 `actionItems.delete(id, {delete_threads?})` sends the flag only when given,
 and `projects.lookupRef` returns `thread`/`comment` for `TH` aliases.
 
-### Decided-decision follow-up exception (T-392, Owner 2026-11-27)
+### Decided-decision follow-up exception (T-392, Operator 2026-11-27)
 
 A discussion closed with reason `decision decided` may reopen atomically when
 its next local or authenticated/script agent reply is appended, provided its

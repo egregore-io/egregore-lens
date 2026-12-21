@@ -339,7 +339,9 @@ describe("exact-session ACP model projection", () => {
     const store = new NexusSessionModelState();
     store.replaceCatalog(binding, null, "HTTP 403 Authorization: Bearer private-token");
     const profile = project(store.getSnapshot(binding), observed("responseReported", "Native model"));
-    expect(profile.presentation).toMatchObject({ label: "Native model", readOnly: true, catalogWarning: expect.stringMatching(/catalog|model choices/i) });
+    // A failed read is not shown on the chip at all: only an invalid catalog warns.
+    expect(profile.presentation).toMatchObject({ label: "Native model", readOnly: true });
+    expect(profile.presentation?.catalogWarning).toBeUndefined();
     expect(JSON.stringify(profile.presentation)).not.toMatch(/HTTP 403|authorization|private-token/i);
   });
 

@@ -148,7 +148,7 @@ def test_whisper_returns_raw_without_running_cleanup(monkeypatch):
         hub = ModelHub(VoiceCommands(SimpleNamespace(storage=storage)), httpx.MockTransport(serve))
         m = (await hub.model_registry()).models[0]
         row = await hub.model_listen(Dictation(name=m.name, type=m.type, revision=m.revision,
-            before="Ask triage", selection="old", after="please", recent="T-1311"))
+            before="Ask translator", selection="old", after="please", recent="T-1311"))
         await hub.model_upload(Upload(stream=row.stream, index=0, mimeType="audio/ogg",
             audioBase64=base64.b64encode(b"firstlast").decode()))
         await hub.model_finish(row)

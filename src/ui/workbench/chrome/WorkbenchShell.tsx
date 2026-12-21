@@ -1,4 +1,5 @@
 import { PluginNavBridge } from "@/plugin/registerManifestPlugins";
+import { noteScrollActiveEnd, noteScrollActiveStart } from "@/lib/scrollActivity";
 import { SettingsLinkBridge } from "@/ui/features/app-pages/settings/settingsNavigation";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AppHeader } from "./AppHeader";
@@ -73,7 +74,7 @@ export function WorkbenchShell({
   windowId = MAIN_WINDOW_ID,
 }: {
   toasts?: ReactNode;
-  /** T-1806: which OS window this is (the main window or a pop-out). */
+  /** which OS window this is (the main window or a pop-out). */
   windowId?: string;
 }) {
   const { activeProfileName, sessionCycle, sessionTitle } = useAppChromePort();
@@ -354,7 +355,7 @@ function WorkbenchShellFrame({
   const layout = useLayoutPort();
   const engine = useWorkbenchEngine();
   const popout = isPopoutWindowId(layout.windowId);
-  // T-1806: this window's part in the window model (tabs in and out, focus from another
+  // this window's part in the window model (tabs in and out, focus from another
   // window, the window list; a pop-out's ×, Esc and OS close return its tabs).
   useOsWindowHost(layout, {
     surfaceSnapshot: (surfaceId) => engine.stores.surfaceState.getState().records[surfaceId]?.snapshot,
@@ -446,7 +447,7 @@ function WorkbenchShellFrame({
     window.requestAnimationFrame(() => action());
   }, []);
 
-  // T-910: a chat is a tab, never a separate floating window. A Fleet chat
+  // a chat is a tab, never a separate floating window. A Fleet chat
   // request and the last-chat corner open the chat as a tab in the work area
   // (or focus and flash its tab when it is already open).
   const { openChatTab, openSurfaceChatTab } = useChatTabOpeners({
@@ -543,7 +544,7 @@ function WorkbenchShellFrame({
       {document.documentElement.dataset.lensMobile && <MobileHeader />}
       {mobileNotices}
       {popout ? (
-        // T-1806: a pop-out: its own slim rail (window types that have one), then its work area.
+        // a pop-out: its own slim rail (window types that have one), then its work area.
         <div className="lens-window-body">
           {windowHasRail(layout.state) ? <WindowRail port={layout} /> : null}
           {work}
@@ -557,7 +558,7 @@ function WorkbenchShellFrame({
   );
 }
 
-/** What only the main window runs (T-1806): the rail hotkey (the main rail) and a waking
+/** What only the main window runs: the rail hotkey (the main rail) and a waking
  * agent's lane auto-open (one window opens it, not every pop-out). */
 function MainWindowOnly() {
   useRailShellHotkey();
@@ -571,14 +572,20 @@ function registerTransientScrollbarState() {
   const markScrolling = (event: Event) => {
     const target = scrollTargetElement(event.target);
     if (!target) return;
-    target.setAttribute("data-lens-scrolling", "true");
+    if (target.getAttribute("data-lens-scrolling") !== "true") {
+      target.setAttribute("data-lens-scrolling", "true");
+      noteScrollActiveStart();
+    }
     const previousTimer = timers.get(target);
     if (previousTimer != null) {
       window.clearTimeout(previousTimer);
       activeTimers.delete(previousTimer);
     }
     const timer = window.setTimeout(() => {
-      target.removeAttribute("data-lens-scrolling");
+      if (target.getAttribute("data-lens-scrolling") === "true") {
+        target.removeAttribute("data-lens-scrolling");
+        noteScrollActiveEnd();
+      }
       timers.delete(target);
       activeTimers.delete(timer);
     }, 900);
@@ -589,7 +596,10 @@ function registerTransientScrollbarState() {
   document.addEventListener("scroll", markScrolling, true);
   return () => {
     document.removeEventListener("scroll", markScrolling, true);
-    for (const timer of activeTimers) window.clearTimeout(timer);
+    for (const timer of activeTimers) {
+      window.clearTimeout(timer);
+      noteScrollActiveEnd();
+    }
     activeTimers.clear();
   };
 }

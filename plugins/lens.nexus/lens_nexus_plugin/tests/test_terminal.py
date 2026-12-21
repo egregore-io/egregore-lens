@@ -65,18 +65,18 @@ def test_encode_frame_rejects_oversized():
 def test_safe_session_id_matches_daemon():
     # daemon maps '/', ':', '.' -> '-'
     assert safe_session_id("current:f4.21/9") == "current-f4-21-9"
-    assert safe_session_id("s_harbor") == "s_harbor"
+    assert safe_session_id("s_integrator") == "s_integrator"
 
 
 def test_read_manifest(tmp_path):
-    (tmp_path / "s_harbor.json").write_text(
+    (tmp_path / "s_integrator.json").write_text(
         json.dumps(
-            {"session_id": "s_harbor", "path": "/tmp/s_harbor.sock", "token": "tok123"}
+            {"session_id": "s_integrator", "path": "/tmp/s_integrator.sock", "token": "tok123"}
         )
     )
-    ep = read_terminal_endpoint_manifest("s_harbor", manifest_dir=str(tmp_path))
+    ep = read_terminal_endpoint_manifest("s_integrator", manifest_dir=str(tmp_path))
     assert ep == TerminalEndpoint(
-        session_id="s_harbor", path="/tmp/s_harbor.sock", token="tok123"
+        session_id="s_integrator", path="/tmp/s_integrator.sock", token="tok123"
     )
 
 
@@ -95,18 +95,18 @@ def test_read_manifest_missing_returns_none(tmp_path):
 
 
 def test_read_manifest_rejects_mismatched_session_id(tmp_path):
-    # stale/crossed manifest: file for s_harbor but session_id says s_other
-    (tmp_path / "s_harbor.json").write_text(
+    # stale/crossed manifest: file for s_integrator but session_id says s_other
+    (tmp_path / "s_integrator.json").write_text(
         json.dumps({"session_id": "s_other", "path": "/tmp/x.sock", "token": "t"})
     )
-    assert read_terminal_endpoint_manifest("s_harbor", manifest_dir=str(tmp_path)) is None
+    assert read_terminal_endpoint_manifest("s_integrator", manifest_dir=str(tmp_path)) is None
 
 
 def test_read_manifest_rejects_missing_session_id(tmp_path):
-    (tmp_path / "s_harbor.json").write_text(
+    (tmp_path / "s_integrator.json").write_text(
         json.dumps({"path": "/tmp/x.sock", "token": "t"})
     )
-    assert read_terminal_endpoint_manifest("s_harbor", manifest_dir=str(tmp_path)) is None
+    assert read_terminal_endpoint_manifest("s_integrator", manifest_dir=str(tmp_path)) is None
 
 
 def test_manifest_dir_honors_env(monkeypatch, tmp_path):

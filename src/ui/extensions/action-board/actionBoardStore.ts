@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { LENS_ACTION_ITEMS_REFRESH_EVENT } from "@/lib/protocol";
+import { getBoardLaneEventMeta } from "@/runtime/lanes/boardLane";
 import { reportRendererFailure } from "@/lib/rendererLog";
 import type {
   ProjectActionItemsReadStatus,
@@ -39,6 +40,13 @@ import {
   type PersistedActionItem,
 } from "@/ui/extensions/host";
 import { normalizeActionItem, type ActionItem, type CreateLink } from "./actionBoardModel";
+import {
+  clearActionBoardIdbCache,
+  isActionBoardIdbAvailable,
+  queueActionBoardIdbDelta,
+  readActionBoardIdbItems,
+} from "./actionBoardIdbCache";
+import { isScrollActive, runWhenScrollIdle } from "@/lib/scrollActivity";
 import { closeIfGoverned } from "./readyClose";
 
 const actionBoardStorage = createExtensionStorage("action-board", { phoneScoped: true });
@@ -120,10 +128,10 @@ export function readActionBoardItems(): ActionItem[] {
 const authoritativeItemsByRef = new WeakMap<readonly PersistedActionItem[], Map<string, PersistedActionItem>>();
 
 /**
- * O(1) lookup of a ticket by its permanent alias (`T-123`) from the current
+ * O(1) lookup of a ticket by its permanent alias (``) from the current
  * runtime visit's authoritative board snapshot, or `null` when the board has
  * not loaded for `visit`. Used by ticket peeks to paint immediately while
- * `projects.ref_lookup` confirms/refreshes in the background (T-1826).
+ * `projects.ref_lookup` confirms/refreshes in the background.
  */
 export function findAuthoritativeActionBoardItemByRef(
   ref: string,
@@ -157,6 +165,49 @@ export function cachedItemScope(id: string): string | null {
  * holds exactly one window listener for the bridged backend change event and
  * refreshes from the backend on it; the returned function is idempotent.
  */
+const itemListeners = new Set<() => void>();
+let idbHydrationStarted = false;
+let legacyLocalCacheCleared = false;
+let pendingLocalCacheFlush: (() => void) | null = null;
+const recentInPlacePatched = new Map<string, number>();
+const pendingBoardChangedTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+function useIdbItemCache(): boolean {
+  return !actionBoardStorage.phoneScoped && isActionBoardIdbAvailable();
+}
+
+function notifyItemListeners(): void {
+  for (const listener of [...itemListeners]) listener();
+}
+
+function clearPendingLocalCacheFlush(): void {
+  pendingLocalCacheFlush?.();
+  pendingLocalCacheFlush = null;
+}
+
+function cancelAllPendingBoardChangedTimers(): void {
+  for (const timer of pendingBoardChangedTimers.values()) clearTimeout(timer);
+  pendingBoardChangedTimers.clear();
+  recentInPlacePatched.clear();
+}
+
+function hydrateItemsFromIdbOnce(): void {
+  if (idbHydrationStarted || !useIdbItemCache()) return;
+  idbHydrationStarted = true;
+  const startedGeneration = cacheGeneration;
+  void readActionBoardIdbItems().then((rows) => {
+    if (!rows || rows.length === 0) return;
+    if (startedGeneration !== cacheGeneration) return;
+    // Never overwrite a newer authoritative in-memory snapshot.
+    if (cachedRead && cachedRead.fullFingerprint !== null) return;
+    const normalized = rows.map(normalizeActionItem).filter(Boolean) as ActionItem[];
+    if (normalized.length === 0) return;
+    cachedRead = { fingerprint: `idb:${normalized.length}:${Date.now()}`, fullFingerprint: null, items: normalized };
+    cachedReadFresh = itemSubscribers > 0;
+    notifyItemListeners();
+  });
+}
+
 export function subscribeActionBoardItems(refresh: () => void) {
   const onCacheChange = () => {
     if (!selfWritingCache) cachedReadFresh = false;
@@ -164,8 +215,10 @@ export function subscribeActionBoardItems(refresh: () => void) {
   };
   const unsubscribeCache = actionBoardStorage.subscribe(ITEMS_CACHE_KEY, onCacheChange);
   const statusListener = () => refresh();
+  itemListeners.add(refresh);
   readStatusListeners.add(statusListener);
   itemSubscribers += 1;
+  hydrateItemsFromIdbOnce();
   retainBackendChangeListener();
   let subscribed = true;
   return () => {
@@ -173,6 +226,7 @@ export function subscribeActionBoardItems(refresh: () => void) {
     subscribed = false;
     itemSubscribers = Math.max(0, itemSubscribers - 1);
     if (itemSubscribers === 0) cachedReadFresh = false;
+    itemListeners.delete(refresh);
     readStatusListeners.delete(statusListener);
     unsubscribeCache();
     releaseBackendChangeListener();
@@ -290,10 +344,10 @@ let cachedRead: {
   fullFingerprint: string | null;
   items: ActionItem[];
 } | null = null;
-// T-1154: While at least one subscriber holds the `actionBoardStorage` cache
+// While at least one subscriber holds the `actionBoardStorage` cache
 // listener (same-window custom event + cross-window `storage` event), serve
 // `readCachedItems()` from memory in O(1) instead of copying and FNV-hashing
-// the multi-MB `items:cache:v2` JSON string from localStorage on every read.
+// the multi-MB `items:cache:revision 2` JSON string from localStorage on every read.
 let cachedReadFresh = false;
 let selfWritingCache = false;
 const itemSerializedCache = new WeakMap<ActionItem, string>();
@@ -301,7 +355,7 @@ const itemCompactCache = new WeakMap<ActionItem, string>();
 
 /** Safe per-key localStorage budget (~1.8 MB UTF-16) so large boards (>5 MB full
  * JSON) persist cleanly without triggering QuotaExceededError or disabling
- * incremental `boardHeadSeq` delta sync (T-373). Full uncompacted items always
+ * incremental `boardHeadSeq` delta sync. Full uncompacted items always
  * stay in memory in `cachedRead.items`. */
 export const MAX_LOCAL_CACHE_CHARS = 1_800_000;
 const FALLBACK_LOCAL_CACHE_CHARS = 400_000;
@@ -423,6 +477,9 @@ function shareUnchangedItems(fresh: ActionItem[]): ActionItem[] {
 }
 
 function currentCacheFingerprint(): string | null {
+  if (useIdbItemCache()) {
+    return cachedRead?.fingerprint ?? null;
+  }
   if (itemSubscribers > 0 && cachedReadFresh && cachedRead) {
     return cachedRead.fingerprint;
   }
@@ -430,6 +487,18 @@ function currentCacheFingerprint(): string | null {
 }
 
 function readCachedItems(): ActionItem[] {
+  if (useIdbItemCache()) {
+    if (cachedRead) return cachedRead.items;
+    const raw = actionBoardStorage.readText(ITEMS_CACHE_KEY);
+    if (!raw) return [];
+    const fingerprint = cacheTextFingerprint(raw);
+    const fresh = parseCachedArray(raw)
+      .map(normalizeActionItem)
+      .filter(Boolean) as ActionItem[];
+    cachedRead = { fingerprint, fullFingerprint: null, items: fresh };
+    cachedReadFresh = itemSubscribers > 0;
+    return fresh;
+  }
   if (itemSubscribers > 0 && cachedReadFresh && cachedRead) {
     return cachedRead.items;
   }
@@ -448,8 +517,43 @@ function readCachedItems(): ActionItem[] {
   return items;
 }
 
+type CacheDeltaHint = {
+  upserts?: readonly ActionItem[];
+  deletes?: readonly string[];
+  headSeq?: number;
+};
+
+let inMemoryCacheSeq = 0;
+
 /** Write the cache. Never throws: a storage failure is logged and reported. */
-function writeCachedItems(items: ActionItem[]): unknown {
+function writeCachedItems(items: ActionItem[], deltaHint?: CacheDeltaHint): unknown {
+  if (useIdbItemCache()) {
+    const shared = deltaHint ? items : shareUnchangedItems(items.map(normalizeActionItem).filter(Boolean) as ActionItem[]);
+    inMemoryCacheSeq += 1;
+    const token = `idb:${inMemoryCacheSeq}`;
+    cachedRead = { fingerprint: token, fullFingerprint: token, items: shared };
+    cachedReadFresh = itemSubscribers > 0;
+    if (deltaHint) {
+      queueActionBoardIdbDelta({
+        upserts: deltaHint.upserts,
+        deletes: deltaHint.deletes,
+        headSeq: deltaHint.headSeq ?? boardHeadSeq,
+      });
+    } else {
+      queueActionBoardIdbDelta({ fullReplace: shared, headSeq: boardHeadSeq });
+    }
+    if (!legacyLocalCacheCleared) {
+      legacyLocalCacheCleared = true;
+      try {
+        actionBoardStorage.remove(ITEMS_CACHE_KEY);
+      } catch {
+        // Ignore storage cleanup errors.
+      }
+    }
+    notifyItemListeners();
+    return null;
+  }
+
   const normalized = items
     .map(normalizeActionItem)
     .filter(Boolean) as ActionItem[];
@@ -471,32 +575,48 @@ function writeCachedItems(items: ActionItem[]): unknown {
   const prevFresh = cachedReadFresh;
   cachedRead = { fingerprint, fullFingerprint, items: shared };
   cachedReadFresh = itemSubscribers > 0;
-  selfWritingCache = true;
-  try {
-    if (typeof actionBoardStorage.writeText === "function") {
-      try {
-        actionBoardStorage.writeText(ITEMS_CACHE_KEY, persistedRaw);
-      } catch (firstError) {
-        // Retry once with a tighter budget if another origin key filled most of localStorage.
-        const fallbackRaw = serializeItemsForLocalCache(shared, fullRaw, FALLBACK_LOCAL_CACHE_CHARS);
-        if (fallbackRaw.length >= persistedRaw.length) throw firstError;
-        persistedRaw = fallbackRaw;
-        fingerprint = cacheTextFingerprint(persistedRaw);
-        cachedRead = { fingerprint, fullFingerprint, items: shared };
-        actionBoardStorage.writeText(ITEMS_CACHE_KEY, persistedRaw);
+
+  const commitLocalStorageWrite = () => {
+    selfWritingCache = true;
+    try {
+      if (typeof actionBoardStorage.writeText === "function") {
+        try {
+          actionBoardStorage.writeText(ITEMS_CACHE_KEY, persistedRaw);
+        } catch (firstError) {
+          // Retry once with a tighter budget if another origin key filled most of localStorage.
+          const fallbackRaw = serializeItemsForLocalCache(shared, fullRaw, FALLBACK_LOCAL_CACHE_CHARS);
+          if (fallbackRaw.length >= persistedRaw.length) throw firstError;
+          persistedRaw = fallbackRaw;
+          fingerprint = cacheTextFingerprint(persistedRaw);
+          cachedRead = { fingerprint, fullFingerprint, items: shared };
+          actionBoardStorage.writeText(ITEMS_CACHE_KEY, persistedRaw);
+        }
+      } else {
+        actionBoardStorage.writeJson(ITEMS_CACHE_KEY, shared);
       }
-    } else {
-      actionBoardStorage.writeJson(ITEMS_CACHE_KEY, shared);
+      return null;
+    } catch (error) {
+      cachedRead = prevRead;
+      cachedReadFresh = prevFresh;
+      console.warn("Action Board could not write its local cache.", error);
+      return error ?? new Error("cache write failed");
+    } finally {
+      selfWritingCache = false;
     }
+  };
+
+  if (isScrollActive()) {
+    clearPendingLocalCacheFlush();
+    const expectedGeneration = cacheGeneration;
+    pendingLocalCacheFlush = runWhenScrollIdle(() => {
+      pendingLocalCacheFlush = null;
+      if (expectedGeneration !== cacheGeneration) return;
+      commitLocalStorageWrite();
+    });
+    notifyItemListeners();
     return null;
-  } catch (error) {
-    cachedRead = prevRead;
-    cachedReadFresh = prevFresh;
-    console.warn("Action Board could not write its local cache.", error);
-    return error ?? new Error("cache write failed");
-  } finally {
-    selfWritingCache = false;
   }
+  return commitLocalStorageWrite();
 }
 
 function failureText(error: unknown): string {
@@ -638,6 +758,7 @@ async function readBackendOnce(forceFull = false): Promise<void> {
   let next: ActionItem[] | null = null;
   let failure: string | null = null;
   let nextHeadSeq = boardHeadSeq;
+  let appliedDeltaHint: CacheDeltaHint | undefined;
 
   if (canDelta && owner?.changesSince) {
     try {
@@ -657,8 +778,10 @@ async function readBackendOnce(forceFull = false): Promise<void> {
         const normalized = delta.items
           .map(normalizeActionItem)
           .filter(Boolean) as ActionItem[];
-        next = patchItemsWithDelta(cachedRead.items, normalized, delta.deletedItemIds ?? []);
+        const deletedIds = delta.deletedItemIds ?? [];
+        next = patchItemsWithDelta(cachedRead.items, normalized, deletedIds);
         nextHeadSeq = Math.max(boardHeadSeq, delta.headSeq ?? 0);
+        appliedDeltaHint = { upserts: normalized, deletes: deletedIds, headSeq: nextHeadSeq };
       }
     } catch (error) {
       // Fall back cleanly to a full authoritative list read.
@@ -676,6 +799,7 @@ async function readBackendOnce(forceFull = false): Promise<void> {
     next = loaded.items;
     failure = loaded.failure;
     nextHeadSeq = loaded.headSeq ?? 0;
+    appliedDeltaHint = undefined;
   }
 
   if (generation !== cacheGeneration) return;
@@ -702,7 +826,7 @@ async function readBackendOnce(forceFull = false): Promise<void> {
     refreshRequested = true;
     return;
   }
-  const cacheFailure = writeCachedItems(next);
+  const cacheFailure = writeCachedItems(next, appliedDeltaHint);
   if (cacheFailure) {
     itemReadWitness = null;
     boardHeadSeq = 0;
@@ -730,31 +854,215 @@ function endPersist() {
   }
 }
 
-// The one window listener serves the items, the tracks and the dashboard's
-// decision owners. When the bus event names a specific board kind, only the
-// affected slices refresh; gap/resync or untyped events refresh all slices.
-function onBackendActionItemsChanged(event?: Event) {
-  const detail =
-    event instanceof CustomEvent && event.detail && typeof event.detail === "object"
-      ? (event.detail as Record<string, unknown>)
-      : null;
-  const isResync = detail?.resync === true;
-  const kind = typeof detail?.kind === "string" ? detail.kind : null;
-  // Every non-decision board event (item, association, update, document, link,
-  // track, column, etc.) may affect ticket cards; fail open for unknown kinds.
-  const refreshItems = isResync || !kind || kind !== "decision";
-  const refreshTracks = isResync || !kind || kind === "track";
-  const refreshDecisions = isResync || !kind || kind === "decision";
-  const refreshColumns = isResync || !kind || kind === "column";
+const ITEM_REFRESH_KINDS = new Set([
+  "item",
+  "update",
+  "association",
+  "document",
+  "link",
+  "review",
+  "close_policy",
+  "inbox",
+]);
 
-  if (refreshItems && itemSubscribers > 0) {
-    void refreshActionBoardItems(isResync ? { full: true } : undefined);
+function extractBoardRefreshDetail(event?: Event): Record<string, unknown> | null {
+  return event instanceof CustomEvent && event.detail && typeof event.detail === "object"
+    ? (event.detail as Record<string, unknown>)
+    : null;
+}
+
+function classifyBoardRefreshEvent(event?: Event): {
+  items: boolean;
+  tracks: boolean;
+  decisions: boolean;
+  columns: boolean;
+  isResync: boolean;
+} {
+  const detail = extractBoardRefreshDetail(event);
+  const isResync = detail?.resync === true;
+  if (isResync) {
+    return { items: true, tracks: true, decisions: true, columns: true, isResync: true };
   }
-  if (refreshTracks && trackSubscribers > 0) void refreshActionBoardTracks();
-  if (refreshDecisions) {
+  const kind = typeof detail?.kind === "string" ? detail.kind.trim().toLowerCase() : null;
+  // Jira connection-status / sync metadata events are owned by jiraBoard.ts and must never
+  // fan out into Action Board items/tracks/decisions/columns refreshes.
+  if (detail?.jira === true || kind === "jira") {
+    return { items: false, tracks: false, decisions: false, columns: false, isResync: false };
+  }
+  if (kind) {
+    const columnMutatedItems =
+      kind === "column" &&
+      ((typeof detail?.movedTaskCount === "number" && detail.movedTaskCount > 0) ||
+        (typeof detail?.rewrittenTaskCount === "number" && detail.rewrittenTaskCount > 0));
+    const trackMutatedItems =
+      kind === "track" &&
+      typeof detail?.clearedTaskCount === "number" &&
+      detail.clearedTaskCount > 0;
+    return {
+      items: ITEM_REFRESH_KINDS.has(kind) || columnMutatedItems || trackMutatedItems,
+      tracks: kind === "track",
+      decisions: kind === "decision",
+      columns: kind === "column",
+      isResync: false,
+    };
+  }
+  // Bare Event (e.g. local manual link write) or untyped item payload (id/itemId/created/updated/deleted):
+  // refresh ONLY items, never a full 4-way tracks+decisions+columns fan-out.
+  const isBareEvent = detail === null;
+  const hasItemSignal =
+    detail !== null &&
+    (typeof detail.id === "string" ||
+      typeof detail.itemId === "string" ||
+      detail.created === true ||
+      detail.updated === true ||
+      detail.deleted === true);
+  return {
+    items: isBareEvent || hasItemSignal,
+    tracks: false,
+    decisions: false,
+    columns: false,
+    isResync: false,
+  };
+}
+
+function boardEventMayAffectItem(event: Event, targetItemId: string): boolean {
+  const plan = classifyBoardRefreshEvent(event);
+  if (!plan.items) return false;
+  if (plan.isResync) return true;
+  const detail = extractBoardRefreshDetail(event);
+  if (!detail) return true;
+  const explicitIds = [detail.itemId, detail.sourceItemId, detail.targetItemId, detail.id].filter(
+    (v): v is string => typeof v === "string" && v.trim().length > 0,
+  );
+  if (explicitIds.length > 0 && !explicitIds.includes(targetItemId)) {
+    return false;
+  }
+  return true;
+}
+
+function cancelPendingBoardChangedFor(itemId: string): void {
+  const timer = pendingBoardChangedTimers.get(itemId);
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    pendingBoardChangedTimers.delete(itemId);
+  }
+}
+
+function tryApplyPushedItemEvent(
+  detail: Record<string, unknown> | null,
+  event?: Event,
+): boolean {
+  if (!detail || detail.resync === true) return false;
+  if (pendingPersists > 0 || refreshLoop !== null) return false;
+  const owner = currentBoardOwner();
+  const visit = currentActionItemsVisit();
+  if (
+    !owner ||
+    cachedRead === null ||
+    cachedRead.fullFingerprint === null ||
+    boardHeadOwner !== owner ||
+    boardHeadVisit !== visit ||
+    itemReadWitness?.visit !== visit
+  ) {
+    return false;
+  }
+  const laneMeta = getBoardLaneEventMeta(event);
+  const eventType =
+    laneMeta?.eventType ??
+    (typeof detail.eventType === "string" ? detail.eventType : "");
+  const laneSeq =
+    laneMeta?.laneSeq ??
+    (typeof detail.laneSeq === "number" && Number.isFinite(detail.laneSeq) && detail.laneSeq > 0
+      ? detail.laneSeq
+      : 0);
+  const itemId =
+    (typeof detail.itemId === "string" && detail.itemId.trim()) ||
+    (typeof detail.id === "string" && detail.id.trim()) ||
+    "";
+
+  // 1) In-place delete from pushed `item.deleted` (0 RPCs, 1-item cache delta).
+  if (itemId && (eventType === "item.deleted" || (eventType === "board.changed" && detail.deleted === true))) {
+    cancelPendingBoardChangedFor(itemId);
+    const next = cachedRead.items.filter((row) => row.id !== itemId);
+    const nextHead = Math.max(boardHeadSeq, laneSeq);
+    recentInPlacePatched.set(itemId, Date.now());
+    const cacheFailure = writeCachedItems(next, { deletes: [itemId], headSeq: nextHead });
+    if (!cacheFailure) {
+      boardHeadSeq = nextHead;
+      itemReadWitness = { visit, items: readCachedItems() };
+      noteAuthoritativeRead();
+    }
+    return true;
+  }
+
+  // 2) In-place upsert from pushed `item.*` carrying the hydrated item payload (0 RPCs, 1-item cache delta).
+  if (detail.item && typeof detail.item === "object" && !Array.isArray(detail.item)) {
+    const normalized = normalizeActionItem(detail.item);
+    if (!normalized) return false;
+    cancelPendingBoardChangedFor(normalized.id);
+    const next = patchItemsWithDelta(cachedRead.items, [normalized], []);
+    const nextHead = Math.max(boardHeadSeq, laneSeq);
+    recentInPlacePatched.set(normalized.id, Date.now());
+    const cacheFailure = writeCachedItems(next, { upserts: [normalized], headSeq: nextHead });
+    if (!cacheFailure) {
+      boardHeadSeq = nextHead;
+      itemReadWitness = { visit, items: readCachedItems() };
+      noteAuthoritativeRead();
+    }
+    return true;
+  }
+
+  // 3) Paired `board.changed` for a single item right alongside `item.*`:
+  //    skip if just patched in place, or coalesce for 16ms so the paired `item.*`
+  //    cancels any redundant `changesSince` pull.
+  if (
+    eventType === "board.changed" &&
+    itemId &&
+    typeof detail.movedTaskCount !== "number" &&
+    typeof detail.rewrittenTaskCount !== "number" &&
+    typeof detail.clearedTaskCount !== "number"
+  ) {
+    const patchedAt = recentInPlacePatched.get(itemId);
+    if (patchedAt !== undefined && Date.now() - patchedAt < 2_000) {
+      if (laneSeq > boardHeadSeq) boardHeadSeq = laneSeq;
+      return true;
+    }
+    if (!pendingBoardChangedTimers.has(itemId)) {
+      const expectedGen = cacheGeneration;
+      const timer = setTimeout(() => {
+        pendingBoardChangedTimers.delete(itemId);
+        if (expectedGen !== cacheGeneration || itemSubscribers <= 0) return;
+        void refreshActionBoardItems();
+      }, 16);
+      pendingBoardChangedTimers.set(itemId, timer);
+    }
+    return true;
+  }
+
+  return false;
+}
+
+// The one window listener serves the items, the tracks and the dashboard's
+// decision owners. Refresh only what the event kind names (never a 4-way
+// refresh on untyped or jira:true events); single-item bus events patch in
+// place with zero RPCs, while resync refreshes all active slices.
+function onBackendActionItemsChanged(event?: Event) {
+  const plan = classifyBoardRefreshEvent(event);
+  const detail = extractBoardRefreshDetail(event);
+
+  if (plan.items && itemSubscribers > 0) {
+    if (plan.isResync) {
+      cancelAllPendingBoardChangedTimers();
+      void refreshActionBoardItems({ full: true });
+    } else if (!tryApplyPushedItemEvent(detail, event)) {
+      void refreshActionBoardItems();
+    }
+  }
+  if (plan.tracks && trackSubscribers > 0) void refreshActionBoardTracks();
+  if (plan.decisions) {
     for (const owner of [...decisionOwners.keys()]) requestDecisionsRead(owner);
   }
-  if (refreshColumns) {
+  if (plan.columns) {
     // Board columns (C37 "Columns") ride this one listener too.
     refreshActionColumns();
   }
@@ -837,7 +1145,7 @@ export function currentBoardOwner(): BoardOwner | null {
 }
 
 /**
- * The visit a feature write belongs to (board split (a), Bravo 2026-11-24):
+ * The visit a feature write belongs to (board split (a)):
  * the door AND the runtime installation, so A to B to the same A is a new
  * visit. A subtask, a column move and the assistant's capture are bound to
  * the visit the person acted on: nothing is sent from a retired one, and an
@@ -1097,7 +1405,10 @@ export async function deleteActionBoardItem(
     applied.set(id, order);
     try {
       localRevision += 1;
-      writeCachedItems(readCachedItems().filter((item) => item.id !== id));
+      writeCachedItems(
+        readCachedItems().filter((item) => item.id !== id),
+        { deletes: [id] },
+      );
     } catch (error) {
       console.warn("Action Board could not drop a deleted item from its cache.", error);
     }
@@ -1146,6 +1457,7 @@ function applyPersistedItem(persisted: PersistedActionItem) {
     index === -1
       ? [item, ...current]
       : current.map((candidate, position) => (position === index ? item : candidate)),
+    { upserts: [item] },
   );
 }
 
@@ -1200,7 +1512,7 @@ function toPersistedActionItem(item: ActionItem): PersistedActionItem {
 // --- Tracks ----------------------------------------------------------------
 //
 // Tracks (C37) live in the same store, beside the items: one cache key
-// (`tracks:cache:v1`, every project's tracks from one read), the same window
+// (`tracks:cache:revision 1`, every project's tracks from one read), the same window
 // listener, the same fences. A read is single-flight with one trailing read;
 // its result is applied only if no local track write was made or is still
 // persisting and no other window rewrote the cache since it started. Writers
@@ -1241,6 +1553,9 @@ let cachedTracksRead: { fingerprint: string | null; tracks: ActionTrack[] } | nu
 actionBoardStorage.onPhoneReset?.(() => {
   cacheGeneration++;
   tracksSourceGeneration++;
+  clearPendingLocalCacheFlush();
+  cancelAllPendingBoardChangedTimers();
+  if (useIdbItemCache()) clearActionBoardIdbCache();
   cachedRead = null;
   cachedReadFresh = false;
   cachedTracksRead = null;
@@ -1485,11 +1800,16 @@ export function deleteActionBoardTrack(
     (result) => {
       writeCachedTracks(readActionBoardTracks().filter((track) => track.id !== result.id));
       const items = readCachedItems();
-      if (items.some((item) => item.trackId === result.id)) {
+      const cleared: ActionItem[] = [];
+      const updated = items.map((item) => {
+        if (item.trackId !== result.id) return item;
+        const next = { ...item, trackId: null };
+        cleared.push(next);
+        return next;
+      });
+      if (cleared.length > 0) {
         localRevision += 1;
-        writeCachedItems(
-          items.map((item) => (item.trackId === result.id ? { ...item, trackId: null } : item)),
-        );
+        writeCachedItems(updated, { upserts: cleared });
       }
     },
   );
@@ -1953,7 +2273,8 @@ export function useActionItemAssociations(itemId: string | null): ActionItemAsso
     lastSummaryRef.current = null;
     void refresh(false);
     if (!itemId || typeof window === "undefined") return;
-    const onChanged = () => {
+    const onChanged = (event: Event) => {
+      if (!boardEventMayAffectItem(event, itemId)) return;
       void refresh(true);
     };
     const onFocus = () => {
@@ -2065,7 +2386,7 @@ export function useActionItemAssociations(itemId: string | null): ActionItemAsso
   );
 }
 
-// --- Ticket updates (T-278) -------------------------------------------------
+// --- Ticket updates -------------------------------------------------
 
 export interface ActionItemUpdatesState {
   updates: ActionItemUpdate[];
@@ -2144,7 +2465,8 @@ export function useActionItemUpdates(itemId: string | null): ActionItemUpdatesSt
     }
     void fetchUpdates({ silent: false });
 
-    const onRefresh = () => {
+    const onRefresh = (event: Event) => {
+      if (!boardEventMayAffectItem(event, itemId)) return;
       void fetchUpdates({ silent: true });
     };
     const onVisibility = () => {

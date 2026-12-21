@@ -87,7 +87,7 @@ export interface ActionItem {
   /** Optional track of `egregoreProjectId`; normalised to `null` when absent. */
   trackId?: string | null;
   assignee: ActionAssignee;
-  /** Projected from the active review round's `reviewed_by` link (T-1297 / D6). */
+  /** Projected from the active review round's `reviewed_by` link (D6). */
   activeReview?: ActionItemActiveReview | null;
   boardLinks?: readonly import("../../../runtime/types/projects").BoardLink[];
   currentStep?: string | null;
@@ -128,7 +128,7 @@ export interface ActionItem {
    */
   statusChangedAt?: number;
   metadata: Record<string, ActionMetadataValue>;
-  /** T-1733, output only: the Jira link read from the wire's nested `metadata.jira`. */
+  /** output only: the Jira link read from the wire's nested `metadata.jira`. */
   jira?: JiraTicketSync | null;
   /** Output only: derived from unfinished `blocked_by` links. */
   blocked?: boolean;
@@ -144,7 +144,7 @@ export interface ActionItem {
   latestUpdate?: ActionItemLatestUpdate | null;
   /** Output only: total update count projected in batch from action_item_updates. */
   updateCount?: number;
-  /** T-1335 (D-112a): first-class non-destructive archive metadata. */
+  /** (D-112a): first-class non-destructive archive metadata. */
   archivedAt?: number | null;
   archivedBy?: string;
   archiveReason?: string;
@@ -169,6 +169,7 @@ export const STATUS_LABEL: Record<BuiltInActionStatus, string> = {
  * name for it), else the built-in label, else the id.
  */
 export function statusLabel(status: ActionStatus, item?: { egregoreProjectId?: string | null }): string {
+  if (status === "oversight_ready") return "Needs oversight";
   const column = columnOf({ status, egregoreProjectId: item?.egregoreProjectId ?? "" });
   return column?.name ?? (STATUS_LABEL as Record<string, string>)[status] ?? status;
 }
@@ -415,8 +416,8 @@ const LEGACY_STATUS: Record<string, ActionStatus> = {
  * kept exactly as served. A legacy alias (older local rows, before they reach
  * the store) reads as its column. A missing or unrecognised value stays as
  * it is (missing: ""): the scope's columns resolve it (an id the board lacks
- * reads as the board's fallback column), never an invented `todo` (Bravo
- * 2026-11-24: with todo re-kinded done, an invented todo reads as DONE).
+ * reads as the board's fallback column), never an invented `todo` (Reviewer
+ * with todo re-kinded done, an invented todo reads as DONE).
  */
 export function normalizeActionStatus(value: unknown): ActionStatus {
   if (typeof value !== "string") return "";

@@ -91,7 +91,7 @@
   }
 
   /* Quiet reset for composer controls — NO !important (it inverted the
-     layer order and blocked theming; Owner). The chip look itself lives in
+     layer order and blocked theming; Operator). The chip look itself lives in
      composer.css (lens-features) and wins by layer. */
   .lens-composer-control {
     border: 0;
@@ -124,7 +124,7 @@
     outline: 0 !important;
   }
 
-  /* The old .lens-composer-action !important blanket is GONE (Owner:
+  /* The old.lens-composer-action !important blanket is GONE (Operator:
      composer theming was off) — !important inverts layer order, so it
      beat the feature shard AND every theme. Composer actions now ride
      their Button variants + composer.css (send = accent circle). */

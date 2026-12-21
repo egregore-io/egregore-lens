@@ -56,7 +56,7 @@ describe("core comments boundary", () => {
       "useDecisionNoteSender",
       // The Decisions panel's outcome notice (C35), through the same door as its note sender.
       "useDecisionOutcomeSender",
-      // The Action Board list's talk column and Needs you (Owner 2026-11-25): read-only summaries and seen state.
+      // The Action Board list's talk column and Needs you: read-only summaries and seen state.
       "useTaskDiscussionSummaryMap",
       "useTaskDiscussionUnread",
       // Nerve Center page comments (iteration 6, A4) and voice/mention controls through the same door.
@@ -72,7 +72,7 @@ describe("core comments boundary", () => {
       "FileOwnerChip",
       "FileOwnershipBar",
       "formatOwnerDisplay",
-      "HUMAN_OWNER_OWNER",
+      "HUMAN_OWNER_DEFAULT",
       "resolveOwnerTarget",
       "useFileComments",
       "useFileOwnership",

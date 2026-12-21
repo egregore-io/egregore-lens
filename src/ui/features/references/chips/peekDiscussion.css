@@ -25,7 +25,7 @@
   color: var(--lens-text-secondary);
   font-size: var(--lens-text-xs);
 }
-/* T-842: in a peek the reply composer is drawn in the foot, under the scrolling middle. */
+/* in a peek the reply composer is drawn in the foot, under the scrolling middle. */
 .lens-peek-discussion.lens-peek-discussion-composer {
   padding: 10px 11px;
   border-top: 0;

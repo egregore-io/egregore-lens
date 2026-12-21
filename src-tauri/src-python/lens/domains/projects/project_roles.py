@@ -1,4 +1,4 @@
-"""Durable project role setup and global role defaults on disk (T-1611, D-116, D-117a).
+"""Durable project role setup and global role defaults on disk (D-116, D-117a).
 
 Moves per-project role setup (base skills, per-role skills, MCP servers, Hub tool grants,
 role jobs, and role change history) out of browser ``localStorage`` (``lens.project-roles.v1``)
@@ -571,7 +571,7 @@ def _append_referenced_role_definitions(
 
 
 def _normalize_member_roles(raw: Any) -> dict[str, str | None]:
-    """Normalize per-project member role map preserving three-state semantics (T-1770):
+    """Normalize per-project member role map preserving three-state semantics:
     absent key = legacy fallback; key -> None = explicitly unassigned; key -> roleId = assigned."""
     if raw is None:
         return {}
@@ -988,7 +988,7 @@ def import_legacy_project_roles(
     legacy global `lens.agent-job-roles.v1`).
 
     - If durable ``roles.json`` does not exist yet: writes both setup and migrated role definitions.
-    - If durable ``roles.json`` exists from pre-T-1769 (``definitionsMigrated == False``) and
+    - If durable ``roles.json`` exists from pre-(``definitionsMigrated == False``) and
       legacy ``definitions`` are provided: merges definitions losslessly without overwriting any
       existing durable ``baseSkills``, ``roles``, ``jobs``, or ``changes``.
     - Once ``definitionsMigrated == True``: returns disk truth untouched so replayed imports never
@@ -1073,7 +1073,7 @@ def migrate_global_role_definitions_to_projects(
 ) -> dict[str, ProjectRolesDocument]:
     """Losslessly and idempotently migrate a legacy global job-role catalogue into every project's
     durable ``projects/<id>/roles.json`` without clobbering existing project setups or already
-    migrated project definitions (T-1769)."""
+    migrated project definitions."""
     if project_ids is None:
         from lens.stores.scaffold_cache import _connect_ui_cache_db
 

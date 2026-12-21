@@ -181,7 +181,7 @@ The Nexus provider uses:
 ### Run a chat block in the operator terminal (T-975, local slice)
 
 A terminal is a tab (T-910 story 3). An exact agent session gets its own user
-Shell tab ("Timber · Shell") on the first explicit Shell or Run click, opened by
+Shell tab ("Sender · Shell") on the first explicit Shell or Run click, opened by
 the ordinary tab open into the work area's bottom split; opening it again jumps
 to its tab. The window also has one Main shell tab, not tied to a session (the
 folderless local endpoint). The session endpoint is keyed by its runtime session

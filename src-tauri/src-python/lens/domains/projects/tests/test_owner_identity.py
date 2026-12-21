@@ -1,4 +1,4 @@
-"""T-1438: resolve decision and ticket owners by durable identity (agt_ / a_s_) at create and delivery."""
+"""resolve decision and ticket owners by durable identity (agt_ / a_s_) at create and delivery."""
 from __future__ import annotations
 
 import json
@@ -30,17 +30,17 @@ def test_decision_create_and_metadata_resolve_name_to_live_headed_agent_id(store
         "lens.runtime.command.dispatch",
         _fake_members_dispatch([
             {
-                "agentId": "a_s_012345678f6b5c8c66c55d3c30d5b069",
-                "name": "rover",
-                "sessionId": "s_0123456733d4799359fe1525173f4e7f",
+                "agentId": "a_s_01234567008f2db411d777182ef90753",
+                "name": "researcher",
+                "sessionId": "s_01234567008f2db411d777182ef90753",
                 "agent": "agy",
                 "locality": "local",
                 "presence": "online",
             },
             {
                 "agentId": "agt_01JXYZ00000000000000000001",
-                "name": "kernel",
-                "sessionId": "s_kernel",
+                "name": "engineer",
+                "sessionId": "s_engineer",
                 "agent": "agy",
                 "locality": "local",
                 "presence": "online",
@@ -48,20 +48,20 @@ def test_decision_create_and_metadata_resolve_name_to_live_headed_agent_id(store
         ]),
     )
     p = project()
-    # Neither rover nor kernel is linked in project_runtime_links, yet both resolve from live Nexus roster.
+    # Neither reviewer nor reviewer is linked in project_runtime_links, yet both resolve from live Nexus roster.
     created = run(
         action_decision_create_impl(
-            ActionDecisionCreateArgs(project_id=p.id, title="Delivery timeout?", asker={"kind": "agent", "id": "rover"}),
+            ActionDecisionCreateArgs(project_id=p.id, title="Delivery timeout?", asker={"kind": "agent", "id": "researcher"}),
             _FakeHandle(),
         )
     )
     assert created.asker is not None
-    assert created.asker.id == "a_s_012345678f6b5c8c66c55d3c30d5b069"
+    assert created.asker.id == "a_s_01234567008f2db411d777182ef90753"
 
     updated = run(
         action_decision_metadata_update_impl(
             ActionDecisionMetadataUpdateArgs(
-                id=created.id, expected_revision=created.revision, asker={"kind": "agent", "id": "kernel"}
+                id=created.id, expected_revision=created.revision, asker={"kind": "agent", "id": "engineer"}
             ),
             _FakeHandle(),
         )
@@ -78,41 +78,41 @@ def test_decision_create_falls_back_to_runtime_links_and_fails_closed_on_ambigui
 
     monkeypatch.setattr("lens.domains.projects.action_decisions.emit_change", lambda *a: None, raising=False)
     p = project()
-    # Link rover with a durable a_s_ ID and label "rover".
-    link(p.id, "a_s_012345678f6b5c8c66c55d3c30d5b069")
+    # Link reviewer with a durable a_s_ ID and label "reviewer".
+    link(p.id, "a_s_01234567008f2db411d777182ef90753")
     with sqlite3.connect(store["db"]) as conn:
         conn.execute(
             "UPDATE project_runtime_links SET metadata_json = ? WHERE project_id = ? AND target_id = ?",
-            (json.dumps({"label": "rover"}), p.id, "a_s_012345678f6b5c8c66c55d3c30d5b069"),
+            (json.dumps({"label": "researcher"}), p.id, "a_s_01234567008f2db411d777182ef90753"),
         )
 
     # Gateway offline -> resolves from project_runtime_links durable target_id.
     monkeypatch.setattr("lens.runtime.command.dispatch", _fake_members_dispatch([], connected=False))
     created = run(
         action_decision_create_impl(
-            ActionDecisionCreateArgs(project_id=p.id, title="Offline fallback?", asker={"kind": "agent", "id": "rover"}),
+            ActionDecisionCreateArgs(project_id=p.id, title="Offline fallback?", asker={"kind": "agent", "id": "researcher"}),
             _FakeHandle(),
         )
     )
     assert created.asker is not None
-    assert created.asker.id == "a_s_012345678f6b5c8c66c55d3c30d5b069"
+    assert created.asker.id == "a_s_01234567008f2db411d777182ef90753"
 
     # Two live agents sharing the same name -> fail closed (do not guess either ID).
     monkeypatch.setattr(
         "lens.runtime.command.dispatch",
         _fake_members_dispatch([
-            {"agentId": "agt_bravo_1", "name": "bravo", "agent": "agy", "presence": "online"},
-            {"agentId": "agt_bravo_2", "name": "bravo", "agent": "claude", "presence": "online"},
+            {"agentId": "agt_builder_1", "name": "builder", "agent": "agy", "presence": "online"},
+            {"agentId": "agt_builder_2", "name": "builder", "agent": "claude", "presence": "online"},
         ]),
     )
     ambiguous = run(
         action_decision_create_impl(
-            ActionDecisionCreateArgs(project_id=p.id, title="Ambiguous?", asker={"kind": "agent", "id": "bravo"}),
+            ActionDecisionCreateArgs(project_id=p.id, title="Ambiguous?", asker={"kind": "agent", "id": "builder"}),
             _FakeHandle(),
         )
     )
     assert ambiguous.asker is not None
-    assert ambiguous.asker.id == "bravo"
+    assert ambiguous.asker.id == "builder"
 
 
 def test_ticket_create_and_update_resolve_assignee_name_to_durable_agent_id(store, monkeypatch):
@@ -122,8 +122,8 @@ def test_ticket_create_and_update_resolve_assignee_name_to_durable_agent_id(stor
     monkeypatch.setattr(
         "lens.runtime.command.dispatch",
         _fake_members_dispatch([
-            {"agentId": "agt_rover_live", "name": "rover", "agent": "agy", "presence": "online"},
-            {"agentId": "a_s_kernel_live", "name": "kernel", "agent": "agy", "presence": "online"},
+            {"agentId": "agt_researcher_live", "name": "researcher", "agent": "agy", "presence": "online"},
+            {"agentId": "a_s_engineer_live", "name": "engineer", "agent": "agy", "presence": "online"},
         ]),
     )
     p = project()
@@ -134,7 +134,7 @@ def test_ticket_create_and_update_resolve_assignee_name_to_durable_agent_id(stor
                     id="task-t1438-1",
                     title="Resolve owner identity for headed agents",
                     egregoreProjectId=p.id,
-                    assignee=ActionItemAssignee(type="user", id="rover"),
+                    assignee=ActionItemAssignee(type="user", id="researcher"),
                     createdAt=1000,
                     updatedAt=1000,
                 )
@@ -142,22 +142,22 @@ def test_ticket_create_and_update_resolve_assignee_name_to_durable_agent_id(stor
             _FakeHandle(),
         )
     )
-    assert created.assignee.id == "agt_rover_live"
+    assert created.assignee.id == "agt_researcher_live"
     assert created.assignee.type == "profile"
 
     updated = run(
         action_item_update_impl(
             ActionItemUpdateArgs(
                 id=created.id,
-                patch={"assignee": {"type": "user", "id": "kernel"}},
+                patch={"assignee": {"type": "user", "id": "engineer"}},
             ),
             _FakeHandle(),
         )
     )
-    assert updated.assignee.id == "a_s_kernel_live"
+    assert updated.assignee.id == "a_s_engineer_live"
     assert updated.assignee.type == "profile"
 
-    # T-1600: "agent" alias and existing legacy "user"-typed durable agent rows both become "profile".
+    # "agent" alias and existing legacy "user"-typed durable agent rows both become "profile".
     import sqlite3 as _sqlite3
     from lens.stores.scaffold_cache import _repair_agent_assignee_types
 
@@ -165,7 +165,7 @@ def test_ticket_create_and_update_resolve_assignee_name_to_durable_agent_id(stor
         raw_item = json.loads(
             conn.execute("SELECT item_json FROM action_items WHERE id = ?", (created.id,)).fetchone()[0]
         )
-        raw_item["assignee"] = {"type": "user", "id": "a_s_kernel_live"}
+        raw_item["assignee"] = {"type": "user", "id": "a_s_engineer_live"}
         conn.execute(
             "UPDATE action_items SET assignee_json = ?, item_json = ? WHERE id = ?",
             (json.dumps(raw_item["assignee"]), json.dumps(raw_item), created.id),
@@ -174,12 +174,12 @@ def test_ticket_create_and_update_resolve_assignee_name_to_durable_agent_id(stor
         repaired_item = json.loads(
             conn.execute("SELECT item_json FROM action_items WHERE id = ?", (created.id,)).fetchone()[0]
         )
-        assert repaired_item["assignee"] == {"type": "profile", "id": "a_s_kernel_live"}
+        assert repaired_item["assignee"] == {"type": "profile", "id": "a_s_engineer_live"}
         assert _repair_agent_assignee_types(conn) == 0
 
         # End-to-end _connect_ui_cache_db() open with a legacy row must commit cleanly and
         # leave conn.in_transaction == False so ensure_comment_threads_schema succeeds.
-        raw_item["assignee"] = {"type": "user", "id": "a_s_kernel_live"}
+        raw_item["assignee"] = {"type": "user", "id": "a_s_engineer_live"}
         conn.execute(
             "UPDATE action_items SET assignee_json = ?, item_json = ? WHERE id = ?",
             (json.dumps(raw_item["assignee"]), json.dumps(raw_item), created.id),
@@ -195,7 +195,7 @@ def test_ticket_create_and_update_resolve_assignee_name_to_durable_agent_id(stor
         repaired_via_open = json.loads(
             reopened.execute("SELECT item_json FROM action_items WHERE id = ?", (created.id,)).fetchone()[0]
         )
-        assert repaired_via_open["assignee"] == {"type": "profile", "id": "a_s_kernel_live"}
+        assert repaired_via_open["assignee"] == {"type": "profile", "id": "a_s_engineer_live"}
     finally:
         reopened.close()
 
@@ -209,12 +209,12 @@ def test_legacy_name_decision_outcome_resolves_to_linked_or_direct_unlinked_live
     monkeypatch.setattr("lens.domains.projects.action_decisions.emit_change", lambda *a: None, raising=False)
     p = project()
 
-    # Case 1: Existing legacy DB row with asker.id = "rover" (name), while rover IS linked with durable ID.
-    link(p.id, "a_s_rover_linked")
+    # Case 1: Existing legacy DB row with asker.id = "reviewer" (name), while reviewer IS linked with durable ID.
+    link(p.id, "a_s_researcher_linked")
     with sqlite3.connect(store["db"]) as conn:
         conn.execute(
             "UPDATE project_runtime_links SET metadata_json = ? WHERE project_id = ? AND target_id = ?",
-            (json.dumps({"label": "rover"}), p.id, "a_s_rover_linked"),
+            (json.dumps({"label": "researcher"}), p.id, "a_s_researcher_linked"),
         )
     monkeypatch.setattr("lens.runtime.command.dispatch", _fake_members_dispatch([], connected=False))
     d1 = run(
@@ -224,7 +224,7 @@ def test_legacy_name_decision_outcome_resolves_to_linked_or_direct_unlinked_live
         )
     )
     with sqlite3.connect(store["db"]) as conn:
-        conn.execute("UPDATE action_decisions SET asker_json = ? WHERE id = ?", (json.dumps({"kind": "agent", "id": "rover"}), d1.id))
+        conn.execute("UPDATE action_decisions SET asker_json = ? WHERE id = ?", (json.dumps({"kind": "agent", "id": "researcher"}), d1.id))
     answered1 = run(
         action_decision_answer_impl(ActionDecisionAnswerArgs(id=d1.id, expected_revision=1, via="change", text="Ship"), _FakeHandle())
     ).decision
@@ -233,27 +233,27 @@ def test_legacy_name_decision_outcome_resolves_to_linked_or_direct_unlinked_live
             DecisionOutcomePrepareArgs(
                 id=d1.id,
                 expected_revision=answered1.revision,
-                recipient={"project_id": p.id, "kind": "nexus-agent", "source": GATEWAY, "target_id": "a_s_rover_linked"},
+                recipient={"project_id": p.id, "kind": "nexus-agent", "source": GATEWAY, "target_id": "a_s_researcher_linked"},
             ),
             _FakeHandle(),
         )
     )
-    assert msg1.recipient.target_id == "a_s_rover_linked"
+    assert msg1.recipient.target_id == "a_s_researcher_linked"
 
     # Case 2: Unlinked live headed agent (not in project_runtime_links at all) -> frozen as direct-agent recipient.
     monkeypatch.setattr(
         "lens.runtime.command.dispatch",
         _fake_members_dispatch([
-            {"agentId": "agt_headed_runner", "name": "runner", "agent": "agy", "presence": "online"},
+            {"agentId": "agt_headed_reviewer", "name": "reviewer", "agent": "agy", "presence": "online"},
         ]),
     )
     d2 = run(
         action_decision_create_impl(
-            ActionDecisionCreateArgs(project_id=p.id, title="Unlinked headed", asker={"kind": "agent", "id": "runner"}),
+            ActionDecisionCreateArgs(project_id=p.id, title="Unlinked headed", asker={"kind": "agent", "id": "reviewer"}),
             _FakeHandle(),
         )
     )
-    assert d2.asker is not None and d2.asker.id == "agt_headed_runner"
+    assert d2.asker is not None and d2.asker.id == "agt_headed_reviewer"
     answered2 = run(
         action_decision_answer_impl(ActionDecisionAnswerArgs(id=d2.id, expected_revision=1, via="change", text="Approved"), _FakeHandle())
     ).decision
@@ -261,7 +261,7 @@ def test_legacy_name_decision_outcome_resolves_to_linked_or_direct_unlinked_live
         "project_id": "",
         "kind": "direct-agent:lens.nexus",
         "source": GATEWAY,
-        "target_id": json.dumps(["agt_headed_runner", None], separators=(",", ":")),
+        "target_id": json.dumps(["agt_headed_reviewer", None], separators=(",", ":")),
     }
     msg2 = run(
         prepare_impl(
@@ -294,15 +294,15 @@ def test_stale_project_link_does_not_shadow_live_headed_agent_on_outcome_freeze(
 
     monkeypatch.setattr("lens.domains.projects.action_decisions.emit_change", lambda *a: None, raising=False)
     p = project()
-    # Stale project link for rover (a_s_rover_stale is absent from live Nexus members).
-    link(p.id, "a_s_rover_stale")
+    # Stale project link for reviewer (a_s_reviewer_stale is absent from live Nexus members).
+    link(p.id, "a_s_researcher_stale")
     with sqlite3.connect(store["db"]) as conn:
         conn.execute(
             "UPDATE project_runtime_links SET metadata_json = ? WHERE project_id = ? AND target_id = ?",
-            (json.dumps({"label": "rover"}), p.id, "a_s_rover_stale"),
+            (json.dumps({"label": "researcher"}), p.id, "a_s_researcher_stale"),
         )
 
-    # Legacy decision D-81 with name-only asker "rover".
+    # Legacy decision D-81 with name-only asker "reviewer".
     monkeypatch.setattr("lens.runtime.command.dispatch", _fake_members_dispatch([], connected=False))
     d = run(
         action_decision_create_impl(
@@ -311,13 +311,13 @@ def test_stale_project_link_does_not_shadow_live_headed_agent_on_outcome_freeze(
         )
     )
     with sqlite3.connect(store["db"]) as conn:
-        conn.execute("UPDATE action_decisions SET asker_json = ? WHERE id = ?", (json.dumps({"kind": "agent", "id": "rover"}), d.id))
+        conn.execute("UPDATE action_decisions SET asker_json = ? WHERE id = ?", (json.dumps({"kind": "agent", "id": "researcher"}), d.id))
 
-    # Live Nexus now has headed rover under agt_rover_headed (a_s_rover_stale is gone).
+    # Live Nexus now has headed reviewer under agt_reviewer_headed (a_s_reviewer_stale is gone).
     monkeypatch.setattr(
         "lens.runtime.command.dispatch",
         _fake_members_dispatch([
-            {"agentId": "agt_rover_headed", "name": "rover", "agent": "agy", "presence": "online"},
+            {"agentId": "agt_researcher_headed", "name": "researcher", "agent": "agy", "presence": "online"},
         ]),
     )
     answered = run(
@@ -330,7 +330,7 @@ def test_stale_project_link_does_not_shadow_live_headed_agent_on_outcome_freeze(
         "project_id": "",
         "kind": "direct-agent:lens.nexus",
         "source": GATEWAY,
-        "target_id": json.dumps(["agt_rover_headed", None], separators=(",", ":")),
+        "target_id": json.dumps(["agt_researcher_headed", None], separators=(",", ":")),
     }
     prepared = run(
         prepare_impl(
@@ -339,7 +339,7 @@ def test_stale_project_link_does_not_shadow_live_headed_agent_on_outcome_freeze(
         )
     )
     assert prepared.recipient.kind == "direct-agent:lens.nexus"
-    assert prepared.recipient.target_id == json.dumps(["agt_rover_headed", None], separators=(",", ":"))
+    assert prepared.recipient.target_id == json.dumps(["agt_researcher_headed", None], separators=(",", ":"))
 
     # Ambiguous same-name live agents must fail closed (never guess or fall back to stale link).
     d_ambig = run(
@@ -349,12 +349,12 @@ def test_stale_project_link_does_not_shadow_live_headed_agent_on_outcome_freeze(
         )
     )
     with sqlite3.connect(store["db"]) as conn:
-        conn.execute("UPDATE action_decisions SET asker_json = ? WHERE id = ?", (json.dumps({"kind": "agent", "id": "rover"}), d_ambig.id))
+        conn.execute("UPDATE action_decisions SET asker_json = ? WHERE id = ?", (json.dumps({"kind": "agent", "id": "researcher"}), d_ambig.id))
     monkeypatch.setattr(
         "lens.runtime.command.dispatch",
         _fake_members_dispatch([
-            {"agentId": "agt_rover_1", "name": "rover", "agent": "agy", "presence": "online"},
-            {"agentId": "agt_rover_2", "name": "rover", "agent": "claude", "presence": "online"},
+            {"agentId": "agt_researcher_1", "name": "researcher", "agent": "agy", "presence": "online"},
+            {"agentId": "agt_researcher_2", "name": "researcher", "agent": "claude", "presence": "online"},
         ]),
     )
     ans_ambig = run(
@@ -369,7 +369,7 @@ def test_stale_project_link_does_not_shadow_live_headed_agent_on_outcome_freeze(
                 DecisionOutcomePrepareArgs(
                     id=d_ambig.id,
                     expected_revision=ans_ambig.revision,
-                    recipient={"project_id": p.id, "kind": "nexus-agent", "source": GATEWAY, "target_id": "a_s_rover_stale"},
+                    recipient={"project_id": p.id, "kind": "nexus-agent", "source": GATEWAY, "target_id": "a_s_researcher_stale"},
                 ),
                 _FakeHandle(),
             )

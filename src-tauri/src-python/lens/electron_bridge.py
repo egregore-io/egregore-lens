@@ -57,7 +57,7 @@ MAX_BRIDGE_LIST_ITEMS = int(os.getenv("LENS_BRIDGE_MAX_LIST_ITEMS", "2000"))
 MAX_BRIDGE_DEPTH = int(os.getenv("LENS_BRIDGE_MAX_DEPTH", "24"))
 # Results that declare ``lens_transport`` (a workspace file read, an edit's
 # baseline) carry strings whole up to this many characters: the 2 MiB file
-# preview and edit ceiling. Shortening those silently cut a saved file (T-517).
+# preview and edit ceiling. Shortening those silently cut a saved file.
 MAX_BRIDGE_WHOLE_TEXT_CHARS = int(os.getenv("LENS_BRIDGE_MAX_WHOLE_TEXT_CHARS", str(2 * 1024 * 1024)))
 # Private key on a response dict naming its result's transport policy; never sent.
 _TRANSPORT_KEY = "__lens_transport__"
@@ -574,7 +574,7 @@ async def read_stdin(app_handle: ElectronAppHandle) -> None:
 
 
 async def _run_memory_hygiene_tick() -> dict[str, Any]:
-    """Run one periodic memory hygiene pass and emit structured diagnostics (T-1874)."""
+    """Run one periodic memory hygiene pass and emit structured diagnostics."""
     from lens.runtime.memory_trim import current_rss_bytes, maybe_trim_allocator_if_rss_high
     from lens.trace_context import emit_lens_nexus_event
 
@@ -637,7 +637,7 @@ async def main() -> None:
     # Dev forensics: enable faulthandler on fatal native signals (SIGBUS, SIGSEGV,
     # SIGABRT, SIGFPE) so crashes dump every thread's Python stack to stderr
     # (captured as [lens-python] in Electron logs), and keep `kill -USR1 <pid>`
-    # for live wedge forensics (bit us 2026-07-10 and T-1909 SIGBUS 2026-12-20).
+    # for live wedge forensics (bit us and SIGBUS).
     import faulthandler
     import signal
     _enable_crash_faulthandler()
@@ -653,7 +653,7 @@ async def main() -> None:
         selection=_EVENT_LOOP_SELECTION,
     )
     board_delivery.set_host_async_loop(loop)
-    # T-1824: bridge-first boot — register instant kernel doors + lazy loaders
+    # bridge-first boot — register instant kernel doors + lazy loaders
     # so read_stdin accepts first-paint RPCs immediately, then warm remaining
     # domains and plugins in the background.
     warmup_domains, lazy_plugins = construct_services_fast()
@@ -663,14 +663,14 @@ async def main() -> None:
         len(warmup_domains),
     )
     app_handle = ElectronAppHandle()
-    # Start serving stdin RPCs immediately (T-373 / T-1824); run non-blocking
+    # Start serving stdin RPCs immediately; run non-blocking
     # background startup chores (domain/plugin warmup, board scheduler, starter
     # rules, reply door, MCP hub providers) concurrently so first UI paint never
     # waits on unused services or subprocess startup.
     stdin_task = asyncio.create_task(read_stdin(app_handle), name="electron-bridge-stdin")
 
     async def _deferred_startup() -> None:
-        # T-1875: Give Chromium's renderer a brief quiet window to parse & paint first
+        # Give Chromium's renderer a brief quiet window to parse & paint first
         # frame before background Python domain imports & BoardScheduler compete for CPU.
         # Any RPC arriving earlier still loads its own domain on-demand immediately.
         warmup_delay_s = _positive_float_env("LENS_BRIDGE_WARMUP_DELAY_S", 1.2)
@@ -735,7 +735,7 @@ async def main() -> None:
     startup_task = asyncio.create_task(_deferred_startup(), name="electron-bridge-startup")
 
     async def _periodic_memory_hygiene() -> None:
-        """Periodically evict idle backend caches and return freed glibc arenas to Linux (T-1874)."""
+        """Periodically evict idle backend caches and return freed glibc arenas to Linux."""
         while True:
             await asyncio.sleep(_PERIODIC_MEMORY_HYGIENE_INTERVAL_S)
             await _run_memory_hygiene_tick()
@@ -883,7 +883,7 @@ _STANDARD_OK_RESPONSE_KEYS = frozenset({"type", "id", "ok", "result"})
 def _encode_compacted(payload: dict[str, Any]) -> str:
     # Fast path for cached JsonReadyDict responses: memoize the compacted result
     # JSON string keyed on the active bridge limits so warm full-board reads skip
-    # both compact_for_bridge() and json.dumps() (T-373).
+    # both compact_for_bridge and json.dumps.
     result = payload.get("result")
     if (
         type(result) is JsonReadyDict
@@ -956,7 +956,7 @@ def compact_for_bridge(
 ) -> Any:
     """Bound UI transport payloads before they enter Electron's V8 heap (display guard
     only — never mutates backend state). File text that must not pass shortened
-    declares ``lens_transport`` and is handled by ``write_line`` (T-517)."""
+    declares ``lens_transport`` and is handled by ``write_line`` ."""
     if depth > MAX_BRIDGE_DEPTH:
         return {"lens_truncated": True, "reason": "max_bridge_depth"}
     if value is None or isinstance(value, (bool, int, float)):
@@ -1058,7 +1058,7 @@ def serialize(value: Any) -> Any:
 
 
 def _enable_crash_faulthandler() -> None:
-    """Dump all Python thread stacks to stderr on fatal native signals (T-1909)."""
+    """Dump all Python thread stacks to stderr on fatal native signals."""
     import faulthandler
 
     try:

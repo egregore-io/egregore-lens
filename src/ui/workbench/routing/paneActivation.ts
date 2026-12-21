@@ -137,11 +137,11 @@ export function usePaneActivationEvents(): void {
         }));
         return;
       }
-      // T-910 railfix (Owner, 2026-12-10): a Browser open with no seat asked for
+      // railfix: a Browser open with no seat asked for
       // focuses the window's one Browser tab wherever it lives (Center after
       // "Open as tab in main" or Move to center, a rail, a float; C8 I5). With
       // none open it goes to its contribution's seat, the right rail
-      // (DEFAULT_PANE_TARGET.browser = "rail"), as before T-910 story 1; a rail
+      // (DEFAULT_PANE_TARGET.browser = "rail"), as before story 1; a rail
       // that is closed in the view or held by a takeover keeps its owner and the
       // Browser floats, as Files does.
       if (surfaceKind === "browser" && !explicitSlot && !exclusive) {
@@ -237,7 +237,7 @@ export function usePaneActivationEvents(): void {
           }
         }
         // An admitted open into a rail must not stay hidden behind a maximized
-        // pane (T-910 railfix r2: the Browser too, not only Files); reopening the
+        // pane (railfix r2: the Browser too, not only Files); reopening the
         // rail's own maximized surface keeps it.
         restoreMaximizeHiding(
           surfaceIdsInTree(targetRegion.tree ?? null).find(
@@ -335,7 +335,7 @@ function findLeftPane(panes: readonly WorkbenchPane[], paneId?: string) {
 }
 
 /**
- * The one rule for an admitted open or reveal (T-910 railfix r2): a maximized
+ * The one rule for an admitted open or reveal (railfix r2): a maximized
  * (Focus) pane that is not the surface being opened covers it, so the maximize
  * is restored. Reopening the maximized surface itself keeps it maximized.
  */

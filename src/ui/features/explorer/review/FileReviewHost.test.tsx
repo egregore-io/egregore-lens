@@ -127,7 +127,7 @@ function mark(): ReviewMark {
         thread_id: "thread",
         kind: "note",
         source: "local_user",
-        author: { type: "user", id: "op", label: "Owner" },
+        author: { type: "user", id: "op", label: "Host" },
         body: "Align here",
         created_at: Date.now(),
         recipients: [],
@@ -148,7 +148,7 @@ function mark(): ReviewMark {
 let emit: (change: CommentsChange) => void;
 /** The saved text of each entry, as the store's message for it. */
 const entryText = new Map<string, string>();
-/** T-1035 slice 1: the page's one Send control. */
+/** slice 1: the page's one Send control. */
 const sendIsland = () => screen.findByRole("group", { name: "Send waiting notes" });
 const open = (path = "/sample.pdf") => (
   <FileReviewHost path={path} kind="pdf" projectRoot="/repo" />
@@ -293,7 +293,7 @@ async function setHtmlViewport(container: HTMLElement, ...ids: string[]) {
 
 /**
  * A standalone HTML file whose owner is `owner`, with `notes` waiting, and Nexus's DM `send`.
- * `capture` is the screenshot bridge: T-981 sends never call it.
+ * `capture` is the screenshot bridge: sends never call it.
  */
 function standaloneHtml(path: string, owner: CommentDeliveryTarget | null, notes: ReviewMark[], delivery: CommentDelivery) {
   const file = { ...doc(path), project_id: null, marks: notes };
@@ -316,16 +316,16 @@ const sentTo = (send: CommentDelivery["send"]) =>
   ]);
 
 
-// T-981 (Owner 12-10): Send sends each waiting note to its owner plus the agents its own text
+// Send sends each waiting note to its owner plus the agents its own text
 // mentions, resolved at the click; one ordinary Nexus send per recipient, the text only.
 it("Files HTML: a waiting note goes to the owner then @worker, one Nexus send each with its text; a note naming the owner goes to the owner once; nothing is captured or attached", async () => {
   const path = "/owned.html";
   const coordinator = htmlOwner("a_triage", "triage");
-  const worker = rosterAgent("a_bravo", "bravo");
+  const worker = rosterAgent("a_bot", "bot");
   const nexus = nexusSend();
   const delivery = { ...htmlDelivery([coordinator], [worker]), send: nexus.send };
   const notes = [
-    namedMark("mark-1", "entry-1", null, 1, "@triage ask @bravo to tighten this"),
+    namedMark("mark-1", "entry-1", null, 1, "@triage ask @bot to tighten this"),
     namedMark("mark-2", "entry-2", null, 2, "@triage shorter, thanks @triage"),
   ];
   const { capture, view } = standaloneHtml(path, coordinator, notes, delivery);
@@ -333,31 +333,31 @@ it("Files HTML: a waiting note goes to the owner then @worker, one Nexus send ea
   await setHtmlViewport(container, "mark-1", "mark-2");
   const bar = await sendIsland();
   expect(within(bar).queryByRole("button", { name: "Include screenshot" })).toBeNull();
-  fireEvent.click(within(bar).getByRole("button", { name: "Send 2 to triage, bravo" }));
+  fireEvent.click(within(bar).getByRole("button", { name: "Send 2 to triage, bot" }));
   await waitFor(() => expect(nexus.send).toHaveBeenCalledTimes(3));
   expect(sentTo(nexus.send)).toEqual([
-    ["a_triage", "@triage ask @bravo to tighten this"],
-    ["a_bravo", "@triage ask @bravo to tighten this"],
+    ["a_triage", "@triage ask @bot to tighten this"],
+    ["a_bot", "@triage ask @bot to tighten this"],
     ["a_triage", "@triage shorter, thanks @triage"],
   ]);
   expect(fixture.review.sendEntry.mock.calls).toEqual([[path, "mark-1", 1], [path, "mark-2", 1]]);
   expect(nexus.calls.every(([, text]) => !/Attachments|snapshot/i.test(text))).toBe(true);
   expect(capture).not.toHaveBeenCalled();
-  expect(within(await sendIsland()).getByRole("status").textContent).toBe("Sent to @triage @bravo");
+  expect(within(await sendIsland()).getByRole("status").textContent).toBe("Sent to @triage @bot");
 });
 
 it("Files HTML: Nexus's error for one recipient is shown in its words, the other is still sent, and there is no Retry", async () => {
   const path = "/refused.html";
   const coordinator = htmlOwner("a_triage", "triage");
-  const worker = rosterAgent("a_bravo", "bravo");
-  const nexus = nexusSend({ coordinator: "Gateway refused: session closed" });
+  const worker = rosterAgent("a_bot", "bot");
+  const nexus = nexusSend({ triage: "Gateway refused: session closed" });
   const delivery = { ...htmlDelivery([coordinator], [worker]), send: nexus.send };
-  const { view } = standaloneHtml(path, coordinator, [namedMark("mark-1", "entry-1", null, 1, "@triage and @bravo")], delivery);
+  const { view } = standaloneHtml(path, coordinator, [namedMark("mark-1", "entry-1", null, 1, "@triage and @bot")], delivery);
   render(view());
-  fireEvent.click(within(await sendIsland()).getByRole("button", { name: "Send 1 to triage, bravo" }));
+  fireEvent.click(within(await sendIsland()).getByRole("button", { name: "Send 1 to triage, bot" }));
   const alert = await within(await sendIsland()).findByRole("alert");
   expect(alert.textContent).toBe("Not sent to @triage: Gateway refused: session closed");
-  expect(within(await sendIsland()).getByRole("status").textContent).toBe("Sent to @bravo");
+  expect(within(await sendIsland()).getByRole("status").textContent).toBe("Sent to @bot");
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
   expect(nexus.send).toHaveBeenCalledTimes(2);
   expect(screen.queryByRole("button", { name: /retry/i })).toBeNull();
@@ -366,14 +366,14 @@ it("Files HTML: Nexus's error for one recipient is shown in its words, the other
 it("Files HTML: an owner id that is not a live agent gets nothing and is said unreachable; the mention still gets it; an unknown @name is not a live agent", async () => {
   const path = "/gone-owner.html";
   const gone = htmlOwner("a_triage", "triage", "unavailable");
-  const worker = rosterAgent("a_bravo", "bravo");
+  const worker = rosterAgent("a_bot", "bot");
   const nexus = nexusSend();
   const delivery = { ...htmlDelivery([gone], [worker]), send: nexus.send };
-  const { view } = standaloneHtml(path, gone, [namedMark("mark-1", "entry-1", null, 1, "@triage @bravo fix the label, cc @zed")], delivery);
+  const { view } = standaloneHtml(path, gone, [namedMark("mark-1", "entry-1", null, 1, "@triage @bot fix the label, cc @zed")], delivery);
   render(view());
-  fireEvent.click(within(await sendIsland()).getByRole("button", { name: "Send 1 to bravo" }));
+  fireEvent.click(within(await sendIsland()).getByRole("button", { name: "Send 1 to bot" }));
   await waitFor(() => expect(nexus.send).toHaveBeenCalledTimes(1));
-  expect(sentTo(nexus.send)).toEqual([["a_bravo", "@triage @bravo fix the label, cc @zed"]]);
+  expect(sentTo(nexus.send)).toEqual([["a_bot", "@triage @bot fix the label, cc @zed"]]);
   const bar = await sendIsland();
   await waitFor(() => expect(within(bar).getAllByRole("alert").map((line) => line.textContent)).toEqual([
     "The owner triage isn't a live agent, so it was not sent to them.",
@@ -385,16 +385,16 @@ it("Files HTML: Send resolves @worker from the delivery current at the click, no
   const path = "/send-time.html";
   const coordinator = htmlOwner("a_triage", "triage");
   const nexus = nexusSend();
-  const before = { ...htmlDelivery([coordinator], [rosterAgent("bravo-1", "bravo")]), send: nexus.send };
-  const after = { ...htmlDelivery([coordinator], [rosterAgent("bravo-2", "bravo")]), send: nexus.send };
-  const { view } = standaloneHtml(path, coordinator, [namedMark("mark-1", "entry-1", null, 1, "@triage @bravo align")], before);
+  const before = { ...htmlDelivery([coordinator], [rosterAgent("bot-1", "bot")]), send: nexus.send };
+  const after = { ...htmlDelivery([coordinator], [rosterAgent("bot-2", "bot")]), send: nexus.send };
+  const { view } = standaloneHtml(path, coordinator, [namedMark("mark-1", "entry-1", null, 1, "@triage @bot align")], before);
   const rendered = render(view(before));
   await sendIsland();
-  // bravo is replaced by another agent named bravo after the note was saved.
+  // reviewer is replaced by another agent named reviewer after the note was saved.
   rendered.rerender(view(after));
-  fireEvent.click(within(await sendIsland()).getByRole("button", { name: "Send 1 to triage, bravo" }));
+  fireEvent.click(within(await sendIsland()).getByRole("button", { name: "Send 1 to triage, bot" }));
   await waitFor(() => expect(nexus.send).toHaveBeenCalledTimes(2));
-  expect(sentTo(nexus.send).map(([agent]) => agent)).toEqual(["a_triage", "bravo-2"]);
+  expect(sentTo(nexus.send).map(([agent]) => agent)).toEqual(["a_triage", "bot-2"]);
 });
 
 it("a PDF or image reviewed in Files sends each waiting note to its owner through the simple send", async () => {
@@ -437,7 +437,7 @@ it("on a standalone file, a note kept under a project goes to the file's owner p
   expect(sentTo(nexus.send).map(([agent]) => agent)).toEqual(["a_box", "a_box"]);
 });
 
-// Timber r1.2 (kept): the Send island belongs to the FILE under review, by path. Another path is
+// Sender r1.2 (kept): the Send island belongs to the FILE under review, by path. Another path is
 // another review: its island starts idle, and an earlier file's send never changes it.
 it.each(["accepted", "refused"] as const)(
   "switching to another HTML file while a send is pending gives it an idle island that the old send never changes (%s)",
@@ -481,7 +481,7 @@ it.each(["accepted", "refused"] as const)(
 it("keeps an older HTML version visible but refuses the snapshot send", async () => {
   const file = doc("/sample.html");
   file.marks = [mark()];
-  // Owner 2026-12-10: no project-manager default; the note names its recipient.
+  //: no project-manager default; the note names its recipient.
   file.marks[0].entries[0] = { ...file.marks[0].entries[0], body: "@Triage Align here" };
   file.versions.push({ ...file.versions[0], number: 2, hash: "h2", source_hash: "h2" });
   fixture.review.open.mockResolvedValue(file);
@@ -610,12 +610,12 @@ it("an HTML reply saved under a file owner is led by the owner's @name; one that
 
 it("a project HTML file's notes go to its file owner plus the mentions, and its reply is owner-led", async () => {
   const path = "/project-owned.html";
-  const architect: CommentDeliveryTarget = { ...fixture.target, linkId: "link-timber", label: "timber", recipient: { ...fixture.target.recipient, targetId: "a_timber" } };
-  const worker: CommentDeliveryTarget = { ...fixture.target, linkId: "link-bravo", label: "bravo", recipient: { ...fixture.target.recipient, targetId: "a_bravo" } };
+  const architect: CommentDeliveryTarget = { ...fixture.target, linkId: "link-tech", label: "tech", recipient: { ...fixture.target.recipient, targetId: "a_tech" } };
+  const worker: CommentDeliveryTarget = { ...fixture.target, linkId: "link-bot", label: "bot", recipient: { ...fixture.target.recipient, targetId: "a_bot" } };
   fixture.projectDeliveryFor.mockReturnValue({
     targets: [architect, worker], projectManagerLinkId: null, ownerLinkId: null, unavailableReason: null, send: vi.fn(),
   });
-  const note = namedMark("mark-1", "entry-1", "p", 1, "@bravo align here");
+  const note = namedMark("mark-1", "entry-1", "p", 1, "@bot align here");
   fixture.review.open.mockImplementation(async () => ({ ...doc(path), marks: [note] }));
   fixture.port.appendComment.mockImplementation(async (_id: string, body: string) => ({ ...note.entries[0], id: "entry-2", body }));
   vi.stubGlobal("lensElectron", { captureReviewSnapshot: vi.fn() });
@@ -624,12 +624,12 @@ it("a project HTML file's notes go to its file owner plus the mentions, and its 
       {...({ projectFileOwner: { path, target: architect } } as Record<string, unknown>)} />,
   );
   await setHtmlViewport(container, "mark-1");
-  // The waiting note is routed to the owner first, then bravo.
-  expect(within(await sendIsland()).getByRole("button", { name: /^Send 1 to theo, bob/ })).toBeTruthy();
+  // The waiting note is routed to the owner first, then reviewer.
+  expect(within(await sendIsland()).getByRole("button", { name: /^Send 1 to tech, bot/ })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: /align here/ }));
   const card = await screen.findByRole("dialog", { name: "Note 1" });
   const reply = within(card).getByRole("textbox", { name: "Reply" });
   fireEvent.change(reply, { target: { value: "tighten this" } });
   fireEvent.submit(reply.closest("form")!);
-  await waitFor(() => expect(fixture.port.appendComment).toHaveBeenCalledWith("mark-1", "@timber tighten this"));
+  await waitFor(() => expect(fixture.port.appendComment).toHaveBeenCalledWith("mark-1", "@tech tighten this"));
 });

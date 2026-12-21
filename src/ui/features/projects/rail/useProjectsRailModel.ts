@@ -113,7 +113,7 @@ function isMainHistorySurface(
 
 export function useProjectsRailModel() {
   const [view, setView] = useState<SessionView>("recent");
-  // v27 B-051: Agent sessions starts folded by default with count + "N live" hint.
+  // B-051: Agent sessions starts folded by default with count + "N live" hint.
   const [contributedSurfacesOpen, setContributedSurfacesOpen] = useState(false);
   const [agentsOpen, setAgentsOpen] = useState(false);
   const [sessionsOpen, setSessionsOpen] = useState(false);
@@ -606,7 +606,7 @@ export function useProjectsRailModel() {
     openWorkspaceFilesPane(layout, { mode: "browse", floatIfRightUnavailable: true });
   }, [layout]);
   const openBrowserSurface = useCallback(() => {
-    // T-910 railfix (Owner, 2026-12-10): the one Browser tab is focused where
+    // railfix: the one Browser tab is focused where
     // it lives, else opened in the right rail, through the pane door.
     if (requestPaneActivation(BROWSER_SURFACE_ID, { reveal: true })) return;
     layout.openSurface({

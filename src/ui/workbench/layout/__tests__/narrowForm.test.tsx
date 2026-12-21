@@ -420,7 +420,7 @@ it("does not widen the right rail for panes stacked one above the other", () => 
 });
 
 it("stacks both narrow overlays above the app header and below tooltips, toasts, floating panes, dialogs and popovers", () => {
-  // Real Chromium hit-testing is in Bravo's gate repro; this pins the order the
+  // Real Chromium hit-testing is in Reviewer's gate repro; this pins the order the
   // fix relies on: header 50 < overlay < tooltip 60 (and so the rest).
   const plates = readFileSync(resolve(__dirname, "../plates.css"), "utf8");
   const shell = readFileSync(resolve(__dirname, "../../../../app/styles/shell-base.css"), "utf8");

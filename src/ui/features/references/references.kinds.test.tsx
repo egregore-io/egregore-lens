@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// References, one whole story (Owner 2026-11-25, "what happened to the nexus
+// References, one whole story ("what happened to the nexus
 // native links?"): in chat and documents a decision id, an absolute or ~
 // path (backticked or not, with :line or #L), a local address, and the kinds
 // a plugin declares (Nexus @agent, #channel, message id) are clickable and
@@ -139,7 +139,7 @@ function agentKind(confirm: (token: string, entry: Entry) => Readonly<Record<str
   return open;
 }
 
-const MESSAGE = "ask @triage, not @nobody; mail owner@x.dev; `@ray`\n\n```\n@triage in code\n```";
+const MESSAGE = "ask @triage, not @nobody; mail host@x.dev; `@ray`\n\n```\n@triage in code\n```";
 
 it("a plugin's declared kind links only what its owner resolves for this surface's scope", async () => {
   agentKind();
@@ -163,7 +163,7 @@ it("without a scope, or in another surface's scope, a plugin kind is plain text"
 it("clicking an agent chip opens only the identity its owner confirms", () => {
   const open = agentKind();
   render(<Scoped value={{ gateway: "http://g" }}><links.ReferenceText text="ask @triage" /></Scoped>);
-  fireEvent.click(screen.getByRole("button", { name: /@trisha/ }));
+  fireEvent.click(screen.getByRole("button", { name: /@triage/ }));
   expect(open).toHaveBeenCalledTimes(1);
   // The confirmed params, and the entry (its label titles the opened tab).
   expect(open).toHaveBeenCalledWith({ target: "triage", agentId: "a_triage" }, { id: "a_triage", label: "triage" });
@@ -171,7 +171,7 @@ it("clicking an agent chip opens only the identity its owner confirms", () => {
   for (const dispose of disposers.splice(0)) dispose();
   const refused = agentKind(() => null);
   render(<Scoped value={{ gateway: "http://g" }}><links.ReferenceText text="ask @triage" /></Scoped>);
-  fireEvent.click(screen.getByRole("button", { name: /@trisha/ }));
+  fireEvent.click(screen.getByRole("button", { name: /@triage/ }));
   expect(refused).not.toHaveBeenCalled();
 });
 

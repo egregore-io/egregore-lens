@@ -25,7 +25,7 @@ export type ResolvedJobRole = Readonly<{
   icon: JobRoleIconId;
   color: JobRoleColorToken;
   custom: boolean;
-  /** True when resolved from a project's retired role history via `includeRetired: true` (T-1769). */
+  /** True when resolved from a project's retired role history via `includeRetired: true`. */
   retired?: boolean;
 }>;
 
@@ -56,7 +56,7 @@ let unsavedState: JobRolesStorageState | null = null;
 let cachedRaw: string | null | undefined = undefined;
 let cachedRoles: JobRoleDefinition[] | null = null;
 let cachedRetiredIds: string[] = [];
-// T-1154: Avoid synchronous localStorage.getItem() on every AgentMentionChip
+// Avoid synchronous localStorage.getItem on every AgentMentionChip
 // render / useSyncExternalStore check while active subscribers hold a storage
 // listener. Cleared on cross-window storage events, explicit writes, and when
 // the last subscriber unsubscribes (keeping direct localStorage test setups fresh).
@@ -461,7 +461,7 @@ export function useJobRoles(): readonly JobRoleDefinition[] {
 }
 
 // ---------------------------------------------------------------------------
-// Per-project role definitions (T-1769)
+// Per-project role definitions
 // ---------------------------------------------------------------------------
 
 const EMPTY_STRING_LIST: readonly string[] = Object.freeze([]);

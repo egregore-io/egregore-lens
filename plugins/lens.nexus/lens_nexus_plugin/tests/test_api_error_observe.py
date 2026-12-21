@@ -1,4 +1,4 @@
-"""T-895 Python projection tests for API/transport error signals in observe.py."""
+"""Python projection tests for API/transport error signals in observe.py."""
 
 from __future__ import annotations
 

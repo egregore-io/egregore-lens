@@ -2,13 +2,13 @@ import { createContext, createElement, useContext, useState, type ReactNode } fr
 import type { SurfaceKind } from "@/ui/workbench/protocol";
 
 // ---------------------------------------------------------------------------
-// Bounded tab keep-warm policy (T-1827, window-and-panel-management Rules 4 & 8).
+// Bounded tab keep-warm policy (window-and-panel-management Rules 4 & 8).
 //
 // Previously visited tabs stay mounted in hidden, inert panels so returning to
 // an open tab is instant (< 100 ms, zero refetch storm) and preserves in-memory
 // React state, unsent drafts, inner navigation, and scroll position.
 //
-// Memory bounds (aligned with T-662 ~750 MB ceiling):
+// Memory bounds (aligned with ~750 MB ceiling):
 // - Unvisited tabs are NEVER eagerly mounted (zero cold-start overhead).
 // - Desktop caps: at most 4 mounted tabs per leaf (active + 3 warm), at most 6
 //   hidden warm background tabs across the entire workbench.

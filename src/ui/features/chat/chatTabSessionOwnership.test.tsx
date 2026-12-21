@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 //
-// T-969 / T-910 story 2: a chat tab bound to a session OWNS it. Its project
+// story 2: a chat tab bound to a session OWNS it. Its project
 // picker and context ring show only what THIS visit of THIS session proves.
-// (Before T-910 these ran against FloatingChatWindow, which tabs replaced.)
+// (Before these ran against FloatingChatWindow, which tabs replaced.)
 // The transport speaks the real wire: projects.set_session_project answers
 // `true` and emits projects_changed; the session list carries project_id.
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -885,7 +885,7 @@ describe("after an acknowledged write whose read-back failed (project unconfirme
     expect(wire.disk.get("sess-a")?.project_id).toBe("proj-lens");
   }
 
-  // Bravo's case: the assignment landed, its confirmation was not read.
+  // the case: the assignment landed, its confirmation was not read.
   it("Clear is sent after the read-back failed", async () => {
     await commitLensUnread();
     await choose("No project");
@@ -1195,7 +1195,7 @@ describe("the bound pane's running state and draft project belong to their visit
   });
 });
 
-// T-910 story 2: a chat tab owns its chat. Each tab keeps its own draft
+// story 2: a chat tab owns its chat. Each tab keeps its own draft
 // (the one draft registry, ComposerDraft.ts): switching tabs unmounts one
 // chat and shows another, and coming back restores that chat's own draft. A
 // pane retargeted to another session without remounting keeps one draft per

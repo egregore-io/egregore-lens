@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-1724: leaving a takeover view must restore the displaced workspace even
+// leaving a takeover view must restore the displaced workspace even
 // when localStorage refuses reads, refuses writes (quota) or holds a stale
 // snapshot from an earlier takeover.
 import { act, cleanup, render } from "@testing-library/react";

@@ -653,7 +653,7 @@ describe("FileViewer edit writer and save lock", () => {
     expect(screen.getByText("On disk")).toBeTruthy();
   });
 
-  // Bravo's sequence, verbatim; assertions marked INVERTED replace his broken-outcome ones.
+  // Reviewer's sequence, verbatim; assertions marked INVERTED replace his broken-outcome ones.
   it("blocks a chat retry while the disk choice is opening, so the disk intent completes as its own save", async () => {
     let opened!:(value:Awaited<ReturnType<typeof workspace>>)=>void;
     const onOpenWorkspaceFileEdit=()=>new Promise<Awaited<ReturnType<typeof workspace>>>(r=>{opened=r});
@@ -687,7 +687,7 @@ describe("FileViewer edit writer and save lock", () => {
     expect(onSaveFile.mock.calls[1]![0]).toMatchObject({writer:"workspace"});
     expect(facts.filter(f=>f.details?.mode==="workspace").map(f=>f.phase)).toEqual(["intent","started","succeeded"]);stop();
   });
-  // Bravo's sequence, verbatim; assertions marked INVERTED replace his broken-outcome ones.
+  // Reviewer's sequence, verbatim; assertions marked INVERTED replace his broken-outcome ones.
   it("keeps the draft when a save fails while history is visible, and shows it again on Current", async () => {
     let reject!:(e:Error)=>void;
     const onSaveFile=vi.fn(()=>new Promise<WorkspaceFileReadResult>((_r,j)=>{reject=j}));
@@ -755,7 +755,7 @@ describe("FileViewer stale draft from another pane owner", () => {
     act(()=>editor.dispatch({changes:{from:0,to:file.contents.length,insert:"text that exists only in the draft"},userEvent:"input"}));
     return {pane,props};
   }
-  // Bravo's sequence; assertions marked INVERTED replace his broken-outcome ones. One
+  // Reviewer's sequence; assertions marked INVERTED replace his broken-outcome ones. One
   // SEQUENCE CHANGE: the old owner's "Edit on disk" no longer exists to click, so
   // the new owner presses "Edit file" instead.
   it("the retired banner of a draft whose save is in flight offers Copy but not Discard until it settles",async()=>{
@@ -793,7 +793,7 @@ describe("FileViewer stale draft from another pane owner", () => {
     await waitFor(()=>expect(screen.getByText("Through chat")).toBeTruthy());
     expect(disk).not.toHaveBeenCalled();expect(newOpen).toHaveBeenCalledTimes(1);
   });
-  // Bravo's sequence, verbatim; assertions marked INVERTED replace his broken-outcome ones.
+  // Reviewer's sequence, verbatim; assertions marked INVERTED replace his broken-outcome ones.
   it("an earlier owner's draft stays recoverable with no file or another file open, and does not block editing",async()=>{
     const {pane,props}=await startDraft();const other=fileResult("/repo/current-owner-B.ts");
     pane.rerender(<FileViewer {...props} fileEditOwner="owner-B" fileVisit={2} file={null} openPaths={[]} activePath={null}/>);
@@ -806,7 +806,7 @@ describe("FileViewer stale draft from another pane owner", () => {
     expect(screen.getByRole("button",{name:"Copy kept text"})).toBeTruthy();expect(screen.getByRole("button",{name:"Discard kept text"})).toBeTruthy();
     expect(props.onSaveFile).not.toHaveBeenCalled();
   });
-  // Bravo's sequence, verbatim; assertions marked INVERTED replace his broken-outcome ones.
+  // Reviewer's sequence, verbatim; assertions marked INVERTED replace his broken-outcome ones.
   it("a truncated same-path preview under the new owner keeps the preserved draft recoverable",async()=>{
     const {pane,props}=await startDraft();const changed={...props.file,truncated:true,contents:"new snapshot"};
     pane.rerender(<FileViewer {...props} fileEditOwner="owner-B" fileVisit={2} file={changed}/>);
@@ -890,7 +890,7 @@ describe("FileViewer markdown preview links", () => {
         "- [Rel](./tickets.md)",
         "- [ParentAnchor](../other.md#status)",
         "- [AbsAnchor](/repo/docs/project-workflow/tickets.md#fields)",
-        "- [Mockup](/home/developer/Downloads/temp/t1164-devices-mockups/devices-v1.html)",
+        "- [Mockup](/home/operator/Downloads/temp/t1164-devices-mockups/devices-v1.html)",
         "- [SameDoc](#contents)",
         "- [Web](https://example.com/docs)",
       ].join("\n"),
@@ -941,7 +941,7 @@ describe("FileViewer markdown preview links", () => {
     mockupLink.dispatchEvent(mockupClick);
     expect(mockupClick.defaultPrevented).toBe(true);
     expect(mockupSpy).toHaveBeenCalledWith(
-      "/home/developer/Downloads/temp/t1164-devices-mockups/devices-v1.html",
+      "/home/operator/Downloads/temp/t1164-devices-mockups/devices-v1.html",
     );
     expect(openSpy).not.toHaveBeenCalled();
 

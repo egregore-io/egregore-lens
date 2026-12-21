@@ -7,7 +7,7 @@ import { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
 import { createDefaultLayout, createIdFactory, openSurface } from "@/ui/workbench/protocol";
 import { LastChatCornerButton } from "./LastChatCornerButton";
 
-// v23 B-099 / A-018: the corner chat trigger stays hidden while any pane is expanded.
+// B-099 / A-018: the corner chat trigger stays hidden while any pane is expanded.
 
 beforeEach(() => {
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
@@ -23,7 +23,7 @@ it("has no corner sensor while a pane is expanded, and gets it back on restore",
   let layout!: ReturnType<typeof useLayoutPort>;
   function Harness() {
     layout = useLayoutPort();
-    return <LastChatCornerButton chatTitle="rover" onOpen={() => {}} />;
+    return <LastChatCornerButton chatTitle="scout" onOpen={() => {}} />;
   }
   const view = render(
     <LensRuntimeProvider runtime={createTestRuntime()}>

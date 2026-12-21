@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Lane control (board feature successor, Bravo 2026-11-24): the REAL planner,
+// Lane control (board feature successor): the REAL planner,
 // paused on A's profile read, sends nothing once Lens switched runtime: no
 // profile write, no session, no column-enriched prompt. A fence, not
 // end-to-end plan isolation.
@@ -70,7 +70,7 @@ describe("the planner's visit fence", () => {
   });
 });
 
-// Board successor 2 (Bravo 2026-11-24): the smaller path. The plan prompt
+// Board successor 2: the smaller path. The plan prompt
 // carries no board columns (the column enrichment is omitted from this
 // feature pin): it names the request, the filter, the date and the projects.
 describe("the plan prompt", () => {

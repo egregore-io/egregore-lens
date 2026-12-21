@@ -3,11 +3,11 @@ import { injectCascadeLayerCss } from "./cascadeCss";
 
 export type ThemeMode = "light" | "dark" | "system";
 
-/** Surface finish (v23 redesign): Glass draws separate translucent plates on a
+/** Surface finish (redesign): Glass draws separate translucent plates on a
  * lit stage; Matte keeps the same plate geometry with flat, solid fills. */
 export type SurfaceFinish = "glass" | "matte";
 
-/** Row rhythm density (v27 B-164): Comfortable vs Compact. */
+/** Row rhythm density (B-164): Comfortable vs Compact. */
 export type DensityMode = "comfortable" | "compact";
 
 export interface AppearanceSettings {
@@ -113,7 +113,7 @@ const DEFAULT_DARK_THEME: AppearanceTheme = {
     surfacePanelAlt: "#121212",
     surfaceControl: "#0a0a0a",
     surfaceControlHover: "#1c1c1c",
-    // Ladder values (Owner 4c2ed49d) — kept in sync with foundations
+    // Ladder values (Operator 4c2ed49d) — kept in sync with foundations
     // tokens.css, which is what actually renders at default settings.
     // The drifted looks these used to carry live in their own variables
     // now (--lens-row-selected / --lens-control-hover / --lens-panel-quiet).
@@ -376,7 +376,7 @@ export function applyAppearanceSettings(settings: AppearanceSettings): void {
 }
 
 /**
- * T-1726: synchronize shell/host surfaces (PWA theme-color, Electron window
+ * synchronize shell/host surfaces (PWA theme-color, Electron window
  * background, Android WebView system bars) when Appearance resolves.
  */
 function syncShellAppearance(theme: "light" | "dark", background: string): void {

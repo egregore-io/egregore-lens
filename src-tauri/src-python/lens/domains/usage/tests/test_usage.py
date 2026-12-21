@@ -1,4 +1,4 @@
-"""T-1310 Phase 4 non-destructive Lens usage retirement tests."""
+"""Phase 4 non-destructive Lens usage retirement tests."""
 from __future__ import annotations
 
 import hashlib

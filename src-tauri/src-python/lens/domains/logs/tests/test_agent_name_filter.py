@@ -50,7 +50,7 @@ class AgentNameResolutionTest(unittest.TestCase):
                     outcome, trace_id, node, agent, session_id
                 ) VALUES (1, 1797470000000, '2026-12-17T01:00:00Z', 'info', 20,
                           'daemon', 'delivery.accepted', 'codex delivery',
-                          'ok', 'tr_1', 'node-a', 'a_s_9e69df3a', 's_bea62bf8')
+                          'ok', 'tr_1', 'node-a', 'a_s_11111111', 's_33333333')
                 """
             )
             con.execute(
@@ -60,24 +60,24 @@ class AgentNameResolutionTest(unittest.TestCase):
                     outcome, trace_id, node, agent, session_id
                 ) VALUES (1, 1797470005000, '2026-12-17T01:00:05Z', 'warn', 30,
                           'daemon', 'nexus_agent.harness', 'harness stderr',
-                          NULL, NULL, 'node-a', 'Timber', 's_bea62bf8')
+                          NULL, NULL, 'node-a', 'Tester', 's_33333333')
                 """
             )
             con.commit()
             con.close()
 
-            # Sibling nexus.db mapping a_s_9e69df3a -> Timber
+            # Sibling nexus.db mapping a_s_11111111 -> Sender
             nexus_db = nexus_home / "nexus.db"
             ncon = sqlite3.connect(nexus_db)
             ncon.execute("CREATE TABLE agents (agent_id TEXT PRIMARY KEY, name TEXT NOT NULL)")
-            ncon.execute("INSERT INTO agents (agent_id, name) VALUES ('a_s_9e69df3a', 'Timber')")
+            ncon.execute("INSERT INTO agents (agent_id, name) VALUES ('a_s_11111111', 'Tester')")
             ncon.commit()
             ncon.close()
 
-            # Filtering by display name ("Timber" or case-insensitive "timber") returns BOTH rows.
+            # Filtering by display name ("Sender" or case-insensitive "sender") returns BOTH rows.
             by_name = query_nexus_logs_db(
                 scope="all",
-                filters=LogColumnFilters(agents=["Timber"]),
+                filters=LogColumnFilters(agents=["Tester"]),
                 db_path=logs_db,
             )
             self.assertIsNone(by_name.error)
@@ -85,7 +85,7 @@ class AgentNameResolutionTest(unittest.TestCase):
 
             by_lower = query_nexus_logs_db(
                 scope="all",
-                filters=LogColumnFilters(agents=["timber"]),
+                filters=LogColumnFilters(agents=["tester"]),
                 db_path=logs_db,
             )
             self.assertEqual(len(by_lower.lines), 2)
@@ -93,15 +93,15 @@ class AgentNameResolutionTest(unittest.TestCase):
             # Filtering by raw agent_id also returns BOTH rows.
             by_id = query_nexus_logs_db(
                 scope="all",
-                filters=LogColumnFilters(agents=["a_s_9e69df3a"]),
+                filters=LogColumnFilters(agents=["a_s_11111111"]),
                 db_path=logs_db,
             )
             self.assertEqual(len(by_id.lines), 2)
 
             # Facets surface both display name and raw id.
             facets = facets_nexus_logs_db(scope="all", db_path=logs_db)
-            self.assertIn("Timber", facets.agents)
-            self.assertIn("a_s_9e69df3a", facets.agents)
+            self.assertIn("Tester", facets.agents)
+            self.assertIn("a_s_11111111", facets.agents)
 
 
 if __name__ == "__main__":

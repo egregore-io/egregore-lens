@@ -21,6 +21,7 @@ import { Clock, RotateCcw, Send, TriangleAlert } from "lucide-react";
 import { humanErrorMessage } from "@/lib/humanErrors";
 import { phoneCacheActive } from "@/lib/phoneCache";
 import { ChatPanel } from "@/ui/features/chat/ChatPanel";
+import { ChatTranscriptSkeleton } from "@/ui/features/chat/ChatTranscriptSkeleton";
 import { ChatMentionsContext } from "@/ui/features/chat/composer/ChatMentions";
 import { afterChatAccepted, chatMentionControl } from "../chatMentions";
 import { MessageVoice } from "./MessageVoice";
@@ -112,7 +113,12 @@ import { nexusSessionProjectScope } from "../sessionProjectScope";
 import { rosterFromCapturedSource } from "../conversationHeader";
 import { resolveSessionRuntimeMode } from "../sessionRuntimeMode";
 import { ThreadBrief } from "../threadBrief";
-import { CachedHistoryMark, GatewayOfflineMark, GatewayPushUnsupportedBanner } from "./StatusBanner";
+import {
+  CachedHistoryMark,
+  GatewayOfflineMark,
+  GatewayPushUnsupportedBanner,
+  RecordingHistoryMark,
+} from "./StatusBanner";
 import {
   reconcileCachedConversationRows,
   type LocalChatCacheScope,
@@ -124,6 +130,7 @@ import {
   formatLoadErrorBanner,
   formatModelRetryBanner,
   formatQueueAuthorityBanner,
+  formatStreamErrorBanner,
   formatRecordingWarningBanner,
   historyOutageSignature,
   liveQueueSignature,
@@ -165,6 +172,7 @@ import {
   isRuntimeCompactionLive,
 } from "./CompactingStrip";
 import { SessionWedgeCheckBand } from "./WedgeCheckStrip";
+import { ProviderTurnErrorStrip } from "./ProviderTurnErrorStrip";
 import {
   compactPhase,
   compactSupport,
@@ -317,7 +325,7 @@ function newDraft() {
 type HeldDraft = ReturnType<typeof newDraft>;
 
 /**
- * T-641: Active compaction is surfaced in the lane chrome (CompactingStrip /
+ * Active compaction is surfaced in the lane chrome (CompactingStrip /
  * composer cue). Suppressing `phase: "started"` compaction rows from the
  * rendered transcript prevents duplicate spinning pills stacked above the
  * composer cue and guarantees no orphaned spinner lingers when an agent is
@@ -374,7 +382,7 @@ type NexusDraftSeat = {
   gateway: string | null;
 };
 
-/** T-910 story 2: this UI's drafts live in the one core draft registry
+/** story 2: this UI's drafts live in the one core draft registry
  *  (ComposerDraft.ts), seated while their chat is mounted and retained
  *  (most recent 16) after it unmounts. */
 function nexusDrafts(ui: NexusUi) {
@@ -382,7 +390,7 @@ function nexusDrafts(ui: NexusUi) {
 }
 
 /**
- * T-1806 (re-ported from T-910 story 4): a Nexus chat tab moving to another OS window takes its draft (keyed by
+ * (shared window handling): a Nexus chat tab moving to another OS window takes its draft (keyed by
  * its tab, `surface:<id>`). The text and the binding it was written for travel; a send in
  * flight does not (it settles in the window that sent it). The destination retains it
  * under the same key, so the chat there picks it up; the source lets go of its copy.
@@ -415,7 +423,7 @@ export function registerNexusDraftCarrier(ui: NexusUi): () => void {
       registry.retain(key, {
         text: entry.text,
         transferKey: entry.transferKey,
-        // T-1806: a new window resolves its viewer after its chat first mounts; the
+        // a new window resolves its viewer after its chat first mounts; the
         // draft stays bound by its transfer key (gateway, agent, session) and gateway.
         viewer: null,
         gateway: typeof entry.gateway === "string" ? entry.gateway : null,
@@ -432,8 +440,8 @@ export function registerNexusDraftCarrier(ui: NexusUi): () => void {
       if (viewer && transferKey) forgetDraft(recoveryKey(key, viewer, transferKey));
       registry.seats.delete(key);
       registry.retained.delete(key);
-      // T-1806: the copy a closing composer also kept under the chat's identity
-      // (T-910 r2) goes too, so the draft lives only in the window that has the tab.
+      // the copy a closing composer also kept under the chat's identity
+      // goes too, so the draft lives only in the window that has the tab.
       if (transferKey) {
         for (const [held, entry] of [...registry.retained]) {
           if (!held.startsWith("surface:") && entry.transferKey === transferKey) registry.retained.delete(held);
@@ -444,8 +452,8 @@ export function registerNexusDraftCarrier(ui: NexusUi): () => void {
 }
 
 /**
- * T-1806: a Nexus session tab moving to another OS window keeps its queued messages.
- * The queue lives in the daemon (T-1120); the new window has not seen its in-progress
+ * a Nexus session tab moving to another OS window keeps its queued messages.
+ * The queue lives in the daemon; the new window has not seen its in-progress
  * commands (and their text was held by the sending window), so they travel here and
  * show in the new window as not-owned rows that the daemon's transitions then update.
  */
@@ -557,7 +565,7 @@ function settleDmAttemptAcrossSeats(
 
   const retainedMap = nexusDrafts(ui).retained;
   if (retainedMap) {
-    // T-910 r2: one entry can sit under two keys (its surface and the chat's
+    // one entry can sit under two keys (its surface and the chat's
     // identity); settle it once, and drop every key of a dropped entry.
     const settled = new Set<object>();
     const dropped = new Set<object>();
@@ -642,7 +650,7 @@ export function makeConversation(ui: NexusUi) {
   return function Conversation(props: SurfaceRenderProps) {
     const snapshot = useNexusSnapshot(ui.store);
     const frameUnderAppHeader = useSurfaceFrameUnderAppHeader();
-    // T-910 story 2: a chat tab owns its chat wherever it sits. Nothing here
+    // story 2: a chat tab owns its chat wherever it sits. Nothing here
     // depends on the frame's placement (the A-055 "side" role is retired): a
     // chat in the rail, a split or a pop-out keeps the same composer, Brief
     // route and lane as in the main pane.
@@ -740,7 +748,7 @@ export function makeConversation(ui: NexusUi) {
       : transferKey
         ? `${mode}:${transferKey}`
         : null;
-    /** The chat's own identity key in the draft registry (T-910 r2). */
+    /** The chat's own identity key in the draft registry. */
     const identityDraftKey = transferKey ? `${mode}:${transferKey}` : null;
     const requestedSourceKey =
       typeof sourceSurfaceId === "string" && sourceSurfaceId.trim()
@@ -802,7 +810,7 @@ export function makeConversation(ui: NexusUi) {
         : frameSurfaceId && draftKey
           ? nexusDrafts(ui).retained.has(draftKey) || !identityDraftKey
             ? draftKey
-            : // T-910 r2: this chat's tab was replaced in main and reopened
+            : // this chat's tab was replaced in main and reopened
               // as a new tab: its draft is found by the chat's identity.
               identityDraftKey
           : null;
@@ -978,7 +986,7 @@ export function makeConversation(ui: NexusUi) {
                         : null,
                     };
                     nexusDrafts(ui).retain(draftKey, entry);
-                    // T-910 r2: also under the chat's identity, so a new tab
+                    // also under the chat's identity, so a new tab
                     // of the same chat (after main replaced this one) finds it.
                     if (identityDraftKey) nexusDrafts(ui).retain(identityDraftKey, entry);
                   } else {
@@ -1032,7 +1040,7 @@ function OfflineConversation({ ui, params, snapshot, draft, traceChat }: {
   traceChat: boolean;
   ui: NexusUi; params: SurfaceRenderProps["params"]; snapshot: NexusSnapshot; draft?: HeldDraft;
 }) {
-  // T-1810: while the phone's own link reconnects (not refused), keep the
+  // while the phone's own link reconnects (not refused), keep the
   // composer so Send can hold the draft; it goes out once from the live chat.
   const mobileStatus = useSyncExternalStore(subscribeMobileConnection, getMobileConnectionStatus);
   const holdSends = Boolean(draft) && hasMobileBridge() &&
@@ -1165,7 +1173,7 @@ function makeLiveConversation(ui: NexusUi) {
   return function NexusConversation({ params, active, close, chatBinding, updateParams, snapshot, draft, traceChat }: SurfaceRenderProps & { traceChat: boolean; snapshot: NexusSnapshot; draft: HeldDraft }) {
     const frameUnderAppHeader = useSurfaceFrameUnderAppHeader();
     const needsAppHeaderInset = frameUnderAppHeader ?? true;
-    // In-place sign-in (Prism, dm m_4079e6ae): the human gets blocked HERE,
+    // In-place sign-in (Maintainer, dm m_4079e6ae): the human gets blocked HERE,
     // mid-conversation — a dashboard-only affordance doesn't repair the
     // failing surface. Keyed off backend write-auth readiness, never the
     // renderer identity echo. Completing login keeps this composer context.
@@ -1193,7 +1201,7 @@ function makeLiveConversation(ui: NexusUi) {
     useEffect(() => {
       if (writeAuthenticated) setSignInOpen(false);
     }, [writeAuthenticated]);
-    // ONE readiness guard for every outbound lane (submit AND steer — Bravo's
+    // ONE readiness guard for every outbound lane (submit AND steer — Reviewer's
     // frozen-diff blockers): send-ready is connected===true AND
     // writeAuthenticated===true. Signed-out on a reachable gateway opens the
     // in-place sign-in; anything else leaves the gateway affordances as the
@@ -1400,7 +1408,7 @@ function makeLiveConversation(ui: NexusUi) {
     // read, send, queue or model authority.
     const waitingForRoster = mode === "session" && Boolean(linkedGatewayUrl && explicitSessionAuthority) &&
       !snapshot.status && (!status || (status.connected && status.gatewayUrl === linkedGatewayUrl));
-    // T-1082: Linked session bootstrap, live observer retention, and lane claim
+    // Linked session bootstrap, live observer retention, and lane claim
     // must wait for the shared store's published connected status for that
     // Gateway (never race ahead on Conversation's private localStatus while
     // snapshot.status is null). Non-linked sessions keep working with local/stub
@@ -1417,7 +1425,7 @@ function makeLiveConversation(ui: NexusUi) {
       }
       void ui.store.refresh();
     }, [explicitSessionAuthority, snapshot.sourceEpoch, target, ui, waitingForRoster]);
-    // T-1651 / T-1659: When an open session pane's bound sessionId is stopped,
+    // When an open session pane's bound sessionId is stopped,
     // offline, or replaced on the same Gateway + (agentId, node/locality), rebind
     // automatically to the unambiguous live successor so the composer, runtime
     // watch, and lifecycle banner follow the active session instead of targeting
@@ -1890,7 +1898,7 @@ function makeLiveConversation(ui: NexusUi) {
       const project = member?.project?.trim() || null;
       return project ? { ...base, project } : base;
     }, [mode, runtimeSnapshot, sessionAuthority, status?.connected, target, ui]);
-    // T-969: Nexus has no safe per-session project field yet, so the pane's
+    // Nexus has no safe per-session project field yet, so the pane's
     // picker is unavailable with its reason and never writes.
     const laneProject = laneMember?.project?.trim() || null;
     const composerProjectScope = useMemo(
@@ -2024,8 +2032,43 @@ function makeLiveConversation(ui: NexusUi) {
       readRecordingWarning,
       readRecordingWarning,
     );
+    const readHistoryFromRecording = useCallback(
+      () =>
+        mode === "session" &&
+        typeof ui.sessionHistoryFromRecording === "function" &&
+        ui.sessionHistoryFromRecording(sessionLaneKey),
+      [mode, sessionLaneKey, ui],
+    );
+    const historyFromRecording = useSyncExternalStore(
+      subscribeRecording,
+      readHistoryFromRecording,
+      readHistoryFromRecording,
+    );
+    const subscribeSessionHydration = useCallback(
+      (listener: () => void) =>
+        mode === "session" &&
+        sessionLaneKey &&
+        typeof ui.subscribeSessionHydration === "function"
+          ? ui.subscribeSessionHydration(sessionLaneKey, listener)
+          : () => undefined,
+      [mode, sessionLaneKey, ui],
+    );
+    const readSessionHydrated = useCallback(
+      () =>
+        mode !== "session" ||
+        !sessionLaneKey ||
+        typeof ui.hasSessionHydrated !== "function"
+          ? true
+          : ui.hasSessionHydrated(sessionLaneKey),
+      [mode, sessionLaneKey, ui],
+    );
+    const sessionHydrated = useSyncExternalStore(
+      subscribeSessionHydration,
+      readSessionHydrated,
+      readSessionHydrated,
+    );
     // DM rows, and channel rows read with no Gateway to keep them under. A
-    // channel on a known Gateway shows its lane instead (T-200, below).
+    // channel on a known Gateway shows its lane instead (below).
     // Scoped to the conversation/Gateway that produced them so switching chats
     // never bleeds the previous conversation's rows for even one render frame.
     type ScopedFetchedRows = {
@@ -2166,7 +2209,7 @@ function makeLiveConversation(ui: NexusUi) {
       ui,
     ]);
     // Sessions open ON THE TRANSCRIPT in the main lane — the brief rides
-    // the right rail (i chip) via openAgentSession (Owner 2026-07-05:
+    // the right rail (i chip) via openAgentSession (
     // clicking an agent must never hide messages/history). Brief-in-main
     // only on an explicit view:"brief" request.
     const [brief, setBrief] = useState<string | null>(() =>
@@ -2203,7 +2246,7 @@ function makeLiveConversation(ui: NexusUi) {
     const currentVisit = visitOf(snapshot);
     // The store's epoch NOW (not as last painted), for reads, clicks and sends.
     const liveVisit = () => visitOf(ui.store.getSnapshot());
-    // T-200: a channel shows what Lens holds for it on its Gateway (the
+    // a channel shows what Lens holds for it on its Gateway (the
     // linked one, else the connected one) at once, kept across switches and
     // restarts; reads only append newer messages to it, and rows already
     // shown keep their objects (no redraw or remount).
@@ -2385,7 +2428,7 @@ function makeLiveConversation(ui: NexusUi) {
         ui.sessionStream.clearCompaction(sessionLaneKey);
       }
     }, [rawActiveCompaction, sessionLaneKey, shouldInvalidateCachedCompaction, ui.sessionStream]);
-    // T-1651: Clear "Waiting for the agent to reconnect" / "Resuming session…"
+    // Clear "Waiting for the agent to reconnect" / "Resuming session…"
     // immediately as soon as the live runtime is actively running a turn or
     // delivers any new assistant/agent/tool output or streaming revision bump.
     const lifecycleStreamRevRef = useRef<{ opKey: string; revSum: number } | null>(null);
@@ -2605,7 +2648,7 @@ function makeLiveConversation(ui: NexusUi) {
     // A bounded read-only confirmation pass. Reconnect/telemetry also refresh
     // the catalog; no timer ever resubmits a model mutation.
     const nativeSwitchId = !nativeSwitchSettled(sessionModelSnapshot.nativeSwitch?.status) ? sessionModelSnapshot.nativeSwitch?.id : undefined;
-    // T-1902: `reportRevision` bumps on every token-usage/context telemetry tick.
+    // `reportRevision` bumps on every token-usage/context telemetry tick.
     // Only bypass the warm catalog cache when actual model evidence (backend,
     // observerActive, configured/turnSelected/responseReported) changes or while
     // a native model switch is awaiting confirmation; picker opens always force
@@ -2664,6 +2707,7 @@ function makeLiveConversation(ui: NexusUi) {
       if (!nativeSwitchId || linkedSourceBlocked) return;
       return ui.watchNativeModelConfirmation(target, nativeSwitchId, sessionAuthority);
     }, [linkedSourceBlocked, nativeSwitchId, sessionAuthority, target, ui]);
+    const [retryingStream, setRetryingStream] = useState(false);
     const [retryingModelPrompt, setRetryingModelPrompt] = useState(false);
     const [retryModelError, setRetryModelError] = useState<string | null>(null);
     useEffect(() => {
@@ -2910,7 +2954,7 @@ function makeLiveConversation(ui: NexusUi) {
           historyBindable && visit.gateway !== null && (expectedGateway === null || expectedGateway === visit.gateway)
             ? visit.gateway
             : null;
-        // T-200: a channel on a known Gateway reads through its lane (Lens's
+        // a channel on a known Gateway reads through its lane (Lens's
         // copy shown first, then only newer messages asked for); its rows come
         // from the lane, not from this read. An incremental read (a pushed
         // message) keeps the stamp already proved in this visit and reads no
@@ -3025,7 +3069,7 @@ function makeLiveConversation(ui: NexusUi) {
         clearInFlightAttempt();
         if (!isCurrent() || (mode === "session" && ui.isSessionUnretained?.(target, sessionAuthority))) return;
         if (mode === "session" && isInterruptedHistoryRead(error)) return;
-        // T-967: a read that raced a source/credential rotation was discarded. Keep the rows
+        // a read that raced a source/credential rotation was discarded. Keep the rows
         // on screen and show no error; schedule a bounded re-read.
         if (isStaleSourceRead(error)) {
           if (boundAttempt !== null && !scheduleBoundReReadRetry(boundAttempt)) {
@@ -3048,7 +3092,7 @@ function makeLiveConversation(ui: NexusUi) {
           detail: errorMessage(error),
         });
         if (mode !== "session") {
-          // T-1767: Stale-while-revalidate — never wipe already-visible rows on
+          // Stale-while-revalidate — never wipe already-visible rows on
           // a transient reload failure. Unstamp provenance so stale rows cannot
           // authorize interactive answers, and keep null on cold failure so the
           // local chat cache stays visible.
@@ -3106,9 +3150,9 @@ function makeLiveConversation(ui: NexusUi) {
 
     // Identity changes invalidate local history. A mere focus change or a
     // Gateway resolution on the same conversation does not: keep the current
-    // rows visible while reloading (stale-while-revalidate, T-1767) and only
+    // rows visible while reloading (stale-while-revalidate) and only
     // clear fetchedRows when switching conversations or Gateways. (A channel's
-    // lane is not cleared: switching back shows it at once, T-200.)
+    // lane is not cleared: switching back shows it at once, .)
     const previousRowScopeRef = useRef<{
       ui: NexusUi;
       mode: string;
@@ -3420,7 +3464,7 @@ function makeLiveConversation(ui: NexusUi) {
       }
       const canProjectOutgoing = !linkedSourceBlocked && !sessionUnretained && !viewAs;
       for (const command of streamSnapshot.queueCommands.values()) {
-        // T-1786: Once Nexus confirms delivery (proxy or harness transcript JSON) or
+        // Once Nexus confirms delivery (proxy or harness transcript JSON) or
         // the command completed without nativeQueued hold, do not withhold the row.
         const confirmedByNexus = Boolean(
           command.clientMessageId &&
@@ -3572,11 +3616,23 @@ function makeLiveConversation(ui: NexusUi) {
       (typeof ui.isSessionLaneLiveAuthoritative === "function"
         ? ui.isSessionLaneLiveAuthoritative(target, sessionAuthority)
         : streamSnapshot.rows.size > 0);
+    // Online Gateway PACT sessions paint directly from the settled PACT + live
+    // commit (showing a skeleton while cold/evicted) instead of flashing stale
+    // local cache + CachedHistoryMark and replacing it. Keep local cache as
+    // offline, waiting-for-roster, and PACT-error fallback.
+    const sessionDiskCheckpointSuppressed =
+      mode === "session" &&
+      status?.connected === true &&
+      !snapshot.gatewayOffline &&
+      status?.recordingMode === "gateway" &&
+      !loadError &&
+      !waitingForRoster;
     const needsLocalCachePreview = Boolean(
       localCacheScope &&
         localCacheGateway &&
         !linkedSourceBlocked &&
         !awaitingGenerationProof &&
+        !sessionDiskCheckpointSuppressed &&
         ((mode === "session" && liveBaseRows.length === 0) ||
           (mode === "thread" && (laneSnapshot?.state ?? "empty") === "empty" && rows === null) ||
           (mode === "dm" && rows === null)),
@@ -3593,16 +3649,6 @@ function makeLiveConversation(ui: NexusUi) {
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [localCacheGateway, localCacheScope, localChatCacheVersion, mode, needsLocalCachePreview, target, ui]);
 
-    // T-1823: when online with Gateway PACT, open/switch reads directly from
-    // the PACT head rather than reloading the disk checkpoint cache; keep disk
-    // cache reads strictly as offline/error backup (while in-memory peek stays
-    // synchronous for zero-blank remounts).
-    const sessionDiskCheckpointSuppressed =
-      mode === "session" &&
-      status?.connected === true &&
-      !snapshot.gatewayOffline &&
-      status?.recordingMode === "gateway" &&
-      !loadError;
     useEffect(() => {
       if (
         !needsLocalCachePreview ||
@@ -3645,7 +3691,7 @@ function makeLiveConversation(ui: NexusUi) {
           ((laneSnapshot?.state ?? "empty") === "empty" && rows === null && cachedFallbackRows.length > 0))) ||
       (mode === "dm" && rows === null && cachedFallbackRows.length > 0);
 
-    // T-1767: Stale-while-revalidate retention — keep the current conversation's
+    // Stale-while-revalidate retention — keep the current conversation's
     // last non-empty visible rows on screen across reloads, lane re-hydrations,
     // or session re-resolves under the same viewer & Gateway, clearing immediately
     // on conversation switch, viewer/Gateway switch, unproved generation hold, or
@@ -3786,7 +3832,14 @@ function makeLiveConversation(ui: NexusUi) {
       ui,
     ]);
 
-    // The lane inbox (T-248): what Nexus delivered to this agent, out of the
+    useEffect(() => {
+      if (mode === "session" || !ui.orderAuditor) return;
+      return () => {
+        ui.orderAuditor.clear(auditSessionId, auditViewerId);
+      };
+    }, [auditSessionId, auditViewerId, mode, ui]);
+
+    // The lane inbox: what Nexus delivered to this agent, out of the
     // conversation. Read state is the viewer's, kept beside the rail marks.
     // Each item carries the Gateway's creation time once dated (the
     // transcript's own times are arrival times, not message times).
@@ -3796,7 +3849,7 @@ function makeLiveConversation(ui: NexusUi) {
       () => {
         const next =
           mode === "session"
-            ? inboxItemsFromRows(transcriptRows, "session").map((item) => ({ ...item, created: ui.inbox.timeOf(item.id) }))
+            ? inboxItemsFromRows(transcriptRows, "session", auditSessionId).map((item) => ({ ...item, created: ui.inbox.timeOf(item.id) }))
             : [];
         const stabilized = stabilizeRows(
           prevInboxItemsRef.current,
@@ -4318,6 +4371,10 @@ function makeLiveConversation(ui: NexusUi) {
                         ui.ctx.fail(`nexus.queue_dismiss(${target})`, error),
                       );
                   },
+                  retryQueuedMessage: (commandId: string) =>
+                    ui.retryQueuedMessage(target, commandId, sessionAuthority),
+                  discardQueuedMessage: (commandId: string) =>
+                    ui.discardQueuedMessage(target, commandId, sessionAuthority),
                   cancelQueuedMessage: (
                     commandId: string,
                     expectedRevision?: number,
@@ -4435,7 +4492,7 @@ function makeLiveConversation(ui: NexusUi) {
                     submitCompact("/compact", {});
                   },
                 },
-                // T-969 / D6: one pane-owned Brief route whatever the pane's
+                // D6: one pane-owned Brief route whatever the pane's
                 // placement. The Brief of THIS lane's session opens in the
                 // window's rail (beside the pane when the pane is itself in
                 // the rail), never in place of the conversation.
@@ -4516,7 +4573,7 @@ function makeLiveConversation(ui: NexusUi) {
                       ? { alreadyIdle: true }
                       : undefined;
                   } catch (error) {
-                    // T-1789: Do not pop a red toast eagerly on interrupt errors — the turn may
+                    // Do not pop a red toast eagerly on interrupt errors — the turn may
                     // already have ended or finish within the stop window. Log raw error and let
                     // ComposerStopCoordinator settle to "Stopped" or "Didn't stop · Retry".
                     console.warn(`[lens.nexus] interrupt(${target}) error:`, error);
@@ -4706,7 +4763,7 @@ function makeLiveConversation(ui: NexusUi) {
             if (clientMessageId && sessionModelSnapshot.desired && !frozen) {
               throw new Error("The selected model no longer matches this exact session catalog.");
             }
-            // T-1275: if the user types and sends again after Stop interrupted a trailing
+            // if the user types and sends again after Stop interrupted a trailing
             // operator message (before any assistant reply), start its retry first.
             // Its acknowledgement is independent of the fresh prompt.
             const deferredSameTextResolvedIds: string[] = [];
@@ -5147,7 +5204,7 @@ function makeLiveConversation(ui: NexusUi) {
       );
     }, [activeModelRetryDismissKey, bannerLaneKey, clearDismissedCategory]);
 
-    // T-1758: Silence. A silenced KIND of status banner is hidden in every
+    // Silence. A silenced KIND of status banner is hidden in every
     // chat (Lens-wide record in bannerSilence.ts) and leaves a dot in this
     // frame's header; Dismiss above stays per chat. Each kind's state
     // signature decides when "Silence until it changes" ends.
@@ -5345,6 +5402,7 @@ function makeLiveConversation(ui: NexusUi) {
         | { kind: "load-error"; message: string; detail: string | null }
         | { kind: "queue-authority"; text: string }
         | { kind: "model-retry"; text: string }
+        | { kind: "stream-error"; text: string }
       );
 
     const bannerCandidates: RenderableBanner[] = [];
@@ -5511,7 +5569,38 @@ function makeLiveConversation(ui: NexusUi) {
       });
     }
 
+    if (mode === "session" && streamSnapshot.streamError) {
+      const text = formatStreamErrorBanner(streamSnapshot.streamError.closeReason);
+      bannerCandidates.push({
+        id: "stream-error",
+        kind: "stream-error",
+        dedupeGroup: "stream-error",
+        text,
+        dismissKey: bannerDismissKey(bannerLaneKey, "stream-error", text),
+        fullText: text,
+        errorDetail: streamSnapshot.streamError.closeReason,
+        priority: 15,
+      });
+    }
+
     const visibleBanners = resolveConversationBanners(bannerCandidates, dismissedBanners);
+    // Show the Obsidian Void message-row skeleton while an uncached or evicted
+    // online chat hydrates, then reveal settled rows in one paint with a soft
+    // fade (never flashing empty "Start with an instruction." or stale cache).
+    const showTranscriptSkeleton =
+      transcriptRows.length === 0 &&
+      !linkedSourceBlocked &&
+      !sessionUnretained &&
+      !awaitingGenerationProof &&
+      !waitingForRoster &&
+      !snapshot.gatewayOffline &&
+      status?.connected === true &&
+      loadError?.laneKey !== bannerLaneKey &&
+      (mode === "session"
+        ? Boolean(sessionAuthority) && sessionStoreReady && !sessionHydrated
+        : mode === "thread"
+          ? fetchedRows === null && laneSnapshot?.state !== "live"
+          : fetchedRows === null && !dmRecipientRefusal);
 
     // ONE chrome header layer: the app-header carries the title. The channel
     // hero is TRANSCRIPT content (the channel_intro row) — never a pinned
@@ -5540,13 +5629,19 @@ function makeLiveConversation(ui: NexusUi) {
               land={rowId => setInboxLanding({key: rowId + "#" + Date.now(), rowId})}
             >
             <ChatMentionsContext.Provider value={mentionControl}>
-            {traceChat && contract.core.transcript.rows.length > 0 && <FirstTranscriptRows />}
+            {traceChat && !showTranscriptSkeleton && contract.core.transcript.rows.length > 0 && <FirstTranscriptRows />}
             <ChatPanel
               contract={contract}
               surfaceId={conversationIdentity.surfaceId}
               className="nx-chat-plane"
               topChromeInsetPx={needsAppHeaderInset ? undefined : 0}
-              // T-470 & T-631: conversation banners and the compacting strip sit in
+              transcriptReady={!showTranscriptSkeleton}
+              transcriptFallback={
+                showTranscriptSkeleton ? (
+                  <ChatTranscriptSkeleton className="lens-chat-shell-history" />
+                ) : undefined
+              }
+              // & conversation banners and the compacting strip sit in
               // ChatPanel's header slot, pinned directly under the app's floating
               // header; their measured height joins the transcript's top occlusion
               // so banners are never clipped behind the header.
@@ -5624,6 +5719,8 @@ function makeLiveConversation(ui: NexusUi) {
                       <CachedHistoryMark
                         reconnecting={Boolean(snapshot.gatewayOffline || status?.connected === false)}
                       />
+                    ) : historyFromRecording ? (
+                      <RecordingHistoryMark />
                     ) : null}
                     {remoteDmQueues ? (
                       <div
@@ -5918,6 +6015,41 @@ function makeLiveConversation(ui: NexusUi) {
                               </span>
                             </div>
                           );
+                        case "stream-error":
+                          return (
+                            <div
+                              key={banner.id}
+                              className="nx-banner"
+                              role="alert"
+                              data-testid="observe-stream-error"
+                            >
+                              <span className="nx-banner-body">
+                                <span>{banner.text}</span>
+                              </span>
+                              <span className="nx-banner-actions">
+                                <button
+                                  type="button"
+                                  disabled={retryingStream}
+                                  onClick={() => {
+                                    setRetryingStream(true);
+                                    void ui
+                                      .retrySessionStream(target, sessionAuthority)
+                                      .catch((error: unknown) => ui.ctx.fail(`nexus.observe_retry(${target})`, error))
+                                      .finally(() => setRetryingStream(false));
+                                  }}
+                                >
+                                  {retryingStream ? "Retrying…" : "Retry"}
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label="Dismiss stream error"
+                                  onClick={() => dismissBannerKeys(dismissKeys)}
+                                >
+                                  Dismiss
+                                </button>
+                              </span>
+                            </div>
+                          );
                         case "model-retry":
                           return (
                             <div
@@ -5965,6 +6097,47 @@ function makeLiveConversation(ui: NexusUi) {
                       />
                     ) : null}
                   </div>
+                  {mode === "session" && !linkedSourceBlocked ? (
+                    <ProviderTurnErrorStrip
+                      failure={streamSnapshot.providerTurnFailure}
+                      onDismiss={() => ui.sessionStream.dismissProviderTurnFailure(sessionLaneKey)}
+                      onRetry={async () => {
+                        const failure = streamSnapshot.providerTurnFailure;
+                        if (!failure) return;
+                        requireSendReady();
+                        if (failure.clientMessageId && ui.sessionOutgoing) {
+                          const outgoingRowId = `outgoing:${failure.clientMessageId}`;
+                          const hasOutgoing = ui.sessionOutgoing
+                            .project(sessionLaneKey, [], operator)
+                            .some((row) => row.key === outgoingRowId);
+                          if (hasOutgoing) {
+                            await ui.retrySessionOutgoing(target, outgoingRowId, sessionAuthority);
+                            ui.sessionStream.dismissProviderTurnFailure(sessionLaneKey);
+                            return;
+                          }
+                        }
+                        const lastUserRow = [...transcriptRows]
+                          .reverse()
+                          .find(
+                            (row) =>
+                              row.mine &&
+                              !row.tool &&
+                              !row.channel &&
+                              typeof row.body === "string" &&
+                              row.body.trim().length > 0,
+                          );
+                        if (lastUserRow) {
+                          await ui.send("session", target, lastUserRow.body, {
+                            ...(failure.requeued && failure.clientMessageId
+                              ? { clientMessageId: failure.clientMessageId, retry: true }
+                              : {}),
+                            ...(sessionAuthority ? { sessionAuthority } : {}),
+                          });
+                        }
+                        ui.sessionStream.dismissProviderTurnFailure(sessionLaneKey);
+                      }}
+                    />
+                  ) : null}
                   {mode === "session" && !linkedSourceBlocked ? (
                     <CompactingStrip
                       compaction={

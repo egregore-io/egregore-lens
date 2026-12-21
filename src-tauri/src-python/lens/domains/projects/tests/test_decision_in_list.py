@@ -1,4 +1,4 @@
-"""T-1517 regression tests: flag <Decision> tags placed inside Markdown list items."""
+"""regression tests: flag <Decision> tags placed inside Markdown list items."""
 from __future__ import annotations
 
 import asyncio

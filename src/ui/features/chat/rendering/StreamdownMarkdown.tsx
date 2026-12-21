@@ -289,7 +289,7 @@ const REMARK_PLUGINS = [...Object.values(defaultRemarkPlugins), [remarkReference
 const DISCUSSION_PLUGINS: RemarkPlugins = [remarkDiscussionBreaks, ...REMARK_PLUGINS];
 
 // While a message streams, the repair step closes an open inline code span,
-// so a half-written `T-242 r4` is drawn as the code span `T-24`. Around its
+// so a half-written `` is drawn as the code span `T-24`. Around its
 // inline-code handler (priority 50) these mark such a span for the references plugin, so
 // nothing in it links until the author closes it: just before, a mark goes at
 // the end (whitespace to the repair's tests, so its decisions do not change);

@@ -1,4 +1,4 @@
-// T-631: Pure formatting, deduplication, and dismiss-key helpers for Nexus
+// Pure formatting, deduplication, and dismiss-key helpers for Nexus
 // conversation error and recording banners.
 import { humanErrorMessage } from "@/lib/humanErrors";
 
@@ -63,8 +63,12 @@ export function formatLoadErrorBanner(
   const rawDetail = detail?.trim() ?? "";
   // Never surface raw GatewayError (HTTP 400: invalid_cursor) wire diagnostics
   // directly to the user; logs carry the exact failure detail.
+  // The recording fallback was tried too (runtime readSessionHistoryOrRecording).
+  const recordingAlsoFailed = rawDetail.includes("The saved recording could not be read either");
   const trimmedDetail = /gatewayerror\s*\(\s*http\s+\d+/i.test(rawDetail)
-    ? "Saved history could not be loaded right now."
+    ? recordingAlsoFailed
+      ? "Saved history could not be loaded right now, and this session's saved recording could not be read either."
+      : "Saved history could not be loaded right now."
     : rawDetail;
   if (
     !trimmedDetail ||
@@ -109,7 +113,16 @@ export type ConversationBannerCategory =
   | "load-error"
   | "queue-authority"
   | "model-retry"
+  | "stream-error"
   | "lifecycle";
+
+/** A live observe stream parked on a repeating server error (WS 1011). */
+export function formatStreamErrorBanner(closeReason: string | null | undefined): string {
+  const reason = closeReason?.trim();
+  return reason
+    ? `Live updates stopped: the Gateway stream keeps failing (${reason}).`
+    : "Live updates stopped: the Gateway stream keeps failing.";
+}
 
 export function bannerDismissKey(
   laneKey: string,
@@ -243,7 +256,7 @@ export function resolveConversationBanners<T extends ConversationBannerCandidate
   return visible;
 }
 
-// --- T-1758: state signatures for silenceable status banners ----------------
+// --- state signatures for silenceable status banners ----------------
 //
 // A signature names the STATE a banner reports, not the chat it is in, so the
 // same incident seen from two chats has one signature and "Silence until it

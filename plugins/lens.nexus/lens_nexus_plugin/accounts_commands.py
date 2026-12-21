@@ -1,4 +1,4 @@
-"""Provider-agnostic Gateway accounts commands for Lens Nexus Manager (T-1310 §9.3).
+"""Provider-agnostic Gateway accounts commands for Lens Nexus Manager (§9.3).
 
 Routes exclusively through the authenticated Nexus Gateway HTTP API:
   - GET    /api/v1/accounts

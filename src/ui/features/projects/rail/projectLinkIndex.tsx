@@ -59,8 +59,10 @@ function linksFromDetail(detail: ProjectDetail): ProjectLinks {
 
 function refreshTarget(event: Event): string | null {
   const detail = (event as CustomEvent<unknown>).detail;
-  const id = detail && typeof detail === "object" ? (detail as { id?: unknown }).id : undefined;
-  return typeof id === "string" ? id : null;
+  if (!detail || typeof detail !== "object") return null;
+  const rec = detail as { id?: unknown; projectId?: unknown; project_id?: unknown };
+  const candidate = rec.id ?? rec.projectId ?? rec.project_id;
+  return typeof candidate === "string" && candidate.trim() ? candidate.trim() : null;
 }
 
 function sessionLabel(session: Pick<SessionMeta, "title">): string {
@@ -79,15 +81,44 @@ export function useProjectLinkIndex(
   const runtime = useLensRuntimeOptional();
   const [byProject, setByProject] = useState<ReadonlyMap<string, ProjectLinks>>(() => new Map());
   const sequences = useRef(new Map<string, number>());
+  const loadedUpdatedAt = useRef(new Map<string, number>());
+  const inFlight = useRef(new Set<string>());
+  const dirty = useRef(new Set<string>());
+  const activeRuntimeRef = useRef(runtime);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const live = useMemo(
     () => projects.filter((project) => project.status !== "archived"),
     [projects],
   );
   const projectKey = live.map((project) => project.id).join("\u0000");
+  const projectUpdatedAtKey = live
+    .map((project) => `${project.id}:${project.updated_at ?? 0}`)
+    .join("\u0000");
+  const updatedAtById = useMemo(
+    () => new Map(live.map((project) => [project.id, project.updated_at ?? 0])),
+    [live],
+  );
+  const updatedAtByIdRef = useRef(updatedAtById);
+  updatedAtByIdRef.current = updatedAtById;
   const nameOf = useMemo(() => new Map(projects.map((project) => [project.id, project.name])), [projects]);
   const sessionById = useMemo(() => new Map(sessions.map((session) => [session.id, session])), [sessions]);
 
-  const apply = useCallback((projectId: string, detail: ProjectDetail | null) => {
+  const apply = useCallback((projectId: string, detail: ProjectDetail | null, expectedUpdatedAt?: number) => {
+    if (!mountedRef.current) return;
+    if (detail && detail.project?.id === projectId) {
+      const resolvedUpdatedAt =
+        detail.project.updated_at ?? expectedUpdatedAt ?? updatedAtByIdRef.current.get(projectId) ?? 0;
+      loadedUpdatedAt.current.set(projectId, resolvedUpdatedAt);
+    } else {
+      // Do not cache a failed or mismatched read as current so a later reconnect can retry.
+      loadedUpdatedAt.current.delete(projectId);
+    }
     setByProject((previous) => {
       const next = new Map(previous);
       next.set(projectId, detail && detail.project?.id === projectId ? linksFromDetail(detail) : EMPTY_LINKS);
@@ -97,40 +128,98 @@ export function useProjectLinkIndex(
 
   const read = useCallback(
     (projectId: string) => {
+      if (!mountedRef.current) return;
+      if (inFlight.current.has(projectId)) {
+        dirty.current.add(projectId);
+        return;
+      }
       const sequence = (sequences.current.get(projectId) ?? 0) + 1;
       sequences.current.set(projectId, sequence);
+      const expectedUpdatedAt = updatedAtByIdRef.current.get(projectId) ?? 0;
       let pending: Promise<ProjectDetail>;
       try {
         if (!runtime) throw new Error("no Lens runtime");
         pending = runtime.projects.get(projectId);
       } catch {
-        apply(projectId, null);
+        apply(projectId, null, expectedUpdatedAt);
         return;
       }
+      inFlight.current.add(projectId);
       void Promise.resolve(pending).then(
         (detail) => {
-          if (sequences.current.get(projectId) === sequence) apply(projectId, detail);
+          inFlight.current.delete(projectId);
+          if (!mountedRef.current) return;
+          if (sequences.current.get(projectId) === sequence) {
+            apply(projectId, detail, expectedUpdatedAt);
+          }
+          if (dirty.current.delete(projectId)) {
+            read(projectId);
+          }
         },
         () => {
-          if (sequences.current.get(projectId) === sequence) apply(projectId, null);
+          inFlight.current.delete(projectId);
+          if (!mountedRef.current) return;
+          if (sequences.current.get(projectId) === sequence) {
+            apply(projectId, null, expectedUpdatedAt);
+          }
+          if (dirty.current.delete(projectId)) {
+            read(projectId);
+          }
         },
       );
     },
     [apply, runtime],
   );
 
+  // Reset cached link revisions whenever the Lens runtime instance changes.
+  useEffect(() => {
+    if (activeRuntimeRef.current !== runtime) {
+      activeRuntimeRef.current = runtime;
+      loadedUpdatedAt.current.clear();
+      inFlight.current.clear();
+      dirty.current.clear();
+      sequences.current.clear();
+      setByProject(new Map());
+    }
+  }, [runtime]);
+
+  // Diff against each project's `updated_at` so reconnects that reload `projects.list_projects`
+  // with unchanged projects make ZERO `projects.get_project` RPCs, while new or modified projects
+  // are fetched once (targeted).
   useEffect(() => {
     const ids = projectKey ? projectKey.split("\u0000") : [];
-    for (const id of ids) read(id);
+    const keep = new Set(ids);
+    for (const existingId of [...loadedUpdatedAt.current.keys()]) {
+      if (!keep.has(existingId)) {
+        loadedUpdatedAt.current.delete(existingId);
+        dirty.current.delete(existingId);
+      }
+    }
+    for (const id of ids) {
+      const currentUpdatedAt = updatedAtByIdRef.current.get(id) ?? 0;
+      if (
+        !loadedUpdatedAt.current.has(id) ||
+        loadedUpdatedAt.current.get(id) !== currentUpdatedAt
+      ) {
+        read(id);
+      }
+    }
     setByProject((previous) => {
-      const keep = new Set(ids);
       if ([...previous.keys()].every((id) => keep.has(id))) return previous;
       return new Map([...previous].filter(([id]) => keep.has(id)));
     });
+  }, [projectKey, projectUpdatedAtKey, read, runtime]);
+
+  // Targeted refresh listener: re-read ONLY the named project on targeted `project.changed`.
+  // Untargeted resync/refresh events (e.g. reconnect) let `projects.list_projects` update
+  // `projects` and trigger targeted `updated_at` diffing above instead of fanning out N x get_project.
+  useEffect(() => {
+    const ids = projectKey ? projectKey.split("\u0000") : [];
     const onChanged = (event: Event) => {
       const target = refreshTarget(event);
-      if (target === null) ids.forEach(read);
-      else if (ids.includes(target)) read(target);
+      if (target !== null && ids.includes(target)) {
+        read(target);
+      }
     };
     window.addEventListener(LENS_PROJECTS_REFRESH_EVENT, onChanged);
     return () => window.removeEventListener(LENS_PROJECTS_REFRESH_EVENT, onChanged);

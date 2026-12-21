@@ -1,4 +1,4 @@
-"""Tests for T-1639: read-only pending-install detection, Needs-you socket sync, and Jobs-SDK job."""
+"""Tests for read-only pending-install detection, Needs-you socket sync, and Jobs-SDK job."""
 from __future__ import annotations
 
 import json
@@ -60,8 +60,8 @@ def _make_nexus_installer(
     canary_line = f"touch {canary_path}\n" if canary_path else ""
     body = (
         "#!/usr/bin/env bash\n"
-        "# nexus-owner: rover\n"
-        "# Run only from Owner's desktop account.\n"
+        "# nexus-owner: examiner\n"
+        "# Run only from Overseer's desktop account.\n"
         f"# Installs 0.{series[1]}.{series[2]}-next Nexus RC {full_pin} over previous:\n"
         "#   - T-1602: wire model-traffic proxy\n"
         "#   - T-1630: emit model ID on usage_observed\n"
@@ -90,8 +90,8 @@ def _make_memory_installer(
     script = release_dir / f"install-pact-memory-mcp-{sha}.sh"
     body = (
         "#!/usr/bin/env bash\n"
-        "# nexus-owner: rover\n"
-        "# Run only from Owner's desktop account.\n"
+        "# nexus-owner: examiner\n"
+        "# Run only from Overseer's desktop account.\n"
         f"# Upgrades PACT Semantic Memory Search MCP Provider ({full_pin}):\n"
         "#   - T-1597: reserve 256M for retrieval\n"
         "set -Eeuo pipefail\n"
@@ -243,7 +243,7 @@ def test_pact_memory_mcp_detector_pending_unit_fallback_and_up_to_date(tmp_path:
     # Fallback unit file on disk when systemd is offline
     unit_file = home / ".config" / "systemd" / "user" / "nexus-pact-memory-mcp.service"
     unit_file.parent.mkdir(parents=True, exist_ok=True)
-    unit_file.write_text("# nexus-owner: rover pact-memory-mcp 3741134f\n[Service]\n", encoding="utf-8")
+    unit_file.write_text("# nexus-owner: examiner pact-memory-mcp 3741134f\n[Service]\n", encoding="utf-8")
 
     pending = check_pact_memory_mcp_install(release_dir=rel, home=home, runner=_fake_systemd_runner({}))
     assert pending.status == "pending"
@@ -264,9 +264,9 @@ def test_pact_memory_mcp_detector_pending_unit_fallback_and_up_to_date(tmp_path:
 def test_lens_detector_behind_main_up_to_date_ahead_and_restart_needed(tmp_path: Path):
     home = tmp_path / "home"
     repo, checkout, sha1, sha3 = _init_lens_git_fixture(tmp_path)
-    launcher = home / ".local" / "state" / "lens-lane-tools" / "start-owner-lens-release.sh"
+    launcher = home / ".local" / "state" / "lens-lane-tools" / "start-lens-release.sh"
     _write_exec(launcher, "#!/bin/sh\n")
-    cache_dir = home / ".cache" / "owner-lens-release" / "deadbeefkey"
+    cache_dir = home / ".cache" / "overseer-lens-release" / "deadbeefkey"
     (cache_dir / "renderer").mkdir(parents=True)
 
     runner = _fake_systemd_runner({
@@ -574,7 +574,7 @@ def test_verify_pending_install_item(tmp_path: Path):
     )
 
     # 1. Unrelated action item -> returns None (not handled by pending-installs)
-    unrelated = SimpleNamespace(dedupe_key="action:a_vector:custom", version_key="", metadata={})
+    unrelated = SimpleNamespace(dedupe_key="action:a_auditor:custom", version_key="", metadata={})
     assert verify_pending_install_item(unrelated, release_dir=rel, home=home) is None
 
     # 2. Pending nexus install (still running older build) -> status == "failed"

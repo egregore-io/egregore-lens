@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from "react";
 import type { ProjectMeta, SessionMeta } from "@/ports";
 import type { ProjectActionItemsSource } from "@/ports/extensions/ProjectIntegrationPort";
+import { useLensRuntimeOptional } from "@/runtime";
 import {
   listRegisteredProjectIntegrations,
+  projectActionables,
   registeredExtensionsRevision,
   subscribeRegisteredExtensions,
   useAgentHealthAlerts,
@@ -14,8 +16,10 @@ import {
   usePublishWaitingRequestProjects,
   type InventoryWitness,
 } from "./projectWaitingRequests";
-import { useProjectsHomeNow, useProjectsHomeProjection } from "./ProjectsHomeProjection";
+import { UNSCOPED } from "./ProjectsHomeProjection";
+import { usePendingProjectsHomeKeys } from "./ProjectsHomeNeedsModel";
 import { useProjectActionItems } from "./useProjectActionItems";
+import { useProjectsNeedsBadgeCount } from "./useProjectsNeedsBadgeCount";
 
 type Props = {
   homePaneId: string | null;
@@ -30,12 +34,17 @@ type RetainedBoardCount = {
   boardCount: number;
 };
 
-/** Follow the visible Center when present, otherwise project the same queue beside the icon. */
+const EMPTY_FLEETS = new Map();
+
+/**
+ * Follow the visible Projects Center when open; otherwise subscribe to the
+ * single backend-pushed badge count with zero per-project reader fan-out
+ * and zero polling.
+ */
 export function ProjectsNeedsBadge({
   homePaneId,
   projects,
   projectsInventoryWitness,
-  sessions,
   children,
 }: Props) {
   useSyncExternalStore(subscribeRegisteredExtensions, registeredExtensionsRevision, registeredExtensionsRevision);
@@ -60,55 +69,144 @@ export function ProjectsNeedsBadge({
       ? retainedRef.current.boardCount
       : 0;
   if (homePaneId) return children(openBoardCount + requestCount);
-  return <ProjectsNeedsBadgeReader
-    projects={projects}
-    projectsInventoryWitness={projectsInventoryWitness}
-    sessions={sessions}
-    source={source}
-    retained={retainedRef.current}
-    onBoardKnown={onBoardKnown}
-  >
-    {(count) => children(count + requestCount)}
-  </ProjectsNeedsBadgeReader>;
+  return (
+    <ProjectsNeedsBadgeClosed
+      projects={projects}
+      projectsInventoryWitness={projectsInventoryWitness}
+      source={source}
+      retained={retainedRef.current}
+      onBoardKnown={onBoardKnown}
+    >
+      {(count) => children(count + requestCount)}
+    </ProjectsNeedsBadgeClosed>
+  );
 }
 
-function ProjectsNeedsBadgeReader({
+function ProjectsNeedsBadgeClosed({
   projects,
   projectsInventoryWitness,
-  sessions,
   source,
   retained,
   onBoardKnown,
   children,
-}: Omit<Props, "homePaneId"> & {
+}: Omit<Props, "homePaneId" | "sessions"> & {
   source: ProjectActionItemsSource | undefined;
   retained: RetainedBoardCount | null;
   onBoardKnown(next: RetainedBoardCount | null): void;
 }) {
+  const runtime = useLensRuntimeOptional();
+  const hasPushedDoor = Boolean(
+    source?.pushedNeedsBadge && runtime?.actionItems?.getNeedsBadgeCount,
+  );
+  // Lend already-loaded project metadata to waiting-request toasts without mounting any ProjectReader.
+  usePublishWaitingRequestProjects(projects, EMPTY_FLEETS, projectsInventoryWitness);
+
+  if (hasPushedDoor && source) {
+    return (
+      <PushedProjectsNeedsBadge
+        source={source}
+        retained={retained}
+        onBoardKnown={onBoardKnown}
+      >
+        {children}
+      </PushedProjectsNeedsBadge>
+    );
+  }
+  return (
+    <LocalSourceProjectsNeedsBadge
+      projects={projects}
+      source={source}
+      retained={retained}
+      onBoardKnown={onBoardKnown}
+    >
+      {children}
+    </LocalSourceProjectsNeedsBadge>
+  );
+}
+
+function PushedProjectsNeedsBadge({
+  source,
+  retained,
+  onBoardKnown,
+  children,
+}: {
+  source: ProjectActionItemsSource;
+  retained: RetainedBoardCount | null;
+  onBoardKnown(next: RetainedBoardCount | null): void;
+  children(count: number): ReactNode;
+}) {
+  const stale = source.readStatus?.()?.state === "stale";
+  const badge = useProjectsNeedsBadgeCount(!stale);
+  const settled = !stale && badge.state === "ready";
+  const failed = stale || badge.state === "failed";
+
+  useEffect(() => {
+    if (failed) onBoardKnown(null);
+    else if (settled) onBoardKnown({ source, boardCount: badge.count });
+  }, [badge.count, failed, onBoardKnown, settled, source]);
+
+  const displayCount = failed
+    ? 0
+    : !settled && retained?.source === source
+      ? retained.boardCount
+      : badge.count;
+  return <>{children(displayCount)}</>;
+}
+
+/**
+ * Fallback for custom in-memory `ProjectActionItemsSource` mocks (e.g., unit tests
+ * that replace `integration.actionItems` without a backend pushed badge door).
+ * Never mounts `useProjectsHomeProjection` or per-project readers.
+ */
+function LocalSourceProjectsNeedsBadge({
+  projects,
+  source,
+  retained,
+  onBoardKnown,
+  children,
+}: {
+  projects: readonly ProjectMeta[];
+  source: ProjectActionItemsSource | undefined;
+  retained: RetainedBoardCount | null;
+  onBoardKnown(next: RetainedBoardCount | null): void;
+  children(count: number): ReactNode;
+}) {
   const { actions, actionsUnavailable, loadedActionSource } = useProjectActionItems(source);
-  const active = useMemo(() => projects.filter((project) => project.status !== "archived"), [projects]);
-  const now = useProjectsHomeNow();
+  const activeProjectIds = useMemo(
+    () => new Set(projects.filter((project) => project.status !== "archived").map((project) => project.id)),
+    [projects],
+  );
+  const pendingKeys = usePendingProjectsHomeKeys();
   const boardStaleOrFailed = !source || actionsUnavailable || source.readStatus?.()?.state === "stale";
-  const { counts, readers, fleets, projections } = useProjectsHomeProjection({
-    projects: active,
-    showCards: false,
-    actions,
-    actionsUnavailable: boardStaleOrFailed || loadedActionSource !== source,
-    now,
-    sessions,
-  });
-  usePublishWaitingRequestProjects(projects, fleets, projectsInventoryWitness);
-  const liveCount = Object.values(counts).reduce((total, value) => total + value, 0);
-  const settled = !boardStaleOrFailed
-    && loadedActionSource === source
-    && projections.length >= active.length
-    && !projections.some((projection) => projection.partial);
+  const settled = !boardStaleOrFailed && loadedActionSource === source;
+
+  const liveCount = useMemo(() => {
+    if (boardStaleOrFailed || loadedActionSource !== source) return 0;
+    const now = Date.now();
+    const scopes = new Set<string>([UNSCOPED.id, ...activeProjectIds]);
+    let total = 0;
+    for (const scope of scopes) {
+      const items = projectActionables({
+        projectId: scope,
+        now,
+        tickets: actions,
+        decisions: [],
+        discussions: [],
+      });
+      for (const item of items) {
+        if (!pendingKeys.has(`${scope}/${item.key}`)) total += 1;
+      }
+    }
+    return total;
+  }, [actions, activeProjectIds, boardStaleOrFailed, loadedActionSource, pendingKeys, source]);
+
   useEffect(() => {
     if (boardStaleOrFailed) onBoardKnown(null);
     else if (settled) onBoardKnown({ source, boardCount: liveCount });
   }, [boardStaleOrFailed, liveCount, onBoardKnown, settled, source]);
+
   const displayCount = !boardStaleOrFailed && !settled && retained?.source === source
     ? retained.boardCount
     : liveCount;
-  return <>{readers}{children(displayCount)}</>;
+  return <>{children(displayCount)}</>;
 }

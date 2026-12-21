@@ -143,7 +143,7 @@
   .lens-usage-vendor-mark.is-mono { filter: grayscale(1) brightness(1.1); }
   .lens-rl-meter[data-unavailable="true"] .lens-rl-meter-mark { opacity: 0.6; }
 
-  /* Compact centered Usage quick-view modal inside OverlayHost (v27 B-070) */
+  /* Compact centered Usage quick-view modal inside OverlayHost (B-070) */
   .lens-usage-modal {
     width: min(560px, calc(100vw - 32px));
     max-height: min(460px, calc(100vh - 48px));
@@ -218,7 +218,7 @@
     }
   }
 
-  /* Contextual CLI Manager left-rail nav (v27 B-154) */
+  /* Contextual CLI Manager left-rail nav (B-154) */
   .lens-cli-manager-rail { display: flex; flex-direction: column; gap: 2px; padding: 4px 0; }
   .lens-cli-manager-rail-label {
     padding: 10px 10px 5px; font-size: 0.65625rem; font-weight: 510; letter-spacing: 0.05em;

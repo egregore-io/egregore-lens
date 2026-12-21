@@ -1,7 +1,7 @@
 "use strict";
 
 // A renderer's localStorage write reaches disk only when the browser commits
-// it, seconds later; a quick quit lost a fold choice (2026-11-25). The shell
+// it, seconds later; a quick quit lost a fold choice. The shell
 // flushes on request and before quitting.
 const assert = require("node:assert/strict");
 const test = require("node:test");

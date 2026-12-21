@@ -9,7 +9,7 @@ export type ReviewSnapshotItem = {
 
 /**
  * The notes waiting for Send (Save only stores): each open mark's newest saved user note or ask
- * that no agent has accepted yet, in visual order. T-981 (Operator 12-10): Send sends each one as an
+ * that no agent has accepted yet, in visual order. Send sends each one as an
  * ordinary Nexus message (`sendWaitingReviewNotes`); there is no batch, Retry or replay.
  */
 export function reviewSnapshotItems(marks: readonly ReviewMark[]): ReviewSnapshotItem[] {

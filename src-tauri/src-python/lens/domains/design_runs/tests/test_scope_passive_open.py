@@ -1,4 +1,4 @@
-# Timber's T-1561 gate probe (HOLD 4872b1821), kept as a regression test: opening a board without
+# Sender's gate probe (HOLD 4872b1821), kept as a regression test: opening a board without
 # editing must not change its approval scope; an actual edit changes it at once.
 from lens.domains.design_runs.tests.test_approval import *  # noqa: F401,F403
 from lens.domains.design_runs.tests.test_approval import approval, call, fixtures, runs, store  # noqa: F401
@@ -26,5 +26,5 @@ def test_edit_after_passive_open_changes_scope_at_once(store):  # noqa: F811
     opened = approval.scope(manifest, "c3", write=False)
     edit = {"key": "html:0.0", "page": 1, "before": "Agents", "after": "Team",
             "anchor": {"x": 0.1, "y": 0.1, "width": 0.5, "height": 0.1, "page": 1}}
-    call("edit", path=agents, version=1, edits=[edit], author={"id": "user", "label": "Owner"})
+    call("edit", path=agents, version=1, edits=[edit], author={"id": "user", "label": "Operator"})
     assert approval.scope(manifest, "c3", write=False)["sourceHash"] != opened["sourceHash"]

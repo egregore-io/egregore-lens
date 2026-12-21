@@ -1,6 +1,6 @@
-"""T-1170 B0: the Lens event bus core, as the approved plan describes it.
+"""B0: the Lens event bus core, as the approved plan describes it.
 
-Plan: internal-docs plans/2026-12-09-t1170-lens-event-bus-design-orst.md (b0218cb4).
+Plan: internal-docs plans/lens-event-bus-design-orst.md (b0218cb4).
 """
 
 from __future__ import annotations
@@ -303,14 +303,14 @@ def test_queue_over_the_cap_expires_the_furthest_behind(bus, monkeypatch):
 # -- now lanes -----------------------------------------------------------------
 
 def test_now_lane_keeps_latest_value_per_key_and_snapshots_on_subscribe(bus):
-    bus.set_now("lens.board", "lens.board/presence", "presence.set", "triage", {"state": "busy"})
-    bus.set_now("lens.board", "lens.board/presence", "presence.set", "triage", {"state": "idle"})
+    bus.set_now("lens.board", "lens.board/presence", "presence.set", "triager", {"state": "busy"})
+    bus.set_now("lens.board", "lens.board/presence", "presence.set", "triager", {"state": "idle"})
     seen = []
     _unsub, ack = bus.subscribe("lens.viewer", "lens.board/presence", seen.append)
     assert [i["payload"] for i in ack["snapshot"]] == [{"state": "idle"}]
     assert ack["headSeq"] == 2
-    bus.set_now("lens.board", "lens.board/presence", "presence.set", "nimbus", {"state": "busy"})
-    assert [e.key for e in seen] == ["nimbus"]
+    bus.set_now("lens.board", "lens.board/presence", "presence.set", "inspector", {"state": "busy"})
+    assert [e.key for e in seen] == ["inspector"]
     assert _queue_depth(bus, "lens.board/items") == 0
 
 

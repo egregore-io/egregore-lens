@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
-// T-1090: file-reader comments (C39 `message-thread`, source `file-reader`,
+// file-reader comments (C39 `message-thread`, source `file-reader`,
 // payload type `file` or `file_mark`, id `TH-<n>`) stay out of the agent's
 // session transcript and render cleanly in the top-of-chat LaneInbox (approved
-// mock-up v2), opening the file in the right-rail Files viewer at `TH-<n>`.
+// mock-up revision 2), opening the file in the right-rail Files viewer at `TH-<n>`.
 // Direct DM / fallback views unwrap cleanly into DiscussionTile too so raw
 // JSON never leaks.
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
@@ -58,8 +58,8 @@ function fakeCtx(): PluginContext {
   } as unknown as PluginContext;
 }
 
-const CONSTITUTION_PATH = "/home/developer/Projects/egregore/records/2026-12-07-project-constitution.md";
-const PDF_PATH = "/home/developer/Projects/egregore/docs/architecture.pdf";
+const CONSTITUTION_PATH = "/home/localuser/Projects/egregore/records/2026-12-07-project-constitution.md";
+const PDF_PATH = "/home/localuser/Projects/egregore/docs/architecture.pdf";
 
 const fileEnvelope = JSON.stringify({
   type: "message-thread",
@@ -128,16 +128,16 @@ const trailingFileHeader = JSON.stringify({
 function transcriptRow(mode: ConversationMode, body: string, mine: boolean) {
   const chat = buildNexusChatContract({
     mode,
-    target: "triage",
+    target: "coordinator",
     chatPlane: createChatPlaneContract(),
-    operatorName: "Owner",
+    operatorName: "Principal",
     rows: [
       {
         key: "r1",
         body,
         mine,
-        sessionId: "s_triage",
-        author: mine ? "Owner" : "triage",
+        sessionId: "s_coordinator",
+        author: mine ? "Principal" : "coordinator",
         authorKind: mine ? "human" : "claude",
         when: 1,
       },
@@ -167,7 +167,7 @@ function InboxHarness({
   return (
     <div style={{ position: "relative", width: 720, height: 600 }}>
       <LaneInbox
-        owner="triage"
+        owner="coordinator"
         items={items}
         reads={reads}
         state={state}
@@ -193,20 +193,20 @@ afterEach(() => {
 
 describe("File-reader comment messages", () => {
   it("keeps file-reader comments out of the session transcript and renders them in LaneInbox with file:line badge, clean detail, and Open <file>", async () => {
-    const body = `<nexus from="Owner" kind="human" scope="dm" id="m_fc1">${fileEnvelope}</nexus>`;
+    const body = `<nexus from="Principal" kind="human" scope="dm" id="m_fc1">${fileEnvelope}</nexus>`;
     const row = {
       key: "r1",
       body,
       mine: true,
-      sessionId: "s_triage",
-      author: "Owner",
+      sessionId: "s_coordinator",
+      author: "Principal",
       authorKind: "human",
       when: 1000,
     };
 
     const [item] = rowInboxItems(row);
     expect(item).toMatchObject({
-      from: "Owner",
+      from: "Principal",
       body: "Tighten the **escalation** rule so reviews stay on the ticket.",
       discussion: {
         fileKind: "file",
@@ -225,9 +225,9 @@ describe("File-reader comment messages", () => {
     // Session transcript stays clean (no inline JSON or card clutter).
     const chat = buildNexusChatContract({
       mode: "session",
-      target: "triage",
+      target: "coordinator",
       chatPlane: createChatPlaneContract(),
-      operatorName: "Owner",
+      operatorName: "Principal",
       rows: [row],
       inFlight: false,
       onSubmit: async () => {},
@@ -254,19 +254,19 @@ describe("File-reader comment messages", () => {
   it("renders drifted file comments and PDF file_mark comments cleanly in LaneInbox", async () => {
     const driftedRow = {
       key: "r_drift",
-      body: `<nexus from="Owner" kind="human" scope="dm" id="m_drift">${driftedEnvelope}</nexus>`,
+      body: `<nexus from="Principal" kind="human" scope="dm" id="m_drift">${driftedEnvelope}</nexus>`,
       mine: true,
-      sessionId: "s_triage",
-      author: "Owner",
+      sessionId: "s_coordinator",
+      author: "Principal",
       authorKind: "human",
       when: 2000,
     };
     const markRow = {
       key: "r_mark",
-      body: `<nexus from="Owner" kind="human" scope="dm" id="m_mark">${fileMarkEnvelope}</nexus>`,
+      body: `<nexus from="Principal" kind="human" scope="dm" id="m_mark">${fileMarkEnvelope}</nexus>`,
       mine: true,
-      sessionId: "s_triage",
-      author: "Owner",
+      sessionId: "s_coordinator",
+      author: "Principal",
       authorKind: "human",
       when: 3000,
     };
@@ -334,14 +334,14 @@ describe("File-reader comment messages", () => {
         filePath: CONSTITUTION_PATH,
         fileName: "2026-12-07-project-constitution.md",
         lines: "42-48",
-        sender: "triage",
+        sender: "coordinator",
       },
     });
     expect(row.metadata).not.toHaveProperty("taskDiscussion");
     expect(row.metadata).not.toHaveProperty("decisionDiscussion");
     expect(listItemRowProof(row)).toBeNull();
     expect(quoteFromRow(row, { text: "Tighten the escalation rule" })).toMatchObject({
-      author: "triage",
+      author: "coordinator",
       where: { kind: "comment-thread", id: "TH-398" },
     });
   });

@@ -2,7 +2,7 @@
 
 Curated copies of the brand assets, fonts, and design/product docs. **These are
 copies** — the live sources stay where the app and tooling reference them
-(`public/`, project-root `DESIGN.md`/`PRODUCT.md`, `src/…`). Treat this folder as
+(`public/`, project-root `DESIGN.md`, `src/…`). Treat this folder as
 the brand kit; treat the in-code sources as the source of truth.
 
 ## Contents
@@ -16,7 +16,6 @@ the brand kit; treat the in-code sources as the source of truth.
   - `newchat-logo.png` — reference screenshot of the logo in context
 - `fonts/inter/` — Inter (Regular/Medium/SemiBold/Bold) + `LICENSE.txt`
 - `DESIGN.md` — "Obsidian Void" design system (copy of root `/DESIGN.md`)
-- `PRODUCT.md` — product positioning + brand personality (copy of root `/PRODUCT.md`)
 
 ## In-code brand sources (the real truth)
 - **Name:** `src/lib/branding.ts` → `PRODUCT_NAME = "Lens"` (Egregore = runtime, Lens = product)

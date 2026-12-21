@@ -10,7 +10,7 @@ vi.mock("../transports/nativeBackend", () => ({
 import { invokeBackend } from "../transports/nativeBackend";
 import { beginWorkspaceFileEdit, EDIT_BASELINE_INCOMPLETE } from "./tauriCommands";
 
-// T-517: the door measured the full file; the bridge delivered 500,000 characters and a note.
+// the door measured the full file; the bridge delivered 500,000 characters and a note.
 const whole = Array.from({ length: 16000 }, (_, index) => `export const value${index} = ${index}; // filler\n`).join("") +
   "// END-OF-FILE-MARKER-T517\n";
 const bytes = Buffer.from(whole, "utf8");

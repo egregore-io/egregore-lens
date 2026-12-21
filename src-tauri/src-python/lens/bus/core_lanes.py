@@ -1,4 +1,4 @@
-"""Lens core's own lanes (Owner 2026-12-09: "there should also be a lens core lane").
+"""Lens core's own lanes ("there should also be a lens core lane").
 
 Declared here because core has no manifest; same shape and rules as plugin lanes.
 """
@@ -32,7 +32,7 @@ CORE_LANES = [
         # Saved settings: profiles, agents, scaffold profiles and configs, and
         # a live session's instructions and agent settings. Each notice carries
         # the record's id as "key" plus the fields the old change notice had;
-        # windows re-read (T-1170 audit D4).
+        # windows re-read (audit D4).
         "name": "settings", "kind": "event", "key": "key",
         "types": {
             "setting.changed": _KEYED,
@@ -45,7 +45,7 @@ CORE_LANES = [
         },
     },
     {
-        # Per-session notices, keyed by session (T-1170 D1 / T-1481).
+        # Per-session notices, keyed by session (D1).
         "name": "sessions", "kind": "event", "key": "session_id",
         "types": {
             "display_shape.updated": {"type": "object", "properties": {"session_id": _STR}, "required": ["session_id"]},
@@ -54,7 +54,7 @@ CORE_LANES = [
         },
     },
     {
-        # Project, Nerve Center document, and plan-comment notices (T-1170 D2 / T-1481).
+        # Project, Nerve Center document, and plan-comment notices (D2).
         "name": "projects", "kind": "event", "key": "key",
         "types": {
             "project.changed": _KEYED,
@@ -63,7 +63,7 @@ CORE_LANES = [
         },
     },
     {
-        # Comment-thread & file-review live updates across all subjects (T-1170 D3 / T-1481).
+        # Comment-thread & file-review live updates across all subjects (D3).
         "name": "comments", "kind": "event", "key": "threadId",
         "types": {
             "comment.added": {
@@ -101,7 +101,7 @@ CORE_LANES = [
         },
     },
     {
-        # Approval / control request lifecycle (T-1170 D5 / T-1481).
+        # Approval / control request lifecycle (D5).
         "name": "controls", "kind": "event", "key": "requestId",
         "types": {
             "control.request": {"type": "object", "properties": {"requestId": _STR}, "required": ["requestId"]},
@@ -109,7 +109,8 @@ CORE_LANES = [
         },
     },
     {
-        # Cross-project Needs-you attention queue lifecycle (T-1638).
+        # Cross-project Needs-you attention queue lifecycle and
+        # pushed Projects badge count.
         "name": "needs-you", "kind": "event", "key": "id",
         "types": {
             "needs_you.created": {
@@ -126,6 +127,17 @@ CORE_LANES = [
                 "type": "object",
                 "properties": {"id": _STR, "type": _STR},
                 "required": ["id", "type"],
+            },
+            "needs_badge.changed": {
+                "type": "object",
+                "properties": {
+                    "id": _STR,
+                    "count": {"type": "integer", "minimum": 0},
+                    "decisions": {"type": "integer", "minimum": 0},
+                    "tickets": {"type": "integer", "minimum": 0},
+                    "revision": {"type": "integer", "minimum": 0},
+                },
+                "required": ["id", "count", "decisions", "tickets", "revision"],
             },
         },
     },

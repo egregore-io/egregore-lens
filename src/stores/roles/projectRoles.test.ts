@@ -228,7 +228,7 @@ describe("switchAgentRole", () => {
   });
 
   const GW = "http://127.0.0.1:7777";
-  const agent = { agentId: "a1", name: "quartz", gatewayUrl: GW };
+  const agent = { agentId: "a1", name: "scribe", gatewayUrl: GW };
 
   function driver(overrides: Partial<RoleAgentDriver> = {}) {
     const setJobRole = vi.fn(async () => undefined);
@@ -241,7 +241,7 @@ describe("switchAgentRole", () => {
 
   const base = {
     projectId: P, agent, fromRaw: "builder-ui", from: { id: "builder-ui", label: "Builder UI" },
-    to: { id: "reviewer", label: "Reviewer" }, by: "Owner",
+    to: { id: "reviewer", label: "Reviewer" }, by: "Host",
   };
 
   it("sets the role fenced on what was shown, sends exactly one note on the same identity, records it", async () => {
@@ -257,7 +257,7 @@ describe("switchAgentRole", () => {
     expect(d.sendNote.mock.calls[0][1]).toMatch(/^You're now Reviewer\. Load skills: /);
     expect(result.note).toBe("accepted");
     expect(result.warning).toBeNull();
-    expect(result.change).toMatchObject({ fromLabel: "Builder UI", toLabel: "Reviewer", by: "Owner", at: 1000, noteStatus: "accepted" });
+    expect(result.change).toMatchObject({ fromLabel: "Builder UI", toLabel: "Reviewer", by: "Host", at: 1000, noteStatus: "accepted" });
     expect(readProjectRoles(P).changes).toHaveLength(1);
     expect(readProjectRoles(P).memberRoles?.[agent.agentId]).toBe("reviewer");
   });
@@ -265,7 +265,7 @@ describe("switchAgentRole", () => {
   it("a refused note puts the old role back, fenced on the value just written", async () => {
     const d = driver({ sendNote: vi.fn(async () => ({ status: "refused" as const, reason: "agent gone" })) });
     await expect(switchAgentRole({ ...base, fromRaw: "PM", fromMemberPresent: true, from: { id: "pm", label: "PM" }, to: null, driver: d }))
-      .rejects.toThrow(/refused, so quill keeps its old role\. agent gone/);
+      .rejects.toThrow(/refused, so scribe keeps its old role\. agent gone/);
     expect(d.setJobRole.mock.calls).toEqual([
       [agent, null, { expected: "PM", projectId: P, expectedMemberPresent: true }],
       [agent, "PM", { expected: null, projectId: P, expectedMemberPresent: true }],

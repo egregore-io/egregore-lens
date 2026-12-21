@@ -125,17 +125,17 @@ describe("usage strip account_ref-only runtime quota merge & multi-account invar
       id: "acc_01CLAUDE_A",
       harness: "claude",
       label: "Work",
-      expectedHandle: "owner@example.com",
-      attachedIdentities: [{ agentId: "agt_01KERNEL", name: "kernel", presence: "online" }],
+      expectedHandle: "supervisor@example.com",
+      attachedIdentities: [{ agentId: "agt_01TRACKER", name: "tracker", presence: "online" }],
     });
 
     // Runtime matches harness, agentId in attachedIdentities, AND observation.accountId === expectedHandle,
     // yet lacks explicit telemetry.quota.accountRef -> MUST NOT merge.
     const runtimeWithoutRef = makeObservedRuntime({
       runtimeId: "s_no_ref",
-      agentId: "agt_01KERNEL",
+      agentId: "agt_01TRACKER",
       harness: "claude",
-      accountId: "owner@example.com",
+      accountId: "supervisor@example.com",
       observedAtMs: nowMs,
       windows: [{ windowId: "five_hour", remainingPercent: 44, windowSeconds: 18_000 }],
     });

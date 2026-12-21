@@ -1,4 +1,4 @@
-"""admin_memory_usage (T-1526) and admin_secrets_list (T-1530): Gateway shape, refusals read as unavailable."""
+"""admin_memory_usage and admin_secrets_list: Gateway shape, refusals read as unavailable."""
 from __future__ import annotations
 
 import pytest
@@ -33,17 +33,17 @@ GB = 1024**3
 MEMORY = {
     "machine": {"currentBytes": 6 * GB, "peakBytes": 7 * GB, "limitBytes": None,
                 "history": [{"at": "2026-12-16T00:00:00Z", "bytes": 5 * GB}]},
-    "agents": [{"agentId": "a_timber", "name": "Timber", "state": "running",
+    "agents": [{"agentId": "a_steward", "name": "Steward", "state": "running",
                 "currentBytes": 2 * GB, "peakBytes": 3 * GB, "limitBytes": 6 * GB}],
-    "restarts": [{"agentId": "a_timber", "at": "2026-12-16T09:18:00Z", "trigger": "manual", "reason": "user", "actor": "Owner"}],
+    "restarts": [{"agentId": "a_steward", "at": "2026-12-16T09:18:00Z", "trigger": "manual", "reason": "user", "actor": "Director"}],
 }
 
 
 @pytest.mark.asyncio
 async def test_admin_memory_usage_keeps_the_gateway_shape_and_refusals_are_unavailable():
     transport = _Transport(MEMORY)
-    got = await _commands(transport).admin_memory_usage(AdminMemoryArgs(agentId="a_timber"))
-    assert transport.calls == [("/api/v1/admin/memory", {"windowHours": 24, "agentId": "a_timber"})]
+    got = await _commands(transport).admin_memory_usage(AdminMemoryArgs(agentId="a_steward"))
+    assert transport.calls == [("/api/v1/admin/memory", {"windowHours": 24, "agentId": "a_steward"})]
     assert got == {"available": True, **MEMORY}
     for status in (403, 404, 405, 501):
         assert await _commands(_Transport(status=status)).admin_memory_usage(AdminMemoryArgs()) == {"available": False}
@@ -57,14 +57,14 @@ async def test_admin_memory_usage_keeps_the_gateway_shape_and_refusals_are_unava
 async def test_admin_secrets_list_passes_references_only_and_refusals_are_unavailable():
     row = {"ref": "secret://workspace_tools", "label": "Workspace tools", "linked": True,
            "usedBy": [{"kind": "transport", "label": "Transport"}],
-           "agents": [{"agentId": "a_timber", "name": "Timber", "project": "Lens"}], "value": "never"}
+           "agents": [{"agentId": "a_steward", "name": "Steward", "project": "Lens"}], "value": "never"}
     transport = _Transport({"secrets": [row]})
     got = await _commands(transport).admin_secrets_list()
     assert transport.calls == [("/api/v1/admin/secrets", None)]
     assert got == {"available": True, "secrets": [{
         "ref": "secret://workspace_tools", "label": "Workspace tools", "linked": True,
         "usedBy": [{"kind": "transport", "label": "Transport"}],
-        "agents": [{"agentId": "a_timber", "name": "Timber", "project": "Lens"}],
+        "agents": [{"agentId": "a_steward", "name": "Steward", "project": "Lens"}],
     }]}
     for status in (403, 404, 405, 501):
         assert await _commands(_Transport(status=status)).admin_secrets_list() == {"available": False}
@@ -75,7 +75,7 @@ ACTIVITY = {
     "windowHours": 24, "bucket": "30m", "start": "2026-12-16T00:00:00Z", "end": "2026-12-17T00:00:00Z",
     "proxyStatus": "active", "requestsTotal": 1284, "errorsTotal": 3,
     "points": [{"start": "2026-12-16T00:00:00Z", "count": 12, "errors": 1}],
-    "routes": [{"sessionId": "s_timber", "agentId": "a_timber", "agentName": "Timber", "harness": "codex",
+    "routes": [{"sessionId": "s_steward", "agentId": "a_steward", "agentName": "Steward", "harness": "codex",
                 "accountRef": "acc_studio", "active": True, "witnessed": True, "startedAt": "2026-12-16T09:24:00Z",
                 "lastRequestAt": "2026-12-16T10:00:00Z", "requestCount": 900, "errorCount": 2}],
 }
@@ -104,7 +104,7 @@ async def test_admin_proxy_activity_keeps_the_gateway_shape_and_refusals_are_una
 
 @pytest.mark.asyncio
 async def test_admin_proxy_activity_keeps_totals_with_mixed_agent_and_unassigned_routes():
-    """T-1620: a route with a null agentId never costs the totals, points or other routes."""
+    """a route with a null agentId never costs the totals, points or other routes."""
     from lens_nexus_plugin.admin_reads_commands import ProxyActivityArgs
 
     unassigned = {**ACTIVITY["routes"][0], "sessionId": "s_9f3c2a71", "agentId": None, "agentName": None,
@@ -114,7 +114,7 @@ async def test_admin_proxy_activity_keeps_totals_with_mixed_agent_and_unassigned
     assert got["available"] is True
     assert (got["requestsTotal"], got["errorsTotal"], got["points"]) == (1284, 3, ACTIVITY["points"])
     assert [(r["sessionId"], r["agentId"], r["agentName"]) for r in got["routes"]] == [
-        ("s_timber", "a_timber", "Timber"), ("s_9f3c2a71", None, None)]
+        ("s_steward", "a_steward", "Steward"), ("s_9f3c2a71", None, None)]
 
 
 @pytest.mark.asyncio

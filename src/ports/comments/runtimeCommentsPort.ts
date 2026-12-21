@@ -348,7 +348,7 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
       ),
     removeRecipient: (threadId, recipientId) =>
       call(async () => recipientView(await runtime.removeRecipient(threadId, recipientId))),
-    // The user's Send (T-981): who the comment goes to, as resolved from live data at Send.
+    // The user's Send: who the comment goes to, as resolved from live data at Send.
     addressEntry: (entryId, recipients) =>
       call(async () => {
         const result = await runtime.address(

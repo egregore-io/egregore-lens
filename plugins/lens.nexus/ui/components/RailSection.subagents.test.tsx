@@ -16,9 +16,9 @@ function makeSnapshot(withSubagents: boolean): NexusSnapshot {
     threads: [],
     members: [
       {
-        agentId: "a_dexter",
-        name: "dexter",
-        sessionId: "s_dexter",
+        agentId: "a_drafter",
+        name: "drafter",
+        sessionId: "s_drafter",
         agent: "codex",
         role: "review",
         presence: "online",
@@ -28,8 +28,8 @@ function makeSnapshot(withSubagents: boolean): NexusSnapshot {
     runtimes: withSubagents
       ? [
           {
-            agentId: "a_dexter",
-            runtimeId: "s_dexter",
+            agentId: "a_drafter",
+            runtimeId: "s_drafter",
             active: true,
             presence: "online",
             harness: "codex",
@@ -89,7 +89,7 @@ describe("RailSection AgentRow subagents badge", () => {
     const { ui } = makeUi(makeSnapshot(false));
     const Rail = makeRailSection(ui);
     render(<Rail />);
-    expect(screen.queryByTestId("nexus-rail-subagents-dexter")).toBeNull();
+    expect(screen.queryByTestId("nexus-rail-subagents-drafter")).toBeNull();
   });
 
   it("opens drill-down popover from count badge without opening the agent session", () => {
@@ -97,7 +97,7 @@ describe("RailSection AgentRow subagents badge", () => {
     const Rail = makeRailSection(ui);
     render(<Rail />);
 
-    const badge = screen.getByTestId("nexus-rail-subagents-dexter");
+    const badge = screen.getByTestId("nexus-rail-subagents-drafter");
     expect(badge.getAttribute("aria-label")).toBe("2 subagents running");
     expect(badge.getAttribute("title")).toBe("2 subagents running");
     expect(badge.textContent).toBe("2");
@@ -109,11 +109,11 @@ describe("RailSection AgentRow subagents badge", () => {
     expect(screen.getByText("gpt-5-codex")).toBeTruthy();
     expect(screen.getByText("12s")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: /dexter/i }));
+    fireEvent.click(screen.getByRole("button", { name: /drafter/i }));
     // A row opens only against the connected Gateway it was drawn from (be5a35be).
-    expect(openAgentSession).toHaveBeenCalledWith("dexter", {
-      agentId: "a_dexter",
-      sessionId: "s_dexter",
+    expect(openAgentSession).toHaveBeenCalledWith("drafter", {
+      agentId: "a_drafter",
+      sessionId: "s_drafter",
       gatewayUrl: GATEWAY,
     });
   });

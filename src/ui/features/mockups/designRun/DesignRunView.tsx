@@ -114,7 +114,7 @@ import {
 } from "./designRunModel";
 import "./designRun.css";
 
-// T-1561: Design Runs V2 (T-1558), one to one. Sample data and simulated actions in the approved
+// Design Runs one to one. Sample data and simulated actions in the approved
 // mock-up become the run's manifest and Lens's own review, edit and approval operations.
 
 const SCREEN_ICONS: Record<string, typeof Home> = {
@@ -124,7 +124,7 @@ const SCREEN_ICONS: Record<string, typeof Home> = {
 
 export type DesignRunTool = "look" | "pan" | "note" | "edit";
 
-/** T-1764: the smallest Canvas tile that holds the board's note card (300 px wide) and its text box. */
+/** the smallest Canvas tile that holds the board's note card (300 px wide) and its text box. */
 export const NOTE_CARD_FIT = { width: 320, height: 220 };
 export type DesignRunMode = "canvas" | "structured";
 
@@ -152,7 +152,7 @@ export type DesignRunViewProps = {
   superseded?: ReadonlySet<string>;
   /** The header's Approve flow (6.1); absent means approval is unavailable here. */
   /** expectedHash: the scope hash the sheet showed; the host refuses when the scope changed since. */
-  /** T-1774: `ticket` is the ticket the sheet showed (the picker's value), so approval records on exactly it. */
+  /** `ticket` is the ticket the sheet showed (the picker's value), so approval records on exactly it. */
   onApprove?: (revision: string, expectedHash?: string, ticket?: string | null) => Promise<void>;
   /** The approval scope hash of a revision as it is now (shown in the Approve sheet, then checked on submit). */
   scopeHash?: (revision: string) => Promise<string>;
@@ -170,7 +170,7 @@ export type DesignRunViewProps = {
   /** Branch from selected (4.1): resolves with the created revision once the run shows it. */
   onBranch?: (fromRevision: string, name: string) => Promise<string>;
   /**
-   * T-1743: false for a plain mock-up folder read at open time. Branching writes a revision into
+   * false for a plain mock-up folder read at open time. Branching writes a revision into
    * the folder, so its controls are not shown; nothing is written to such a folder.
    */
   canBranch?: boolean;
@@ -179,12 +179,12 @@ export type DesignRunViewProps = {
   /** Lines for Run history, newest last (6.2 adds approvals). */
   history?: string[];
   /**
-   * G1 (Operator): a run has one header, Lens's pane header. The run publishes what V2 drew in its
+   * G1 (Operator): a run has one header, Lens's pane header. The run publishes what drew in its
    * own header bar (title, navigator, view switch, Notes, Approve, run options) for the host to
    * draw with its own header controls.
    */
   onHeaderChange?: (header: DesignRunHeader | null) => void;
-  /** T-1773: read the run again now (a saved edit adds a page to the folder). */
+  /** read the run again now (a saved edit adds a page to the folder). */
   onRunRefresh?: () => void;
 };
 
@@ -387,7 +387,7 @@ export function DesignRunView(props: DesignRunViewProps) {
   const phone = viewport.kind === "phone";
   const screen = run.screens.find((s) => s.id === current.screen)!;
   const revisions = orderedRevisions(run);
-  // G10 (Operator): Compare also lists review versions ("C2 · Agent cards · v1") when a board has more than one.
+  // G10 (Operator): Compare also lists review versions ("C2 · Agent cards · revision 1") when a board has more than one.
   const [otherVersion, setOtherVersion] = useState<number | null>(null);
   const otherRev = otherVersion !== null && other === current.revision ? current.revision : compareOther(run, current.revision, other);
   const resetCamera = () => {
@@ -402,7 +402,7 @@ export function DesignRunView(props: DesignRunViewProps) {
   const chooseRevision = (id: string, reveal = true) => {
     if (other === id) setOther(current.revision);
     setSel(selectRevision(run, current, id));
-    // V2 never moves the camera for a click on a board itself, so a second tap lands on it.
+    // never moves the camera for a click on a board itself, so a second tap lands on it.
     if (reveal) requestReveal();
   };
   const chooseScreen = (id: string) => {
@@ -424,12 +424,12 @@ export function DesignRunView(props: DesignRunViewProps) {
   const selectTool = (next: DesignRunTool) => {
     const value = tool === next ? "look" : next;
     if (narrow) setNotesOpen(false);
-    // T-1764: a Canvas tile too small for the note card notes in Focus on that board instead.
+    // a Canvas tile too small for the note card notes in Focus on that board instead.
     if (value === "note" && map && !tileFitsNote()) {
       enterFocus(undefined, "note");
       return;
     }
-    // T-1773: Edit works on one board at its size, the inspector beside it (edit-element-v1 1a).
+    // Edit works on one board at its size, the inspector beside it (edit-element design 1a).
     if (value === "edit" && map) {
       enterFocus(undefined, "edit");
       return;
@@ -439,7 +439,7 @@ export function DesignRunView(props: DesignRunViewProps) {
   useEffect(() => {
     if (!host) return;
     if (tool === "note" && (host.canvasMode !== "note" || host.editingText)) host.onSelectNote?.();
-    // T-1773: Edit (an element) picks through the board's edit spec; the review layer only looks.
+    // Edit (an element) picks through the board's edit spec; the review layer only looks.
     else if (tool !== "note" && (host.canvasMode !== "look" || host.editingText)) host.onSelectLook?.();
   }, [tool, host]);
 
@@ -482,7 +482,7 @@ export function DesignRunView(props: DesignRunViewProps) {
     if (map) requestReveal();
   };
 
-  // Canvas geometry (V2 draw()).
+  // Canvas geometry (draw).
   const boardSize = { width: viewport.width, height: viewport.height };
   // G9 (Operator): every revision keeps its tile; one without this board shows "Not in C3" in its frame.
   const tiles = revisions;
@@ -500,10 +500,10 @@ export function DesignRunView(props: DesignRunViewProps) {
   const two = compare && stageSize.width >= 630;
   const boardWidth = structuredBoardWidth(stageSize.width || 800, boardSize, { compact, two, zoom: zoom.board });
   const scale = map ? layout.scale : boardWidth / boardSize.width;
-  // T-1764: whether the selected Canvas tile can hold the note card (300 px wide, ReviewLayer.css).
+  // whether the selected Canvas tile can hold the note card (300 px wide, ReviewLayer.css).
   const tileFitsNote = () => layout.tileWidth >= NOTE_CARD_FIT.width && layout.tileHeight >= NOTE_CARD_FIT.height;
 
-  // Keep the selected board in view (V2 reveal()).
+  // Keep the selected board in view (reveal).
   const boardRef = useRef<HTMLDivElement | null>(null);
   const reveal = useCallback(() => {
     if (!map) return;
@@ -516,7 +516,7 @@ export function DesignRunView(props: DesignRunViewProps) {
       setCamera((c) => ({ dx: c.dx + s.left + s.width / 2 - b.left - b.width / 2, dy: c.dy + s.top + s.height / 2 - b.top - b.height / 2 }));
     }
   }, [map, current.revision, stageRef]);
-  // V2 reveals only after an action (revision, screen, viewport, view, exit, fit), never on open.
+  // reveals only after an action (revision, screen, viewport, view, exit, fit), never on open.
   // The reveal waits until the stage has been measured at its current size, so a view or width
   // change never centres on stale positions.
   const [revealPending, setRevealPending] = useState(false);
@@ -529,7 +529,7 @@ export function DesignRunView(props: DesignRunViewProps) {
     reveal();
   }, [revealPending, stageSize.width, stageSize.height, layout]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Pan by dragging the background (V2); the wheel is below (T-1764).
+  // Pan by dragging the background; the wheel is below.
   const drag = useRef<{ x: number; y: number; dx: number; dy: number; id: number; moved: boolean } | null>(null);
   const [dragging, setDragging] = useState(false);
   const suppressClick = useRef(false);
@@ -556,7 +556,7 @@ export function DesignRunView(props: DesignRunViewProps) {
       suppressClick.current = false;
     }, 80);
   };
-  // T-1764 (Operator): the wheel zooms. Canvas: a plain wheel or a pinch (ctrlKey wheel) zooms around the
+  // (Operator): the wheel zooms. Canvas: a plain wheel or a pinch (ctrlKey wheel) zooms around the
   // cursor; Shift+wheel and a sideways two-finger swipe pan. Focus: a plain wheel scrolls the page as
   // before; Ctrl/⌘+wheel or a pinch zooms the board around the cursor. Never while typing in a note
   // or text edit, and never over the note card (it scrolls itself). The board's own page is a
@@ -639,11 +639,11 @@ export function DesignRunView(props: DesignRunViewProps) {
     anchor.scroller.scrollTop = (anchor.scroller.scrollTop + anchor.y) * anchor.ratio - anchor.y;
   }, [zoom.board]);
 
-  // Click and double-click (or double-tap) on a board (V2 targetClick).
+  // Click and double-click (or double-tap) on a board (targetClick).
   const lastClick = useRef<{ r: string; at: number } | null>(null);
   const onTileClick = (revision: string, point: { x: number; y: number } | null = null) => {
     if (suppressClick.current || tool === "pan") return;
-    // T-1574: under Note or Edit text, a click on another board's picture makes that board live and
+    // under Note or Edit text, a click on another board's picture makes that board live and
     // picks at the same point there, so the first pick is not lost.
     if ((tool === "note" || tool === "edit") && revision !== current.revision && point && runRevision(run, revision) &&
         boardFor(runRevision(run, revision)!, current)) {
@@ -681,7 +681,7 @@ export function DesignRunView(props: DesignRunViewProps) {
     (next ?? root).focus({ preventScroll: true });
   }, [map]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Keys (V2): Esc unwinds sheet → tool → notes → focus/compare. N, T, V, H, 0, +, −; Enter focuses.
+  // Keys: Esc unwinds sheet → tool → notes → focus/compare. N, T, V, H, 0, +, −; Enter focuses.
   const onKeyDown = (event: ReactKeyboardEvent) => {
     if (event.key === "Escape") {
       // 7.1: a narrow pane's open drawer also closes with Escape, and focus returns to its toggle.
@@ -705,7 +705,7 @@ export function DesignRunView(props: DesignRunViewProps) {
       event.preventDefault();
       return;
     }
-    // T-1773: Ctrl+Z and Ctrl+Shift+Z step through the unsaved changes; up and down widen or narrow.
+    // Ctrl+Z and Ctrl+Shift+Z step through the unsaved changes; up and down widen or narrow.
     if (tool === "edit" && !sheet && !isTyping(event.target)) {
       const key = event.key.toLowerCase();
       if ((event.ctrlKey || event.metaKey) && !event.altKey && (key === "z" || key === "y")) {
@@ -749,7 +749,7 @@ export function DesignRunView(props: DesignRunViewProps) {
     }
   };
 
-  // A branch selects its new revision once the run shows it, comparing against its parent (V2).
+  // A branch selects its new revision once the run shows it, comparing against its parent.
   const [pendingRevision, setPendingRevision] = useState<string | null>(null);
   useEffect(() => {
     if (!pendingRevision) return;
@@ -769,7 +769,7 @@ export function DesignRunView(props: DesignRunViewProps) {
   // Updates announce a newer revision without moving a reviewer mid-edit (plan 3.1).
   const { newer, onAdoptNewer } = props;
   useEffect(() => {
-    // T-1773: a saved edit adds a page; with no unsaved changes, Edit takes it at once.
+    // a saved edit adds a page; with no unsaved changes, Edit takes it at once.
     if (!newer || !onAdoptNewer || tool === "note" || (tool === "edit" && draft.ops.length > 0) || sheet) return;
     const known = new Set(run.revisions.map((r) => r.id));
     const added = newer.revisions.filter((r) => !known.has(r.id)).map((r) => r.label);
@@ -893,7 +893,7 @@ export function DesignRunView(props: DesignRunViewProps) {
     }
   };
 
-  // T-1765 (docked-notes-v1, variant A): the dock links each note to its spot. Hover or focus
+  // (docked-notes design, variant A): the dock links each note to its spot. Hover or focus
   // lights a note; a click on a note or its pin selects it until Esc or a click elsewhere.
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -1047,7 +1047,7 @@ export function DesignRunView(props: DesignRunViewProps) {
     }
     try {
       if (note.resolved) await commentsPort.reopenThread(note.threadId);
-      // T-981: the file owner's @name leads a saved reply (the live board knows its owner).
+      // the file owner's @name leads a saved reply (the live board knows its owner).
       const owner = note.path === liveBoardPath && host?.ownerLabel ? { label: host.ownerLabel } : null;
       await commentsPort.appendComment(note.threadId, withOwnerLead(body, owner));
       await refreshNotes();
@@ -1101,7 +1101,7 @@ export function DesignRunView(props: DesignRunViewProps) {
   useEffect(() => {
     if (!compact) setPhonePeek(null);
   }, [compact]);
-  // T-1773 (edit-element-v1): Edit selects an element and changes it in place. The changes are a
+  // (edit-element design): Edit selects an element and changes it in place. The changes are a
   // per-board draft (option 6) previewed in the page; Save writes a new version file beside it.
   const [, setDraftTick] = useState(0);
   useEffect(() => subscribeDrafts(() => setDraftTick((n) => n + 1)), []);
@@ -1145,7 +1145,7 @@ export function DesignRunView(props: DesignRunViewProps) {
   const changeCtx = {
     viewport: viewName,
     ...(fromNote && editInfo && editInfo.selector === noteSelector.current
-      // The note's own words, without the owner's lead @name (T-981 adds it to every note).
+      // The note's own words, without the owner's lead @name (adds it to every note).
       ? { note: { number: fromNote.number, text: fromNote.body.replace(/^\s*@[\w.-]+\s+/, ""), threadId: fromNote.threadId } } : {}),
   };
   const onInspect = useCallback((info: ElementInfo | null, failed: string[]) => {
@@ -1250,7 +1250,7 @@ export function DesignRunView(props: DesignRunViewProps) {
   const ticket = run.ticket;
   const isApproved = approved.has(current.revision);
 
-  // G1 (Operator): no V2 header bar; the host's pane header draws these with its own controls.
+  // G1 (Operator): no header bar; the host's pane header draws these with its own controls.
   const headerActions = useRef<Omit<DesignRunHeader, "title" | "ticket" | "navOpen" | "mode" | "openNotes" | "notesOpen" | "approved" | "branchLabel"> | null>(null);
   headerActions.current = {
     onToggleNav: () => {
@@ -1313,7 +1313,7 @@ export function DesignRunView(props: DesignRunViewProps) {
               {revs.length > 1 ? (
                 <div className="dr-indent">
                   {revs.map((r) => r.edit ? (
-                    // T-1773: a saved edit, "edit N" under the version it came from.
+                    // a saved edit, "edit N" under the version it came from.
                     <button key={r.id} type="button" data-act={`rev:${r.id}`}
                       className={`dr-b dr-line ee-navedit${r.id === current.revision ? " is-active" : ""}`}
                       onClick={() => {
@@ -1456,7 +1456,7 @@ export function DesignRunView(props: DesignRunViewProps) {
     const path = `${props.root}/${board.entry}`;
     const problem = props.broken?.[board.entry];
     if (problem) {
-      // G9 (Operator, 2026-12-16): the board's frame with the reason; no guest is created.
+      // G9: the board's frame with the reason; no guest is created.
       const height = Math.round((displayWidth * viewport.height) / viewport.width);
       return (
         <div className="dr-scroller"><div className="dr-compare" style={{ width: displayWidth }}>
@@ -1477,7 +1477,7 @@ export function DesignRunView(props: DesignRunViewProps) {
         inSurfaceFrame
         initialCanvasMode={tool === "note" ? "note" : "look"}
         initialReviewTool="note"
-        // V2's Notes panel lists the run's notes; the board's own notes panel stays closed (one list).
+        // 's Notes panel lists the run's notes; the board's own notes panel stays closed (one list).
         initialNotesOpen={false}
         onHeaderChange={setHost}
         onFileChange={onBoardFile}
@@ -1487,7 +1487,7 @@ export function DesignRunView(props: DesignRunViewProps) {
         elementEdit={path === editPath && editSpec ? {
           edit: editSpec,
           onInspect,
-          // Phone: a small bar above the tapped element (edit-element-v1 7).
+          // Phone: a small bar above the tapped element (edit-element design 7).
           editBar: compact && editInfo && !phoneSheet ? {
             rect: editInfo.rect,
             // Edit opens the sheet and asks the page to bring the element above it.
@@ -1535,7 +1535,7 @@ export function DesignRunView(props: DesignRunViewProps) {
               shown={boardFor(r, current) ? pictureVersion(`${props.root}/${boardFor(r, current)!.entry}`) : null}
               pins={notes.filter((n) => !n.resolved && n.boards.some((b) => b.revision === r.id && b.screen === current.screen && b.state === current.state && b.viewport === current.viewport))}
               linkedId={linkedId}
-              // T-1765: a pin selects its note in the dock (Reply and Resolve sit in the docked card).
+              // a pin selects its note in the dock (Reply and Resolve sit in the docked card).
               onPin={(n) => pickPin(n.threadId)}
               live={t.revision === current.revision && (tool === "note" || tool === "edit")
                 ? liveBoard(r, layout.tileWidth, false, true) : undefined} />
@@ -1557,7 +1557,7 @@ export function DesignRunView(props: DesignRunViewProps) {
     const pair = compare ? runRevision(run, otherRev) : null;
     const boardHeight = Math.round(boardWidth / (viewport.width / viewport.height));
     stageBody = pair ? (
-      // V2 compare: the other board and the selected one side by side (stacked below 630 px),
+      // compare: the other board and the selected one side by side (stacked below 630 px),
       // matched by screen, state and viewport, at one shared zoom. Both stay interactive.
       <div className="dr-scroller">
         <div className="dr-compare" style={{ width: two ? boardWidth * 2 + 24 : boardWidth }}>
@@ -1575,7 +1575,7 @@ export function DesignRunView(props: DesignRunViewProps) {
     );
   }
 
-  // T-1772: the phone picks on a tap, so the hint says so; it steps aside once a note card or sheet is open.
+  // the phone picks on a tap, so the hint says so; it steps aside once a note card or sheet is open.
   const touch = typeof document !== "undefined" && document.documentElement.hasAttribute("data-lens-mobile");
   const float = (tool === "note" || (tool === "edit" && !editInfo && !draft.ops.length && !draft.undone.length && !savedEdit)) && !sheet
     ? <div className="dr-float">{tool === "note"
@@ -1591,7 +1591,7 @@ export function DesignRunView(props: DesignRunViewProps) {
       </div>
     ) : null;
 
-  // T-1773: the bar at the top of the stage: unsaved changes, the saved version, or a draft to come back to.
+  // the bar at the top of the stage: unsaved changes, the saved version, or a draft to come back to.
   const stageBar = editing && !compact && (draft.ops.length || draft.undone.length) ? (
     <UnsavedBar draft={draft} failed={editFailed} sourceName={sourceName} hot={hotOp?.id ?? null}
       onHover={setHotOp} onRevert={(op) => setDraft(revertOp(draft, op.id))} onRedo={editRedo}
@@ -1702,7 +1702,7 @@ export function DesignRunView(props: DesignRunViewProps) {
     if (sheet.kind === "approve") {
       const open = notes.filter((n) => !n.resolved && n.boards.some((b) => b.revision === rev.id)).length;
       const coverage = revisionCoverage(run, rev);
-      // HOLD r2 (Tester): an approval covers a revision's latest review versions. While a link shows an
+      // HOLD r2 (Sender): an approval covers a revision's latest review versions. While a link shows an
       // older version, the sheet refuses and routes to the latest for review instead.
       const livePath = boardFor(rev, current) ? `${props.root}/${boardFor(rev, current)!.entry}` : "";
       const historical = linkedVersion && linkedVersion.path === livePath && linkedVersion.version < linkedVersion.latest ? linkedVersion : null;
@@ -1826,7 +1826,7 @@ export function DesignRunView(props: DesignRunViewProps) {
     <div ref={rootRef} className="dr" data-testid="design-run" onKeyDown={onKeyDown} tabIndex={-1}>
       {props.warning ? <p className="dr-warning" role="status">{props.warning}</p> : null}
       <div className="dr-body" ref={bodyRef} onPointerDownCapture={onBodyPointerDown}>
-        {/* T-1765: the docked Notes overlay a narrow pane with no scrim, so the board stays visible. */}
+        {/* the docked Notes overlay a narrow pane with no scrim, so the board stays visible. */}
         {narrow && nav ? <div data-act="clear" className="dr-scrim" onClick={() => {
           setNav(false);
           setNotesOpen(false);
@@ -1845,8 +1845,8 @@ export function DesignRunView(props: DesignRunViewProps) {
         </main>
         {inspector}
         {notesOpen || (editing && !compact) ? (
-          // G2 (Operator, 2026-12-16): V2's Notes panel hosting Lens's own notes; the Send island stays
-          // with the live board at the bottom right. T-1765: docked on the right edge (variant A).
+          // G2: 's Notes panel hosting Lens's own notes; the Send island stays
+          // with the live board at the bottom right. docked on the right edge (variant A).
           <NotesDock run={run} notes={notes} current={current} layout={editing && !compact ? "rail" : dockLayout}
             livePath={map ? null : liveBoardPath} hot={compact ? null : hot} picked={picked} replying={replying}
             owner={host?.ownerControl} listRef={listRef}
@@ -2019,7 +2019,7 @@ function CompareBoard(props: {
       {props.label}
       <div className="dr-frame">
         {!board ? (
-          // G9 (Operator, 2026-12-16): the matching board is missing; reselect with the left picker.
+          // G9: the matching board is missing; reselect with the left picker.
           <p className="dr-missing">Not in {props.rev.label}</p>
         ) : served && "url" in served && served.partition === "lens-mobile" ? (
           // Phone: the browser has no guest; the board's page is drawn in a sandboxed frame at its size.
@@ -2071,10 +2071,10 @@ function PreviewTile(props: {
   live?: ReactNode;
   pins?: RunNote[];
   onPin?: (note: RunNote) => void;
-  /** T-1765: the note the dock links to: its element is outlined and its pin lit. */
+  /** the note the dock links to: its element is outlined and its pin lit. */
   linkedId?: string | null;
   problem?: string;
-  /** T-1576: the board's newest review version with its saved text edits; the picture shows it. */
+  /** the board's newest review version with its saved text edits; the picture shows it. */
   shown?: { review: { version: number; sourceHash: string }; texts: { key: string; text: string }[] } | null;
 }) {
   const board = boardFor(props.rev, props.sel);
@@ -2090,7 +2090,7 @@ function PreviewTile(props: {
     }
     : null, [path, props.viewport.width, props.viewport.height, shownKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const picture = useBoardPreview(request);
-  // T-1574: on the phone the picture is the page itself; its picker reports the page height pins need.
+  // on the phone the picture is the page itself; its picker reports the page height pins need.
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   useEffect(() => {
     if (!picture.html || !request) return;
@@ -2139,12 +2139,12 @@ function PreviewTile(props: {
         </div>
       </div>}
       {!props.live && picture.pageHeight ? (props.pins ?? []).map((n) => {
-        // V2 places a pin at 65% across and 60% down the noted element, kept inside the board.
+        // places a pin at 65% across and 60% down the noted element, kept inside the board.
         const [x, y, w, h] = n.rect;
         const ratio = picture.pageHeight! / props.viewport.height;
         const top = (y + h * 0.6) * ratio;
         const linked = props.linkedId === n.threadId;
-        // T-1765: a spot below the picture's first screen has no pin; the dock's line ends at a cue.
+        // a spot below the picture's first screen has no pin; the dock's line ends at a cue.
         if (top > 1) return <span key={n.threadId} className="dr-fold" data-note={n.threadId} aria-hidden />;
         const spotTop = y * ratio;
         return (

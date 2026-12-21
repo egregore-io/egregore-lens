@@ -286,15 +286,15 @@ it("allows viewing latest v2 while preserving a staged edit pinned to v1", async
     }),
   );
 
-  const legacyPlaenm = await screen.findByRole("button", { name: "v2" });
-  const legacyDlpmcg = screen.getByRole("button", { name: "v1" });
-  expect(legacyDlpmcg.getAttribute("aria-pressed")).toBe("true");
-  fireEvent.click(legacyPlaenm);
-  await waitFor(() => expect(legacyPlaenm.getAttribute("aria-pressed")).toBe("true"));
-  expect(legacyDlpmcg.getAttribute("aria-pressed")).toBe("false");
+  const secondRevision = await screen.findByRole("button", { name: "v2" });
+  const firstRevision = screen.getByRole("button", { name: "v1" });
+  expect(firstRevision.getAttribute("aria-pressed")).toBe("true");
+  fireEvent.click(secondRevision);
+  await waitFor(() => expect(secondRevision.getAttribute("aria-pressed")).toBe("true"));
+  expect(firstRevision.getAttribute("aria-pressed")).toBe("false");
   expect(screen.queryByText("1 text edit from v1")).toBeNull();
 
-  fireEvent.click(legacyDlpmcg);
-  await waitFor(() => expect(legacyDlpmcg.getAttribute("aria-pressed")).toBe("true"));
+  fireEvent.click(firstRevision);
+  await waitFor(() => expect(firstRevision.getAttribute("aria-pressed")).toBe("true"));
   expect(screen.getByText("1 text edit from v1")).toBeTruthy();
 });

@@ -34,6 +34,11 @@
   ],
   "hostOwnedSqliteStores": [
     {
+      "file": "src-tauri/src-python/lens/stores/standalone_sqlite.py",
+      "contract": "Stdlib-only opener for agent-facing CLIs run with bare system python3 -I (lens_thread.py, lens_links.py); no pydantic, no lens.plugin.data",
+      "store": "<data>/cache/ui-cache.sqlite3 (existing store only, mode=ro or mode=rw, never created) and :memory: schema references"
+    },
+    {
       "file": "src-tauri/src-python/lens/bus/queue.py",
       "contract": "C48 I3 (docs/contracts/lens-event-bus.md)",
       "store": "Transient atomic event-bus queue tables in owning store / <data>/bus/stores/<plugin>.sqlite3"

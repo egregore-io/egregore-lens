@@ -1,4 +1,4 @@
-"""T-1692: Fast stdlib Unix-socket path for ticket CLI (`<= 250ms` p95, zero aiohttp/pydantic
+"""Fast stdlib Unix-socket path for ticket CLI (`<= 250ms` p95, zero aiohttp/pydantic
 imports) and 0600 `perf-marks.jsonl` persistence for Lens cold_open / chat_switch / refresh.
 """
 from __future__ import annotations
@@ -52,7 +52,7 @@ async def test_reply_sock_cli_invoke_roundtrip_allowlist_and_large_payload(
                     "description": "Fast ticket CLI over reply.sock",
                     "labels": ["feature"],
                     "idea": False,
-                    "assignee": {"id": "vector"},
+                    "assignee": {"id": "validator"},
                 }
             }
         if name == "projects.action_items_list":
@@ -100,7 +100,7 @@ async def test_reply_sock_cli_invoke_roundtrip_allowlist_and_large_payload(
         replied = await asyncio.to_thread(
             client._call,
             "comments.agent_reply",
-            {"ref": "T-1692/TH-1", "body": "Ready", "who": "vector"},
+            {"ref": "T-1692/TH-1", "body": "Ready", "who": "validator"},
         )
         assert replied["binding"] == profile_binding_for_home(isolated_reply_home)
 
@@ -112,7 +112,7 @@ async def test_reply_sock_cli_invoke_roundtrip_allowlist_and_large_payload(
         )
         assert bad == {"ok": False, "code": "invalid"}
 
-        # 5. Measure real subprocess `python3 -I lens/cli.py projects ticket show T-1692` latency
+        # 5. Measure real subprocess `python3 -I lens/cli.py projects ticket show T-42` latency
         #    AND assert neither `aiohttp` nor `pydantic` is imported!
         cli_py = Path(cli.__file__).resolve()
         env = {

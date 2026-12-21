@@ -28,7 +28,7 @@ Rules:
   recommended option, never one the caller names. A stale revision is a
   ``conflict`` carrying the current row, with no write and no event.
 - Every write stages one ``lens.action-board/items`` event with ``kind:
-  "decision"`` inside its own transaction (T-1170 B3), delivered after
+  "decision"`` inside its own transaction (B3), delivered after
   commit; refusals and conflicts queue nothing. Answering sends nothing to
   anyone and writes no comment or system entry.
 - Reads are bounded pages in a stable order with cursors; counts are true

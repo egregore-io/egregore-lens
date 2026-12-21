@@ -1,4 +1,4 @@
-"""Tests for provider-agnostic Nexus Manager Gateway commands (T-1310)."""
+"""Tests for provider-agnostic Nexus Manager Gateway commands."""
 from __future__ import annotations
 
 import pytest
@@ -105,7 +105,7 @@ async def test_accounts_commands_route_neutrally_to_gateway_api():
 
 @pytest.mark.asyncio
 async def test_reads_use_narrow_accounts_read_control_scope_and_mutations_use_admin_client():
-    """T-1462 regression: reads use narrow accounts:read (no admin:*); mutations use dedicated admin client."""
+    """regression: reads use narrow accounts:read (no admin:*); mutations use dedicated admin client."""
     from lens_nexus_plugin import local_operator_auth
     from lens_nexus_plugin.backend import _validate_link_admin_request
     from lens.plugin import PluginCommandError
@@ -200,8 +200,8 @@ async def test_end_to_end_backend_accounts_list_uses_narrow_control_token_withou
         lambda *, force_refresh=False: _async_return(
             daemon_ipc.DaemonOperatorToken(
                 token="op_secret_1",
-                daemon_boot_id="boot_t1462",
-                name="owner",
+                daemon_boot_id="boot_accounts",
+                name="overseer",
                 project="default",
             )
         ),
@@ -369,9 +369,9 @@ async def test_login_and_proxy_commands_routing_and_registration():
 
     await cmds.identity_get_proxy(IdentityProxyGetArgs(agentId="agt_01A"))
     id_proxy = await cmds.identity_set_proxy(
-        IdentitySetProxyArgs(agentId="agt_01A", proxyUrl="http://10.0.0.1:8080")
+        IdentitySetProxyArgs(agentId="agt_01A", proxyUrl="http://10.0.0.9:8080")
     )
-    assert id_proxy["proxyUrl"] == "http://10.0.0.1:8080"
+    assert id_proxy["proxyUrl"] == "http://10.0.0.9:8080"
 
     assert [c[:2] for c in read_transport.calls] == [
         ("GET", "/api/v1/accounts/login/harnesses"),
@@ -391,7 +391,7 @@ async def test_login_and_proxy_commands_routing_and_registration():
         ("GET", "/api/v1/accounts/login/login_12345678", None),
         ("POST", "/api/v1/accounts/login/login_12345678/cancel", {}),
         ("PATCH", "/api/v1/accounts/acc_01TEST/proxy", {"proxyUrl": "socks5://127.0.0.1:1080"}),
-        ("PATCH", "/api/v1/identities/agt_01A/proxy", {"proxyUrl": "http://10.0.0.1:8080"}),
+        ("PATCH", "/api/v1/identities/agt_01A/proxy", {"proxyUrl": "http://10.0.0.9:8080"}),
     ]
 
     class _Host:

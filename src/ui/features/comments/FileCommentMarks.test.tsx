@@ -105,7 +105,7 @@ describe("file comment margin", () => {
     expect(screen.queryByRole("button", { name: "Comment on the selected words" })).toBeNull();
   });
 
-  // Owner, 2026-11-25: whatever is selected is what the comment is on, also across sections.
+  //: whatever is selected is what the comment is on, also across sections.
   it("comments on a selection that spans two blocks, on the lines from the first to the last", async () => {
     const onFocus = vi.fn();
     const { container } = render(

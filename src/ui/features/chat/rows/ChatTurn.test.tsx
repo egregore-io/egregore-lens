@@ -244,7 +244,7 @@ describe("ChatTurn", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Open attachment diagram.png" }),
     );
-    // T-1619: the thumbnail opens the image gallery, not the editor.
+    // the thumbnail opens the image gallery, not the editor.
     expect(requestExplorerFileOpen).not.toHaveBeenCalled();
     expect(peekTopModalOverlay()?.ref).toMatchObject({
       kind: "chat-image-gallery",
@@ -272,7 +272,7 @@ describe("ChatTurn", () => {
           "please inspect",
           "",
           "Attachments:",
-          "- wire.png: /home/developer/Pictures/wire.png",
+          "- wire.png: /home/operator/Pictures/wire.png",
           "  thumbnail: /tmp/lens-image-attachments/wire-thumb.jpg",
         ].join("\n")}
         timestamp={1}
@@ -286,7 +286,7 @@ describe("ChatTurn", () => {
     });
     expect(screen.queryByText("Attachments:")).toBeNull();
     expect(
-      screen.queryByText("- wire.png: /home/developer/Pictures/wire.png"),
+      screen.queryByText("- wire.png: /home/operator/Pictures/wire.png"),
     ).toBeNull();
     expect(screen.getByText("please inspect")).toBeTruthy();
     expect(screen.getByRole("link", { name: /wire\.png/u })).toBeTruthy();
@@ -303,7 +303,7 @@ describe("ChatTurn", () => {
           "I wrote this manually:",
           "",
           "Attachments:",
-          "- wire.png: /home/developer/Pictures/wire.png",
+          "- wire.png: /home/operator/Pictures/wire.png",
           "thumbnail: /tmp/not-canonical.jpg",
         ].join("\n")}
         timestamp={1}
@@ -312,7 +312,7 @@ describe("ChatTurn", () => {
 
     expect(document.body.textContent).toContain("Attachments:");
     expect(document.body.textContent).toContain(
-      "/home/developer/Pictures/wire.png",
+      "/home/operator/Pictures/wire.png",
     );
   });
 
@@ -331,7 +331,7 @@ describe("ChatTurn", () => {
         role="assistant"
         content="Historical reply"
         timestamp={100}
-        metadata={{ author: { id: "a1", name: "osprey", kind: "agent" }, settled: true }}
+        metadata={{ author: { id: "a1", name: "organizer", kind: "agent" }, settled: true }}
         assistantMarkdownTransform={transform}
         messageOrdinal={1}
         messageId="m-1"
@@ -348,7 +348,7 @@ describe("ChatTurn", () => {
         role="assistant"
         content="Historical reply"
         timestamp={100}
-        metadata={{ author: { id: "a1", name: "osprey", kind: "agent" }, settled: true }}
+        metadata={{ author: { id: "a1", name: "organizer", kind: "agent" }, settled: true }}
         assistantMarkdownTransform={transform}
         messageOrdinal={1}
         messageId="m-1"
@@ -365,7 +365,7 @@ describe("ChatTurn", () => {
         role="assistant"
         content="Updated reply"
         timestamp={100}
-        metadata={{ author: { id: "a1", name: "osprey", kind: "agent" }, settled: true }}
+        metadata={{ author: { id: "a1", name: "organizer", kind: "agent" }, settled: true }}
         assistantMarkdownTransform={transform}
         messageOrdinal={1}
         messageId="m-1"

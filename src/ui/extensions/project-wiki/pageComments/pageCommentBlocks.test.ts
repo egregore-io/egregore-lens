@@ -17,7 +17,7 @@ import {
 const PAGE_SOURCE = [
   "---", //                                   1
   "template: close-brief", //                 2
-  "author: Pliny", //                         3
+  "author: Planner", //                         3
   "---", //                                   4
   "", //                                      5
   "# Close brief", //                         6
@@ -33,7 +33,7 @@ const PAGE_SOURCE = [
 ].join("\n");
 
 const PAGE: ParsedPage = {
-  frontmatter: { template: "close-brief", author: "Plank", plugins: [], raw: {} },
+  frontmatter: { template: "close-brief", author: "Planner", plugins: [], raw: {} },
   title: "Close brief",
   bodyStartLine: 5,
   nodes: [
@@ -135,7 +135,7 @@ describe("page owner (C-056)", () => {
   });
 
   it("is the header author only when the backend says the author stands in", () => {
-    expect(ownerIsPageAuthor({ ...none, owner: { ...coordinator, id: "Plank", label: "Plank" }, source: "page_author" })).toBe(true);
+    expect(ownerIsPageAuthor({ ...none, owner: { ...coordinator, id: "Planner", label: "Planner" }, source: "page_author" })).toBe(true);
     // A cleared owner (or none ever set, with no author) reads none: nobody stands in.
     expect(ownerIsPageAuthor(none)).toBe(false);
     expect(ownerIsPageAuthor(null)).toBe(false);

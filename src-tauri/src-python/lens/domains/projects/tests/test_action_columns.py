@@ -49,7 +49,7 @@ def events(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, d
     monkeypatch.setattr(appspace_mod, "CACHE_ROOT", tmp_path / "cache")
     monkeypatch.setattr(helpers_mod, "LENS_DATA_HOME", tmp_path)
     monkeypatch.setattr("lens.domains.projects.crud.emit_change", lambda *a, **k: None)
-    # T-1170 B3: item and column writes go on lens.action-board/items (the
+    # B3: item and column writes go on lens.action-board/items (the
     # action_items_changed notice is gone); record (key, payload) per event.
     recorded: list[tuple[str, dict[str, Any]]] = []
     lane_support.attach(db_path)
@@ -396,7 +396,7 @@ def test_failed_column_writes_emit_nothing(events: Any) -> None:
 
 
 # ---------------------------------------------------------------------------
-# T-1170 B3: lens.action-board/items
+# B3: lens.action-board/items
 # ---------------------------------------------------------------------------
 
 @pytest.fixture
@@ -637,7 +637,7 @@ def test_repair_preserves_corrupt_json_syncs_mirrors_publishes_after_commit_and_
     from lens.domains.projects.action_items import _action_items_list_sync
     from lens.domains.projects.project_scope import repair_named_project_ids_in_conn
 
-    # 1. Timber's repro: corrupt action_items JSON preserved verbatim; valid board_items JSON updated;
+    # 1. the repro: corrupt action_items JSON preserved verbatim; valid board_items JSON updated;
     #    bounded scan skips valid rows cleanly; log emits strictly after COMMIT.
     mem = sqlite3.connect(":memory:")
     mem.executescript(
@@ -754,7 +754,7 @@ def test_repair_preserves_corrupt_json_syncs_mirrors_publishes_after_commit_and_
         row_seq = conn.execute("SELECT last_seq FROM action_items WHERE id = ?", (created.id,)).fetchone()[0]
     finally:
         conn.close()
-    # T-1879 r3: _action_items_list_sync keeps the original snapshot headSeq
+    # _action_items_list_sync keeps the original snapshot headSeq
     # watermark (not the post-repair head_after), so any concurrent insert
     # between the snapshot read and repair is never skipped by subscribers.
     assert result.headSeq == head_before
@@ -766,7 +766,7 @@ def test_repair_preserves_corrupt_json_syncs_mirrors_publishes_after_commit_and_
 def test_list_keeps_snapshot_watermark_across_concurrent_insert(
     tmp_path: Path, events: Any, monkeypatch: pytest.MonkeyPatch
 ):
-    """T-1879 r3 race #1 (Timber): a ticket inserted between the snapshot read and
+    """race #1 (Sender): a ticket inserted between the snapshot read and
     the post-snapshot repair must NOT be hidden behind a later headSeq."""
     from lens.domains.projects import action_items, board_lane, project_scope
 
@@ -815,7 +815,7 @@ def test_list_keeps_snapshot_watermark_across_concurrent_insert(
 
 
 def test_repair_revalidates_project_ambiguity_under_write_lock(tmp_path):
-    """T-1879 r3 race #2 (Timber): if a second active project with the same name is
+    """race #2 (Sender): if a second active project with the same name is
     inserted between candidate scan and BEGIN IMMEDIATE, repair must skip the row
     under the write lock instead of writing a wrong canonical ID."""
     from lens.domains.projects.project_scope import repair_named_project_ids_in_conn

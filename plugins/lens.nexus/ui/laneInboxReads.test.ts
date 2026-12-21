@@ -1,4 +1,4 @@
-// The lane inbox's read state in the renderer (card T-248): asked once per
+// The lane inbox's read state in the renderer (card): asked once per
 // agent chat and source, opens shown at once and stored through the plugin
 // backend (inbox_marks / inbox_seen, kept beside the rail marks), so what the
 // viewer opened survives a restart. An unproved operator gets an inbox that
@@ -12,7 +12,7 @@ const A = "http://localhost:19999";
 function snapshot(patch: Partial<NonNullable<NexusSnapshot["status"]>> = {}, epoch = 1): NexusSnapshot {
   return {
     sourceEpoch: epoch,
-    status: { connected: true, gatewayUrl: A, localOperatorName: "Operator", localOperatorProject: "default", ...patch },
+    status: { connected: true, gatewayUrl: A, localOperatorName: "Principal One", localOperatorProject: "default", ...patch },
   } as unknown as NexusSnapshot;
 }
 
@@ -125,19 +125,19 @@ describe("lane inbox read state", () => {
   it("dates items once from the Gateway: a dated id is kept, an undated one is not asked again this run", async () => {
     const backend = fakeBackend();
     const reads = new LaneInboxReads({ invoke: backend.invoke, store: fakeStore(snapshot()) });
-    const items = [{ id: "m_dated1", sender: "prism", thread: null }, { id: "m_undated", sender: "ghost", thread: null }];
-    reads.resolveTimes("triage", items);
-    reads.resolveTimes("triage", items);
+    const items = [{ id: "m_dated1", sender: "inspector", thread: null }, { id: "m_undated", sender: "ghost", thread: null }];
+    reads.resolveTimes("coordinator", items);
+    reads.resolveTimes("coordinator", items);
     await settle();
     expect(reads.timeOf("m_dated1")).toBe(7_777);
     expect(reads.timeOf("m_undated")).toBeNull();
     expect(reads.timeOf("m_never")).toBeUndefined();
-    reads.resolveTimes("triage", [...items, { id: "m_dated2", sender: "prism", thread: "Nexus" }]);
+    reads.resolveTimes("coordinator", [...items, { id: "m_dated2", sender: "inspector", thread: "Nexus" }]);
     await settle();
     const asked = backend.calls.filter(([command]) => command === "inbox_times").map(([, args]) => (args.items as Array<{ id: string }>).map((item) => item.id));
     // Newest first (the later item in the list is asked first).
     expect(asked).toEqual([["m_undated", "m_dated1"], ["m_dated2"]]);
-    expect(backend.calls.find(([command]) => command === "inbox_times")![1]).toMatchObject({ owner: "triage", expectedGatewayUrl: A });
+    expect(backend.calls.find(([command]) => command === "inbox_times")![1]).toMatchObject({ owner: "coordinator", expectedGatewayUrl: A });
   });
 
   it("dates the newest items first, one batch in flight at a time (never a burst at lane start)", async () => {
@@ -150,9 +150,9 @@ describe("lane inbox read state", () => {
       return new Promise((resolve) => releases.push(() => resolve({ gatewayUrl: A, times: {} })));
     });
     const reads = new LaneInboxReads({ invoke: invoke as never, store: fakeStore(snapshot()) });
-    const items = Array.from({ length: 600 }, (_, index) => ({ id: `m_${index}`, sender: "prism", thread: null }));
-    reads.resolveTimes("triage", items);
-    reads.resolveTimes("triage", items);
+    const items = Array.from({ length: 600 }, (_, index) => ({ id: `m_${index}`, sender: "inspector", thread: null }));
+    reads.resolveTimes("coordinator", items);
+    reads.resolveTimes("coordinator", items);
     expect(asked).toHaveLength(1);
     expect(asked[0]![0]).toBe("m_599");
     expect(asked[0]).toHaveLength(256);
@@ -177,7 +177,7 @@ describe("lane inbox read state", () => {
     const listener = vi.fn();
     reads.subscribe(listener);
     const before = reads.timesVersion;
-    reads.resolveTimes("triage", [{ id: "m_1", sender: "prism", thread: null }]);
+    reads.resolveTimes("coordinator", [{ id: "m_1", sender: "inspector", thread: null }]);
     await settle();
     expect(reads.timeOf("m_1")).toBeNull();
     expect(reads.timesVersion).toBeGreaterThan(before);
@@ -189,7 +189,7 @@ describe("lane inbox read state", () => {
     try {
       const invoke = vi.fn((command: string) => (command === "inbox_times" ? new Promise(() => {}) : Promise.resolve({})));
       const reads = new LaneInboxReads({ invoke: invoke as never, store: fakeStore(snapshot()) });
-      reads.resolveTimes("triage", [{ id: "m_1", sender: "prism", thread: null }]);
+      reads.resolveTimes("coordinator", [{ id: "m_1", sender: "inspector", thread: null }]);
       await vi.advanceTimersByTimeAsync(INBOX_TIMES_TIMEOUT_MS + 10);
       expect(reads.timeOf("m_1")).toBeNull();
     } finally {
@@ -224,7 +224,7 @@ describe("lane inbox read state", () => {
     reads.ensure("a1", "s1");
     await settle();
     reads.markRead("a1", "s1", ["m_1"]);
-    store.set(snapshot({ localOperatorName: "Ray" }, 2));
+    store.set(snapshot({ localOperatorName: "Relayer" }, 2));
     expect(reads.get("a1", "s1")).toBeNull();
   });
 

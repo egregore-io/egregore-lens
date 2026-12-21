@@ -365,7 +365,7 @@ describe("ProjectCodingPanelsSurface", () => {
     });
   });
 
-  // Board successor 2 (Bravo 2026-11-24): the panel reads every shown
+  // Board successor 2: the panel reads every shown
   // ticket's board BEFORE filtering open ones, and filters again when a kind
   // arrives; the done kind and the ticket's project are checked again right
   // before the board write. The task_list mirror itself is NOT claimed here

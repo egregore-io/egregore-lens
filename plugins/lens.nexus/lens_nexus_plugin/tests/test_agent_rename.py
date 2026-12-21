@@ -36,7 +36,7 @@ def _run(coro):
 
 def test_agent_rename_args_reject_extra_fields():
     with pytest.raises(ValidationError):
-        NexusRenameAgentArgs(source="a_dexter", newName="apollo", surprise=True)
+        NexusRenameAgentArgs(source="a_drafter", newName="apollo", surprise=True)
 
 
 def test_agent_rename_is_registered():
@@ -55,27 +55,27 @@ def test_agent_rename_uses_admin_command_intent_with_stable_source(monkeypatch):
         async def command(self, kind, request):
             calls.append((kind, request))
             return {
-                "agentId": "a_dexter",
-                "sessionId": "s_dexter0001",
+                "agentId": "a_drafter",
+                "sessionId": "s_drafter0001",
                 "name": "apollo",
-                "previous": "dexter",
+                "previous": "drafter",
             }
 
     monkeypatch.setattr(backend, "_command_intent_client", lambda project: _Client())
 
     result = _run(
         backend.rename_agent(
-            NexusRenameAgentArgs(source="a_dexter", newName="apollo"),
+            NexusRenameAgentArgs(source="a_drafter", newName="apollo"),
             object(),
         )
     )
 
     assert calls == [
-        ("admin.rename", {"source": "a_dexter", "target": "apollo"})
+        ("admin.rename", {"source": "a_drafter", "target": "apollo"})
     ]
     assert result.model_dump(by_alias=True) == {
-        "agentId": "a_dexter",
-        "sessionId": "s_dexter0001",
+        "agentId": "a_drafter",
+        "sessionId": "s_drafter0001",
         "name": "apollo",
-        "previous": "dexter",
+        "previous": "drafter",
     }

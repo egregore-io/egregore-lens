@@ -65,7 +65,7 @@
   @media (pointer: coarse) { & button { min-height: 44px; } }
 }
 
-/* T-1665: a status change reads as the header's status chips, from → to.
+/* a status change reads as the header's status chips, from → to.
  * Self-contained: the ticket can open where the board's stylesheet is not loaded. */
 .lens-ticket-status-change {
   display: flex;

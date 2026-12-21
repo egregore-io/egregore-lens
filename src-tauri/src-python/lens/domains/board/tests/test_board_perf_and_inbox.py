@@ -1,4 +1,4 @@
-"""Regression tests for T-1068 (Lens bridge contention, inbox digests, SQLite plans, and read-only review polls)."""
+"""Regression tests for (Lens bridge contention, inbox digests, SQLite plans, and read-only review polls)."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from lens.domains.projects.action_items import action_items_list_impl
 from lens.domains.workspace import tree as workspace_tree
 from lens.schemas.reviews import ReviewOpenArgs
 from lens.stores import scaffold_cache as sc
-from lens.stores.board_schema import ensure_board_v2_schema
+from lens.stores.board_schema import ensure_board_schema
 
 _IDEM_RE = re.compile(r"^[A-Za-z0-9._:-]+$")
 
@@ -29,7 +29,7 @@ def test_inbox_digest_sanitizes_at_skips_unassigned_releases_lock_and_backs_off(
 
     conn = sc._connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         conn.execute("BEGIN IMMEDIATE")
         now_s = time.time()
         conn.execute(
@@ -42,7 +42,7 @@ def test_inbox_digest_sanitizes_at_skips_unassigned_releases_lock_and_backs_off(
                 id, type, title, status, priority, owner, project_id, created_at, updated_at
             ) VALUES (?, 'ticket', ?, 'in_progress', 'high', ?, 'p1', ?, ?)
             """,
-            ("item-vertex", "Work for remote agent", "Vertex@agent-box", now_s, now_s),
+            ("item-watcher", "Work for remote agent", "Watcher@agent-box", now_s, now_s),
         )
         conn.execute(
             """
@@ -54,12 +54,12 @@ def test_inbox_digest_sanitizes_at_skips_unassigned_releases_lock_and_backs_off(
         )
         board_inbox.enqueue_inbox_message_conn(
             conn,
-            recipient_id="Vertex@agent-box",
+            recipient_id="Watcher@agent-box",
             sender_id="user",
             priority="normal",
             topic="Assigned",
-            body="Check item-vertex",
-            item_id="item-vertex",
+            body="Check item-watcher",
+            item_id="item-watcher",
             rule="assigned",
             now_ms=now_ms,
         )
@@ -94,20 +94,20 @@ def test_inbox_digest_sanitizes_at_skips_unassigned_releases_lock_and_backs_off(
     def fake_sender(recipient: str, body: str, *, priority: str = "normal", idempotency_key: str = "") -> str:
         assert _IDEM_RE.match(idempotency_key), f"invalid idempotency_key: {idempotency_key!r}"
         # Prove SQLite BEGIN IMMEDIATE write lock is NOT held during network send,
-        # AND enqueue a concurrent message for `Vertex@agent-box` mid-flight to verify
+        # AND enqueue a concurrent message for `Sender@agent-box` mid-flight to verify
         # post-send marking never stamps newly arrived, unsent messages as notified.
         other = sqlite3.connect(db_path, timeout=0.05)
         try:
             other.execute("BEGIN IMMEDIATE")
-            if recipient == "Vertex@agent-box" and not mid_flight_msg_id:
+            if recipient == "Watcher@agent-box" and not mid_flight_msg_id:
                 added = board_inbox.enqueue_inbox_message_conn(
                     other,
-                    recipient_id="Vertex@agent-box",
+                    recipient_id="Watcher@agent-box",
                     sender_id="user",
                     priority="normal",
                     topic="Mid-flight",
                     body="Arrived while digest send was in flight",
-                    item_id="item-vertex",
+                    item_id="item-watcher",
                     rule="dm",
                     now_ms=now_ms + 500,
                 )
@@ -123,7 +123,7 @@ def test_inbox_digest_sanitizes_at_skips_unassigned_releases_lock_and_backs_off(
         return f"m_{recipient}"
 
     facts = {
-        "Vertex@agent-box": {"fresh": True, "turnActive": False},
+        "Watcher@agent-box": {"fresh": True, "turnActive": False},
         "unassigned": {"fresh": True, "turnActive": False},
         "flaky": {"fresh": True, "turnActive": False},
     }
@@ -132,8 +132,8 @@ def test_inbox_digest_sanitizes_at_skips_unassigned_releases_lock_and_backs_off(
         sender=fake_sender,
         now_ms=now_ms + 1_000,
     )
-    assert [d["recipientId"] for d in delivered] == ["Vertex@agent-box"]
-    assert [r for r, _ in sent_calls] == ["Vertex@agent-box", "flaky"]
+    assert [d["recipientId"] for d in delivered] == ["Watcher@agent-box"]
+    assert [r for r, _ in sent_calls] == ["Watcher@agent-box", "flaky"]
     assert len(mid_flight_msg_id) == 1
 
     # Verify ONLY the sent message was stamped; the mid-flight message must still have notified_at_ms IS NULL.
@@ -141,7 +141,7 @@ def test_inbox_digest_sanitizes_at_skips_unassigned_releases_lock_and_backs_off(
     try:
         rows = dict(
             check.execute(
-                "SELECT id, notified_at_ms FROM board_inbox_messages WHERE recipient_id = 'Vertex@agent-box'"
+                "SELECT id, notified_at_ms FROM board_inbox_messages WHERE recipient_id = 'Watcher@agent-box'"
             ).fetchall()
         )
     finally:
@@ -151,15 +151,15 @@ def test_inbox_digest_sanitizes_at_skips_unassigned_releases_lock_and_backs_off(
     assert sent_only == [now_ms + 1_000]
 
     # Immediate second tick (5s later) must back off `flaky`, never retry `unassigned`,
-    # and deliver the mid-flight message for `Vertex@agent-box`.
+    # and deliver the mid-flight message for `Sender@agent-box`.
     sent_calls.clear()
     delivered_2 = board_inbox.evaluate_inbox_digests(
         runtime_facts=facts,
         sender=fake_sender,
         now_ms=now_ms + 6_000,
     )
-    assert [d["recipientId"] for d in delivered_2] == ["Vertex@agent-box"]
-    assert [r for r, _ in sent_calls] == ["Vertex@agent-box"]
+    assert [d["recipientId"] for d in delivered_2] == ["Watcher@agent-box"]
+    assert [r for r, _ in sent_calls] == ["Watcher@agent-box"]
 
 
 def test_action_items_list_uses_updated_created_index_without_temp_btree(tmp_path: Path):
@@ -206,7 +206,7 @@ def test_review_open_unchanged_poll_uses_readonly_path_under_concurrent_writer(t
 
 def test_workspace_tree_single_path_probe_skips_git_status(tmp_path: Path, monkeypatch):
     marker = tmp_path / ".mockup-owner"
-    marker.write_text("vector\n", encoding="utf-8")
+    marker.write_text("validator\n", encoding="utf-8")
 
     called = False
 

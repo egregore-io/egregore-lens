@@ -1,4 +1,4 @@
-"""T-1450: project document writes and admitted workspace saves emit projects_changed with doc metadata."""
+"""project document writes and admitted workspace saves emit projects_changed with doc metadata."""
 from __future__ import annotations
 
 import asyncio
@@ -63,7 +63,7 @@ def test_project_doc_write_emits_enriched_projects_changed(isolated_home: dict[s
                 project_id=project_id,
                 kind="reports",
                 slug="agent-rca-report",
-                author="rover",
+                author="researcher",
                 content=(
                     "---\ntemplate: rca\nsection: reports\n---\n\n"
                     "# Agent RCA report\n\n## Impact\n\nEmpty strip.\n\n"
@@ -85,7 +85,7 @@ def test_project_doc_write_emits_enriched_projects_changed(isolated_home: dict[s
         "sha256": saved.sha256,
         "section": "reports",
         "page_saved": True,
-        "author": "rover",
+        "author": "researcher",
     }
 
 

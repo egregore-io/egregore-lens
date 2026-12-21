@@ -9,7 +9,7 @@ import { readActionBoardComment, type ActionBoardComment } from "./actionBoardRe
 import { orderConversationRows } from "./deliveryOrder";
 import type { NexusConversationRow } from "./chatContract";
 
-/** `comment`: the body is an Action Board comment relay (T-1732), drawn as a card. */
+/** `comment`: the body is an Action Board comment relay, drawn as a card. */
 export type DmPreviewMessage = Readonly<{
   key: string;
   from: string;
@@ -64,28 +64,70 @@ export function recentDmMessages(entries: readonly WireEntry[], count = DM_PREVI
   return ordered.slice(-count);
 }
 
+type CachedDmPreview = {
+  revision: number;
+  sourceEpoch: unknown;
+  messages: readonly DmPreviewMessage[];
+};
+
+const DM_PREVIEW_CACHE_MAX = 64;
+const dmPreviewCacheByUi = new WeakMap<NexusUi, Map<string, CachedDmPreview>>();
+
+function getDmPreviewCache(ui: NexusUi): Map<string, CachedDmPreview> {
+  let cache = dmPreviewCacheByUi.get(ui);
+  if (!cache) {
+    cache = new Map();
+    dmPreviewCacheByUi.set(ui, cache);
+  }
+  return cache;
+}
+
 export function useDmPreview(
   ui: NexusUi,
   { name, enabled, gatewayUrl }: { name: string; enabled: boolean; gatewayUrl: string | null },
 ): DmPreview {
-  const [preview, setPreview] = useState<DmPreview>({ state: "loading" });
-  // A different agent or Gateway starts from "loading": never show A's DMs on B.
-  // A revision bump (a new DM) keeps the current rows until the re-read lands.
   const target = `${gatewayUrl ?? ""}\u0000${name}`;
-  const [shownFor, setShownFor] = useState(target);
-  if (shownFor !== target) {
-    setShownFor(target);
-    setPreview({ state: "loading" });
-  }
   // A new DM bumps the conversation revision; re-read then, not on a timer.
   const revision = useSyncExternalStore(
     ui.store.subscribe,
     () => ui.store.getSnapshot().conversationRevisions?.[`dm:${name}`] ?? 0,
     () => 0,
   );
+  const sourceEpoch = useSyncExternalStore(
+    ui.store.subscribe,
+    () => ui.store.getSnapshot().sourceEpoch,
+    () => undefined,
+  );
+  const cachedEntry = enabled && gatewayUrl ? dmPreviewCacheByUi.get(ui)?.get(target) : undefined;
+  const cacheHit =
+    cachedEntry !== undefined &&
+    cachedEntry.revision === revision &&
+    cachedEntry.sourceEpoch === sourceEpoch
+      ? cachedEntry
+      : undefined;
+  const [preview, setPreview] = useState<DmPreview>(() =>
+    cacheHit ? { state: "ready", messages: cacheHit.messages } : { state: "loading" },
+  );
+  // A different agent or Gateway starts from its valid cache or "loading":
+  // never show A's DMs on B. A revision bump (a new DM) keeps the current rows
+  // until the re-read lands.
+  const [shownFor, setShownFor] = useState(target);
+  if (shownFor !== target) {
+    setShownFor(target);
+    setPreview(cacheHit ? { state: "ready", messages: cacheHit.messages } : { state: "loading" });
+  }
   useEffect(() => {
     if (!enabled || !gatewayUrl || typeof ui.ctx.backend?.invoke !== "function") {
       setPreview({ state: "unavailable" });
+      return;
+    }
+    const currentCached = dmPreviewCacheByUi.get(ui)?.get(target);
+    if (
+      currentCached &&
+      currentCached.revision === revision &&
+      currentCached.sourceEpoch === sourceEpoch
+    ) {
+      setPreview({ state: "ready", messages: currentCached.messages });
       return;
     }
     let live = true;
@@ -98,11 +140,20 @@ export function useDmPreview(
     ).then(
       (result) => {
         if (!live) return;
-        setPreview(
-          Array.isArray(result?.entries)
-            ? { state: "ready", messages: recentDmMessages(result.entries) }
-            : { state: "unavailable" },
-        );
+        if (Array.isArray(result?.entries)) {
+          const messages = recentDmMessages(result.entries);
+          const cache = getDmPreviewCache(ui);
+          cache.delete(target);
+          cache.set(target, { revision, sourceEpoch, messages });
+          while (cache.size > DM_PREVIEW_CACHE_MAX) {
+            const oldest = cache.keys().next().value;
+            if (oldest === undefined) break;
+            cache.delete(oldest);
+          }
+          setPreview({ state: "ready", messages });
+        } else {
+          setPreview({ state: "unavailable" });
+        }
       },
       () => {
         if (live) setPreview({ state: "unavailable" });
@@ -111,6 +162,6 @@ export function useDmPreview(
     return () => {
       live = false;
     };
-  }, [ui, name, enabled, gatewayUrl, revision]);
+  }, [ui, name, enabled, gatewayUrl, revision, sourceEpoch, target]);
   return preview;
 }

@@ -1,5 +1,5 @@
 /**
- * T-1733 / T-1768: the words the Jira settings show. Backend text is already
+ * the words the Jira settings show. Backend text is already
  * sanitized; anything shown here is short and never carries a token.
  */
 export type JiraField = "site" | "email" | "token";

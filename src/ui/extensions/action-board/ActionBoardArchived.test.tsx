@@ -82,7 +82,7 @@ describe("ActionBoardArchived (/ D-112a)", () => {
           completedAt: null,
           metadata: {},
           archivedAt: 3000,
-          archivedBy: "vector",
+          archivedBy: "verifier",
           archiveReason: "Merged into T-100",
           canonicalItemId: "board-canon-1",
           canonicalItemRef: "T-100",

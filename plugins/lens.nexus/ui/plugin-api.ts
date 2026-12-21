@@ -260,7 +260,7 @@ export type ProjectFleetLinkRow = Readonly<{
   compacting?: ProjectFleetCompaction;
   /** Optional Lens metadata job role id or label. */
   jobRole?: string | null;
-  /** The member's avatar (T-1615): identicon seed, or an image data URL. */
+  /** The member's avatar: identicon seed, or an image data URL. */
   avatar?: Readonly<
     | { kind: "identicon"; seed: string }
     | { kind: "image"; seed: string; dataUrl: string }
@@ -410,7 +410,7 @@ export interface PluginContext {
         moveToRegion?: boolean;
         floating?: boolean;
         regionAffinity?: "main" | "right" | "bottom" | "left";
-        /** T-910 r2.1: "Open as tab in main": a deliberate tab beside main's
+        /** "Open as tab in main": a deliberate tab beside main's
          * one thing instead of in its place. */
         asTab?: boolean;
       },
@@ -421,15 +421,15 @@ export interface PluginContext {
     /** `read: true` marks a view read and `cleanup` (a coalescing key) an
      * observer park/stop or unwatch: each shares its own bounded lane of the
      * bridge and may wait. A read that waits too long is refused; a cleanup
-     * is owed until one send succeeds (T-910 r2.3). Unmarked calls (Stop,
-     * sends, status) go out at once (T-910 r2.1/r2.2). */
+     * is owed until one send succeeds. Unmarked calls (Stop,
+     * sends, status) go out at once (r2.2). */
     invoke<T>(verb: string, args?: object, options?: { read?: boolean; cleanup?: boolean | string }): Promise<T>;
   };
   storage: PluginStorage;
   events: {
     on<E>(stream: EventStream, handler: (event: E) => void): Unsubscribe;
   };
-  /** The Lens event bus (T-1170): this plugin's lanes. */
+  /** The Lens event bus: this plugin's lanes. */
   lanes?: PluginLanes;
   waitingAgentRequests?: { bind(source: WaitingAgentSource): void; bindHealth?(source: AgentHealthSource): void };
   paletteItems?: { bind(source: PaletteItemSource): void };

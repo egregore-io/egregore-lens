@@ -98,7 +98,7 @@ function host(production = false, showOpenDialog = async () => {
         guestGuarded.push(win);
       },
     },
-    // T-332's mock-up host needs a real Electron session; it is inert here.
+    // 's mock-up host needs a real Electron session; it is inert here.
     "./mockupHost.cjs": {
       installMockupHost: () => ({ isPartition: () => false, guardGuest() {} }),
     },
@@ -338,17 +338,17 @@ for (const production of [false, true]) {
     };
 
     if (!production) {
-      const devLocal = emitNav("will-navigate", "http://localhost:1421/home/developer/repo/tickets.md");
+      const devLocal = emitNav("will-navigate", "http://localhost:1421/home/operator/repo/tickets.md");
       assert.equal(devLocal.defaultPrevented, true);
 
-      const frameLocal = emitNav("will-frame-navigate", "http://localhost:1421/home/developer/repo/tickets.md", true);
+      const frameLocal = emitNav("will-frame-navigate", "http://localhost:1421/home/operator/repo/tickets.md", true);
       assert.equal(frameLocal.defaultPrevented, true);
     }
 
-    const fileLocal = emitNav("will-navigate", "file:///home/developer/repo/tickets.md");
+    const fileLocal = emitNav("will-navigate", "file:///home/operator/repo/tickets.md");
     assert.equal(fileLocal.defaultPrevented, true);
 
-    const fileFrameLocal = emitNav("will-frame-navigate", "file:///home/developer/repo/tickets.md", true);
+    const fileFrameLocal = emitNav("will-frame-navigate", "file:///home/operator/repo/tickets.md", true);
     assert.equal(fileFrameLocal.defaultPrevented, true);
 
     const extNav = emitNav("will-navigate", "https://example.com/docs");
@@ -361,10 +361,10 @@ for (const production of [false, true]) {
   });
 }
 
-// T-1806 (re-ported from T-910 story 4): pop-outs are real OS windows made by the main window's own creator, so a
+// (shared window handling): pop-outs are real OS windows made by the main window's own creator, so a
 // pop-out gets exactly the main window's hardening: webPreferences (context isolation,
 // sandbox setting, no node integration, the same preload), the external-link (window.open)
-// guard, the guest and permission guards, and T-975 document tracking for its terminals.
+// guard, the guest and permission guards, and document tracking for its terminals.
 for (const production of [false, true]) {
   test(`a pop-out window gets the main window's hardening (${production ? "packaged" : "development"})`, async () => {
     const h = host(production);
@@ -378,7 +378,7 @@ for (const production of [false, true]) {
       { sender: main.webContents, senderFrame: main.webContents.mainFrame },
       {
         target: { kind: "new" },
-        tabs: [{ surfaceId: "s1", input: { kind: "chat", title: "Timber", sessionId: "x", surfaceId: "s1" }, state: {} }],
+        tabs: [{ surfaceId: "s1", input: { kind: "chat", title: "Tech", sessionId: "x", surfaceId: "s1" }, state: {} }],
       },
     );
     for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setImmediate(resolve));
@@ -401,7 +401,7 @@ for (const production of [false, true]) {
       assert.equal(url.origin + url.pathname, new URL(main.url).origin + new URL(main.url).pathname);
       assert.match(url.searchParams.get("lensWindow"), /^popout-[0-9a-f-]+$/);
     }
-    // T-975: the pop-out's committed Lens document is admitted to terminal access.
+    // the pop-out's committed Lens document is admitted to terminal access.
     const pick = h.handlers.get("lens:pick-file-path");
     assert.notEqual(
       await pick({ sender: popout.webContents, senderFrame: popout.webContents.mainFrame }).catch((error) => error.message),

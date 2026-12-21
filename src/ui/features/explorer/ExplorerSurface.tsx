@@ -213,7 +213,7 @@ export function ExplorerSurface({
     requestedThreadFocus,
   });
   const [treeWidthPx, setTreeWidthPx] = useState(TREE_DEFAULT_WIDTH_PX);
-  // The comment panel sits in its own right-side seat alongside the left tree (v27 B-179 / B-202).
+  // The comment panel sits in its own right-side seat alongside the left tree (B-179 / B-202).
   const [commentsWidthPx, setCommentsWidthPx] = useState<number | null>(null);
   const [localhostEntries, setLocalhostEntries] = useState<LocalhostTrackerEntry[]>([]);
   const legacyTreeOpen = !canChangeFace && explorer.treeOpen;

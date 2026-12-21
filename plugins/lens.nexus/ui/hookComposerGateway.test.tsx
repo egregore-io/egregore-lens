@@ -277,11 +277,11 @@ it.skipIf(process.env.LENS_HOOK_E2E !== "1")("auto-watches a claude lane, render
       if (verb.startsWith("hook_request")) return host.call("nexus." + verb, args);
       switch (verb) {
         case "status": return { configured: true, connected: true, writeAuthenticated: true, gatewayUrl };
-        case "members": return { members: [{ name: "Nimbus", ...authority, agent: "claude", presence: "online" }] };
+        case "members": return { members: [{ name: "Maintainer", ...authority, agent: "claude", presence: "online" }] };
         case "threads": return { threads: [] };
         case "session_transcript": return { events: [] };
         case "observe_tail": return { turnActive: false, events: [] };
-        case "queue_snapshot": return { ...authority, target: "Nimbus", commands: [], seq: 0, revision: 0 };
+        case "queue_snapshot": return { ...authority, target: "Maintainer", commands: [], seq: 0, revision: 0 };
         default: return { ok: true };
       }
     });
@@ -309,7 +309,7 @@ it.skipIf(process.env.LENS_HOOK_E2E !== "1")("auto-watches a claude lane, render
     );
 
     const Conversation = surfaces.get("nexus-conversation")!;
-    render(<Conversation active params={{ mode: "session", target: "Nimbus", ...authority, gatewayUrl }} updateParams={() => {}} />);
+    render(<Conversation active params={{ mode: "session", target: "Maintainer", ...authority, gatewayUrl }} updateParams={() => {}} />);
 
     const pgRadio = await screen.findByRole("radio", { name: "PostgreSQL" }, { timeout: 5000 });
     expect(pgRadio.closest(".lens-composer-auxbar")).toBeTruthy();

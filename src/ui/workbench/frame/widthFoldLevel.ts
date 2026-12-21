@@ -4,7 +4,7 @@ import { useLayoutEffect, useState } from "react";
  * The one "fold by my own width" measurement: maps an element's own width to
  * a fold level (0 = wide) with `levelForWidth`, live as the element resizes.
  * An unmeasured element (null, no layout yet, no ResizeObserver) stays wide.
- * Used by the surface frame row and by the chat composer (T-910 story 2).
+ * Used by the surface frame row and by the chat composer (story 2).
  */
 export function useWidthFoldLevel<L extends number>(
   element: HTMLElement | null,

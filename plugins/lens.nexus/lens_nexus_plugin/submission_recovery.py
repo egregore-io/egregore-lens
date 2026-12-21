@@ -21,7 +21,7 @@ def submission_scope(gateway: str, auth: NexusAuth) -> str:
     # correlation must still be checked on every lookup. Never expose this key.
     mode = "bearer" if auth.bearer else "human" if auth.human_cookie else "anonymous"
     encoded = json.dumps([
-        "nexus-submission-inspection-v1", normalize_gateway_url(gateway),
+        "nexus-submission-inspection", normalize_gateway_url(gateway),
         ["mode", mode], ["bearer", auth.bearer],
         ["cookie", auth.human_cookie], ["csrf", auth.csrf_token],
     ], ensure_ascii=True, separators=(",", ":")).encode()
@@ -54,7 +54,7 @@ def submission_viewer(gateway: str, principal: list[str]) -> str:
     ``submission_scope`` and ``dismissal_viewer``. Never exposed.
     """
     encoded = json.dumps(
-        ["nexus-submission-inspection-viewer-v1", normalize_gateway_url(gateway), principal],
+        ["nexus-submission-inspection-viewer", normalize_gateway_url(gateway), principal],
         ensure_ascii=True,
         separators=(",", ":"),
     ).encode()
@@ -72,7 +72,7 @@ def dismissal_viewer(gateway: str, principal: list[str]) -> str:
     (explicit credentials, or an operator whose identity is not proved),
     which is narrower and never matches the first form. Never exposed.
     """
-    encoded = json.dumps(["nexus-queue-dismissal-viewer-v1", normalize_gateway_url(gateway), principal],
+    encoded = json.dumps(["nexus-queue-dismissal-viewer", normalize_gateway_url(gateway), principal],
                          ensure_ascii=True, separators=(",", ":")).encode()
     return hashlib.sha256(encoded).hexdigest()
 
@@ -156,7 +156,7 @@ class SubmissionJournal:
         finally:
             connection.close()
 
-    def capture(self, scope, gateway, agent, session, name, client, operation, text, *, now):
+    def capture(self, scope, gateway, agent, session, name, client, operation, text, *, now, allow_retry=False):
         if operation not in ("prompt", "steer") or len(text.encode()) > 1_048_576:
             raise ValueError("submission inspection exceeds supported limits")
         values = (scope, client, gateway, agent, session, name, operation, text)
@@ -165,6 +165,8 @@ class SubmissionJournal:
             if prior is not None:
                 if tuple(prior)[:8] != values:
                     raise SubmissionConflict("original submission identity or payload changed")
+                if allow_retry and operation == "prompt":
+                    return True
                 return False
             if db.execute("SELECT count(*) FROM inspections WHERE scope=?", (scope,)).fetchone()[0] >= self.capacity:
                 raise ValueError("submission inspection capacity reached; resolve retained submissions first")

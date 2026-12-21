@@ -1,5 +1,5 @@
 /**
- * Formatting for the analytics surfaces (T-1632). Every figure on these
+ * Formatting for the analytics surfaces. Every figure on these
  * surfaces is a count, a duration or an estimated cost from the `analytics.*`
  * contract; nothing here invents a value. An unpriced cost (costUsd null) is
  * always the em dash, never $0.00.

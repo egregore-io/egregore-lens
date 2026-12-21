@@ -57,10 +57,10 @@ def test_list_active_agents_filters_provider_non_offline_agents_sorted(monkeypat
             200,
             json={
                 "members": [
-                    _row("sage", "a_sage", "claude", session_id="s_sage", presence="busy", kind="local.agent"),
-                    _row("quartz", "a_quartz", "claude", session_id="s_quartz", presence="online", kind="agent"),
+                    _row("sentinel", "a_sentinel", "claude", session_id="s_sentinel", presence="busy", kind="local.agent"),
+                    _row("quartermaster", "a_quartermaster", "claude", session_id="s_quartermaster", presence="online", kind="agent"),
                     _row("asleep", "a_sleep", "claude", session_id="s_sleep", presence="offline", kind="agent"),
-                    _row("owner", "u_owner", "claude", session_id="s_owner", presence="online", kind="human"),
+                    _row("director", "u_director", "claude", session_id="s_director", presence="online", kind="human"),
                     _row("codex-bot", "a_codex", "codex", session_id="s_codex", presence="online", kind="agent"),
                     _row("agy-bot", "a_agy", "agy", session_id="s_agy", presence="online", kind="agent"),
                 ]
@@ -76,16 +76,16 @@ def test_list_active_agents_filters_provider_non_offline_agents_sorted(monkeypat
         "reason": None,
         "agents": [
             {
-                "name": "quartz",
-                "agentId": "a_quartz",
-                "sessionId": "s_quartz",
+                "name": "quartermaster",
+                "agentId": "a_quartermaster",
+                "sessionId": "s_quartermaster",
                 "presence": "online",
                 "project": "",
             },
             {
-                "name": "sage",
-                "agentId": "a_sage",
-                "sessionId": "s_sage",
+                "name": "sentinel",
+                "agentId": "a_sentinel",
+                "sessionId": "s_sentinel",
                 "presence": "busy",
                 "project": "",
             },
@@ -96,8 +96,8 @@ def test_list_active_agents_filters_provider_non_offline_agents_sorted(monkeypat
 def test_list_active_agents_deduplicates_and_normalizes_presence(monkeypatch) -> None:
     backend = _backend(monkeypatch)
     members = [
-        SimpleNamespace(name="quartz", agent_id="a_quartz", session_id="s_q1", agent="claude", kind="agent", presence=" ONLINE "),
-        SimpleNamespace(name="quartz", agent_id="a_quartz", session_id="s_q2", agent="claude", kind="agent", presence="busy"),
+        SimpleNamespace(name="quartermaster", agent_id="a_quartermaster", session_id="s_q1", agent="claude", kind="agent", presence=" ONLINE "),
+        SimpleNamespace(name="quartermaster", agent_id="a_quartermaster", session_id="s_q2", agent="claude", kind="agent", presence="busy"),
         SimpleNamespace(name="setup-bot", agent_id="a_setup", session_id="s_setup", agent="claude", kind="agent", presence="Needs_Setup"),
         SimpleNamespace(name="hung-bot", agent_id="a_hung", session_id="s_hung", agent="claude", kind="agent", presence="not_responding"),
         SimpleNamespace(name="empty-presence", agent_id="a_empty", session_id="s_e", agent="claude", kind="agent", presence=""),
@@ -128,7 +128,7 @@ def test_list_active_agents_deduplicates_and_normalizes_presence(monkeypatch) ->
         "agents": [
             {"name": "dup-no-id", "agentId": "", "sessionId": "s_dup", "presence": "online", "project": ""},
             {"name": "hung-bot", "agentId": "a_hung", "sessionId": "s_hung", "presence": "not_responding", "project": ""},
-            {"name": "quartz", "agentId": "a_quartz", "sessionId": "s_q1", "presence": "online", "project": ""},
+            {"name": "quartermaster", "agentId": "a_quartermaster", "sessionId": "s_q1", "presence": "online", "project": ""},
             {"name": "setup-bot", "agentId": "a_setup", "sessionId": "s_setup", "presence": "needs_setup", "project": ""},
         ],
     }

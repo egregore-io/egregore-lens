@@ -414,7 +414,7 @@ def _worker_main(sessions_root: str, rows: Any, events: Any, parent_pid: int) ->
                     continue
                 if saved:
                     # Saved → drop the resident tree: holding every observed
-                    # agent's tree grew the recorder to 5.7GB (2026-07-10).
+                    # agent's tree grew the recorder to 5.7GB.
                     # ensure_tree reloads from the .pact on the next settle.
                     committed_sessions.append(session)
         return committed_sessions, flush_tokens, failures

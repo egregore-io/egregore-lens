@@ -1,4 +1,4 @@
-// Owner passkey pages (v5 signup + passkey): "Create your passkey" with the
+// Owner passkey pages (signup + passkey): "Create your passkey" with the
 // choice of this machine/security key or a phone, and "Set up on your phone"
 // with the QR code. The step state lives with the Devices view.
 import { useEffect, useState } from "react";
@@ -77,7 +77,7 @@ function Outcome({
   return null;
 }
 
-/** v5 "Create your passkey": where to keep it, then Create passkey. */
+/** "Create your passkey": where to keep it, then Create passkey. */
 export function OwnerSignupPage({
   ownerName,
   machineName,
@@ -177,7 +177,7 @@ export function OwnerSignupPage({
   );
 }
 
-/** v5 "Set up on your phone": the QR code a phone scans to make the passkey. */
+/** "Set up on your phone": the QR code a phone scans to make the passkey. */
 export function PhonePasskeyPage({
   ownerName,
   machineName,

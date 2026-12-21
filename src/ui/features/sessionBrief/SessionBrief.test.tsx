@@ -88,7 +88,7 @@ describe("SessionBrief", () => {
   it("renders the wire-locked hero, context strip, and four tabs", () => {
     render(<SessionBrief contract={contract()} />);
 
-    expect(screen.getAllByText("harbor").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("helper").length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText("Context")).toBeTruthy();
     expect(screen.getByRole("tab", { name: /Artifacts/ })).toBeTruthy();
     expect(screen.getByRole("tab", { name: /Tasks/ })).toBeTruthy();
@@ -252,13 +252,13 @@ describe("SessionBrief", () => {
           members: {
             rows: [
               {
-                id: "harbor",
-                name: "harbor",
+                id: "helper",
+                name: "helper",
                 handle: "claude",
                 role: "lead",
                 presence: "online",
                 detail: "standing by",
-                avatarSeed: "agent:harbor",
+                avatarSeed: "agent:helper",
                 openBrief,
               },
             ],
@@ -269,7 +269,7 @@ describe("SessionBrief", () => {
 
     fireEvent.click(screen.getByRole("tab", { name: /Members/ }));
 
-    expect(screen.getAllByText("harbor").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("helper").length).toBeGreaterThan(0);
     expect(screen.getByText("standing by")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Brief" }));
     expect(openBrief).toHaveBeenCalled();
@@ -291,14 +291,14 @@ function contract(
 ): SessionBriefContract {
   return {
     hero: {
-      name: "harbor",
+      name: "helper",
       avatar: overrides.customAvatar
         ? {
             kind: "custom",
-            key: "identity:harbor",
+            key: "identity:helper",
             node: <span data-testid="custom-avatar" />,
           }
-        : { kind: "identicon", seed: "harbor" },
+        : { kind: "identicon", seed: "helper" },
       status: { state: "online", label: "online" },
       model: {
         id: "gpt-5-codex",
@@ -388,7 +388,7 @@ function contract(
       {
         id: "runtime",
         title: "Runtime",
-        rows: [{ label: "Session", value: "s_harbor", mono: true }],
+        rows: [{ label: "Session", value: "s_helper", mono: true }],
         storage: [
           {
             label: "Folder",

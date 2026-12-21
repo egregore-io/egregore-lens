@@ -450,7 +450,7 @@ def test_lens_runtime_app_import_does_not_eagerly_import_egregore(tmp_path, rend
 
 
 def test_invoke_error_carries_a_code_only_from_the_exception_type(monkeypatch) -> None:
-    """T-969: the not_admitted code rides the exact request's response, and
+    """the not_admitted code rides the exact request's response, and
     only for a SendNotAdmittedError. Ordinary errors (even ones whose text
     reads like a refusal) carry no code."""
     from lens.domains.sessions.service import SendNotAdmittedError

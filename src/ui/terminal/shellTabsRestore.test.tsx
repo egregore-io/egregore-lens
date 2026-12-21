@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-910 story 3 (coordinator, after the s1+s2 restore burst): terminal tabs restored on start
+// story 3 (coordinator, after the s1+s2 restore burst): terminal tabs restored on start
 // must not add a burst of their own. A pane mounts only its shown tab, so only a shown
 // terminal tab attaches its PTY; the rest attach lazily when shown. No terminal tab touches
 // the Python bridge (bridge invoke), and a restore never prepares a session Shell.

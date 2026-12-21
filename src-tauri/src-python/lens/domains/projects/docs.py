@@ -577,7 +577,7 @@ _DOC_SUMMARY_CACHE_MAX = 512
 
 def _read_plan_open_comment_count_fast(comments_dir: Path, slug: str) -> tuple[int, int, int]:
     """Read open plan comment count directly from ``<plans>/.comments/<slug>.json``
-    without reopening SQLite or running 11 ``mkdir`` calls per plan (T-373)."""
+    without reopening SQLite or running 11 ``mkdir`` calls per plan."""
     cpath = comments_dir / f"{_slugify_project_doc_slug(slug)}.json"
     try:
         st = cpath.stat()
@@ -712,7 +712,7 @@ def _project_doc_summary(
 
 def _with_page_owners(docs: list[ProjectDocSummary]) -> list[ProjectDocSummary]:
     """Each page with its owner: the file owner when one is set, else its
-    header author (Plank, iteration 6). One store read for the whole list."""
+    header author (Visitor, iteration 6). One store read for the whole list."""
     from lens.domains.comments.file_ownership import page_owners
 
     def author_of(doc: ProjectDocSummary) -> str | None:
@@ -1480,7 +1480,7 @@ def _project_doc_write_locked(
     previous_content = path.read_text(encoding="utf-8") if path.exists() else None
     if count_transport_truncation_markers(next_content) > count_transport_truncation_markers(previous_content or ""):
         # A text carrying the Electron bridge's truncation note is a shortened
-        # copy coming back; writing it would cut the document's tail (T-517).
+        # copy coming back; writing it would cut the document's tail.
         raise RuntimeError(
             "This text is a shortened preview of the document, not the whole of it, so it was not saved."
         )

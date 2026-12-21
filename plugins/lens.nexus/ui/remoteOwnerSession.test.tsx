@@ -42,7 +42,7 @@ const OWNER_LINK: PeerLink = {
 };
 
 const TALK_LINK: PeerLink = {
-  node: "milan",
+  node: "outpost",
   direction: "outbound",
   mode: "talk",
   generation: 1,
@@ -56,7 +56,7 @@ const TALK_LINK: PeerLink = {
 
 const LOCAL_MEMBER: NexusMember = {
   agentId: "a_shared",
-  name: "bravo",
+  name: "checker",
   sessionId: "s_shared",
   agent: "claude",
   role: null,
@@ -66,7 +66,7 @@ const LOCAL_MEMBER: NexusMember = {
 
 const OWNER_REMOTE_MEMBER: NexusMember = {
   agentId: "a_shared",
-  name: "bravo@laptop",
+  name: "checker@laptop",
   sessionId: "s_shared",
   agent: "claude",
   role: null,
@@ -74,20 +74,20 @@ const OWNER_REMOTE_MEMBER: NexusMember = {
   currentWork: "Running checks",
   remote: true,
   node: "laptop",
-  remoteName: "bravo",
+  remoteName: "checker",
 };
 
-const TALK_REMOTE_ALICE: NexusMember = {
-  agentId: "a_milan",
-  name: "alice@milan",
-  sessionId: "s_milan",
+const TALK_REMOTE_APPROVER: NexusMember = {
+  agentId: "a_outpost",
+  name: "approver@outpost",
+  sessionId: "s_outpost",
   agent: "codex",
   role: null,
   presence: "online",
   currentWork: "Reviewing",
   remote: true,
-  node: "milan",
-  remoteName: "alice",
+  node: "outpost",
+  remoteName: "approver",
 };
 
 const OWNER_REMOTE_RUNTIME: NexusRuntime = {
@@ -102,14 +102,14 @@ const OWNER_REMOTE_RUNTIME: NexusRuntime = {
 };
 
 const TALK_REMOTE_RUNTIME: NexusRuntime = {
-  agentId: "a_milan",
-  runtimeId: "s_milan",
+  agentId: "a_outpost",
+  runtimeId: "s_outpost",
   harness: "codex",
   transport: "acp",
   presence: "online",
   active: true,
   remote: true,
-  node: "milan",
+  node: "outpost",
 };
 
 function makeHarness(options?: {
@@ -119,7 +119,7 @@ function makeHarness(options?: {
   extraInvoke?: (verb: string, args?: Record<string, unknown>) => Promise<unknown> | unknown;
   withEvents?: boolean;
 }) {
-  const members = options?.members ?? [LOCAL_MEMBER, OWNER_REMOTE_MEMBER, TALK_REMOTE_ALICE];
+  const members = options?.members ?? [LOCAL_MEMBER, OWNER_REMOTE_MEMBER, TALK_REMOTE_APPROVER];
   const runtimes = options?.runtimes ?? [OWNER_REMOTE_RUNTIME, TALK_REMOTE_RUNTIME];
   const links = options?.links ?? [OWNER_LINK, TALK_LINK];
   const openSurface = vi.fn();
@@ -134,7 +134,7 @@ function makeHarness(options?: {
         connected: true,
         writeAuthenticated: true,
         gatewayUrl: GATEWAY_URL,
-        localOperatorName: "operator",
+        localOperatorName: "supervisorlogin",
         localOperatorProject: "default",
         recordingMode: "gateway",
         sourceGeneration: "gen-1",
@@ -188,7 +188,7 @@ describe("Lens remote session unlock for Owner peer links", () => {
       );
 
       // 1. Owner-linked remote agent -> session mode in main + opens brief
-      h.ui.openAgentSession("bravo@laptop", {
+      h.ui.openAgentSession("checker@laptop", {
         agentId: "a_shared",
         sessionId: "s_shared",
         node: "laptop",
@@ -197,14 +197,14 @@ describe("Lens remote session unlock for Owner peer links", () => {
         "nexus-conversation",
         expect.objectContaining({
           mode: "session",
-          target: "bravo@laptop",
+          target: "checker@laptop",
           agentId: "a_shared",
           sessionId: "s_shared",
           node: "laptop",
           gatewayUrl: GATEWAY_URL,
         }),
         expect.objectContaining({
-          title: "bravo@laptop",
+          title: "checker@laptop",
           moveToRegion: true,
         }),
         expect.any(Object),
@@ -212,17 +212,17 @@ describe("Lens remote session unlock for Owner peer links", () => {
       expect(h.openSurface).toHaveBeenCalledWith(
         "nexus-agent-brief",
         expect.objectContaining({
-          target: "bravo@laptop",
+          target: "checker@laptop",
           agentId: "a_shared",
           sessionId: "s_shared",
           node: "laptop",
         }),
-        expect.objectContaining({ title: "bravo@laptop" }),
+        expect.objectContaining({ title: "checker@laptop" }),
       );
 
       // 2. Owner-linked remote agent -> session mode in right rail
       h.openSurface.mockClear();
-      h.ui.openAgentSessionInRail("bravo@laptop", {
+      h.ui.openAgentSessionInRail("checker@laptop", {
         agentId: "a_shared",
         sessionId: "s_shared",
         node: "laptop",
@@ -231,13 +231,13 @@ describe("Lens remote session unlock for Owner peer links", () => {
         "nexus-conversation",
         expect.objectContaining({
           mode: "session",
-          target: "bravo@laptop",
+          target: "checker@laptop",
           agentId: "a_shared",
           sessionId: "s_shared",
           node: "laptop",
         }),
         expect.objectContaining({
-          title: "bravo@laptop",
+          title: "checker@laptop",
           regionAffinity: "right",
           moveToRegion: true,
         }),
@@ -245,32 +245,32 @@ describe("Lens remote session unlock for Owner peer links", () => {
 
       // 3. Talk-linked remote agent -> stays dm mode, no brief
       h.openSurface.mockClear();
-      h.ui.openAgentSession("alice@milan", {
-        agentId: "a_milan",
-        sessionId: "s_milan",
-        node: "milan",
+      h.ui.openAgentSession("approver@outpost", {
+        agentId: "a_outpost",
+        sessionId: "s_outpost",
+        node: "outpost",
       });
       expect(h.openSurface).toHaveBeenCalledExactlyOnceWith(
         "nexus-conversation",
         expect.objectContaining({
           mode: "dm",
-          target: "alice@milan",
-          agentId: "a_milan",
-          sessionId: "s_milan",
-          node: "milan",
+          target: "approver@outpost",
+          agentId: "a_outpost",
+          sessionId: "s_outpost",
+          node: "outpost",
         }),
         expect.objectContaining({
-          title: "\u2709 alice@milan",
+          title: "\u2709 approver@outpost",
           moveToRegion: true,
         }),
         expect.any(Object),
       );
 
       h.openSurface.mockClear();
-      h.ui.openAgentBrief("alice@milan", {
-        agentId: "a_milan",
-        sessionId: "s_milan",
-        node: "milan",
+      h.ui.openAgentBrief("approver@outpost", {
+        agentId: "a_outpost",
+        sessionId: "s_outpost",
+        node: "outpost",
       });
       expect(h.openSurface).not.toHaveBeenCalled();
     } finally {
@@ -295,7 +295,7 @@ describe("Lens remote session unlock for Owner peer links", () => {
       const Rail = makeRailSection(railUi);
       render(<Rail />);
       fireEvent.click(screen.getByRole("button", { name: "Remote · laptop" }));
-      const ownerRow = await screen.findByRole("button", { name: /bob@laptop/i });
+      const ownerRow = await screen.findByRole("button", { name: /checker@laptop/i });
       fireEvent.contextMenu(ownerRow, { clientX: 40, clientY: 80 });
       expect(await screen.findByRole("menuitem", { name: "Open agent session in main" })).toBeTruthy();
       const openSessionRail = screen.getByRole("menuitem", { name: "Open agent session in rail" });
@@ -303,7 +303,7 @@ describe("Lens remote session unlock for Owner peer links", () => {
       fireEvent.click(openSessionRail);
       expect(openSideChat).toHaveBeenCalledWith(
         "session",
-        "bravo@laptop",
+        "checker@laptop",
         undefined,
         undefined,
         expect.objectContaining({
@@ -312,20 +312,20 @@ describe("Lens remote session unlock for Owner peer links", () => {
         }),
       );
 
-      fireEvent.click(screen.getByRole("button", { name: "Remote · milan" }));
-      const talkRow = await screen.findByRole("button", { name: /alice@milan/i });
+      fireEvent.click(screen.getByRole("button", { name: "Remote · outpost" }));
+      const talkRow = await screen.findByRole("button", { name: /approver@outpost/i });
       fireEvent.contextMenu(talkRow, { clientX: 40, clientY: 120 });
       expect(await screen.findByRole("menuitem", { name: "Open DM in main" })).toBeTruthy();
       expect(screen.getByRole("menuitem", { name: "Open DM in rail" })).toBeTruthy();
       cleanup();
 
-      // 2. AgentsGrid (v5): each card opens the exact profile, remote node included.
+      // 2. AgentsGrid: each card opens the exact profile, remote node included.
       render(<AgentsGrid ui={h.ui} />);
       h.openSurface.mockClear();
-      fireEvent.click(await screen.findByRole("button", { name: "View profile for alice@milan" }));
+      fireEvent.click(await screen.findByRole("button", { name: "View profile for approver@outpost" }));
       expect(h.openSurface).toHaveBeenLastCalledWith(
         "nexus",
-        expect.objectContaining({ view: "profile", node: "milan" }),
+        expect.objectContaining({ view: "profile", node: "outpost" }),
         { title: "Nexus" },
       );
       cleanup();
@@ -340,27 +340,27 @@ describe("Lens remote session unlock for Owner peer links", () => {
           updateParams={updateParams}
         />,
       );
-      fireEvent.click(await screen.findByRole("button", { name: "Open agent bravo@laptop" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Open agent checker@laptop" }));
       expect(updateParams).toHaveBeenLastCalledWith(
         expect.objectContaining({
           mode: "session",
-          target: "bravo@laptop",
+          target: "checker@laptop",
           agentId: "a_shared",
           sessionId: "s_shared",
           node: "laptop",
         }),
-        { title: "bravo@laptop" },
+        { title: "checker@laptop" },
       );
-      fireEvent.click(screen.getByRole("button", { name: "Open agent alice@milan" }));
+      fireEvent.click(screen.getByRole("button", { name: "Open agent approver@outpost" }));
       expect(updateParams).toHaveBeenLastCalledWith(
         expect.objectContaining({
           mode: "dm",
-          target: "alice@milan",
-          agentId: "a_milan",
-          sessionId: "s_milan",
-          node: "milan",
+          target: "approver@outpost",
+          agentId: "a_outpost",
+          sessionId: "s_outpost",
+          node: "outpost",
         }),
-        { title: "\u2709 alice@milan" },
+        { title: "\u2709 approver@outpost" },
       );
       cleanup();
 
@@ -373,18 +373,18 @@ describe("Lens remote session unlock for Owner peer links", () => {
       fireEvent.click(screen.getByRole("button", { name: "Open" }));
       expect(spyOpenConv).toHaveBeenLastCalledWith(
         "session",
-        "bravo@laptop",
+        "checker@laptop",
         expect.objectContaining({ agentId: "a_shared", sessionId: "s_shared", node: "laptop" }),
       );
       fireEvent.click(screen.getByRole("button", { name: "Machines" }));
-      await waitFor(() => expect(screen.getByTestId("nexus-link-card-milan")).toBeTruthy());
-      fireEvent.click(screen.getByTestId("nexus-link-card-milan"));
-      await waitFor(() => expect(screen.getByTestId("nexus-machine-detail-milan")).toBeTruthy());
+      await waitFor(() => expect(screen.getByTestId("nexus-link-card-outpost")).toBeTruthy());
+      fireEvent.click(screen.getByTestId("nexus-link-card-outpost"));
+      await waitFor(() => expect(screen.getByTestId("nexus-machine-detail-outpost")).toBeTruthy());
       fireEvent.click(screen.getByRole("button", { name: "Open" }));
       expect(spyOpenConv).toHaveBeenLastCalledWith(
         "dm",
-        "alice@milan",
-        expect.objectContaining({ agentId: "a_milan", sessionId: "s_milan", node: "milan" }),
+        "approver@outpost",
+        expect.objectContaining({ agentId: "a_outpost", sessionId: "s_outpost", node: "outpost" }),
       );
       cleanup();
 
@@ -414,7 +414,7 @@ describe("Lens remote session unlock for Owner peer links", () => {
 
       // 6. agentHealth opens Owner remote alert as session, Talk remote alert as dm
       const unhealthyOwner: NexusMember = { ...OWNER_REMOTE_MEMBER, presence: "not_responding" };
-      const unhealthyTalk: NexusMember = { ...TALK_REMOTE_ALICE, presence: "not_responding" };
+      const unhealthyTalk: NexusMember = { ...TALK_REMOTE_APPROVER, presence: "not_responding" };
       const h2 = makeHarness({ members: [unhealthyOwner, unhealthyTalk] });
       try {
         await h2.ui.store.refresh();
@@ -424,19 +424,19 @@ describe("Lens remote session unlock for Owner peer links", () => {
         const spyHealthOpen = vi.spyOn(h2.ui, "openConversation");
         const health = createAgentHealthSource(h2.ui);
         const alerts = health.getSnapshot();
-        const ownerAlert = alerts.find((a) => a.agent.name === "bravo@laptop")!;
-        const talkAlert = alerts.find((a) => a.agent.name === "alice@milan")!;
+        const ownerAlert = alerts.find((a) => a.agent.name === "checker@laptop")!;
+        const talkAlert = alerts.find((a) => a.agent.name === "approver@outpost")!;
         ownerAlert.open?.();
-        expect(spyHealthOpen).toHaveBeenLastCalledWith("session", "bravo@laptop", {
+        expect(spyHealthOpen).toHaveBeenLastCalledWith("session", "checker@laptop", {
           agentId: "a_shared",
           sessionId: "s_shared",
           node: "laptop",
         });
         talkAlert.open?.();
-        expect(spyHealthOpen).toHaveBeenLastCalledWith("dm", "alice@milan", {
-          agentId: "a_milan",
-          sessionId: "s_milan",
-          node: "milan",
+        expect(spyHealthOpen).toHaveBeenLastCalledWith("dm", "approver@outpost", {
+          agentId: "a_outpost",
+          sessionId: "s_outpost",
+          node: "outpost",
         });
         health.dispose();
       } finally {
@@ -500,12 +500,12 @@ describe("Lens remote session unlock for Owner peer links", () => {
     });
     try {
       await h.ui.store.refresh();
-      await h.ui.refreshSessionModelCatalog("bravo@laptop", lane);
-      const snap = h.ui.sessionModelSnapshot("bravo@laptop", lane);
+      await h.ui.refreshSessionModelCatalog("checker@laptop", lane);
+      const snap = h.ui.sessionModelSnapshot("checker@laptop", lane);
       const choice = snap.acpCatalog!.choices[0]!;
       const option = snap.acpCatalog!.options[0]!;
 
-      await h.ui.configureSessionOption("bravo@laptop", option, "low", lane);
+      await h.ui.configureSessionOption("checker@laptop", option, "low", lane);
       expect(h.invoke).toHaveBeenCalledWith(
         "configure_option",
         expect.objectContaining({
@@ -517,7 +517,7 @@ describe("Lens remote session unlock for Owner peer links", () => {
         }),
       );
 
-      await h.ui.configureSessionModel("bravo@laptop", choice, undefined, lane);
+      await h.ui.configureSessionModel("checker@laptop", choice, undefined, lane);
       expect(h.invoke).toHaveBeenCalledWith(
         "configure_model",
         expect.objectContaining({
@@ -584,7 +584,7 @@ describe("Lens remote session unlock for Owner peer links", () => {
         <Conversation
           params={{
             mode: "session",
-            target: "bravo@laptop",
+            target: "checker@laptop",
             gatewayUrl: GATEWAY_URL,
             agentId: "a_shared",
             sessionId: "s_shared",
@@ -612,11 +612,11 @@ describe("Lens remote session unlock for Owner peer links", () => {
         <Conversation
           params={{
             mode: "session",
-            target: "alice@milan",
+            target: "approver@outpost",
             gatewayUrl: GATEWAY_URL,
-            agentId: "a_milan",
-            sessionId: "s_milan",
-            node: "milan",
+            agentId: "a_outpost",
+            sessionId: "s_outpost",
+            node: "outpost",
           }}
           active={true}
           updateParams={vi.fn()}

@@ -7,7 +7,7 @@ import type {
   ChatProjectChoice,
 } from "@/ui/workbench/contracts";
 
-// T-969 (Owner, 2026-12-04): each window or pane that shows a session OWNS
+// each window or pane that shows a session OWNS
 // that session. A native Lens session pane therefore supplies its own Brief
 // and project actions through its contract, keyed to ITS session id, never to
 // whichever chat is current elsewhere.

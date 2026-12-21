@@ -1,12 +1,12 @@
 # Gateway Resolution Contract — standard-contract spec
 
-Status: RATIFIED (liv, 2026-07-04) · authored cara · gate ENFORCED on main (liv kill-test ALL PASS)
-Tracker row: C6 in `/home/developer/Projects/egregore-lens/internal/trackers/missing-contracts-hunt.md`
-Origin: the 4104 incident + harbor's 3-way ruling (Egregore LEADS, 2026-07-05).
-Gate implementation: IN BUILD on branch `cara/gateway-resolution`
+Status: RATIFIED (editor, 2026-07-04) · authored author · gate ENFORCED on main (editor kill-test ALL PASS)
+Tracker row: C6
+Origin: the 4104 incident + editor's 3-way ruling (Egregore LEADS, 2026-07-05).
+Gate implementation: IN BUILD on branch `author/gateway-resolution`
 (red tests first: `src-tauri/src-python/lens/plugin/tests/test_nexus_gateway_resolution.py`).
-> **Tracker** · row C6 · stage: **🟩 DONE** · spec: cara · build: cara
-> 🟩 ENFORCED — merged + liv kill-test (real SIGKILL, dead-pid skip, zero-restart re-resolution). Reference pattern for discovered services.
+> **Tracker** · row C6 · stage: **🟩 DONE** · spec: author · build: author
+> 🟩 ENFORCED — merged + editor kill-test (real SIGKILL, dead-pid skip, zero-restart re-resolution). Reference pattern for discovered services.
 > Hub: [00-index.md](./00-index.md) · Burn-down: [PROD-READINESS.md](./PROD-READINESS.md)
 
 ## 0. Decision — what owns this seam
@@ -33,7 +33,7 @@ Candidate inputs, in contract order:
    wins only while its health probe succeeds; a dead selection falls through
    without blocking auto-detection.
 3. `discovery` — `$NEXUS_HOME/gateway.json` (default
-   `~/.nexus/gateway.json`; harbor's liveness contract:
+   `~/.nexus/gateway.json`; editor's liveness contract:
    `{url, port, pid, instanceId, authMode}`, pid + health + remove-on-exit).
 4. `legacy` — `~/.config/egregore-lens/nexus.json`.
 
@@ -80,7 +80,7 @@ Candidate inputs, in contract order:
 
 ## 4. Sidecar complement (same ruling, other half)
 
-- Daemon side (nexus, harbor/blake): single-instance lock at boot — a second
+- Daemon side (nexus, editor/blake): single-instance lock at boot — a second
   spawn joins-by-refusing cleanly (exit 0, zero binds); no HTTP served until
   fully ready (no half-live window).
 - Supervisor side (`sidecar.py`): a sidecar process exiting rc=0 immediately
@@ -100,4 +100,4 @@ self-heals on failure.
 
 Bearer/auth resolution (unchanged); the daemon's own lock implementation
 (nexus repo); multi-gateway selection policy (single-gateway world until
-harbor says otherwise).
+editor says otherwise).

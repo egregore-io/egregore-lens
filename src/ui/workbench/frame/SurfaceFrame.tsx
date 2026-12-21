@@ -3,7 +3,7 @@
  * (docs/contracts/surface-frame.md). It provides the frame context the
  * surface declares its header into, draws the row (or leaves it to the right
  * rail's strip seat when the surface is alone in the rail) and the body.
- * Work-area panes always draw their own row (T-910).
+ * Work-area panes always draw their own row.
  */
 import {
   useEffect,
@@ -51,9 +51,9 @@ export type SurfaceFrameProps = Omit<HTMLAttributes<HTMLElement>, "title"> & {
   bodyStyle?: CSSProperties;
   /** Optional chrome rendered inside the frame section outside the scroll body (e.g., floating resize handles). */
   frameOverlay?: ReactNode;
-  /** v23 rail pair: Swap and × on the companion's row, before the capsule. */
+  /** rail pair: Swap and × on the companion's row, before the capsule. */
   companionControls?: ReactNode;
-  /** T-1460: desktop work-area tabs occupy the frame identity slot. */
+  /** desktop work-area tabs occupy the frame identity slot. */
   tabStrip?: ReactNode;
   /** Drawn in the row when the surface declares no identity of its own. */
   identityFallback?: ReactNode;
@@ -62,7 +62,7 @@ export type SurfaceFrameProps = Omit<HTMLAttributes<HTMLElement>, "title"> & {
   /** Drawn just before the row's corner capsule (the chat's Brief button). */
   beforeCapsule?: ReactNode;
   /**
-   * T-1827: Optional bounded keep-warm panels for tabbed panes. Panels stay in
+   * Optional bounded keep-warm panels for tabbed panes. Panels stay in
    * stable insertion order with per-panel SurfaceFrameContext; inactive warm
    * panels are hidden and inert while preserving React state and scroll offsets.
    */
@@ -138,7 +138,7 @@ function SurfaceWarmPanel({
         el.removeEventListener("scroll", onScroll, true);
         // Capture programmatic scrollTop writes (e.g. direct scrollTop = N) only
         // when still visible — reading scrollTop after hidden=true forces a full
-        // synchronous layout recalc on every tab/chat switch (T-1909).
+        // synchronous layout recalc on every tab/chat switch.
         if (!el.hidden && (el.scrollTop > 0 || el.scrollLeft > 0)) {
           record(el);
         }

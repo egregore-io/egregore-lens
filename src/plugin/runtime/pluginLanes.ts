@@ -1,8 +1,8 @@
 /**
- * `ctx.lanes`: a plugin's renderer door to the Lens event bus (T-1170).
+ * `ctx.lanes`: a plugin's renderer door to the Lens event bus.
  *
  * A plugin subscribes only to its own lanes and to lanes it lists in
- * `laneUses` (a declared dependency, Owner 2026-12-09). The backend checks the
+ * `laneUses` (a declared dependency). The backend checks the
  * same rule; this gate makes the mistake visible at the call site.
  */
 import {

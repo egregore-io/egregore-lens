@@ -2,11 +2,11 @@
 ticket-to-ticket links) from the command line.
 
     python3 -I lens_links.py list T-42
-    python3 -I lens_links.py --home /path/to/data --who quartz add-doc T-42 /abs/path/spec.md --label Spec
-    python3 -I lens_links.py --home /path/to/data --who quartz add-doc T-42 https://example.com/docs
+    python3 -I lens_links.py --home /path/to/data --who guest add-doc T-42 /abs/path/spec.md --label Spec
+    python3 -I lens_links.py --home /path/to/data --who guest add-doc T-42 https://example.com/docs
     python3 -I lens_links.py --home /path/to/data remove-doc doc_123456789abc
-    python3 -I lens_links.py --home /path/to/data --who quartz add-link T-242 blocked_by T-156
-    python3 -I lens_links.py --home /path/to/data update-link lnk_123456789abc relates_to --from T-242
+    python3 -I lens_links.py --home /path/to/data --who guest add-link T-42 blocked_by T-57
+    python3 -I lens_links.py --home /path/to/data update-link lnk_123456789abc relates_to --from T-42
     python3 -I lens_links.py --home /path/to/data remove-link lnk_123456789abc
 
 Errors are one line on stderr and a non-zero exit.
@@ -31,6 +31,7 @@ if __name__ == "__main__":
 
 from lens.appspace import resolve_lens_data_home
 from lens.domains.projects import board_lane
+from lens.stores import standalone_sqlite
 from lens.stores.action_board_schema import ensure_action_board_schema
 from lens.stores.action_column_rules import ColumnsCache, item_scope
 
@@ -359,28 +360,10 @@ def main(argv: list[str] | None = None) -> int:
     args = _parse(argv)
     handler, writes = _HANDLERS[args.command]
     try:
-        from lens.plugin.data import open_relational_handle
-
         home = (args.home or resolve_lens_data_home()).expanduser()
         path = home / "cache" / "ui-cache.sqlite3"
-        handle = open_relational_handle(
-            owner_plugin="core",
-            slug="ui-cache",
-            tables=("board_meta",),
-            durability="product",
-            storage_class="durable",
-            retention="keep",
-            path_override=path,
-        )
-        with closing(
-            handle.open(
-                mode="rw" if writes else "ro",
-                timeout=10.0,
-                isolation_level="",
-                journal_mode=None,
-                create=False,
-            )
-        ) as conn:
+        # Stdlib only: agents run this with a bare system python3 -I (no pydantic).
+        with closing(standalone_sqlite.open_existing(path, writes=writes)) as conn:
             if writes:
                 ensure_action_board_schema(conn)
                 board_lane.ensure_out_of_process_schema(conn)

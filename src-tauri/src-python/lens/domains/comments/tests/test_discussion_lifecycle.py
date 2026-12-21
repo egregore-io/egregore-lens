@@ -1,4 +1,4 @@
-"""Discussions follow their subject's lifecycle (Owner 2026-11-25).
+"""Discussions follow their subject's lifecycle.
 
 A ticket that is done or dropped (a decision decided or withdrawn) closes
 every open discussion on it in the same write; a closed discussion is
@@ -61,7 +61,7 @@ def closures(db: Any) -> dict[str, tuple[Any, ...]]:
 
 
 def thread_events(store: dict[str, Any]) -> list[tuple[str | None, str]]:
-    """Ticket and decision discussion changes, queued on the board lane (T-1170 B3)."""
+    """Ticket and decision discussion changes, queued on the board lane (B3)."""
     return [(p.get("threadId"), p["change"]) for _key, p in thread_changes(store["lane"])]
 
 
@@ -348,13 +348,13 @@ def test_replayed_agent_reply_does_not_reopen_a_decided_discussion(store):
     from lens.stores.comment_replies import append_agent_reply
     asked = decision(); thread = open_decision_thread(asked.id)
     with sqlite3.connect(store["db"]) as conn:
-        append_agent_reply(conn, thread.id, "triage", "triage", "Before", provider_id="fake", message_id="one")
+        append_agent_reply(conn, thread.id, "triager", "triager", "Before", provider_id="fake", message_id="one")
     run(action_decision_answer_impl(ActionDecisionAnswerArgs(id=asked.id, expected_revision=1, via="change", text="Yes"), _FakeHandle()))
     with sqlite3.connect(store["db"]) as conn:
-        assert append_agent_reply(conn, thread.id, "triage", "triage", "Before", provider_id="fake", message_id="one") is None
+        assert append_agent_reply(conn, thread.id, "triager", "triager", "Before", provider_id="fake", message_id="one") is None
     assert threads_of(decision_subject(asked.id))[thread.id].state == "closed"
     with sqlite3.connect(store["db"]) as conn:
-        assert append_agent_reply(conn, thread.id, "triage", "triage", "After", provider_id="fake", message_id="two")
+        assert append_agent_reply(conn, thread.id, "triager", "triager", "After", provider_id="fake", message_id="two")
     assert threads_of(decision_subject(asked.id))[thread.id].state == "open"
 
 
@@ -369,8 +369,8 @@ def test_board_close_item_closes_open_discussions_and_queues_thread_events(store
     store["events"].clear()
     store["lane"].clear()
 
-    board_store.close_item(item_id=done_task.id, actor="owner", actor_role="operator", outcome="done")
-    board_store.close_item(item_id=abandoned_task.id, actor="owner", actor_role="operator", outcome="abandoned")
+    board_store.close_item(item_id=done_task.id, actor="operator", actor_role="operator", outcome="done")
+    board_store.close_item(item_id=abandoned_task.id, actor="operator", actor_role="operator", outcome="abandoned")
 
     shown_done = threads_of(task_subject(done_task.id))
     assert {shown_done[t.id].state for t in (t1, t2)} == {"closed"}

@@ -1,17 +1,17 @@
 # Nerve Center: local document history (Story 1)
 
-Status: 🟦 RATIFIED by Bravo on 2026-11-24 at 737477d4 as the contract and
+Status: 🟦 RATIFIED by Reviewer on 2026-11-24 at 737477d4 as the contract and
 fixture baseline, not a working feature. (Earlier holds: 562f0085,
 2fc128fe, e051ac72, 234b95f0.) No implementation exists at ratification;
 later slices implement it one reviewed pin at a time, starting with the
-read-only pre-enrollment inventory (passed by Bravo at 07df00f9). Second pin:
+read-only pre-enrollment inventory (passed by Reviewer at 07df00f9). Second pin:
 set-up and enrollment with the restricted runner (section 4, "How it is
-built"), passed by Bravo at d14372fc. Third pin in build: the writer
+built"), passed by Reviewer at d14372fc. Third pin in build: the writer
 (`save_base`, `capture_save`, `capture_pending`; section 5.5a).
-Owner: Projects (triage). Reviewer: Bravo. Date: 2026-11-24.
+Owner: Projects (manager). Reviewer: Reviewer. Date: 2026-11-24.
 Registry: [00-index.md](./00-index.md) (row C45, reserved by this proposal).
-Plan: `/home/developer/.local/state/lens-projects-dev/projects/a1e99d5f62ff425297dff6ae99a220c3/plans/nerve-center-build-plan.md`
-(Story 1, and the section "Reviewer boundaries (Bravo, 2026-11-24)").
+Plan: `/home/operator/.local/state/lens-projects-dev/projects/a1e99d5f62ff425297dff6ae99a220c3/plans/nerve-center-build-plan.md`
+(Story 1, and the section "Reviewer boundaries (Reviewer, 2026-11-24)").
 
 This contract covers Story 1 only: git as the local history of one
 project's documents, and that history shown as a diff behind "updated" on a
@@ -48,8 +48,8 @@ recovery ([file-version-recovery.md](./file-version-recovery.md), C29), and
 not a backup of the data home. It changes no existing contract.
 
 The repository is an ordinary git repository: a plain `.git` at the root of
-the project's folder, which Owner, people and agents open in a terminal with
-`git log` and `git diff`. Owner chose this on 2026-11-24 over a hidden
+the project's folder, which Operator, people and agents open in a terminal with
+`git log` and `git diff`. Operator chose this on 2026-11-24 over a hidden
 repository kept to one side: "no, it should be A". People and agents may
 stage, commit, switch branches, merge, rebase, hold locks and install hooks
 there; Lens works around all of it and never fixes, undoes or overwrites it.
@@ -418,7 +418,7 @@ entries and reasons, the `.gitignore` files with SHA-256, and the absence of
 `.git` and of any leftover sibling. The baseline's writer is `unknown`,
 source `baseline`.
 
-**How it is built (second implementation pin, revised after Bravo's hold at aa05b964).**
+**How it is built (second implementation pin, revised after Reviewer's hold at aa05b964).**
 
 - The approval is for one folder. The digest (schema
   `lens.nerve_history.inventory.v3`) also binds the home's absolute path,
@@ -801,7 +801,7 @@ Author as in section 11; author time `saved_at_ms`; committer `Lens
 `Lens-Writer`, `Lens-Path`, `Lens-Action`, for people reading `git log`.
 Lens never reads them back as evidence.
 
-**Relation to the Files save.** Bravo ruled (2026-11-24) that Files may save
+**Relation to the Files save.** Reviewer ruled (2026-11-24) that Files may save
 existing user-authored Markdown pages under `plans/`, `docs/` and `reports/`
 of a project's verified home through a host-owned project-document admission
 (in build on `fix/file-save-without-live-agent-20261124`). That save is
@@ -1124,16 +1124,16 @@ Fixtures: `src-tauri/src-python/lens/domains/projects/tests/nerve_history_fixtur
 and `src/testing/fixtures/nerveCenter/tracking-set-cases.json`. Tests:
 `src-tauri/src-python/lens/domains/projects/tests/test_nerve_history_story1.py`,
 `src-tauri/src-python/lens/domains/projects/tests/test_nerve_history_setup_enroll.py`
-(the set-up and enrollment gate Bravo set after the inventory pin: independent
+(the set-up and enrollment gate Reviewer set after the inventory pin: independent
 git reads of tree and index, approval bound to the folder, a real second
 process holding the home lock, SIGKILL before and right after publication,
 the restricted runner against a poisoned caller; after his hold at aa05b964
 also birth time failed or unsupported, a stage that cannot be opened, the
 proof before the rename, one receipt per enrollment, the largest accepted
-enrollment), Bravo's controls `test_cp2_review_local.py` and
+enrollment), Reviewer's controls `test_cp2_review_local.py` and
 `test_cp2_identity.py`,
 `src-tauri/src-python/lens/domains/projects/tests/test_nerve_history_capture.py`
-(the writer gate Bravo set after CP2: save identity and order, one page one
+(the writer gate Reviewer set after CP2: save identity and order, one page one
 receipt, publication and contention, what survives an interruption), and
 `src/ui/extensions/project-wiki/nerveHistoryModel.test.ts`.
 
@@ -1201,7 +1201,7 @@ write lost in the C30 rename window; a power loss between a write and its
 sync; plumbing that rewrites `HEAD` between the lock re-check and the ref
 move (reported `unknown` afterwards, not prevented); what people's hooks do
 on their own commits; narrow-pane layout (checked in the app at 630 and 736
-px on a disposable project, never Owner's real folder).
+px on a disposable project, never Operator's real folder).
 
 ## 16. Silent-violation mode this kills
 

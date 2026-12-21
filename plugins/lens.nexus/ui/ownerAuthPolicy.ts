@@ -1,5 +1,5 @@
 /**
- * Easy-to-flip owner authentication & relay policies (T-1108 Part B Wave 3).
+ * Easy-to-flip owner authentication & relay policies (Part B Wave 3).
  * Changing any of these requires editing only this file.
  */
 

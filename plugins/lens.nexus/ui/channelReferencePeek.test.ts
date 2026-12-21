@@ -8,8 +8,8 @@ const scope = { gateway };
 const channelName = "design";
 
 async function fixture() {
-  let status = { connected: true, gatewayUrl: gateway, localOperatorName: "owner" };
-  const threads = vi.fn(async () => ({ threads: [{ name: channelName, members: ["alpha", "owner"], lastAt: null }] }));
+  let status = { connected: true, gatewayUrl: gateway, localOperatorName: "principal" };
+  const threads = vi.fn(async () => ({ threads: [{ name: channelName, members: ["sender", "principal"], lastAt: null }] }));
   const history = vi.fn<() => Promise<unknown>>().mockResolvedValue({ entries: [] });
   const invoke = vi.fn(async (verb: string, _args?: unknown) => {
     if (verb === "status") return status;
@@ -40,12 +40,12 @@ it("shows the latest two Gateway messages with the channel’s member count", as
   const { peek, history } = await fixture();
   history.mockResolvedValueOnce({ entries: [
     { from: "other", when: 1, body: "older", summary: null },
-    { from: "alpha", when: 2, body: "first", summary: " " },
-    { from: "owner", when: 3, body: "full message", summary: "second" },
+    { from: "sender", when: 2, body: "first", summary: " " },
+    { from: "principal", when: 3, body: "full message", summary: "second" },
   ] });
   expect(await peek()).toEqual({ type: "channel", name: channelName, members: 2, messages: [
-    { from: "alpha", when: 2, text: "first" },
-    { from: "owner", when: 3, text: "second" },
+    { from: "sender", when: 2, text: "first" },
+    { from: "principal", when: 3, text: "second" },
   ] });
 });
 
@@ -53,7 +53,7 @@ it("keeps a rejected history read and an unreadable latest message distinct from
   const { peek, history } = await fixture();
   history.mockRejectedValueOnce(new Error("Gateway unavailable"));
   expect(await peek()).toBeNull();
-  history.mockResolvedValueOnce({ entries: [{ from: "alpha", when: 1, body: "", summary: null }] });
+  history.mockResolvedValueOnce({ entries: [{ from: "sender", when: 1, body: "", summary: null }] });
   expect(await peek()).toBeNull();
 });
 
@@ -79,12 +79,12 @@ it.each(["disconnected", "channel removed", "operator switched", "Gateway switch
     } else if (change === "disconnected") {
       await update({ connected: false });
     } else if (change === "operator switched") {
-      await update({ localOperatorName: "alpha" });
+      await update({ localOperatorName: "sender" });
     } else {
       await update({ gatewayUrl: "http://gateway-b" });
       await update({ gatewayUrl: gateway });
     }
-    complete({ entries: [{ from: "alpha", when: 1, body: "previous visit", summary: null }] });
+    complete({ entries: [{ from: "sender", when: 1, body: "previous visit", summary: null }] });
     expect(await pending).toBeNull();
     expect(channel.index(scope)?.get(channelName)?.id).not.toBe(entry.id);
   },

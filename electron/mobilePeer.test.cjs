@@ -84,6 +84,29 @@ test("one ticket detail view fits across peers during a burst without holding se
   assert.equal(budget.count, 0);
 });
 
+test("phone DLQ Retry and X run as sends while this peer's ordinary slots are full", async () => {
+  const budget = { count: 0, bytes: 0 };
+  let free;
+  const held = new Promise(resolve => { free = resolve; });
+  const calls = [];
+  const peer = setup(command => {
+    calls.push(command);
+    return command.startsWith("nexus.dlq_") ? { count: 1 } : held;
+  }, budget);
+  for (let i = 0; i < 48; i++) peer.send({ type: "invoke", command: "nexus.members", id: String(i), args: {} });
+  peer.call("nexus.dlq_retry");
+  peer.call("nexus.dlq_discard");
+  await tick();
+  assert.deepEqual(calls.filter(command => command !== "nexus.members"), ["nexus.dlq_retry", "nexus.dlq_discard"]);
+  assert.deepEqual(peer.sent.map(frame => frame.envelope), [
+    { __lensInvokeResult: true, value: { count: 1 } },
+    { __lensInvokeResult: true, value: { count: 1 } },
+  ]);
+  free();
+  await tick();
+  peer.close();
+});
+
 test("logs bounded recovery codes, never client-supplied text or user data", t => {
   const info = t.mock.method(console, "info", () => {});
   const peer = setup(() => assert.fail("Unexpected invoke"));

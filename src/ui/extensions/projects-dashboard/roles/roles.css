@@ -1,5 +1,5 @@
 @layer lens-features {
-  /* --- Control Center · Roles tab (T-646, v27 cctab=roles) ------------- */
+  /* --- Control Center · Roles tab (cctab=roles) ------------- */
 
   .lens-roles-scope {
     container-type: inline-size;
@@ -816,7 +816,7 @@
 
   /* --- Switch confirmation ---------------------------------------------- */
 
-  /* A real modal (v27 rlSwitch): centred over a dimmed Agents page; the
+  /* A real modal (rlSwitch): centred over a dimmed Agents page; the
      head and the Cancel / Switch row stay put, only the body scrolls. */
   .lens-roles-dialog-backdrop {
     position: fixed;

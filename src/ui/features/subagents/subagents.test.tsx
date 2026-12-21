@@ -90,25 +90,25 @@ describe("subagents helpers", () => {
   it("deduplicates machine subagents across multi-project links by agentId/sessionId + subagent id", () => {
     const machine = dedupeMachineSubagents([
       {
-        agentId: "a_alpha",
-        sessionId: "s_alpha",
-        parentAgent: "Alpha",
+        agentId: "a_ace",
+        sessionId: "s_ace",
+        parentAgent: "Ace",
         subagents: [
           { id: "sub-1", who: "scout", task: "Scan repo", startedAt: 1000, model: "gpt-5", live: true },
         ],
       },
       {
-        agentId: "a_alpha",
-        sessionId: "s_alpha",
-        parentAgent: "Alpha",
+        agentId: "a_ace",
+        sessionId: "s_ace",
+        parentAgent: "Ace",
         subagents: [
           { id: "sub-1", who: "scout", task: "Scan repo", startedAt: 1000, model: "gpt-5", live: true },
         ],
       },
       {
-        agentId: "a_bravo",
-        sessionId: "s_bravo",
-        parentAgent: "Bravo",
+        agentId: "a_bot",
+        sessionId: "s_bot",
+        parentAgent: "Bot",
         subagents: [
           { id: "sub-1", who: "tester", task: "Run vitest", startedAt: 2000, live: true },
         ],
@@ -117,8 +117,8 @@ describe("subagents helpers", () => {
 
     expect(machine).toHaveLength(2);
     expect(machine.map((item) => `${item.parentAgent}:${item.who}`)).toEqual([
-      "Alpha:scout",
-      "Bravo:tester",
+      "Ace:scout",
+      "Bot:tester",
     ]);
   });
 });
@@ -144,7 +144,7 @@ describe("SubagentListPopover", () => {
         items={[
           {
             id: "sub-1",
-            parentAgent: "Alpha",
+            parentAgent: "Ace",
             who: "researcher",
             task: "Audit runtime bridge plumbing across all callers",
             model: "claude-sonnet-4-5",
@@ -164,7 +164,7 @@ describe("SubagentListPopover", () => {
 
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByText("researcher")).toBeTruthy();
-    expect(screen.getByText("Alpha")).toBeTruthy();
+    expect(screen.getByText("Ace")).toBeTruthy();
     expect(screen.getByText("claude-sonnet-4-5")).toBeTruthy();
     expect(screen.getByText("12s")).toBeTruthy();
     expect(

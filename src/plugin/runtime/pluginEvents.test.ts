@@ -52,7 +52,7 @@ describe("createPluginEvents", () => {
 });
 
 describe("retired fleet and pact streams", () => {
-  // The backend stopped emitting nexus:fleet (T-1170 B1 moved it to the
+  // The backend stopped emitting nexus:fleet (B1 moved it to the
   // lens.nexus/agents lane) and never emitted nexus:pact, so both streams were
   // dead wiring. events:fleet stays a capability (the agent-inventory seat).
   it("declaring events:fleet or events:pact alone wires no event stream", () => {
@@ -79,13 +79,13 @@ describe("createPluginEvents session stream", () => {
     events.on("session-stream", (event) => received.push(event));
     await Promise.resolve();
     handlers.get("nexus:session-stream")?.({
-      session: "osprey",
+      session: "organizer",
       op: "append_text",
       rowId: "m1",
       delta: "x",
     });
     expect(received).toEqual([
-      { session: "osprey", op: "append_text", rowId: "m1", delta: "x" },
+      { session: "organizer", op: "append_text", rowId: "m1", delta: "x" },
     ]);
   });
 });

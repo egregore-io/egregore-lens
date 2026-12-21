@@ -1,4 +1,4 @@
-"""The explicit-choice cut (Bravo 2026-11-24): what the reader may SUGGEST, never
+"""The explicit-choice cut: what the reader may SUGGEST, never
 apply. ``comments.recipients_list`` names the agents that replied on a thread
 (how each arrived, its stored author id and label, its newest reply time),
 with no identity binding: a reply never subscribes its author, so the
@@ -44,10 +44,10 @@ def test_repliers_name_who_replied_and_a_reply_subscribes_no_one(store):
     assert _receive("m-1", _message(content="Checked."))
     _script_reply(s["thread"].id, "nick")
     result = _recipients(s["thread"].id)
-    assert [(r.source, r.author_id) for r in result.repliers] == [("local_script", "nick"), ("relay", "a_triage")]
+    assert [(r.source, r.author_id) for r in result.repliers] == [("local_script", "nick"), ("relay", "a_triager")]
     assert all(not hasattr(r, "recipient") for r in result.repliers)
     # The thread's recipients are exactly the one registered before.
-    assert [row.recipient.target_id for row in result.recipients] == ["a_triage"]
+    assert [row.recipient.target_id for row in result.recipients] == ["a_triager"]
 
 
 def test_a_thread_with_no_replies_has_no_repliers(store):
@@ -60,4 +60,4 @@ def test_threads_list_names_the_newest_accepted_send(store):
     assert _threads(s["task"].id).last_sent is None
     _accepted(s)
     last = _threads(s["task"].id).last_sent
-    assert last is not None and last.recipient.target_id == "a_triage" and last.label == "triage"
+    assert last is not None and last.recipient.target_id == "a_triager" and last.label == "triager"

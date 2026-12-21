@@ -1,4 +1,4 @@
-"""T-1173: Gateway set in Nexus settings always wins over launch env, persists
+"""Gateway set in Nexus settings always wins over launch env, persists
 across restarts, never re-applies LENS_NEXUS_GATEWAY_URL over user choice, and
 keeps every bearer strictly bound to the Gateway it belongs to.
 """
@@ -63,7 +63,7 @@ def _make_backend(storage_path: Path) -> NexusBackend:
 
 
 def test_connect_in_settings_wins_over_env_and_persists_across_restart(monkeypatch, tmp_path):
-    """Exact T-1173 acceptance flow: Lens starts with LENS_NEXUS_GATEWAY_URL=:4199,
+    """Exact acceptance flow: Lens starts with LENS_NEXUS_GATEWAY_URL=:4199,
     user enters http://127.0.0.1:4100 and presses Connect; it connects to :4100
     immediately and stays on :4100 after a restart with the env var still set."""
     storage_path = tmp_path / "plugins" / "lens.nexus" / "storage.json"

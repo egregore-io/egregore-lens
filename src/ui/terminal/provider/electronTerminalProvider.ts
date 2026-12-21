@@ -24,7 +24,7 @@ type TerminalFrame = {
 };
 
 /**
- * Local shells are spawned by Lens main from a named profile (T-975 L1): the renderer names
+ * Local shells are spawned by Lens main from a named profile (L1): the renderer names
  * the profile and the folder, never the program, argv or env. `writable`/`resizePty` stay
  * pane-side gates only; main decides its own authority.
  */

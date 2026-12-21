@@ -1,4 +1,4 @@
-/* Nexus Manager v5. Lens tokens only. */
+/* Nexus Manager revision 5. Lens tokens only. */
 .nx-readings {
   display: grid;
   min-width: 0;
@@ -199,7 +199,7 @@
   color: var(--lens-text-primary);
   cursor: pointer;
 }
-/* v5 Read aloud: the label sits inline before its control (.detail .formset label). */
+/* Read aloud: the label sits inline before its control (.detail.formset label). */
 .nx-read-aloud .nx-formset > .nx-field {
   display: flex;
   align-items: center;

@@ -60,14 +60,14 @@ describe("Nerve Center home search through the backend", () => {
       status: "ready",
       ...capped,
       results: [
-        { slug: "close-brief", title: "Close brief", snippet: "Closes T-603 once Bravo passes it", kind: "docs", path: brief.path, match: "body", section: "briefs", line: 9 },
+        { slug: "close-brief", title: "Close brief", snippet: "Closes T-603 once Bot passes it", kind: "docs", path: brief.path, match: "body", section: "briefs", line: 9 },
         { slug: "v7", title: "v7 plan", snippet: "plans", kind: "plans", path: plan.path, match: "title", section: "plans", line: null },
       ],
     };
     renderHome();
     fireEvent.change(screen.getByRole("searchbox", { name: "Search pages" }), { target: { value: "T-603" } });
     const rows = within(screen.getByRole("list", { name: "All pages" })).getAllByRole("button");
-    expect(rows[0].textContent).toContain("Closes T-603 once Bravo passes it");
+    expect(rows[0].textContent).toContain("Closes T-603 once Bot passes it");
     expect(rows[1].querySelector(".lens-nerve-row-snippet")).toBeNull();
     expect(screen.getByText("More pages may match. Add a word to narrow the search.")).toBeTruthy();
   });

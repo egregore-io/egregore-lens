@@ -3,7 +3,7 @@ import type { ComponentProps } from "react";
 import { HoverCard as HoverCardPrimitive } from "radix-ui";
 import { cn } from "@/lib/utils";
 
-// The base hover primitive (Owner 2026-07-05): ANY rich hover surface — agent
+// The base hover primitive: ANY rich hover surface — agent
 // profile cards, artifact previews, link peeks — rides this one behavior:
 // open intent delay, leave grace (pointer can travel into the card),
 // viewport-aware positioning via Radix collision handling, portal rendering,

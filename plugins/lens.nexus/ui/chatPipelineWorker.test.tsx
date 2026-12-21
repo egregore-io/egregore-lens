@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-1909: Async chat pipeline Web Worker, paint-only local cache, O(n log n)
+// Async chat pipeline Web Worker, paint-only local cache, O(n log n)
 // relative-order LIS, ~6 ms yielded main-thread commit slices, mobile
 // unsettled-reply turn-order stability, and <50 ms large-chat perf gate.
 import { cleanup, render, screen } from "@testing-library/react";
@@ -43,9 +43,9 @@ function makeRow(
   return {
     key: `row:${id}`,
     messageId: id,
-    author: extra.mine ? "owner" : "Timber",
+    author: extra.mine ? "principal" : "Designer",
     authorKind: extra.mine ? "human" : "agent",
-    sessionId: "s_bea62bf8",
+    sessionId: "s_helper62bf8",
     mine: Boolean(extra.mine),
     body,
     when,
@@ -62,8 +62,8 @@ function makeLargeToolFixture(count = 188): NexusConversationRow[] {
     rows.push(
       makeRow(`m_${i}`, isTool ? "" : `Message body ${i}`, when, {
         rowSource: "pact",
-        order: { kind: "pact", fileIdentity: "pact:timber", revision: i + 1, ordinal: i },
-        pactOrder: { kind: "pact", fileIdentity: "pact:timber", revision: i + 1, ordinal: i },
+        order: { kind: "pact", fileIdentity: "pact:designer", revision: i + 1, ordinal: i },
+        pactOrder: { kind: "pact", fileIdentity: "pact:designer", revision: i + 1, ordinal: i },
         ...(isTool
           ? {
               tool: {
@@ -205,14 +205,14 @@ describe("async chat pipeline, paint-only cache, and turn ordering", () => {
     const secondBatch = Array.from({ length: 12 }, (_, i) => makeRow(`r2_${i}`, `v2-${i}`, i + 100));
 
     const p1 = client.prepareCacheWrite({
-      sessionKey: "session:timber",
+      sessionKey: "session:designer",
       existing: [],
       live: firstBatch,
       mode: "replace",
       limit: 50,
     });
     const p2 = client.prepareCacheWrite({
-      sessionKey: "session:timber",
+      sessionKey: "session:designer",
       existing: [],
       live: secondBatch,
       mode: "replace",
@@ -220,7 +220,7 @@ describe("async chat pipeline, paint-only cache, and turn ordering", () => {
     });
 
     // Superseding revision 1 must emit an explicit cancel frame to the worker.
-    expect(posted.some((m) => m.type === "cancel" && m.sessionKey === "session:timber" && m.upToRevision === 1)).toBe(true);
+    expect(posted.some((m) => m.type === "cancel" && m.sessionKey === "session:designer" && m.upToRevision === 1)).toBe(true);
 
     flushWorker();
 
@@ -425,7 +425,7 @@ describe("async chat pipeline, paint-only cache, and turn ordering", () => {
     const cache = new LocalChatCache(null, { limit: 50, writeDebounceMs: 0, pipeline: client });
     const viewer = {
       gatewayUrl: "http://127.0.0.1:4100",
-      localOperatorName: "owner",
+      localOperatorName: "principal",
       localOperatorProject: "default",
     };
     stringifySpy.mockClear();
@@ -488,8 +488,8 @@ describe("async chat pipeline, paint-only cache, and turn ordering", () => {
       mine: true,
       clientMessageId: "cm_1",
       rowSource: "pact",
-      order: { kind: "pact", fileIdentity: "pact:triage", revision: 10, ordinal: 10 },
-      pactOrder: { kind: "pact", fileIdentity: "pact:triage", revision: 10, ordinal: 10 },
+      order: { kind: "pact", fileIdentity: "pact:coordinator", revision: 10, ordinal: 10 },
+      pactOrder: { kind: "pact", fileIdentity: "pact:coordinator", revision: 10, ordinal: 10 },
     });
     const reply1Unsettled = makeRow("reply1", "Watch Dogs explanation...", 2000, {
       mine: false,
@@ -499,35 +499,35 @@ describe("async chat pipeline, paint-only cache, and turn ordering", () => {
 
     const orderedBeforeSecondPrompt = orderConversationRows([msg1, reply1Unsettled]);
     expect(orderedBeforeSecondPrompt.map((r) => r.messageId)).toEqual(["msg1", "reply1"]);
-    const audit1 = auditor.observe(orderedBeforeSecondPrompt, { session: "triage", harness: "claude" });
+    const audit1 = auditor.observe(orderedBeforeSecondPrompt, { session: "coordinator", harness: "claude" });
     expect(audit1.every((e) => e.moved_by === 0)).toBe(true);
 
-    // Step 2: Owner sends msg2 while triage is working; msg2 gets transcript/PACT
+    // Step 2: Operator sends msg2 while manager is working; msg2 gets transcript/PACT
     // confirmation BEFORE reply1 settles in PACT. msg2 must stay BELOW reply1.
     const msg2Confirmed = makeRow("msg2", "But I thought we were logging...", 3000, {
       mine: true,
       clientMessageId: "cm_2",
       rowSource: "pact",
       order: { kind: "transcript", index: 12, tsMs: 3000 },
-      pactOrder: { kind: "pact", fileIdentity: "pact:triage", revision: 12, ordinal: 12 },
+      pactOrder: { kind: "pact", fileIdentity: "pact:coordinator", revision: 12, ordinal: 12 },
     });
 
     const orderedAfterSecondPrompt = orderConversationRows([msg1, reply1Unsettled, msg2Confirmed]);
     expect(orderedAfterSecondPrompt.map((r) => r.messageId)).toEqual(["msg1", "reply1", "msg2"]);
-    const audit2 = auditor.observe(orderedAfterSecondPrompt, { session: "triage", harness: "claude" });
+    const audit2 = auditor.observe(orderedAfterSecondPrompt, { session: "coordinator", harness: "claude" });
     expect(audit2.every((e) => e.moved_by === 0)).toBe(true);
 
     // Step 3: reply1 settles in PACT at ordinal 11 -> zero visible rows move!
     const reply1Settled = makeRow("reply1", "Watch Dogs explanation...", 2000, {
       mine: false,
       rowSource: "pact",
-      order: { kind: "pact", fileIdentity: "pact:triage", revision: 11, ordinal: 11 },
-      pactOrder: { kind: "pact", fileIdentity: "pact:triage", revision: 11, ordinal: 11 },
+      order: { kind: "pact", fileIdentity: "pact:coordinator", revision: 11, ordinal: 11 },
+      pactOrder: { kind: "pact", fileIdentity: "pact:coordinator", revision: 11, ordinal: 11 },
     });
 
     const orderedAfterReplySettles = orderConversationRows([msg1, reply1Settled, msg2Confirmed]);
     expect(orderedAfterReplySettles.map((r) => r.messageId)).toEqual(["msg1", "reply1", "msg2"]);
-    const audit3 = auditor.observe(orderedAfterReplySettles, { session: "triage", harness: "claude" });
+    const audit3 = auditor.observe(orderedAfterReplySettles, { session: "coordinator", harness: "claude" });
     expect(audit3.every((e) => e.moved_by === 0)).toBe(true);
     expect(audit3.every((e) => e.stepMovedBy === 0)).toBe(true);
   });
@@ -537,14 +537,14 @@ describe("async chat pipeline, paint-only cache, and turn ordering", () => {
     const cache = new LocalChatCache(null, { limit: 50, writeDebounceMs: 120 });
     const viewer = {
       gatewayUrl: "http://127.0.0.1:4100",
-      localOperatorName: "owner",
+      localOperatorName: "principal",
       localOperatorProject: "default",
     };
     const scope = {
       mode: "session" as const,
-      target: "Timber",
-      agentId: "a_timber",
-      sessionId: "s_bea62bf8",
+      target: "Designer",
+      agentId: "a_designer",
+      sessionId: "s_helper62bf8",
     };
 
     const start = performance.now();

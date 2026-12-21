@@ -186,13 +186,13 @@ describe("G8 phone and mobile UI polish", () => {
       <PhoneAgentTitle
         agent={{ key: "k1", subtitle: "Claude Code · held", settings: <span>Settings</span> }}
         surfaceId="s1"
-        title="rover"
-        identity={{ title: "rover" }}
+        title="scout"
+        identity={{ title: "scout" }}
         files={vi.fn()}
         tabs={vi.fn()}
       />,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Agent settings: rover" }));
+    fireEvent.click(screen.getByRole("button", { name: "Agent settings: scout" }));
     expect(screen.getByText("Claude Code · Paused")).toBeTruthy();
     expect(screen.queryByText(/held/)).toBeNull();
   });

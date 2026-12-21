@@ -175,10 +175,10 @@ test("tabbed right region renders the active tab surface", () => {
   assert.ok(!markup.includes('aria-label="Expand"'));
 });
 
-// T-910 (replaces "a lone main surface seats its row in the app header"):
+// (replaces "a lone main surface seats its row in the app header"):
 // every work-area pane, alone or split, draws its own tab strip and then its
-// row in the tile (main-v3); nothing is seated in the app header any more.
-// T-910 r2 (Owner: "by default tabs don't show on main"): a lone main pane
+// row in the tile (main design); nothing is seated in the app header any more.
+// (Operator: "by default tabs don't show on main"): a lone main pane
 // draws its own row in the tile and no tab strip.
 test("a lone main pane draws its own row in the tile, and no tab strip", () => {
   const ids = createIdFactory();

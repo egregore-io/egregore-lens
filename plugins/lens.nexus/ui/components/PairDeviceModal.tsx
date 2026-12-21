@@ -1,4 +1,4 @@
-// Pair a device (v5 pair + pair-confirm): a centred step page. Issues a
+// Pair a device (pair + pair-confirm): a centred step page. Issues a
 // pairing code once remote access can reach this machine, waits for the
 // device, then compares codes and approves it with the chosen access.
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -111,7 +111,7 @@ export async function approveWithAccess(
   };
 }
 
-/** Step 2 of pairing (v5 pair-confirm): compare the number, pick access, approve. */
+/** Step 2 of pairing (pair-confirm): compare the number, pick access, approve. */
 export function CompareCodeStep({
   enrollment,
   busy,

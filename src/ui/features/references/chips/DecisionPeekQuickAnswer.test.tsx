@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /**
- * T-1431: Decision chip quick answers deliver C43 outcomes to the requester.
- * Covers confirmed answers (linked + T-1438 direct roster), unreachable askers,
+ * Decision chip quick answers deliver C43 outcomes to the requester.
+ * Covers confirmed answers (linked + direct roster), unreachable askers,
  * revision conflicts, peek close during write, failed notifications + retry
  * without double sends, runtime replacement, and reopen.
  */
@@ -28,12 +28,12 @@ const linkedTarget = {
 };
 
 const directReviewerTarget = {
-  linkId: '["direct-agent:lens.nexus","http://127.0.0.1:4100","[\\"agt_rover\\",null]"]',
-  label: "rover",
+  linkId: '["direct-agent:lens.nexus","http://127.0.0.1:4100","[\\"agt_scout\\",null]"]',
+  label: "scout",
   state: "online" as const,
   unlinked: true,
-  direct: { providerId: "lens.nexus", gatewayUrl: "http://127.0.0.1:4100", agentId: "agt_rover", node: null },
-  recipient: { projectId: "", kind: "direct-agent:lens.nexus", source: "http://127.0.0.1:4100", targetId: '["agt_rover",null]' },
+  direct: { providerId: "lens.nexus", gatewayUrl: "http://127.0.0.1:4100", agentId: "agt_scout", node: null },
+  recipient: { projectId: "", kind: "direct-agent:lens.nexus", source: "http://127.0.0.1:4100", targetId: '["agt_scout",null]' },
 };
 
 const baseDecision = {
@@ -184,14 +184,14 @@ describe("decision chip quick-answer outcome delivery", () => {
 
   it("delivers unlinked live rosterTargets and reports unreachable askers without calling prepare", async () => {
     // 1. Live unlinked headed agent in rosterTargets
-    const reviewerDecision = { ...baseDecision, id: "decision-32", ref: "D-32", asker: { kind: "agent" as const, id: "rover" } };
+    const reviewerDecision = { ...baseDecision, id: "decision-32", ref: "D-32", asker: { kind: "agent" as const, id: "scout" } };
     const api1 = setupRuntime(reviewerDecision);
-    const send = vi.fn(async () => ({ status: "accepted" as const, providerId: "lens.nexus", messageId: "m-rover" }));
+    const send = vi.fn(async () => ({ status: "accepted" as const, providerId: "lens.nexus", messageId: "m-scout" }));
     deliveryState.current = makeDelivery(send, { targets: [], rosterTargets: [directReviewerTarget], ownerLinkId: directReviewerTarget.linkId });
 
     const view = render(<PeekView alias="D-32" />);
     fireEvent.click(await screen.findByRole("button", { name: /Ship now/ }));
-    await waitFor(() => expect(screen.getByText("Sent to rover.")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("Sent to scout.")).toBeTruthy());
     expect(send).toHaveBeenCalledWith(directReviewerTarget, expect.objectContaining({ key: "lens-decision-outcome:out-31" }));
     expect(api1.prepareDecisionOutcome).toHaveBeenCalledTimes(1);
     view.unmount();

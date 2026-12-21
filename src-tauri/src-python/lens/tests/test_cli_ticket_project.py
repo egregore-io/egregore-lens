@@ -1,4 +1,4 @@
-"""Unit tests for T-1673: CLI ticket project default & display name resolution."""
+"""Unit tests for CLI ticket project default & display name resolution."""
 from __future__ import annotations
 
 import asyncio

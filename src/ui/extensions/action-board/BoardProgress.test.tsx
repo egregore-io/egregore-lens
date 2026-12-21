@@ -9,13 +9,13 @@ import type { BoardLink } from "@/runtime/types/projects";
 
 const ticket: ActionItem = {
   ...EMPTY_DRAFT, id: "a", title: "Read", status: "in_review", createdAt: 1, updatedAt: 1,
-  assignee: { type: "profile", id: "bravo" },
+  assignee: { type: "profile", id: "bot" },
 };
-const review = { roundRef: "round-4", round: 4, reviewerId: "runner", verdict: "PASS" };
+const review = { roundRef: "round-4", round: 4, reviewerId: "tester", verdict: "PASS" };
 afterEach(cleanup);
 
 it("keeps the update age on hover instead of repeating the card's age", () => {
-  const item: ActionItem = { ...ticket, latestUpdate: { id: "u", kind: "note", body: "Testing now", author: "bravo", auto: false, createdAt: Date.now() } };
+  const item: ActionItem = { ...ticket, latestUpdate: { id: "u", kind: "note", body: "Testing now", author: "bot", auto: false, createdAt: Date.now() } };
   const {container, rerender} = render(<BoardProgress item={item} card />);
   expect(screen.getByTitle("Testing now · now").textContent).toBe("Testing now");
   expect(container.querySelector(".lens-board-update small")).toBeNull();
@@ -30,7 +30,7 @@ function work(toType: string, toRef: string, patch: Partial<BoardLink> = {}): Bo
 
 it("uses the latest active typed work links instead of stale metadata, with no paths in the card", () => {
   const item = { ...ticket, egregoreProjectId: "project", metadata: { pin:"badbad", current_step:"tested" },
-    boardLinks: [work("branch","fix/my-branch"), work("worktree","/work/bravo/my-folder"),
+    boardLinks: [work("branch","fix/my-branch"), work("worktree","/work/bot/my-folder"),
       work("pin","0123456789", { updatedAt: 3 }), work("pin","deadbeef"), work("pin","feedface",{fromId:"other"}),
       work("merge_commit","abcdef12",{state:"superseded"})] };
   const {container, rerender} = render(<BoardProgress item={item}/>);
@@ -60,9 +60,9 @@ it("shows the current linked reviewer alongside the assignee on both card layout
     <Owner item={item} reviewing />
   </>;
   const view = render(faces({ ...ticket, activeReview: review }));
-  expect(screen.getAllByTitle("Reviewer (linked): runner")).toHaveLength(2);
+  expect(screen.getAllByTitle("Reviewer (linked): tester")).toHaveLength(2);
   view.rerender(faces({ ...ticket, activeReview: { ...review, reviewerId: "triage" } }));
-  expect(screen.queryByTitle("Reviewer (linked): runner")).toBeNull();
+  expect(screen.queryByTitle("Reviewer (linked): tester")).toBeNull();
   expect(screen.getAllByTitle("Reviewer (linked): triage")).toHaveLength(2);
   view.rerender(faces(ticket));
   expect(document.querySelector("[data-reviewer-link]")).toBeNull();

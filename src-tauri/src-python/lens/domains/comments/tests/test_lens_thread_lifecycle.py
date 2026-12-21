@@ -37,7 +37,7 @@ def test_list_names_each_discussion_with_state_title_count_and_last_entry(store)
     work = task()
     plan, empty = open_thread(work.id), open_thread(work.id)
     append(plan.id, "First")
-    cli(store["home"], "reply", f"{work.ref}/{plan.ref}", "Second", who="beacon")
+    cli(store["home"], "reply", f"{work.ref}/{plan.ref}", "Second", who="auditor")
     result = cli(store["home"], "list", work.ref)
     assert result.returncode == 0, result.stderr
     lines = result.stdout.splitlines()
@@ -45,7 +45,7 @@ def test_list_names_each_discussion_with_state_title_count_and_last_entry(store)
     by_id = {line.split("\t")[0]: line.split("\t") for line in lines}
     first = by_id[f"{work.ref}/{plan.ref}"]
     assert first[1:4] == ["open", "(untitled)", "2 entries"]
-    assert first[4].startswith("last ") and first[4].endswith(" by beacon")
+    assert first[4].startswith("last ") and first[4].endswith(" by auditor")
     assert by_id[f"{work.ref}/{empty.ref}"][1:] == ["open", "(untitled)", "0 entries", "no entries"]
 
 
@@ -83,7 +83,7 @@ def test_open_writes_the_same_thread_lens_writes_and_prints_its_id(store) -> Non
     (ours,), (theirs,) = (rows(store["db"], "SELECT subject_json, subject_version FROM comment_threads WHERE id = ?", t)
                           for t in (opened.id, lens_made.id))
     assert ours == theirs
-    reply = cli(store["home"], "reply", discussion, "On it", who="beacon")
+    reply = cli(store["home"], "reply", discussion, "On it", who="auditor")
     assert reply.returncode == 0, reply.stderr
 
 
@@ -110,7 +110,7 @@ def test_reply_on_a_closed_discussion_names_the_reason(store) -> None:
     work = task()
     thread = open_thread(work.id)
     move(work.id, "done")
-    error = one_line_error(cli(store["home"], "reply", f"{work.ref}/{thread.ref}", "Late", who="beacon"))
+    error = one_line_error(cli(store["home"], "reply", f"{work.ref}/{thread.ref}", "Late", who="auditor"))
     assert error.startswith(f"{work.ref}/{thread.ref} is closed (ticket done)")
 
 
@@ -120,7 +120,7 @@ def test_reply_refuses_an_open_discussion_on_a_ticket_already_done(store) -> Non
     thread = open_thread(work.id)
     with closing(sqlite3.connect(store["db"])) as conn, conn:
         conn.execute("UPDATE action_items SET status = 'done' WHERE id = ?", (work.id,))
-    error = one_line_error(cli(store["home"], "reply", f"{work.ref}/{thread.ref}", "Late", who="beacon"))
+    error = one_line_error(cli(store["home"], "reply", f"{work.ref}/{thread.ref}", "Late", who="auditor"))
     assert error.startswith(f"{work.ref} is done")
     assert rows(store["db"], "SELECT COUNT(*) FROM comment_entries") == [(0,)]
 
@@ -128,7 +128,7 @@ def test_reply_refuses_an_open_discussion_on_a_ticket_already_done(store) -> Non
 def test_reply_still_needs_a_discussion_id_and_says_how_to_find_one(store) -> None:
     work = task()
     open_thread(work.id)
-    error = one_line_error(cli(store["home"], "reply", work.ref, "hello", who="beacon"))
+    error = one_line_error(cli(store["home"], "reply", work.ref, "hello", who="auditor"))
     assert error == f"Name a discussion, like {work.ref}/TH-1; list them with: list {work.ref}"
 
 

@@ -1,6 +1,6 @@
 # Session brief telemetry
 
-Status: IN BUILD. Owner: Bravo. Requirement: Owner, 2026-09-10.
+Status: IN BUILD. Owner: Reviewer. Requirement: Operator, 2026-09-10.
 
 The brief is a projection, not a telemetry source. Nexus's canonical runtime
 report supplies model evidence, scoped usage, effective context and account
@@ -97,7 +97,7 @@ contract is not labeled live-enabled.
 
 The `runtime.last-response-usage.json` fixture is byte-identical to Nexus's
 contract fixture (SHA256
-`554817355c7de2cfff7f3e4ab5ec8ed49b2ada95b2b1a60bee3053f3b4e9b5ce`).
+`554817355c7de2cfff7f3e4ab5ec8ed49b2developer95b2b1a60bee3053f3b4e9b5ce`).
 The separate `runtime.last-prompt-usage.json` fixture matches Nexus SHA256
 `24939980078b4b476f6ca8fe0deae64a86e8d3fef4ca48f4b4471cf974a21cd7`.
 The pre-update Python SDK/bridge and snapshot parser reject this unknown scope;

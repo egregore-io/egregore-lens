@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-1755: Chats stay visible during a Gateway restart (desktop and phone):
+// Chats stay visible during a Gateway restart (desktop and phone):
 // local cache of the last K messages, marked as cached while offline/loading,
 // then reconciled cleanly by message id with zero duplicates, zero reordering,
 // and edits/deletes applied.
@@ -49,14 +49,14 @@ vi.mock("@/lib/phoneCache", () => ({
 }));
 
 const gateway = "http://127.0.0.1:4100";
-const authority = { agentId: "a_vector", sessionId: "s_vector", gatewayUrl: gateway };
-const member = { ...authority, name: "vector", agent: "claude", presence: "online" };
+const authority = { agentId: "a_checker", sessionId: "s_checker", gatewayUrl: gateway };
+const member = { ...authority, name: "checker", agent: "claude", presence: "online" };
 const baseViewer: NexusStatus = {
   configured: true,
   connected: true,
   gatewayUrl: gateway,
   recordingMode: "gateway",
-  localOperatorName: "owner",
+  localOperatorName: "principal",
   localOperatorProject: "default",
   writeAuthenticated: true,
   sourceGeneration: "gen-1",
@@ -74,14 +74,14 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function row(id: string, body: string, when = 1, author = "vector"): NexusConversationRow {
+function row(id: string, body: string, when = 1, author = "checker"): NexusConversationRow {
   return {
     key: `row:${id}`,
     messageId: id,
     author,
-    authorKind: author === "owner" ? "human" : "agent",
+    authorKind: author === "principal" ? "human" : "agent",
     sessionId: null,
-    mine: author === "owner",
+    mine: author === "principal",
     body,
     when,
   };
@@ -145,14 +145,14 @@ vi.mock("@/ui/features/chat/ChatPanel", () => ({
 function createHarness() {
   const diskCache = new Map<string, Record<string, unknown>>();
   let status: NexusStatus = { ...baseViewer };
-  let sessionEvents = [streamEvent("m1", "hello from vector", 1), streamEvent("m2", "second message", 2)];
+  let sessionEvents = [streamEvent("m1", "hello from checker", 1), streamEvent("m2", "second message", 2)];
   let dmEntries = [
-    { messageId: "dm-1", from: "vector", when: 1, body: "dm first" },
-    { messageId: "dm-2", from: "owner", when: 2, body: "dm reply" },
+    { messageId: "dm-1", from: "checker", when: 1, body: "dm first" },
+    { messageId: "dm-2", from: "principal", when: 2, body: "dm reply" },
   ];
   let threadEntries = [
-    { messageId: "th-1", from: "vector", when: 1, body: "channel hello" },
-    { messageId: "th-2", from: "triage", when: 2, body: "channel update" },
+    { messageId: "th-1", from: "checker", when: 1, body: "channel hello" },
+    { messageId: "th-2", from: "coordinator", when: 2, body: "channel update" },
   ];
   let gatewayDown = false;
   let mobileDisconnectError = false;
@@ -176,7 +176,7 @@ function createHarness() {
         updatedAt: Date.now(),
         viewer: {
           gatewayUrl: gateway,
-          localOperatorName: status.localOperatorName ?? "owner",
+          localOperatorName: status.localOperatorName ?? "principal",
           localOperatorProject: status.localOperatorProject ?? "default",
         },
         messages: list,
@@ -293,7 +293,7 @@ describe("local chat cache and reconciliation", () => {
     });
     const viewer = {
       gatewayUrl: gateway,
-      localOperatorName: "owner",
+      localOperatorName: "principal",
       localOperatorProject: "default",
     };
     const rows = Array.from({ length: 70 }, (_, idx) => row(`m${idx}`, `msg ${idx}`, idx));
@@ -318,7 +318,7 @@ describe("local chat cache and reconciliation", () => {
     const Conversation = makeConversation(h.ui);
     render(
       <Conversation
-        params={{ mode: "session", target: "vector", ...authority }}
+        params={{ mode: "session", target: "checker", ...authority }}
         active
         updateParams={() => {}}
       />,
@@ -326,7 +326,7 @@ describe("local chat cache and reconciliation", () => {
 
     await waitFor(() => {
       expect(screen.getAllByTestId("mock-chat-message").map((n) => n.textContent)).toEqual([
-        "hello from vector",
+        "hello from checker",
         "second message",
       ]);
     });
@@ -341,18 +341,18 @@ describe("local chat cache and reconciliation", () => {
     expect(h.ui.store.getSnapshot().gatewayOffline).toBe(true);
     // Messages stay visible throughout the restart and are clearly marked as cached.
     expect(screen.getAllByTestId("mock-chat-message").map((n) => n.textContent)).toEqual([
-      "hello from vector",
+      "hello from checker",
       "second message",
     ]);
     expect(screen.getByTestId("nexus-cached-history-banner").textContent).toMatch(/Cached/i);
-    // T-1810: desktop has no phone link to wait for: the cached chat stays read-only.
+    // desktop has no phone link to wait for: the cached chat stays read-only.
     expect(screen.getByTestId("mock-chat-panel").dataset.hasComposer).toBe("false");
 
     // Gateway comes back with a rotated sourceGeneration ("gen-2"), one edited message, and one new message.
     h.setGatewayDown(false);
     h.setStatus({ ...baseViewer, sourceGeneration: "gen-2" });
     h.setSessionEvents([
-      streamEvent("m1", "hello from vector", 1),
+      streamEvent("m1", "hello from checker", 1),
       streamEvent("m2", "second message (edited)", 2),
       streamEvent("m3", "reply after restart", 3),
     ]);
@@ -363,7 +363,7 @@ describe("local chat cache and reconciliation", () => {
     expect(h.ui.store.getSnapshot().gatewayOffline).toBe(false);
     await waitFor(() => {
       expect(screen.getAllByTestId("mock-chat-message").map((n) => n.textContent)).toEqual([
-        "hello from vector",
+        "hello from checker",
         "second message (edited)",
         "reply after restart",
       ]);
@@ -375,18 +375,18 @@ describe("local chat cache and reconciliation", () => {
   it("Desktop DM acceptance: cached DM shows instantly on open (marked cached), stays visible during Gateway restart, and reconciles edits/deletes on recovery", async () => {
     const h = createHarness();
     // Pre-populate Lens's own disk cache (simulating a previously opened DM).
-    const dmKey = conversationCacheKey({ mode: "dm", target: "vector", agentId: authority.agentId });
+    const dmKey = conversationCacheKey({ mode: "dm", target: "checker", agentId: authority.agentId });
     h.diskCache.set(`${gateway}\0dm\0${dmKey}`, {
       cached: true,
       kind: "dm",
       conversationKey: dmKey,
-      target: "vector",
+      target: "checker",
       agentId: authority.agentId,
       updatedAt: Date.now() - 5000,
-      viewer: { gatewayUrl: gateway, localOperatorName: "owner", localOperatorProject: "default" },
+      viewer: { gatewayUrl: gateway, localOperatorName: "principal", localOperatorProject: "default" },
       messages: [
-        row("dm-1", "dm cached old", 1, "vector"),
-        row("dm-deleted", "deleted while offline", 2, "vector"),
+        row("dm-1", "dm cached old", 1, "checker"),
+        row("dm-deleted", "deleted while offline", 2, "checker"),
       ],
     });
 
@@ -397,7 +397,7 @@ describe("local chat cache and reconciliation", () => {
     const Conversation = makeConversation(h.ui);
     render(
       <Conversation
-        params={{ mode: "dm", target: "vector", gatewayUrl: gateway }}
+        params={{ mode: "dm", target: "checker", gatewayUrl: gateway }}
         active
         updateParams={() => {}}
       />,
@@ -414,8 +414,8 @@ describe("local chat cache and reconciliation", () => {
 
     // Live DM history resolves: dm-1 edited, dm-deleted removed, dm-2 added.
     h.setDmEntries([
-      { messageId: "dm-1", from: "vector", when: 1, body: "dm live corrected" },
-      { messageId: "dm-2", from: "owner", when: 3, body: "dm reply" },
+      { messageId: "dm-1", from: "checker", when: 1, body: "dm live corrected" },
+      { messageId: "dm-2", from: "principal", when: 3, body: "dm reply" },
     ]);
     await act(async () => {
       releaseDm();
@@ -445,9 +445,9 @@ describe("local chat cache and reconciliation", () => {
     h.setGatewayDown(false);
     h.setStatus({ ...baseViewer, sourceGeneration: "gen-2" });
     h.setDmEntries([
-      { messageId: "dm-1", from: "vector", when: 1, body: "dm live corrected" },
-      { messageId: "dm-2", from: "owner", when: 3, body: "dm reply" },
-      { messageId: "dm-3", from: "vector", when: 4, body: "back online" },
+      { messageId: "dm-1", from: "checker", when: 1, body: "dm live corrected" },
+      { messageId: "dm-2", from: "principal", when: 3, body: "dm reply" },
+      { messageId: "dm-3", from: "checker", when: 4, body: "back online" },
     ]);
     await act(async () => {
       await h.ui.store.refresh();
@@ -503,16 +503,16 @@ describe("local chat cache and reconciliation", () => {
       "channel update",
     ]);
     expect(screen.getByTestId("nexus-cached-history-banner").textContent).toMatch(/Cached/i);
-    // T-1810: the cached chat keeps its composer while the phone reconnects, so Send can hold.
+    // the cached chat keeps its composer while the phone reconnects, so Send can hold.
     expect(screen.getByTestId("mock-chat-panel").dataset.hasComposer).toBe("true");
 
     // Gateway recovers -> phone WebSocket reconnects -> reconciles cleanly with no duplicates.
     h.setMobileDisconnect(false);
     h.setStatus({ ...baseViewer, sourceGeneration: "gen-phone-2" });
     h.setThreadEntries([
-      { messageId: "th-1", from: "vector", when: 1, body: "channel hello" },
-      { messageId: "th-2", from: "triage", when: 2, body: "channel update" },
-      { messageId: "th-3", from: "vector", when: 3, body: "post-restart channel msg" },
+      { messageId: "th-1", from: "checker", when: 1, body: "channel hello" },
+      { messageId: "th-2", from: "coordinator", when: 2, body: "channel update" },
+      { messageId: "th-3", from: "checker", when: 3, body: "post-restart channel msg" },
     ]);
     await act(async () => {
       mobileState.status = "connected";

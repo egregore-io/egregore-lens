@@ -31,7 +31,7 @@ export type { ProjectsHomeArchivePrompt } from "./ProjectsHomeCardsModel";
 type Scope = "queue" | "card";
 
 const needLabels = {
-  decision: "Open decisions", ready: "Ready for Earl", ticket: "Tickets", install: "Install windows",
+  decision: "Open decisions", ready: "Needs oversight", ticket: "Tickets", install: "Install windows",
   discussion: "Questions", archive: "Archive prompts",
 } as const;
 function needKind({ body }: ProjectsHomeNeed): keyof typeof needLabels {
@@ -121,7 +121,7 @@ function NeedRow({ row, scope }: { row: ProjectsHomeNeed; scope: Scope }) {
 }
 
 /**
- * Gate 3 ruling (A-chat.md, T-480): agent health is not its own group. An
+ * Gate 3 ruling (A-chat.md): agent health is not its own group. An
  * agent that cannot go on until you fix it sits in the same Needs you card,
  * after the approvals and questions, oldest first. Nothing is answered here:
  * Open goes to the agent's own lane.

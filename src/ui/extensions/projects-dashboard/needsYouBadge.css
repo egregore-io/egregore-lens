@@ -1,4 +1,4 @@
-/* Needs you badge (badge v5): the bottom-right pill and the Projects panel it
+/* Needs you badge (badge): the bottom-right pill and the Projects panel it
    opens into. The answer boxes inside keep their own CSS (DecisionAnswerCard,
    the composer request row); this file only seats them. */
 @layer lens-features {
@@ -187,7 +187,7 @@
     min-width: 0;
   }
 
-  /* Done is checked (T-1649): a failed check stays on the row; a cleared one says how. */
+  /* Done is checked: a failed check stays on the row; a cleared one says how. */
   .lens-needs-you-check-failed {
     display: flex;
     align-items: flex-start;
@@ -238,7 +238,7 @@
     overflow-wrap: anywhere;
   }
 
-  /* An AskUser question set: the chat's own docked card, then the jump (v5 C2). */
+  /* An AskUser question set: the chat's own docked card, then the jump (C2). */
   .lens-needs-you-askuser {
     display: grid;
     min-width: 0;

@@ -41,7 +41,7 @@ describe("Projects Center card metrics and archive prompts", () => {
     const ticket = (id: string, status: string) => ({ id, status, egregoreProjectId: "a" });
     expect(projectsHomeTicketCounts("a", [
       ticket("1", "in_progress"), ticket("2", "ready"), ticket("3", "ready_for_pm"),
-      ticket("4", "ready_for_owner"), ticket("5", "in_review"),
+      ticket("4", "oversight_ready"), ticket("5", "in_review"),
       { ...ticket("6", "in_progress"), parent_id: "1" }, { ...ticket("7", "in_review"), idea: true },
     ])).toEqual({ progress: 1, review: 1, blocked: 0, ready: 2, todo: 0, backlog: 0 });
   });

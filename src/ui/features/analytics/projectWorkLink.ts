@@ -1,5 +1,5 @@
 /**
- * Deep links into the Work view of Projects analytics (T-1776): usage by
+ * Deep links into the Work view of Projects analytics: usage by
  * ticket, role, episode and review round lives on a project's Statistics page,
  * not in Nexus Analytics. A link (ticket details "View in Analytics") calls
  * `openProjectWork`; the Work view takes the focus when it mounts or, if it is

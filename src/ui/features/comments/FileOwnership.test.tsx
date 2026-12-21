@@ -49,13 +49,13 @@ const nelTarget: CommentDeliveryTarget = {
 };
 
 const designerTarget: CommentDeliveryTarget = {
-  linkId: "link-pulse",
-  label: "pulse",
+  linkId: "link-pilot",
+  label: "pilot",
   recipient: {
     projectId: "proj-1",
     kind: "nexus_agent",
     source: "http://127.0.0.1:8788",
-    targetId: "a_pulse",
+    targetId: "a_pilot",
   },
   state: "online",
 };
@@ -74,11 +74,11 @@ it("an owner with an exact identity resolves to that identity only, never to a n
     recipient: { ...nelTarget.recipient, targetId: "a_nel_relaunched" },
   };
   expect(resolveOwnerTarget(owner, [relinkedSameScope, designerTarget])).toBeNull();
-  const endpoint = { providerId: "lens.nexus", gatewayUrl: "http://127.0.0.1:4100", agentId: "a_orbit", node: null };
-  const directOwner: CommentFileOwnerView = { kind: "agent", id: "Orbit", label: "Orbit", direct: endpoint } as CommentFileOwnerView;
-  const relaunched = { ...endpoint, agentId: "a_orbit_2" };
+  const endpoint = { providerId: "lens.nexus", gatewayUrl: "http://127.0.0.1:4100", agentId: "a_observer", node: null };
+  const directOwner: CommentFileOwnerView = { kind: "agent", id: "Observer", label: "Observer", direct: endpoint } as CommentFileOwnerView;
+  const relaunched = { ...endpoint, agentId: "a_observer_2" };
   const namesake: CommentDeliveryTarget = {
-    linkId: "direct-orbit-2", label: "Orbit", state: "online", direct: relaunched, recipient: fileOwnerRecipient(relaunched),
+    linkId: "direct-observer-2", label: "Observer", state: "online", direct: relaunched, recipient: fileOwnerRecipient(relaunched),
   };
   expect(resolveOwnerTarget(directOwner, [namesake])).toBeNull();
 });
@@ -136,7 +136,7 @@ function makeDraftMark(id: string, alias: string, body: string, createdAt: numbe
       alias: `${alias}#1`,
       threadId: id,
       number: 1,
-      author: { kind: "user", label: "Owner" },
+      author: { kind: "user", label: "Operator" },
       provenance: "local",
       body,
       createdAt,
@@ -425,23 +425,23 @@ describe("FileOwnerChip + FileOwnershipBar + useFileOwnership", () => {
     expect(chip).toBeTruthy();
     expect(screen.getByRole("button", { name: "Send 2 comments to @nel" })).toBeTruthy();
 
-    // Change owner to @pulse via one-click menu
+    // Change owner to @partner via one-click menu
     fireEvent.click(chip);
-    const designerOption = await screen.findByRole("menuitemradio", { name: /@peeta/i });
+    const designerOption = await screen.findByRole("menuitemradio", { name: /@pilot/i });
     fireEvent.click(designerOption);
 
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: "File owner: @pulse" })).toBeTruthy(),
+      expect(screen.getByRole("button", { name: "File owner: @pilot" })).toBeTruthy(),
     );
-    const sendBtn = screen.getByRole("button", { name: "Send 2 comments to @pulse" });
+    const sendBtn = screen.getByRole("button", { name: "Send 2 comments to @pilot" });
     fireEvent.click(sendBtn);
 
     await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
     expect(send.mock.calls.map(([target, message]) => [target, message.text])).toEqual([
-      [designerTarget, envelopeText("entry-t1", "pulse")],
-      [designerTarget, envelopeText("entry-t2", "pulse")],
+      [designerTarget, envelopeText("entry-t1", "pilot")],
+      [designerTarget, envelopeText("entry-t2", "pilot")],
     ]);
-    expect(await screen.findAllByText("Sent to @pulse")).toHaveLength(2);
+    expect(await screen.findAllByText("Sent to @pilot")).toHaveLength(2);
   });
 
   it("no name matching: a stored owner id that is not live gets nothing and the bar says so, even when a live agent has the owner's old name; mentions are still sent", async () => {
@@ -466,7 +466,7 @@ describe("FileOwnerChip + FileOwnershipBar + useFileOwnership", () => {
     render(
       <Harness
         initialOwnership={initial}
-        marks={[makeDraftMark("t1", "TH-1", "@nel tidy this @pulse", 10)]}
+        marks={[makeDraftMark("t1", "TH-1", "@nel tidy this @pilot", 10)]}
         targets={[relinkedNel, designerTarget]}
         send={send}
         onOwnerDelivery={(d) => {
@@ -483,8 +483,8 @@ describe("FileOwnerChip + FileOwnershipBar + useFileOwnership", () => {
     fireEvent.click(screen.getByRole("button", { name: "Send 1 comment to whom they mention" }));
     await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
     // Only the mention; never the namesake "nel" (a_nel_new).
-    expect(send.mock.calls.map(([target]) => target.recipient.targetId)).toEqual(["a_pulse"]);
-    expect(await screen.findByText("Sent to @pulse")).toBeTruthy();
+    expect(send.mock.calls.map(([target]) => target.recipient.targetId)).toEqual(["a_pilot"]);
+    expect(await screen.findByText("Sent to @pilot")).toBeTruthy();
     expect(screen.getByText("The owner Unknown agent isn't a live agent, so it was not sent to them.")).toBeTruthy();
     // Never the raw id inline (coordinator 12-10).
     expect(document.body.textContent).not.toContain("a_nel");
@@ -494,7 +494,7 @@ describe("FileOwnerChip + FileOwnershipBar + useFileOwnership", () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       const send = vi.fn<CommentDelivery["send"]>(async (target) =>
-        target.label === "pulse"
+        target.label === "pilot"
           ? { status: "refused", reason: "agent not found" }
           : { status: "accepted", providerId: "lens.nexus", messageId: `m-${target.label}` });
       const initial: CommentFileOwnershipView = {
@@ -505,20 +505,20 @@ describe("FileOwnerChip + FileOwnershipBar + useFileOwnership", () => {
         projectId: "proj-1",
       };
       const { rerender } = render(
-        <Harness initialOwnership={initial} marks={[makeDraftMark("t1", "TH-1", "@nel ask @pulse and @ghost", 10)]} send={send} />,
+        <Harness initialOwnership={initial} marks={[makeDraftMark("t1", "TH-1", "@nel ask @pilot and @ghost", 10)]} send={send} />,
       );
       fireEvent.click(await screen.findByRole("button", { name: "Send 1 comment to @nel" }));
       await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
-      expect(send.mock.calls.map(([target]) => target.label)).toEqual(["nel", "pulse"]);
+      expect(send.mock.calls.map(([target]) => target.label)).toEqual(["nel", "pilot"]);
       expect(await screen.findByText("Sent to @nel")).toBeTruthy();
-      expect(screen.getByText("Not sent to @pulse: agent not found")).toBeTruthy();
+      expect(screen.getByText("Not sent to @pilot: agent not found")).toBeTruthy();
       expect(screen.getByText("@ghost isn't a live agent.")).toBeTruthy();
       expect(screen.queryByRole("button", { name: /retry|again|retarget|clear/i })).toBeNull();
       await act(async () => {
         await vi.advanceTimersByTimeAsync(60_000);
       });
       rerender(
-        <Harness initialOwnership={initial} marks={[makeDraftMark("t1", "TH-1", "@nel ask @pulse and @ghost", 10)]} send={send} />,
+        <Harness initialOwnership={initial} marks={[makeDraftMark("t1", "TH-1", "@nel ask @pilot and @ghost", 10)]} send={send} />,
       );
       expect(send).toHaveBeenCalledTimes(2);
     } finally {
@@ -532,8 +532,8 @@ describe("FileOwnerChip + FileOwnershipBar + useFileOwnership", () => {
       providerId: "lens.nexus",
       messageId: `m-${target.recipient.targetId}`,
     }));
-    const worker: CommentDeliveryTarget = { ...designerTarget, linkId: "link-bravo", label: "bravo", recipient: { ...designerTarget.recipient, targetId: "a_bravo" } };
-    const newWorker: CommentDeliveryTarget = { ...worker, linkId: "link-bravo-2", recipient: { ...worker.recipient, targetId: "a_bravo_2" } };
+    const worker: CommentDeliveryTarget = { ...designerTarget, linkId: "link-bot", label: "bot", recipient: { ...designerTarget.recipient, targetId: "a_bot" } };
+    const newWorker: CommentDeliveryTarget = { ...worker, linkId: "link-bot-2", recipient: { ...worker.recipient, targetId: "a_bot_2" } };
     const initial: CommentFileOwnershipView = {
       path: "/repo/plan.md",
       storageKind: "record",
@@ -541,7 +541,7 @@ describe("FileOwnerChip + FileOwnershipBar + useFileOwnership", () => {
       source: "record",
       projectId: "proj-1",
     };
-    const marks = [makeDraftMark("t1", "TH-1", "@nel loop in @bravo", 10)];
+    const marks = [makeDraftMark("t1", "TH-1", "@nel loop in @bot", 10)];
     const before = [nelTarget, worker];
     const after = [nelTarget, newWorker];
     const { rerender, unmount } = render(<Harness initialOwnership={initial} marks={marks} targets={before} send={send} />);
@@ -549,7 +549,7 @@ describe("FileOwnerChip + FileOwnershipBar + useFileOwnership", () => {
     rerender(<Harness initialOwnership={initial} marks={marks} targets={after} send={send} />);
     fireEvent.click(screen.getByRole("button", { name: "Send 1 comment to @nel" }));
     await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
-    expect(send.mock.calls.map(([target]) => target.recipient.targetId)).toEqual(["a_nel", "a_bravo_2"]);
+    expect(send.mock.calls.map(([target]) => target.recipient.targetId)).toEqual(["a_nel", "a_bot_2"]);
     unmount();
 
     send.mockClear();
@@ -560,7 +560,7 @@ describe("FileOwnerChip + FileOwnershipBar + useFileOwnership", () => {
     fireEvent.click(screen.getByRole("button", { name: "Send 1 comment to @nel" }));
     await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
     expect(send.mock.calls[0]![0]).toBe(nelTarget);
-    expect(await screen.findByText("@bravo isn't a live agent.")).toBeTruthy();
+    expect(await screen.findByText("@bot isn't a live agent.")).toBeTruthy();
   });
 
   it("enumerates earlier unsent comments via listFileUnsent even when margin marks show only the accepted latest entry", async () => {
@@ -620,7 +620,7 @@ describe("FileOwnerChip + FileOwnershipBar + useFileOwnership", () => {
     const initial: CommentFileOwnershipView = {
       path: "/repo/plan.md",
       storageKind: "record",
-      owner: { kind: "human", id: "owner", label: "Owner", recipient: null },
+      owner: { kind: "human", id: "operator", label: "Operator", recipient: null },
       source: "record",
       projectId: "proj-1",
     };
@@ -633,8 +633,8 @@ describe("FileOwnerChip + FileOwnershipBar + useFileOwnership", () => {
       />,
     );
 
-    await screen.findByRole("button", { name: "File owner: Owner" });
-    const saveLocalBtn = screen.getByRole("button", { name: "Save 1 note for Owner" });
+    await screen.findByRole("button", { name: "File owner: Operator" });
+    const saveLocalBtn = screen.getByRole("button", { name: "Save 1 note for Operator" });
     fireEvent.click(saveLocalBtn);
 
     expect(await screen.findByText("Saved 1 local note")).toBeTruthy();
@@ -666,13 +666,13 @@ describe("FileOwnerChip + FileOwnershipBar + useFileOwnership", () => {
     await screen.findByRole("button", { name: "File owner: Unassigned" });
     expect(screen.getByText(/1 draft · no owner/i)).toBeTruthy();
     expect(captured.current?.projectManagerLinkId).toBeNull();
-    const assignPmBtn = screen.getByRole("button", { name: "Assign PM @pulse" });
+    const assignPmBtn = screen.getByRole("button", { name: "Assign PM @pilot" });
     fireEvent.click(assignPmBtn);
 
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: "File owner: @pulse" })).toBeTruthy(),
+      expect(screen.getByRole("button", { name: "File owner: @pilot" })).toBeTruthy(),
     );
-    expect(screen.getByRole("button", { name: "Send 1 comment to @pulse" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Send 1 comment to @pilot" })).toBeTruthy();
     expect(send).not.toHaveBeenCalled();
   });
 
@@ -683,7 +683,7 @@ describe("FileOwnerChip + FileOwnershipBar + useFileOwnership", () => {
       messageId: "m-narrow-1",
     }));
     const initial: CommentFileOwnershipView = {
-      path: "/home/developer/Downloads/temp/python-refresher.py",
+      path: "/home/operator/Downloads/temp/python-refresher.py",
       storageKind: "record",
       owner: null,
       source: "none",
@@ -714,7 +714,7 @@ describe("FileOwnerChip + FileOwnershipBar + useFileOwnership", () => {
   it("auto-pick is gated OFF and never selects an automatic owner or ambient PM/asker default", async () => {
     expect(AUTO_PICK_OWNER_ENABLED).toBe(false);
     const initial: CommentFileOwnershipView = {
-      path: "/home/developer/Downloads/temp/python-refresher.py",
+      path: "/home/operator/Downloads/temp/python-refresher.py",
       storageKind: "record",
       owner: null,
       source: "none",
@@ -732,7 +732,7 @@ describe("FileOwnerChip + FileOwnershipBar + useFileOwnership", () => {
         tier: 2,
         reason: "active conversation",
         agentId: designerTarget.recipient.targetId,
-        agentName: "pulse",
+        agentName: "pilot",
         source: designerTarget.recipient.source,
       },
       {
@@ -779,8 +779,8 @@ describe("FileOwnerChip + FileOwnershipBar + useFileOwnership", () => {
           tier: 2,
           reason: "active conversation",
           agentId: nelTarget.recipient.targetId,
-          agentName: "nel@owner-test",
-          node: "owner-test",
+          agentName: "nel@host-test",
+          node: "host-test",
           source: nelTarget.recipient.source,
         },
         targets,
@@ -892,7 +892,7 @@ describe("FileOwnerChip + FileOwnershipBar + useFileOwnership", () => {
       />,
     );
     expect(screen.queryByText(/Sent to/)).toBeNull();
-    // The recorded error detail is shown as data (T-981: no Retry control).
+    // The recorded error detail is shown as data (no Retry control).
     expect(screen.getByText(/bus offline/)).toBeTruthy();
     expect(screen.queryByRole("button")).toBeNull();
 
@@ -936,18 +936,18 @@ describe("FileOwnerChip + FileOwnershipBar + useFileOwnership", () => {
       state: "online",
     };
     const crossPeerTarget: CommentDeliveryTarget = {
-      linkId: "link-osprey-b",
-      label: "osprey",
+      linkId: "link-organizer-b",
+      label: "organizer",
       recipient: {
         projectId: "proj-b",
         kind: "nexus_agent",
         source: "http://127.0.0.1:8788",
-        targetId: "a_osprey",
+        targetId: "a_organizer",
       },
       state: "online",
     };
     const initial: CommentFileOwnershipView = {
-      path: "/home/developer/Downloads/temp/legacy-owned.py",
+      path: "/home/operator/Downloads/temp/legacy-owned.py",
       storageKind: "record",
       owner: { kind: "agent", id: "nel", label: "nel", recipient: null },
       source: "mockup_owner",
@@ -975,7 +975,7 @@ describe("FileOwnerChip + FileOwnershipBar + useFileOwnership", () => {
     await screen.findByText(/The owner @nel isn't a live agent/i);
     expect(screen.queryByRole("button", { name: "Send 1 comment to @nel" })).toBeNull();
     expect(capturedController.current?.ownerTarget).toBeNull();
-    expect(capturedDelivery.current?.targets.map((t) => t.label)).toEqual(["nel", "osprey"]);
+    expect(capturedDelivery.current?.targets.map((t) => t.label)).toEqual(["nel", "organizer"]);
     expect(capturedDelivery.current?.ownerLinkId).toBeNull();
     expect(capturedDelivery.current?.projectManagerLinkId).toBeNull();
     expect(recipientsOf(capturedDelivery.current)).toEqual([]);
@@ -986,7 +986,7 @@ describe("FileOwnerChip + FileOwnershipBar + useFileOwnership", () => {
     fireEvent.click(pickBtn);
     const nelOption = await screen.findByRole("menuitemradio", { name: /@nel/i });
     expect(nelOption.getAttribute("aria-checked")).toBe("false");
-    expect(await screen.findByRole("menuitemradio", { name: /@otto/i })).toBeTruthy();
+    expect(await screen.findByRole("menuitemradio", { name: /@organizer/i })).toBeTruthy();
 
     fireEvent.click(nelOption);
 
@@ -1006,8 +1006,8 @@ describe("FileOwnerChip + FileOwnershipBar + useFileOwnership", () => {
 });
 
 
-// T-981 r3 (real-app C): a projectless file thread offered only its owner to @mention, so
-// "@bravo" got no chip and no route. Its delivery offers the same mention targets as any other
+// (real-app C): a projectless file thread offered only its owner to @mention, so
+// "@reviewer" got no chip and no route. Its delivery offers the same mention targets as any other
 // thread (the live roster), the owner first and leading.
 describe("a projectless file thread mentions the live roster, not only its owner", () => {
   it("the owner delivery's mention targets include every live roster agent; @worker routes to the owner then worker", async () => {
@@ -1015,14 +1015,14 @@ describe("a projectless file thread mentions the live roster, not only its owner
     const direct = (label: string, agentId: string): CommentDeliveryTarget => ({
       linkId: `direct-${agentId}`, label, state: "online", direct: endpoint(agentId), recipient: fileOwnerRecipient(endpoint(agentId)),
     });
-    const integrator = direct("Orbit", "a_orbit");
-    const worker = direct("bravo", "a_bravo");
+    const integrator = direct("Observer", "a_observer");
+    const worker = direct("bot", "a_bot");
     const captured: { current: CommentDelivery | null } = { current: null };
     render(
       <Harness
         initialOwnership={{
           path: "/tmp/standalone.md", storageKind: "record", source: "record",
-          owner: { id: "Orbit", label: "Orbit", kind: "agent", direct: endpoint("a_orbit") } as never,
+          owner: { id: "Observer", label: "Observer", kind: "agent", direct: endpoint("a_observer") } as never,
           projectId: null,
         } as never}
         marks={[]}
@@ -1033,8 +1033,8 @@ describe("a projectless file thread mentions the live roster, not only its owner
     );
     await waitFor(() => expect(captured.current?.ownerLinkId).toBe(integrator.linkId));
     const delivery = captured.current!;
-    expect(mentionTargetsOf(delivery).map(({ target }) => target.label)).toEqual(expect.arrayContaining(["Orbit", "bravo"]));
-    expect(resolveCommentRecipients(delivery, "make this a grid @bravo").recipients.map(({ target }) => target.label))
-      .toEqual(["Orbit", "bravo"]);
+    expect(mentionTargetsOf(delivery).map(({ target }) => target.label)).toEqual(expect.arrayContaining(["Observer", "bot"]));
+    expect(resolveCommentRecipients(delivery, "make this a grid @bot").recipients.map(({ target }) => target.label))
+      .toEqual(["Observer", "bot"]);
   });
 });

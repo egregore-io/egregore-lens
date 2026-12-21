@@ -1,5 +1,5 @@
 // The ticket's INDIVIDUAL header (docs/contracts/surface-frame.md; surface
-// header v2, screens 1, 3 and 8). The frame draws it in the rail tab and in
+// header revision 2, screens 1, 3 and 8). The frame draws it in the rail tab and in
 // the pop-up: status ring and number as identity, then the assignee chip,
 // the priority and the actions. The title is not in this line: the ticket
 // shows it once, as its heading (gate 2 fix 7). Pop out is the frame's
@@ -17,7 +17,7 @@ export const TicketFrameControls = createContext<{
   popOut?: () => void;
   keepOpen?: { kept: boolean; onToggle: () => void };
   goToActionBoard?: () => void;
-  /** The pop-up's "Dock in right rail" (v27, C-119): back to its rail tab, or into the board's. */
+  /** The pop-up's "Dock in right rail" (C-119): back to its rail tab, or into the board's. */
   dock?: () => void;
 } | null>(null);
 
@@ -39,7 +39,7 @@ export function ticketHeaderDeclaration({
   editDisabled?: string;
   ownerPicker?: ReactNode;
   ownerChoices?: ReactNode;
-  /** The owner's name when the stored assignee is an agent's exact id (T-981 r2). */
+  /** The owner's name when the stored assignee is an agent's exact id. */
   ownerLabel?: string;
   age?: { label: string; title: string };
   popOut?: () => void;

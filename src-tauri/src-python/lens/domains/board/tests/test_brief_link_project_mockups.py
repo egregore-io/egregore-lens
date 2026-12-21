@@ -1,4 +1,4 @@
-"""T-1747: a ticket brief's relative mock-up path resolves in the ticket's project
+"""a ticket brief's relative mock-up path resolves in the ticket's project
 mock-ups folder first; ~/Downloads/temp and egregore-nexus internal-docs/mockups
 stay as read-only legacy roots (nothing is moved).
 """
@@ -75,7 +75,7 @@ def test_ticket_sync_uses_the_ticket_project(homes: dict[str, Path]) -> None:
     ticket = board_store.create_item(
         title="Project mock-ups",
         description="Mock-up: t1747-mockups/page.html",
-        actor="maintainer",
+        actor="orator",
         project_id="proj1747",
     )
     refs = [l["toRef"] for l in ticket["boardLinks"] if l["toType"] == "mockup" and l["state"] == "active"]

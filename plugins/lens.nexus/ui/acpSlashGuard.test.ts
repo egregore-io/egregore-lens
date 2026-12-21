@@ -36,10 +36,10 @@ const ACP_CATALOG: NexusCommandCatalog = {
 
 function makeAcpUi(transport: "acp" | "pty" = "acp") {
   const member = {
-    name: "Timber",
-    agentId: "a_timber",
-    sessionId: "s_timber",
-    runtimeId: "s_timber",
+    name: "Drafter",
+    agentId: "a_drafter",
+    sessionId: "s_drafter",
+    runtimeId: "s_drafter",
     harness: "codex",
     presence: "online",
     active: true,
@@ -48,10 +48,10 @@ function makeAcpUi(transport: "acp" | "pty" = "acp") {
     capabilities: [],
   };
   const runtime = {
-    runtimeId: "s_timber",
-    agentId: "a_timber",
-    sessionId: "s_timber",
-    name: "Timber",
+    runtimeId: "s_drafter",
+    agentId: "a_drafter",
+    sessionId: "s_drafter",
+    name: "Drafter",
     harness: "codex",
     transport,
     presence: "online",
@@ -68,7 +68,7 @@ function makeAcpUi(transport: "acp" | "pty" = "acp") {
         connected: true,
         gatewayUrl: "http://127.0.0.1:4100",
         recordingMode: "gateway",
-        identity: { name: "Owner", kind: "human" },
+        identity: { name: "Supervisor", kind: "human" },
       };
     }
     if (cmd === "members") return { members: [member] };
@@ -136,13 +136,13 @@ describe("headless ACP composer slash guard", () => {
     ).toEqual({ kind: "escaped", text: "\\/ hello" });
 
     expect(
-      guardAcpComposerText("/home/developer/foo.rs please check", {
+      guardAcpComposerText("/home/supervisorlogin/foo.rs please check", {
         transport: "acp",
         catalog: ACP_CATALOG,
       }),
     ).toEqual({
       kind: "escaped",
-      text: "\\/home/developer/foo.rs please check",
+      text: "\\/home/supervisorlogin/foo.rs please check",
     });
 
     // Idempotent: already-escaped text is not double-escaped.
@@ -169,7 +169,7 @@ describe("headless ACP composer slash guard", () => {
       }),
     ).toEqual({ kind: "allow", text: "/review main" });
 
-    const normal = "Please inspect /home/developer/foo.rs and /etc/hosts";
+    const normal = "Please inspect /home/supervisorlogin/foo.rs and /etc/hosts";
     expect(
       guardAcpComposerText(normal, {
         transport: "acp",
@@ -192,31 +192,31 @@ describe("headless ACP composer slash guard", () => {
 
   it("wires guard into NexusUi.send and NexusUi.steerSession for ACP sessions", async () => {
     const { ui, invoke } = makeAcpUi("acp");
-    const authority = { agentId: "a_timber", sessionId: "s_timber" };
+    const authority = { agentId: "a_drafter", sessionId: "s_drafter" };
 
     await ui.store.refresh();
 
     // Populate command catalog for the ACP session.
-    ui.ensureCommandCatalog("Timber", authority);
+    ui.ensureCommandCatalog("Drafter", authority);
     await vi.waitFor(() => {
-      expect(ui.commandCatalogFor("Timber", authority)).not.toBeNull();
+      expect(ui.commandCatalogFor("Drafter", authority)).not.toBeNull();
     });
     invoke.mockClear();
 
     // 1. Bare "/" and "/ " throw before invoking backend or creating outgoing rows.
     await expect(
-      ui.send("session", "Timber", "/", { sessionAuthority: authority }),
+      ui.send("session", "Drafter", "/", { sessionAuthority: authority }),
     ).rejects.toThrow(/bare "\/"/i);
     await expect(
-      ui.send("session", "Timber", "/ ", { sessionAuthority: authority }),
+      ui.send("session", "Drafter", "/ ", { sessionAuthority: authority }),
     ).rejects.toThrow(/bare "\/"/i);
     await expect(
-      ui.steerSession("Timber", "/", "cm-steer-bare", authority),
+      ui.steerSession("Drafter", "/", "cm-steer-bare", authority),
     ).rejects.toThrow(/bare "\/"/i);
     expect(invoke).not.toHaveBeenCalled();
 
     // 2. Unadvertised "/unknownword" is sent escaped as "\/unknownword".
-    await ui.send("session", "Timber", "/unknownword", {
+    await ui.send("session", "Drafter", "/unknownword", {
       sessionAuthority: authority,
       clientMessageId: "cm-unknown",
     });
@@ -226,7 +226,7 @@ describe("headless ACP composer slash guard", () => {
     );
 
     // 3. Known structured command "/compact" routes as command envelope.
-    await ui.send("session", "Timber", "/compact", {
+    await ui.send("session", "Drafter", "/compact", {
       sessionAuthority: authority,
     });
     expect(invoke).toHaveBeenLastCalledWith(
@@ -235,7 +235,7 @@ describe("headless ACP composer slash guard", () => {
     );
 
     // 4. Known passthrough command "/review" passes verbatim as prompt.
-    await ui.send("session", "Timber", "/review main", {
+    await ui.send("session", "Drafter", "/review main", {
       sessionAuthority: authority,
       clientMessageId: "cm-review",
     });
@@ -245,8 +245,8 @@ describe("headless ACP composer slash guard", () => {
     );
 
     // 5. Normal text with Unix paths passes verbatim.
-    const normal = "Check /home/developer/foo.rs and /etc/hosts";
-    await ui.send("session", "Timber", normal, {
+    const normal = "Check /home/supervisorlogin/foo.rs and /etc/hosts";
+    await ui.send("session", "Drafter", normal, {
       sessionAuthority: authority,
       clientMessageId: "cm-paths",
     });

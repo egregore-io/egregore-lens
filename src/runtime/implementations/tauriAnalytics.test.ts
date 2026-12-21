@@ -20,11 +20,11 @@ describe("tauriAnalytics IPC contract", () => {
     await getAnalyticsSummary({ window: "90d" });
     expect(spy).toHaveBeenLastCalledWith("analytics.summary", { window: "90d" });
 
-    await getAnalyticsAgentUsage({ agentName: "kernel", window: "24h" });
-    expect(spy).toHaveBeenLastCalledWith("analytics.agent_usage", { agentName: "kernel", window: "24h" });
+    await getAnalyticsAgentUsage({ agentName: "keeper", window: "24h" });
+    expect(spy).toHaveBeenLastCalledWith("analytics.agent_usage", { agentName: "keeper", window: "24h" });
 
-    await getAnalyticsAgentUsage({ agentName: "kernel", window: "90d" });
-    expect(spy).toHaveBeenLastCalledWith("analytics.agent_usage", { agentName: "kernel", window: "90d" });
+    await getAnalyticsAgentUsage({ agentName: "keeper", window: "90d" });
+    expect(spy).toHaveBeenLastCalledWith("analytics.agent_usage", { agentName: "keeper", window: "90d" });
 
     await getAnalyticsTicketUsage({ ticketRef: "T-1626" });
     expect(spy).toHaveBeenLastCalledWith("analytics.ticket_usage", { ticketRef: "T-1626" });

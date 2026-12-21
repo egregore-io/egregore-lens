@@ -1,7 +1,7 @@
 // The Nexus identicon is a compatibility wrapper over the kernel's shared
 // identicon primitive (C36). Marks, helper exports and the exact SVG/class
 // output must stay what the plugin drew before the extraction, captured in
-// src/plugin/__tests__/fixtures/identicon-golden.v1.json at 8882dfb9.
+// src/plugin/__tests__/fixtures/identicon-golden.json at 8882dfb9.
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";

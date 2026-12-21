@@ -17,13 +17,13 @@ it.each(["reminder", "script", "watcher"] as const)("keeps the %s symbol when sw
 
 const managed: LoopRow = {
   name: "Branch check", id: "branch-check", kind: "reminder", command: "Check stale branches",
-  target: "triage", delivery: "quiet", schedule: "hourly", enabled: true, made_by: "operator",
+  target: "coordinator", delivery: "quiet", schedule: "hourly", enabled: true, made_by: "operator",
   project: "lens", scheduler: "systemd", unit: "lens-nexus-loop-branch-check.timer", origin: "managed",
   result: "failed", last_run: null, next_run: null, attention: "Last run failed", changed_at: null,
 };
 const found: LoopCandidate = {
   id: "systemd:erp-pr-watch.service", name: "erp-pr-watch", unit: "erp-pr-watch.service", kind: "watcher",
-  target: "BEACON", schedule: null, origin: "systemd", enabled: true, result: "failed", attention: "Last run failed", last_run: null, next_run: null,
+  target: "HELPER", schedule: null, origin: "systemd", enabled: true, result: "failed", attention: "Last run failed", last_run: null, next_run: null,
 };
 
 function fixture() {
@@ -51,37 +51,37 @@ it("inspects machine jobs without offering a mutation and reads their journal by
   expect(within(job).queryByRole("button", { name: "Pause" })).toBeNull();
   expect(within(job).getByText("Machine jobs are read only.")).toBeTruthy();
   expect(invoke).toHaveBeenCalledWith("loops_history", { loopId: found.id });
-  // The machine-wide page also reads script identities (T-1661); nothing else.
+  // The machine-wide page also reads script identities; nothing else.
   expect(invoke.mock.calls.every(([verb]) => ["loops_list", "loops_history", "system_identities_list"].includes(verb))).toBe(true);
 });
 
 it("scopes project reads and creates a real project reminder with the selected delivery", async () => {
   const { invoke, backend } = fixture();
-  render(<LoopsPage backend={backend} projectId="lens" targets={["triage"]} gatewayUrl="http://localhost:7777" />);
+  render(<LoopsPage backend={backend} projectId="lens" targets={["coordinator"]} gatewayUrl="http://localhost:7777" />);
   await screen.findByText("Branch check");
-  expect(invoke).toHaveBeenCalledWith("loops_list", { project: "lens", targets: ["triage"], gatewayUrl: "http://localhost:7777" });
+  expect(invoke).toHaveBeenCalledWith("loops_list", { project: "lens", targets: ["coordinator"], gatewayUrl: "http://localhost:7777" });
   fireEvent.click(screen.getByRole("button", { name: "New job" }));
   const form = within(screen.getByRole("form", { name: "New job" }));
   expect(form.getByText("Nexus")).toBeTruthy();
   fireEvent.change(form.getByLabelText("Name"), { target: { value: "Review updates" } });
   fireEvent.change(form.getByLabelText("Message"), { target: { value: "Review updates for Lens." } });
   fireEvent.change(form.getByLabelText("Delivery"), { target: { value: "wake" } });
-  fireEvent.change(form.getByLabelText("Target agent"), { target: { value: "triage" } });
-  expect(form.getByText("Reminder · Every hour · triage")).toBeTruthy();
+  fireEvent.change(form.getByLabelText("Target agent"), { target: { value: "coordinator" } });
+  expect(form.getByText("Reminder · Every hour · coordinator")).toBeTruthy();
   fireEvent.click(form.getByRole("button", { name: "Create job" }));
   await waitFor(() => expect(screen.queryByRole("form", { name: "New job" })).toBeNull());
   expect(invoke).toHaveBeenCalledWith("loops_save", { draft: {
     name: "Review updates", kind: "reminder", command: "Review updates for Lens.", schedule: "hourly",
-    delivery: "wake", target: "triage", project: "lens",
+    delivery: "wake", target: "coordinator", project: "lens",
   } });
 });
 
 it("in a project's Nexus tab, pairs the All jobs tab with the project's own tab", async () => {
   const { invoke, backend } = fixture();
   const onOpenAllJobs = vi.fn();
-  render(<LoopsPage backend={backend} projectId="lens" projectName="Lens" targets={["triage"]} gatewayUrl="http://localhost:7777" onOpenAllJobs={onOpenAllJobs} />);
+  render(<LoopsPage backend={backend} projectId="lens" projectName="Lens" targets={["coordinator"]} gatewayUrl="http://localhost:7777" onOpenAllJobs={onOpenAllJobs} />);
   await screen.findByText("Branch check");
-  expect(invoke).toHaveBeenCalledWith("loops_list", { project: "lens", targets: ["triage"], gatewayUrl: "http://localhost:7777" });
+  expect(invoke).toHaveBeenCalledWith("loops_list", { project: "lens", targets: ["coordinator"], gatewayUrl: "http://localhost:7777" });
   expect(invoke).not.toHaveBeenCalledWith("loops_list", {});
   const tabs = within(screen.getByRole("navigation", { name: "Job scope" }));
   expect(tabs.getByRole("button", { name: "Lens" }).getAttribute("aria-current")).toBe("page");
@@ -97,7 +97,7 @@ it("routes managed controls by ID and confirms deletion", async () => {
   render(<LoopsPage backend={backend} />);
   fireEvent.click(await screen.findByRole("button", { name: "Inspect Branch check" }));
   const job = await page("Branch check");
-  // Scripts-v6: the row switch pauses, the inspector beside the list runs and deletes.
+  // Scripts design: the row switch pauses, the inspector beside the list runs and deletes.
   fireEvent.click(screen.getByRole("switch", { name: "Enable Branch check" }));
   expect(invoke).toHaveBeenCalledWith("loops_set_enabled", { loopId: managed.id, enabled: false });
   await waitFor(() => expect(within(job).getByRole("button", { name: "Run now" }).hasAttribute("disabled")).toBe(false));
@@ -181,7 +181,7 @@ it("clears empty project filters without reloading jobs", async () => {
 });
 
 it("uses the same agent mark for qualified targets in the list and on the job page", async () => {
-  const candidates = [found, { ...found, id: "other", name: "Other watcher", target: "agent:BEACON" }];
+  const candidates = [found, { ...found, id: "other", name: "Other watcher", target: "agent:HELPER" }];
   const invoke = vi.fn(async (verb: string) => verb === "loops_list" ? { loops: [], candidates } : { entries: [] });
   render(<LoopsPage projectId="jobs-icons" backend={{ invoke } as LoopsBackend} onOpenAllJobs={vi.fn()} />);
   const first = (await screen.findByRole("button", { name: "Inspect Erp pr watch" }));
@@ -189,7 +189,7 @@ it("uses the same agent mark for qualified targets in the list and on the job pa
   const avatar = (row: HTMLElement) => row.querySelector(".nx-identicon")?.outerHTML;
   expect(avatar(first)).toBeTruthy();
   expect(avatar(second)).toEqual(avatar(first));
-  expect(within(second).getByText("BEACON")).toBeTruthy();
+  expect(within(second).getByText("HELPER")).toBeTruthy();
   expect(within(second).getByText("Watcher")).toBeTruthy();
   fireEvent.click(second);
   const job = await page("Other watcher");
@@ -199,10 +199,10 @@ it("uses the same agent mark for qualified targets in the list and on the job pa
 
 it("combines collection, name, status and exact target filters without another scan", async () => {
   const candidates = [
-    { ...found, name: "nexus-board-triage", target: "triage", attention: null, result: "listening" },
-    { ...found, id: "job-42", name: "lens-editor-board", target: "agent:triage", attention: null, result: "listening" },
+    { ...found, name: "nexus-board-coordinator", target: "coordinator", attention: null, result: "listening" },
+    { ...found, id: "job-42", name: "lens-editor-board", target: "agent:coordinator", attention: null, result: "listening" },
   ];
-  const invoke = vi.fn(async () => ({ loops: [{ ...managed, target: "BEACON" }], candidates }));
+  const invoke = vi.fn(async () => ({ loops: [{ ...managed, target: "HELPER" }], candidates }));
   render(<LoopsPage projectId="library" backend={{ invoke } as LoopsBackend} onOpenAllJobs={vi.fn()} />);
   const list = await screen.findByRole("list", { name: "Project jobs" });
   const watchers = screen.getByRole("button", { name: /^Watchers/ });
@@ -214,8 +214,8 @@ it("combines collection, name, status and exact target filters without another s
   expect(within(list).getByText("Editor board")).toBeTruthy();
   expect(within(list).queryByText("Nexus board")).toBeNull();
   const select = screen.getByRole("combobox", { name: "Target agent" });
-  expect(within(select).getAllByRole("option", { name: "triage" })).toHaveLength(1);
-  const option = within(select).getByRole("option", { name: "BEACON" }) as HTMLOptionElement;
+  expect(within(select).getAllByRole("option", { name: "coordinator" })).toHaveLength(1);
+  const option = within(select).getByRole("option", { name: "HELPER" }) as HTMLOptionElement;
   fireEvent.change(select, { target: { value: option.value } });
   expect(screen.getByText("No jobs match.")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
@@ -257,17 +257,17 @@ it("counts the listed jobs by type and combines the strip with search without re
   render(<LoopsPage backend={backend} />);
   const strip = within(await screen.findByRole("group", { name: "Filter by kind" }));
   const reminders = strip.getByRole("button", { name: "Reminders 1" });
-  // Machine jobs count too (scripts-v6): the found erp-pr-watch is a watcher.
+  // Machine jobs count too (scripts design): the found erp-pr-watch is a watcher.
   expect(strip.getByRole("button", { name: "Watchers 1" })).toBeTruthy();
   expect(strip.getByRole("button", { name: "Scripts 0" })).toBeTruthy();
   fireEvent.click(reminders);
   expect(reminders.getAttribute("aria-pressed")).toBe("true");
-  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "ERP beacon" } });
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "ERP helper" } });
   expect(screen.getByText("No jobs match.")).toBeTruthy();
   fireEvent.change(screen.getByRole("searchbox"), { target: { value: "branch" } });
   fireEvent.click(reminders);
   expect(within(screen.getByRole("list", { name: "Scheduled jobs" })).getByText("Branch check")).toBeTruthy();
-  // One jobs scan and one script identities read (T-1661); filtering refreshes neither.
+  // One jobs scan and one script identities read; filtering refreshes neither.
   expect(invoke.mock.calls.map(([verb]) => verb).sort()).toEqual(["loops_list", "system_identities_list"]);
 });
 

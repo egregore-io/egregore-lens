@@ -8,7 +8,7 @@ import { buildNexusChatContract } from "./chatContract";
 import { NexusUi } from "./runtime";
 import type { PluginContext } from "./plugin-api";
 
-const authority = { agentId: "a_harbor", sessionId: "s_harbor" };
+const authority = { agentId: "a_integrator", sessionId: "s_integrator" };
 
 function createUi() {
   const invoke = vi.fn(async (verb: string) => {
@@ -24,7 +24,7 @@ function createUi() {
       return {
         members: [
           {
-            name: "harbor",
+            name: "integrator",
             ...authority,
             agent: "claude",
             presence: "online",
@@ -53,21 +53,21 @@ function projectSessionMessageItems(
   ui: NexusUi,
   chatPlane: ReturnType<typeof createChatPlaneContract>,
 ) {
-  const rows = ui.sessionConversationRows("harbor", "operator", authority);
+  const rows = ui.sessionConversationRows("integrator", "operator", authority);
   const contract = buildNexusChatContract({
     chatPlane,
     mode: "session",
-    target: "harbor",
+    target: "integrator",
     operatorName: "operator",
     rows,
-    inFlight: ui.turnActive("harbor", authority),
+    inFlight: ui.turnActive("integrator", authority),
     onSubmit: async () => {},
   });
   const turns = buildCodexTurns({
     bootError: null,
     groupedStream: [...contract.core.transcript.rows],
     hasItems: contract.core.transcript.rows.length > 0,
-    inFlight: ui.turnActive("harbor", authority),
+    inFlight: ui.turnActive("integrator", authority),
     ready: true,
   });
   return turns
@@ -90,7 +90,7 @@ describe("Nexus affirmative exact-version settlement for Markdown parsing", () =
       const { ui, chatPlane } = createUi();
       disposers.push(() => ui.dispose());
       await ui.store.refresh();
-      const laneKey = ui.sessionLaneKey("harbor", authority);
+      const laneKey = ui.sessionLaneKey("integrator", authority);
       ui.sessionStream.bindRuntimeSession(laneKey, authority.sessionId);
 
       const rowId = `row-${kind}`;
@@ -154,7 +154,7 @@ describe("Nexus affirmative exact-version settlement for Markdown parsing", () =
 
       // 3. Live append_text -> repair ON.
       ui.sessionStream.apply({
-        session: "harbor",
+        session: "integrator",
         laneKey,
         op: "append_text",
         rowId,
@@ -176,7 +176,7 @@ describe("Nexus affirmative exact-version settlement for Markdown parsing", () =
       // 5. Bare unstamped settle (like _settle_terminal_rows) must NOT settle
       //    Markdown static mode.
       ui.sessionStream.apply({
-        session: "harbor",
+        session: "integrator",
         laneKey,
         op: "settle",
         rowId,
@@ -187,7 +187,7 @@ describe("Nexus affirmative exact-version settlement for Markdown parsing", () =
       //     (ObserveReader TEXT_MESSAGE_END / REASONING_MESSAGE_END) -> static + repair OFF.
       ui.sessionStream.applyBatch([
         {
-          session: "harbor",
+          session: "integrator",
           laneKey,
           op: "upsert",
           sourceSeq: 11,
@@ -199,7 +199,7 @@ describe("Nexus affirmative exact-version settlement for Markdown parsing", () =
           },
         },
         {
-          session: "harbor",
+          session: "integrator",
           laneKey,
           op: "settle",
           rowId,
@@ -220,7 +220,7 @@ describe("Nexus affirmative exact-version settlement for Markdown parsing", () =
       // 7. Nonempty unqualified upsert advances row revision -> settlement cleared,
       //    returns to repair ON until a new attested final redraw arrives.
       ui.sessionStream.apply({
-        session: "harbor",
+        session: "integrator",
         laneKey,
         op: "upsert",
         sourceSeq: 12,
@@ -236,7 +236,7 @@ describe("Nexus affirmative exact-version settlement for Markdown parsing", () =
       //     must NOT settle the newer revision on screen.
       ui.sessionStream.applyBatch([
         {
-          session: "harbor",
+          session: "integrator",
           laneKey,
           op: "upsert",
           sourceSeq: 11,
@@ -248,7 +248,7 @@ describe("Nexus affirmative exact-version settlement for Markdown parsing", () =
           },
         },
         {
-          session: "harbor",
+          session: "integrator",
           laneKey,
           op: "settle",
           rowId,
@@ -259,7 +259,7 @@ describe("Nexus affirmative exact-version settlement for Markdown parsing", () =
       // 8. Combined accepted final redraw for the new revision -> static + repair OFF again.
       ui.sessionStream.applyBatch([
         {
-          session: "harbor",
+          session: "integrator",
           laneKey,
           op: "upsert",
           sourceSeq: 12,
@@ -271,7 +271,7 @@ describe("Nexus affirmative exact-version settlement for Markdown parsing", () =
           },
         },
         {
-          session: "harbor",
+          session: "integrator",
           laneKey,
           op: "settle",
           rowId,
@@ -288,7 +288,7 @@ describe("Nexus affirmative exact-version settlement for Markdown parsing", () =
       const { ui, chatPlane } = createUi();
       disposers.push(() => ui.dispose());
       await ui.store.refresh();
-      const laneKey = ui.sessionLaneKey("harbor", authority);
+      const laneKey = ui.sessionLaneKey("integrator", authority);
       ui.sessionStream.bindRuntimeSession(laneKey, authority.sessionId);
 
       const rowId = `warm-${kind}`;
@@ -312,7 +312,7 @@ describe("Nexus affirmative exact-version settlement for Markdown parsing", () =
 
       // A newer live append clears exact-version settlement immediately.
       ui.sessionStream.apply({
-        session: "harbor",
+        session: "integrator",
         laneKey,
         op: "append_text",
         rowId,
@@ -337,7 +337,7 @@ describe("Nexus affirmative exact-version settlement for Markdown parsing", () =
       // Combined accepted final redraw for the newer revision restores static mode.
       ui.sessionStream.applyBatch([
         {
-          session: "harbor",
+          session: "integrator",
           laneKey,
           op: "upsert",
           sourceSeq: 21,
@@ -349,7 +349,7 @@ describe("Nexus affirmative exact-version settlement for Markdown parsing", () =
           },
         },
         {
-          session: "harbor",
+          session: "integrator",
           laneKey,
           op: "settle",
           rowId,

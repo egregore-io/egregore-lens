@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
-// T-960: the Nexus rail's Agents list puts local agents first, then remote
+// the Nexus rail's Agents list puts local agents first, then remote
 // agents grouped by node under a collapsible "Remote · <node>" header (groups
 // start collapsed). Remote agents can be hidden from the rail (all, one node,
-// one agent), each with a matching "Show …" on the Filter agents page (T-1522);
+// one agent), each with a matching "Show …" on the Filter agents page;
 // the choice persists in plugin storage, and hidden agents stay in search
 // (palette) and the Agents page. The group header's right-click menu hides.
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
@@ -57,8 +57,8 @@ function remote(short: string, node: string): NexusMember {
 const MEMBERS: NexusMember[] = [
   remote("dee", "s7test"),
   local("zed"),
-  remote("bravo", "laptop"),
-  local("alpha"),
+  remote("builder", "laptop"),
+  local("sender"),
   remote("cy", "laptop"),
 ];
 
@@ -161,7 +161,7 @@ function show(panel: HTMLElement, label: string) {
   return within(panel).getByRole("button", { name: new RegExp(`^${label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(Hidden|Agents)`) });
 }
 
-/** The group header's right-click menu (v5: its ⋯ opens the machine sheet). */
+/** The group header's right-click menu (its ⋯ opens the machine sheet). */
 function openGroupMenu(node: string) {
   fireEvent.contextMenu(screen.getByTestId(`nexus-rail-remote-head-${node}`), { clientX: 20, clientY: 20 });
 }
@@ -171,14 +171,14 @@ describe("Nexus rail remote agent groups", () => {
     const { ui } = makeUi();
     renderRail(ui);
 
-    expect(railOrder()).toEqual(["alpha", "zed", "Remote · laptop", "Remote · s7test"]);
+    expect(railOrder()).toEqual(["sender", "zed", "Remote · laptop", "Remote · s7test"]);
     for (const node of ["laptop", "s7test"]) {
       expect(header(node).getAttribute("aria-expanded")).toBe("false");
       expect(
         within(screen.getByTestId(`nexus-rail-remote-head-${node}`)).getByText(node === "laptop" ? "2" : "1"),
       ).toBeTruthy();
     }
-    expect(screen.queryByRole("button", { name: /bob@laptop/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /builder@laptop/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /dee@s7test/ })).toBeNull();
   });
 
@@ -188,9 +188,9 @@ describe("Nexus rail remote agent groups", () => {
 
     fireEvent.click(header("laptop"));
     expect(header("laptop").getAttribute("aria-expanded")).toBe("true");
-    expect(railOrder()).toEqual(["alpha", "zed", "Remote · laptop", "bravo@laptop", "cy@laptop", "Remote · s7test"]);
+    expect(railOrder()).toEqual(["sender", "zed", "Remote · laptop", "builder@laptop", "cy@laptop", "Remote · s7test"]);
     const group = screen.getByRole("group", { name: "Remote · laptop" });
-    const remoteAgent = within(group).getByRole("button", { name: /bob@laptop/ });
+    const remoteAgent = within(group).getByRole("button", { name: /builder@laptop/ });
     expect(remoteAgent.querySelector('[data-testid="nexus-node-badge"]')?.textContent).toBe("@laptop");
     expect(within(group).getByRole("button", { name: /cy@laptop/ })).toBeTruthy();
     // The other node stays folded.
@@ -198,9 +198,9 @@ describe("Nexus rail remote agent groups", () => {
     expect(bucket(storage)).toMatchObject({ openNodes: ["laptop"] });
 
     fireEvent.click(header("laptop"));
-    expect(screen.queryByRole("button", { name: /bob@laptop/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /builder@laptop/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /cy@laptop/ })).toBeNull();
-    expect(screen.getByRole("button", { name: /^ada/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^sender/ })).toBeTruthy();
     expect(bucket(storage)).toMatchObject({ openNodes: [] });
   });
 
@@ -211,12 +211,12 @@ describe("Nexus rail remote agent groups", () => {
     withFilterPage(ui, (panel) => fireEvent.click(show(panel, "Hide remote agents")));
     expect(screen.queryByTestId("nexus-rail-remote-head-laptop")).toBeNull();
     expect(screen.queryByTestId("nexus-rail-remote-head-s7test")).toBeNull();
-    expect(railOrder()).toEqual(["alpha", "zed"]);
+    expect(railOrder()).toEqual(["sender", "zed"]);
     expect(storage.get(REMOTE_RAIL_KEY)).toMatchObject({ hideAll: true });
     expect(screen.getByRole("button", { name: "Filter agents" }).getAttribute("data-on")).toBe("true");
 
     withFilterPage(ui, (panel) => fireEvent.click(show(panel, "Show remote agents")));
-    expect(railOrder()).toEqual(["alpha", "zed", "Remote · laptop", "Remote · s7test"]);
+    expect(railOrder()).toEqual(["sender", "zed", "Remote · laptop", "Remote · s7test"]);
     expect(storage.get(REMOTE_RAIL_KEY)).toMatchObject({ hideAll: false });
   });
 
@@ -230,11 +230,11 @@ describe("Nexus rail remote agent groups", () => {
         name: "Hide laptop",
       }),
     );
-    expect(railOrder()).toEqual(["alpha", "zed", "Remote · s7test"]);
+    expect(railOrder()).toEqual(["sender", "zed", "Remote · s7test"]);
     expect(bucket(storage)).toMatchObject({ hiddenNodes: ["laptop"] });
 
     withFilterPage(ui, (panel) => fireEvent.click(show(panel, "Show laptop")));
-    expect(railOrder()).toEqual(["alpha", "zed", "Remote · laptop", "Remote · s7test"]);
+    expect(railOrder()).toEqual(["sender", "zed", "Remote · laptop", "Remote · s7test"]);
     expect(bucket(storage)).toMatchObject({ hiddenNodes: [] });
   });
 
@@ -243,25 +243,25 @@ describe("Nexus rail remote agent groups", () => {
     renderRail(ui);
     fireEvent.click(header("laptop"));
 
-    const remoteAgent = screen.getByRole("button", { name: /bob@laptop/ });
+    const remoteAgent = screen.getByRole("button", { name: /builder@laptop/ });
     fireEvent.contextMenu(remoteAgent, { clientX: 20, clientY: 20 });
     fireEvent.click(await screen.findByRole("menuitem", { name: "Hide from rail" }));
-    expect(screen.queryByRole("button", { name: /bob@laptop/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /builder@laptop/ })).toBeNull();
     expect(screen.getByRole("button", { name: /cy@laptop/ })).toBeTruthy();
     expect(within(screen.getByTestId("nexus-rail-remote-head-laptop")).getByText("1")).toBeTruthy();
     expect(bucket(storage)).toMatchObject({
-      hiddenAgents: [{ key: "laptop/a_bravo", label: "bravo@laptop" }],
+      hiddenAgents: [{ key: "laptop/a_builder", label: "builder@laptop" }],
     });
 
-    withFilterPage(ui, (panel) => fireEvent.click(show(panel, "Show bravo@laptop")));
-    expect(screen.getByRole("button", { name: /bob@laptop/ })).toBeTruthy();
+    withFilterPage(ui, (panel) => fireEvent.click(show(panel, "Show builder@laptop")));
+    expect(screen.getByRole("button", { name: /builder@laptop/ })).toBeTruthy();
     expect(bucket(storage)).toMatchObject({ hiddenAgents: [] });
   });
 
   it("local agents' row menus offer no 'Hide from rail'", async () => {
     const { ui } = makeUi();
     renderRail(ui);
-    fireEvent.contextMenu(screen.getByRole("button", { name: /^ada/ }), { clientX: 20, clientY: 20 });
+    fireEvent.contextMenu(screen.getByRole("button", { name: /^sender/ }), { clientX: 20, clientY: 20 });
     expect(await screen.findByRole("menuitem", { name: "Open agent session in main" })).toBeTruthy();
     expect(screen.queryByRole("menuitem", { name: "Hide from rail" })).toBeNull();
   });
@@ -270,7 +270,7 @@ describe("Nexus rail remote agent groups", () => {
     const first = makeUi();
     const view = renderRail(first.ui);
     fireEvent.click(header("laptop"));
-    fireEvent.contextMenu(screen.getByRole("button", { name: /bob@laptop/ }), { clientX: 20, clientY: 20 });
+    fireEvent.contextMenu(screen.getByRole("button", { name: /builder@laptop/ }), { clientX: 20, clientY: 20 });
     fireEvent.click(await screen.findByRole("menuitem", { name: "Hide from rail" }));
     openGroupMenu("s7test");
     fireEvent.click(screen.getByRole("menuitem", { name: "Hide s7test" }));
@@ -279,13 +279,13 @@ describe("Nexus rail remote agent groups", () => {
     // A fresh rail (as after a restart) over the same plugin storage.
     const second = makeUi(first.storage);
     renderRail(second.ui);
-    expect(railOrder()).toEqual(["alpha", "zed", "Remote · laptop", "cy@laptop"]);
+    expect(railOrder()).toEqual(["sender", "zed", "Remote · laptop", "cy@laptop"]);
     expect(header("laptop").getAttribute("aria-expanded")).toBe("true");
-    expect(screen.queryByRole("button", { name: /bob@laptop/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /builder@laptop/ })).toBeNull();
     expect(screen.queryByTestId("nexus-rail-remote-head-s7test")).toBeNull();
     withFilterPage(second.ui, (panel) => {
       expect(show(panel, "Show s7test")).toBeTruthy();
-      expect(show(panel, "Show bravo@laptop")).toBeTruthy();
+      expect(show(panel, "Show builder@laptop")).toBeTruthy();
     });
     expect(second.set).not.toHaveBeenCalled();
   });
@@ -299,7 +299,7 @@ describe("Nexus rail remote agent groups", () => {
           byGateway: {
             [GATEWAY]: {
               hiddenNodes: ["laptop"],
-              hiddenAgents: [{ key: "laptop/a_bravo", label: "bravo@laptop" }],
+              hiddenAgents: [{ key: "laptop/a_builder", label: "builder@laptop" }],
               openNodes: [],
             },
           },
@@ -308,12 +308,12 @@ describe("Nexus rail remote agent groups", () => {
     ]);
     const { ui } = makeUi(storage);
     renderRail(ui);
-    expect(screen.queryByRole("button", { name: /bob@laptop/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /builder@laptop/ })).toBeNull();
     cleanup();
 
     const palette = createPaletteItemSource(ui);
     const labels = palette.getSnapshot().map((item) => item.label);
-    expect(labels).toEqual(expect.arrayContaining(["bravo@laptop", "cy@laptop", "dee@s7test", "alpha"]));
+    expect(labels).toEqual(expect.arrayContaining(["builder@laptop", "cy@laptop", "dee@s7test", "sender"]));
     palette.dispose();
 
     let grid!: ReturnType<typeof render>;
@@ -321,16 +321,16 @@ describe("Nexus rail remote agent groups", () => {
       grid = render(<AgentsGrid ui={ui} />);
     });
     const text = grid.container.textContent ?? "";
-    for (const name of ["bravo", "cy", "dee", "@laptop", "@s7test", "alpha", "zed"]) {
+    for (const name of ["builder", "cy", "dee", "@laptop", "@s7test", "sender", "zed"]) {
       expect(text).toContain(name);
     }
   });
 
   it("lists a long restore list on the Filter agents page: the last 'Show …' restores its agent", () => {
-    // 30 stored hides on this Gateway; the real bravo@laptop is the last one.
+    // 30 stored hides on this Gateway; the real reviewer@laptop is the last one.
     const hiddenAgents = [
       ...Array.from({ length: 29 }, (_, i) => ({ key: `farm/a_${i}`, label: `worker${i}@farm` })),
-      { key: "laptop/a_bravo", label: "bravo@laptop" },
+      { key: "laptop/a_builder", label: "builder@laptop" },
     ];
     const storage = new Map<string, unknown>([
       [
@@ -343,25 +343,25 @@ describe("Nexus rail remote agent groups", () => {
     ]);
     const { ui } = makeUi(storage);
     renderRail(ui);
-    expect(screen.queryByRole("button", { name: /bob@laptop/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /builder@laptop/ })).toBeNull();
 
     withFilterPage(ui, (panel) => {
       const shows = within(panel).getAllByRole("button", { name: /^Show / });
       expect(shows).toHaveLength(30);
       const last = shows[shows.length - 1]!;
-      expect(last.textContent).toContain("Show bravo@laptop");
+      expect(last.textContent).toContain("Show builder@laptop");
       fireEvent.click(last);
-      expect(within(panel).queryByRole("button", { name: /^Show bob@laptop/ })).toBeNull();
+      expect(within(panel).queryByRole("button", { name: /^Show builder@laptop/ })).toBeNull();
     });
-    expect(screen.getByRole("button", { name: /bob@laptop/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /builder@laptop/ })).toBeTruthy();
     expect((bucket(storage) as { hiddenAgents: unknown[] }).hiddenAgents).toHaveLength(29);
   });
 
   it("scopes node and agent hides to their Gateway: A hides laptop, C's own laptop stays visible, back on A it is still hidden", async () => {
     const GATEWAY_A = "http://gateway-a:4100";
     const GATEWAY_C = "http://gateway-c:4100";
-    const onA = snapshotFor(GATEWAY_A, [local("alpha"), remote("a1", "laptop")]);
-    const onC = snapshotFor(GATEWAY_C, [local("alpha"), remote("c1", "laptop")]);
+    const onA = snapshotFor(GATEWAY_A, [local("sender"), remote("a1", "laptop")]);
+    const onC = snapshotFor(GATEWAY_C, [local("sender"), remote("c1", "laptop")]);
     const { ui, storage, switchTo } = makeUi(new Map(), onA);
     renderRail(ui);
 
@@ -371,7 +371,7 @@ describe("Nexus rail remote agent groups", () => {
     expect(bucket(storage, GATEWAY_A)).toMatchObject({ hiddenNodes: ["laptop"] });
 
     act(() => switchTo(onC));
-    expect(railOrder()).toEqual(["alpha", "Remote · laptop"]);
+    expect(railOrder()).toEqual(["sender", "Remote · laptop"]);
     fireEvent.click(header("laptop"));
     expect(screen.getByRole("button", { name: /c1@laptop/ })).toBeTruthy();
     expect(bucket(storage, GATEWAY_C)).toMatchObject({ hiddenNodes: [] });
@@ -384,7 +384,7 @@ describe("Nexus rail remote agent groups", () => {
 
     act(() => switchTo(onA));
     expect(screen.queryByTestId("nexus-rail-remote-head-laptop")).toBeNull();
-    expect(railOrder()).toEqual(["alpha"]);
+    expect(railOrder()).toEqual(["sender"]);
     expect(bucket(storage, GATEWAY_A)).toMatchObject({ hiddenNodes: ["laptop"], hiddenAgents: [] });
     withFilterPage(ui, (panel) => {
       expect(show(panel, "Show laptop")).toBeTruthy();
@@ -394,9 +394,9 @@ describe("Nexus rail remote agent groups", () => {
 
   it("an agent with no known node groups under 'Remote · unknown' but is never stored as a node or agent hide", async () => {
     const unknown: NexusMember = { ...remote("ghost", "x"), node: null, name: "ghost" };
-    const { ui, storage } = makeUi(new Map(), snapshotFor(GATEWAY, [local("alpha"), unknown]));
+    const { ui, storage } = makeUi(new Map(), snapshotFor(GATEWAY, [local("sender"), unknown]));
     renderRail(ui);
-    expect(railOrder()).toEqual(["alpha", "Remote · unknown"]);
+    expect(railOrder()).toEqual(["sender", "Remote · unknown"]);
 
     openGroupMenu("unknown");
     const groupMenu = screen.getByRole("menu", { name: "Actions for Remote · unknown" });
@@ -413,20 +413,20 @@ describe("Nexus rail remote agent groups", () => {
   });
 
   it("a real node named 'remote' keeps its own group and its node hide", () => {
-    const { ui, storage } = makeUi(new Map(), snapshotFor(GATEWAY, [local("alpha"), remote("rx", "remote")]));
+    const { ui, storage } = makeUi(new Map(), snapshotFor(GATEWAY, [local("sender"), remote("rx", "remote")]));
     renderRail(ui);
-    expect(railOrder()).toEqual(["alpha", "Remote · remote"]);
+    expect(railOrder()).toEqual(["sender", "Remote · remote"]);
     openGroupMenu("remote");
     fireEvent.click(screen.getByRole("menuitem", { name: "Hide remote" }));
-    expect(railOrder()).toEqual(["alpha"]);
+    expect(railOrder()).toEqual(["sender"]);
     expect(bucket(storage)).toMatchObject({ hiddenNodes: ["remote"] });
   });
 
   describe("hides bind only to the live, proved roster source", () => {
     const GATEWAY_A = "http://gateway-a:4100";
     const GATEWAY_C = "http://gateway-c:4100";
-    const ON_A = () => snapshotFor(GATEWAY_A, [local("alpha"), remote("a1", "laptop")]);
-    const ON_C = () => snapshotFor(GATEWAY_C, [local("alpha"), remote("c1", "laptop")]);
+    const ON_A = () => snapshotFor(GATEWAY_A, [local("sender"), remote("a1", "laptop")]);
+    const ON_C = () => snapshotFor(GATEWAY_C, [local("sender"), remote("c1", "laptop")]);
 
     function cHidesNothing(storage: Map<string, unknown>) {
       const c = bucket(storage, GATEWAY_C) as

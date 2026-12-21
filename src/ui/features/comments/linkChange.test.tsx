@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
-// T-981 r3 (Owner's decision on C40's click-to-send link check): if a chosen agent is relinked
+// (the decision on C40's click-to-send link check): if a chosen agent is relinked
 // or unlinked between the click and the send, the comment still goes to every other chosen
 // agent, and that one is marked not delivered. No whole-set refusal.
-// (Harness from draftBinding.r2.t981.test.tsx.) Earlier note: T-981 r2 (Timber S2): a draft's @mention stays bound to the identity it was written for for
+// (Harness from draftBinding.test.tsx.) Earlier note: (Sender S2): a draft's @mention stays bound to the identity it was written for for
 // as long as the draft itself is kept. The draft text survives a panel remount in the
-// runtime/port/subject-owned seat (`CommentPanelStateProvider`, C40 T-572); its mention
+// runtime/port/subject-owned seat (`CommentPanelStateProvider`, C40); its mention
 // bindings must live in the same seat with the same lifetime, so a relink or namesake while
 // the panel is collapsed never retargets the preserved draft: after the remount it sends
 // nothing until the agent is mentioned again. Through the REAL comments port and runtime
@@ -44,7 +44,7 @@ function agent(name: string, targetId = `a_${name}`, linkId = `link-${name}`, ex
   };
 }
 const COORDINATOR = agent("triage");
-const WORKER = agent("bravo");
+const WORKER = agent("bot");
 
 function delivery(fields: Partial<CommentDelivery> = {}): CommentDelivery & { send: ReturnType<typeof vi.fn> } {
   const send = vi.fn(async (_target: CommentDeliveryTarget, _message: { text: string; key: string }) =>
@@ -128,10 +128,10 @@ describe("a mentioned agent unlinked between the click and the send (resolved at
     };
     const view = render(<Bridge><CommentThreads subject={subject} delivery={host} port={adapter} presentation="discussion" marks /></Bridge>);
     fireEvent.change(await screen.findByRole("textbox", { name: "Comment on TH-1" }), { target: { value: "Hello" } });
-    await mention("Comment on TH-1", "bravo");
-    fireEvent.click(await composerButton("Send to triage and bravo"));
+    await mention("Comment on TH-1", "bot");
+    fireEvent.click(await composerButton("Send to triage and bot"));
     await waitFor(() => expect(held).toBe(true));
-    // bravo is unlinked after the click, before the send.
+    // reviewer is unlinked after the click, before the send.
     view.rerender(<Bridge><CommentThreads subject={subject} delivery={{ ...host, targets: [COORDINATOR] } as typeof host} port={adapter} presentation="discussion" marks /></Bridge>);
     await flush();
     release();
@@ -139,6 +139,6 @@ describe("a mentioned agent unlinked between the click and the send (resolved at
     await waitFor(() => expect(host.send).toHaveBeenCalledTimes(1));
     expect(host.send.mock.calls.map(([target]) => (target as CommentDeliveryTarget).linkId)).toEqual([COORDINATOR.linkId]);
     expect(await members(thread.id)).toEqual([]);
-    expect(await screen.findByText("Not sent to @bravo: @bravo isn't a live agent.")).toBeTruthy();
+    expect(await screen.findByText("Not sent to @bot: @bot isn't a live agent.")).toBeTruthy();
   });
 });

@@ -395,7 +395,7 @@ def _get_worker(python_bin: str, snapshot_dir: Path) -> _PersistentOnnxWorker:
 
 
 def close_onnx_workers(reason: str = "explicit") -> int:
-    """Close any idle/active persistent ONNX embed workers to release ~165 MB PSS immediately (T-1874)."""
+    """Close any idle/active persistent ONNX embed workers to release ~165 MB PSS immediately."""
     with _WORKERS_LOCK:
         workers = list(_WORKERS.values())
     closed = 0
@@ -444,7 +444,7 @@ class LocalOnnxBgeSmallProvider:
                 f"onnxruntime/tokenizers/numpy not available in {self._explicit_worker_python}",
             )
         if _in_process_onnx_available():
-            # T-662: Prefer the idle-reaping subprocess worker over permanently
+            # Prefer the idle-reaping subprocess worker over permanently
             # pinning ~130 MiB of onnxruntime + tokenizers + model weights in the
             # long-lived Lens Python bridge; allow explicit opt-in via env var.
             if os.getenv("LENS_LOG_EMBEDDING_IN_PROCESS", "").strip() == "1":

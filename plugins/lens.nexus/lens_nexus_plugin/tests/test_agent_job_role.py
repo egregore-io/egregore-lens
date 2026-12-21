@@ -81,9 +81,9 @@ def test_members_and_agent_show_read_job_role_without_touching_auth_role(monkeyp
                 200,
                 json=[
                     {
-                        "agentId": "a_nel",
-                        "name": "nel",
-                        "sessionId": "s_nel",
+                        "agentId": "a_mentor",
+                        "name": "mentor",
+                        "sessionId": "s_mentor",
                         "agent": "codex",
                         "kind": "agent",
                         "tier": "agent",
@@ -92,28 +92,28 @@ def test_members_and_agent_show_read_job_role_without_touching_auth_role(monkeyp
                     },
                     {
                         "agentId": None,
-                        "name": "Owner",
-                        "sessionId": "s_owner",
+                        "name": "Overseer",
+                        "sessionId": "s_overseer",
                         "kind": "human",
                         "tier": "admin",
                         "presence": "online",
                     },
                 ],
             )
-        if request.url.path == "/api/v1/agents/a_nel":
+        if request.url.path == "/api/v1/agents/a_mentor":
             return httpx.Response(
                 200,
                 json={
                     "agent": {
-                        "agentId": "a_nel",
-                        "name": "nel",
+                        "agentId": "a_mentor",
+                        "name": "mentor",
                         "tier": "agent",
                         "disabled": False,
                     },
                     "runtimes": [],
                 },
             )
-        if request.url.path == "/api/v1/agents/a_nel/metadata":
+        if request.url.path == "/api/v1/agents/a_mentor/metadata":
             return httpx.Response(
                 200,
                 json={
@@ -132,18 +132,18 @@ def test_members_and_agent_show_read_job_role_without_touching_auth_role(monkeyp
     _mock_async_client(monkeypatch, handler)
 
     members_result = _run(backend.members(NexusEmptyArgs(), app_handle=object()))
-    nel_member = members_result.members[0]
-    assert nel_member.job_role == "builder-ui"
-    assert nel_member.project == "egregore-lens"
-    assert nel_member.tier == "agent"
-    assert nel_member.kind == "agent"
-    assert nel_member.model_dump(by_alias=True)["jobRole"] == "builder-ui"
+    mentor_member = members_result.members[0]
+    assert mentor_member.job_role == "builder-ui"
+    assert mentor_member.project == "egregore-lens"
+    assert mentor_member.tier == "agent"
+    assert mentor_member.kind == "agent"
+    assert mentor_member.model_dump(by_alias=True)["jobRole"] == "builder-ui"
 
     operator_member = members_result.members[1]
     assert operator_member.job_role is None
     assert operator_member.tier == "admin"
 
-    show_result = _run(backend.agent_show(NexusAgentArgs(agentId="a_nel"), app_handle=object()))
+    show_result = _run(backend.agent_show(NexusAgentArgs(agentId="a_mentor"), app_handle=object()))
     assert show_result.agent.job_role == "builder-ui"
     assert show_result.agent.tier == "agent"
     assert show_result.agent.model_dump(by_alias=True)["jobRole"] == "builder-ui"
@@ -158,25 +158,25 @@ def test_agent_role_reads_neutral_metadata_role_without_lens_subobject(monkeypat
     monkeypatch.setattr(backend, "_resolve_gateway", resolve_gateway)
 
     def handler(request: httpx.Request):
-        if request.url.path == "/api/v1/agents/a_bravo":
+        if request.url.path == "/api/v1/agents/a_courier":
             return httpx.Response(
                 200,
                 json={
                     "agent": {
-                        "agentId": "a_bravo",
-                        "name": "bravo",
+                        "agentId": "a_courier",
+                        "name": "courier",
                         "tier": "agent",
                         "disabled": False,
                     },
                     "runtimes": [],
                 },
             )
-        if request.url.path == "/api/v1/agents/a_bravo/metadata":
+        if request.url.path == "/api/v1/agents/a_courier/metadata":
             return httpx.Response(200, json={"metadata": {"role": "reviewer"}})
         raise AssertionError(f"unexpected path {request.url.path}")
 
     _mock_async_client(monkeypatch, handler)
-    show_result = _run(backend.agent_show(NexusAgentArgs(agentId="a_bravo"), app_handle=object()))
+    show_result = _run(backend.agent_show(NexusAgentArgs(agentId="a_courier"), app_handle=object()))
     assert show_result.agent.job_role == "reviewer"
     assert show_result.agent.project is None
     assert show_result.agent.role is None
@@ -214,7 +214,7 @@ def test_set_agent_job_role_sets_and_clears_via_narrow_merge_patch_preserving_co
 
     def handler(request: httpx.Request):
         seen_methods.append(request.method)
-        if request.url.path == "/api/v1/agents/a_nel/metadata" and request.method == "PATCH":
+        if request.url.path == "/api/v1/agents/a_mentor/metadata" and request.method == "PATCH":
             body = json.loads(request.content.decode("utf-8"))
             patch_payloads.append(body)
             # Simulate concurrent sibling write on first PATCH before it lands on server.
@@ -232,7 +232,7 @@ def test_set_agent_job_role_sets_and_clears_via_narrow_merge_patch_preserving_co
     res_set = _run(
         backend.set_agent_job_role(
             NexusSetAgentJobRoleArgs(
-                agentRef="a_nel",
+                agentRef="a_mentor",
                 jobRole="builder-ui",
                 expectedGatewayUrl="http://localhost:19999",
             ),
@@ -241,7 +241,7 @@ def test_set_agent_job_role_sets_and_clears_via_narrow_merge_patch_preserving_co
     )
     assert res_set.model_dump(by_alias=True) == {
         "ok": True,
-        "agentRef": "a_nel",
+        "agentRef": "a_mentor",
         "jobRole": "builder-ui",
     }
     assert seen_methods == ["PATCH"]
@@ -262,7 +262,7 @@ def test_set_agent_job_role_sets_and_clears_via_narrow_merge_patch_preserving_co
     res_clear = _run(
         backend.set_agent_job_role(
             NexusSetAgentJobRoleArgs(
-                agentRef="a_nel",
+                agentRef="a_mentor",
                 jobRole=None,
                 expectedGatewayUrl="http://localhost:19999",
             ),
@@ -271,7 +271,7 @@ def test_set_agent_job_role_sets_and_clears_via_narrow_merge_patch_preserving_co
     )
     assert res_clear.model_dump(by_alias=True) == {
         "ok": True,
-        "agentRef": "a_nel",
+        "agentRef": "a_mentor",
         "jobRole": None,
     }
     assert seen_methods == ["PATCH", "PATCH"]
@@ -306,7 +306,7 @@ def test_set_agent_job_role_rejects_stale_gateway_and_empty_agent_ref(monkeypatc
         _run(
             backend.set_agent_job_role(
                 NexusSetAgentJobRoleArgs(
-                    agentRef="a_nel",
+                    agentRef="a_mentor",
                     jobRole="reviewer",
                     expectedGatewayUrl="http://localhost:29999",
                 ),
@@ -354,7 +354,7 @@ def test_set_agent_job_role_pins_captured_scope_even_without_expected_gateway_ur
         _run(
             backend.set_agent_job_role(
                 NexusSetAgentJobRoleArgs(
-                    agentRef="a_nel",
+                    agentRef="a_mentor",
                     jobRole="reviewer",
                     expectedGatewayUrl=None,
                 ),

@@ -238,8 +238,8 @@ function makeDocSurface(
 
 const SAVED_PLAN_CONTENT = makePlanMarkdown(
   "T-605 Video editing plugin plan",
-  "7. Open questions for Owner",
-  "Decisions awaiting Owner on video timeline architecture.",
+  "7. Open questions for Host",
+  "Decisions awaiting Host on video timeline architecture.",
 );
 const PLAN_ALPHA_CONTENT = makePlanMarkdown(
   "Alpha sync plan",
@@ -415,8 +415,8 @@ describe("Restore open Nerve Center document and section after Lens restart", ()
 
     const first = render(renderDashboard(storeBefore, dash));
     const toc = await screen.findByRole("navigation", { name: "Table of Contents" });
-    fireEvent.click(within(toc).getByTitle("7. Open questions for Owner"));
-    expect(await screen.findByText(/Decisions awaiting Earl on video timeline architecture/)).toBeTruthy();
+    fireEvent.click(within(toc).getByTitle("7. Open questions for Host"));
+    expect(await screen.findByText(/Decisions awaiting Host on video timeline architecture/)).toBeTruthy();
     expect(screen.queryByText(/Initial section narrative/)).toBeNull();
 
     // Persist snapshots (simulating Lens shutdown) and boot a brand-new store (relaunch).
@@ -428,12 +428,12 @@ describe("Restore open Nerve Center document and section after Lens restart", ()
     storeAfter.getState().reconcile(layoutWith(dash), () => null);
 
     render(renderDashboard(storeAfter, dash));
-    expect(await screen.findByText(/Decisions awaiting Earl on video timeline architecture/)).toBeTruthy();
+    expect(await screen.findByText(/Decisions awaiting Host on video timeline architecture/)).toBeTruthy();
     expect(screen.queryByText(/Initial section narrative/)).toBeNull();
     const modes = within(screen.getByRole("group", { name: "Reading mode" }));
     expect(modes.getByRole("button", { name: "Sectioned", pressed: true })).toBeTruthy();
     const restoredToc = within(screen.getByRole("navigation", { name: "Table of Contents" }));
-    expect(restoredToc.getByTitle("7. Open questions for Owner").getAttribute("aria-current")).toBe("location");
+    expect(restoredToc.getByTitle("7. Open questions for Host").getAttribute("aria-current")).toBe("location");
   });
 
   it("restores multiple panes independently across restart (two Control Center panes + standalone document tab)", async () => {
@@ -469,8 +469,8 @@ describe("Restore open Nerve Center document and section after Lens restart", ()
     // Pane 1 (dash-lens): Sectioned mode at Section 7.
     const pane1 = screen.getByRole("region", { name: "dash-lens" });
     const toc1 = await within(pane1).findByRole("navigation", { name: "Table of Contents" });
-    fireEvent.click(within(toc1).getByTitle("7. Open questions for Owner"));
-    expect(await within(pane1).findByText(/Decisions awaiting Earl on video timeline architecture/)).toBeTruthy();
+    fireEvent.click(within(toc1).getByTitle("7. Open questions for Host"));
+    expect(await within(pane1).findByText(/Decisions awaiting Host on video timeline architecture/)).toBeTruthy();
 
     // Pane 2 (dash-nexus): Continuous mode at Section 2.
     const pane2 = screen.getByRole("region", { name: "dash-nexus" });
@@ -479,7 +479,7 @@ describe("Restore open Nerve Center document and section after Lens restart", ()
     fireEvent.click(within(within(pane2).getByRole("group", { name: "Reading mode" })).getByText("Continuous"));
     expect(within(pane2).getByText(/Alpha specific decision points/)).toBeTruthy();
 
-    // Pane 3 (standalone doc-t605 tab): Sectioned mode at Section 3.
+    // Pane 3 (standalone doc-tab): Sectioned mode at Section 3.
     const pane3 = screen.getByRole("region", { name: "doc-t605" });
     const toc3 = await within(pane3).findByRole("navigation", { name: "Table of Contents" });
     fireEvent.click(within(toc3).getByTitle("3. Architecture"));
@@ -502,7 +502,7 @@ describe("Restore open Nerve Center document and section after Lens restart", ()
     );
 
     const restored1 = screen.getByRole("region", { name: "dash-lens" });
-    expect(await within(restored1).findByText(/Decisions awaiting Earl on video timeline architecture/)).toBeTruthy();
+    expect(await within(restored1).findByText(/Decisions awaiting Host on video timeline architecture/)).toBeTruthy();
     expect(within(restored1).queryByText(/Initial section narrative/)).toBeNull();
 
     const restored2 = screen.getByRole("region", { name: "dash-nexus" });
@@ -519,7 +519,7 @@ describe("Restore open Nerve Center document and section after Lens restart", ()
 
     const restored3 = screen.getByRole("region", { name: "doc-t605" });
     expect(await within(restored3).findByText(/Architecture details for section three/)).toBeTruthy();
-    expect(within(restored3).queryByText(/Decisions awaiting Earl on video timeline architecture/)).toBeNull();
+    expect(within(restored3).queryByText(/Decisions awaiting Host on video timeline architecture/)).toBeNull();
   });
 
   it("falls back cleanly to Nerve Center and evicts stale persisted state when a restored document is missing", async () => {
@@ -538,7 +538,7 @@ describe("Restore open Nerve Center document and section after Lens restart", ()
         kind: "plans",
         slug: "deleted-plan-slug",
         sectioned: true,
-        chapterId: "7-open-questions-for-owner",
+        chapterId: "7-open-questions-for-host",
       },
     });
     const serialized = storeBefore.getState().serializePersistedSnapshots();

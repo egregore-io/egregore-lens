@@ -135,7 +135,7 @@ export function BoardColumnsViewport<C extends Column>({ columns, folded, column
   // A drop into an empty column fills it, and a filled column costs a page
   // more than a strip: at a narrow width the pages split again and the
   // column it went to can fall to the next page, out of view (live check
-  // 2026-11-24). Once the card is in it, that column's page is scrolled
+  // context). Once the card is in it, that column's page is scrolled
   // into view, once per drop.
   useLayoutEffect(() => {
     if (!landed || shown.current === landed.seq) return;
@@ -159,11 +159,35 @@ export function BoardColumnsViewport<C extends Column>({ columns, folded, column
 
   useLayoutEffect(() => {
     const lane = ref.current!;
+    const frameEl = lane.parentElement!;
     const frames: HTMLElement[] = [];
     for (let parent = lane.parentElement; parent; parent = parent.parentElement) {
       if (/^(auto|scroll|overlay|hidden|clip)$/.test(getComputedStyle(parent).overflowY)) frames.push(parent);
     }
-    function update() {
+    let cachedRem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+    let lastAvail = "";
+    let lastTop = "";
+    let lastBottom = "";
+    let lastMoreLeft = "";
+    let lastMoreRight = "";
+    let lastWidthRem = -1;
+    let rafId = 0;
+    let trailingScrollPending = false;
+
+    function updateHorizontalEdges() {
+      const moreLeft = String(lane.scrollLeft > 1);
+      const moreRight = String(lane.scrollLeft + lane.clientWidth < lane.scrollWidth - 1);
+      if (moreLeft !== lastMoreLeft) {
+        lastMoreLeft = moreLeft;
+        frameEl.dataset.moreLeft = moreLeft;
+      }
+      if (moreRight !== lastMoreRight) {
+        lastMoreRight = moreRight;
+        frameEl.dataset.moreRight = moreRight;
+      }
+    }
+
+    function updateGeometry(refreshRem: boolean) {
       const bounds = lane.getBoundingClientRect();
       let visibleTop = 0;
       let visibleBottom = window.innerHeight;
@@ -172,44 +196,79 @@ export function BoardColumnsViewport<C extends Column>({ columns, folded, column
         visibleTop = Math.max(visibleTop, top);
         visibleBottom = Math.min(visibleBottom, top + frame.clientHeight);
       }
-      const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
-      setRootFontSize(rem);
-      if (lane.clientWidth) setWidthRem(lane.clientWidth / rem);
-      lane.style.setProperty("--board-available-height", `${Math.max(0, visibleBottom - Math.max(visibleTop, bounds.top))}px`);
-      lane.style.setProperty("--board-visible-top", `${Math.max(0, visibleTop - bounds.top)}px`);
-      lane.style.setProperty("--board-visible-bottom", `${Math.max(0, bounds.top + lane.clientHeight - visibleBottom)}px`);
-      const frame = lane.parentElement!;
-      frame.dataset.moreLeft = String(lane.scrollLeft > 1);
-      frame.dataset.moreRight = String(lane.scrollLeft + lane.clientWidth < lane.scrollWidth - 1);
+      if (refreshRem) {
+        cachedRem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+        setRootFontSize((prev) => (prev === cachedRem ? prev : cachedRem));
+        if (lane.clientWidth) {
+          const nextWidthRem = lane.clientWidth / cachedRem;
+          if (Math.abs(nextWidthRem - lastWidthRem) > 0.01) {
+            lastWidthRem = nextWidthRem;
+            setWidthRem(nextWidthRem);
+          }
+        }
+      }
+      const nextAvail = `${Math.round(Math.max(0, visibleBottom - Math.max(visibleTop, bounds.top)))}px`;
+      const nextTop = `${Math.round(Math.max(0, visibleTop - bounds.top))}px`;
+      const nextBottom = `${Math.round(Math.max(0, bounds.top + lane.clientHeight - visibleBottom))}px`;
+      if (nextAvail !== lastAvail) {
+        lastAvail = nextAvail;
+        lane.style.setProperty("--board-available-height", nextAvail);
+      }
+      if (nextTop !== lastTop) {
+        lastTop = nextTop;
+        lane.style.setProperty("--board-visible-top", nextTop);
+      }
+      if (nextBottom !== lastBottom) {
+        lastBottom = nextBottom;
+        lane.style.setProperty("--board-visible-bottom", nextBottom);
+      }
+      updateHorizontalEdges();
     }
-    update();
+
+    function onVerticalScroll() {
+      if (rafId !== 0) {
+        trailingScrollPending = true;
+        return;
+      }
+      updateGeometry(false);
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        if (trailingScrollPending) {
+          trailingScrollPending = false;
+          updateGeometry(false);
+        }
+      });
+    }
+
+    updateGeometry(true);
     let pendingAfterDrag = false;
     const onResize = () => {
       if (isPanelDragActive()) {
         pendingAfterDrag = true;
         return;
       }
-      update();
+      updateGeometry(true);
     };
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(onResize);
     observer?.observe(lane);
     const unsubDrag = subscribePanelDragActive((active) => {
       if (!active && pendingAfterDrag) {
         pendingAfterDrag = false;
-        update();
+        updateGeometry(true);
       }
     });
-    lane.addEventListener("scroll", update, { passive: true });
+    lane.addEventListener("scroll", updateHorizontalEdges, { passive: true });
     for (const frame of frames) {
-      frame.addEventListener("scroll", update, { passive: true });
+      frame.addEventListener("scroll", onVerticalScroll, { passive: true });
       observer?.observe(frame);
     }
-    window.addEventListener("scroll", update, { passive: true });
+    window.addEventListener("scroll", onVerticalScroll, { passive: true });
     window.addEventListener("resize", onResize);
     return () => {
-      lane.removeEventListener("scroll", update);
-      for (const frame of frames) frame.removeEventListener("scroll", update);
-      window.removeEventListener("scroll", update);
+      if (rafId !== 0) window.cancelAnimationFrame(rafId);
+      lane.removeEventListener("scroll", updateHorizontalEdges);
+      for (const frame of frames) frame.removeEventListener("scroll", onVerticalScroll);
+      window.removeEventListener("scroll", onVerticalScroll);
       window.removeEventListener("resize", onResize);
       observer?.disconnect();
       unsubDrag();
@@ -266,7 +325,7 @@ export function BoardColumnsViewport<C extends Column>({ columns, folded, column
   // scrolling columns, never inside them: the columns fill the viewport
   // exactly and it snaps to page starts, so anything after the last column
   // lay past the visible edge and could not be scrolled to (live check
-  // 2026-11-24). Its open form takes its width from the columns.
+  // context). Its open form takes its width from the columns.
   return (
     <div className="lens-board-columns-row">
       {frame}

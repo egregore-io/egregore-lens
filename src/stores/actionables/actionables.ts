@@ -1,4 +1,4 @@
-// Actionables (Owner 2026-11-25: "actionables are decisions, tickets or
+// Actionables ("actionables are decisions, tickets or
 // anything that requires me"): ONE list of everything waiting on the person
 // for a project, from the stores' real data, so the Overview, the inbox and a
 // future header mark read the same thing.
@@ -8,17 +8,17 @@
 //   the person's answer by definition);
 // - ticket: a ticket assigned to the person whose status is not terminal
 //   (not done, not dropped), including one in review with them. Ready routes
-//   to the closer, not the builder: PM-only handoffs do not wait on Owner;
+// to the closer, not the builder: PM-only handoffs do not wait on Operator;
 // - discussion: an open thread on an open ticket whose latest entry was
 //   ADDRESSED TO the person (one of its recipients is the person) and that
 //   they have not answered since (it is still the latest entry). An agent's
-//   entry sent to nobody never counts: on the real board of 2026-11-25 agents
+// entry sent to nobody never counts: on the real board in the earlier design agents
 //   move ticket history and progress lines into discussions (51 rows of
-//   "triage · Answer", none a question). The store records no recipient for
+// "manager · Answer", none a question). The store records no recipient for
 //   an agent's relayed entry yet, so the caller marks `addressedToPerson`
 //   only where it knows; today nothing qualifies;
 // - terminal: permission prompts and agent questions forwarded from Nexus
-//   (T-118). NOT BUILT: the slot exists, nothing fills it yet.
+//. NOT BUILT: the slot exists, nothing fills it yet.
 // A mock-up or document awaiting the person's comments is not listed: the
 // store keeps no record of such a request.
 //
@@ -27,12 +27,13 @@
 // long it has waited, its reasons (shown on the row) and the one action it
 // needs (decide, review, answer, install, do). Longest waiting first.
 import { itemKind, type ActionColumnKind } from "@/stores/actionColumns/actionColumns";
+import { needsOversight } from "@/runtime/types/boardStatus";
 
 /**
  * Who "you" is. The store keeps no identity for the person using Lens; the
  * board's agents assign the person's tickets to this name (`assignee.id`).
  */
-export const PERSON_ASSIGNEES: ReadonlySet<string> = new Set(["earl", "you", "me", "operator"]);
+export const PERSON_ASSIGNEES: ReadonlySet<string> = new Set(["you", "me", "operator"]);
 
 export function isPersonAssignee(id: string | null | undefined): boolean {
   return Boolean(id) && PERSON_ASSIGNEES.has(String(id).trim().toLowerCase());
@@ -112,7 +113,7 @@ export type ActionableDiscussion = Readonly<{
   }> | null;
 }>;
 
-/** A terminal request forwarded from Nexus (T-118: not built; the slot only). */
+/** A terminal request forwarded from Nexus (not built; the slot only). */
 export type ActionableTerminalRequest = Readonly<{ id: string; title: string; askedBy: string | null; createdAt: number }>;
 
 export type ActionablesInput = Readonly<{
@@ -177,8 +178,8 @@ function nowFirstLine(description: string): string {
 }
 
 function ticketAction(ticket: ActionableTicket): { action: ActionableAction; reason: string; why: string } {
-  if (ticket.status === "ready" || ticket.status === "ready_for_earl")
-    return { action: "review", reason: "Ready for Earl", why: "Ready for Earl: check the changes and accept or send back" };
+  if (needsOversight(ticket.status))
+    return { action: "review", reason: "Needs oversight", why: "Needs oversight: check the changes and accept or send back" };
   if (kindOf(ticket) === "review") return { action: "review", reason: "In review with you", why: "In review with you: review this build" };
   // The ticket's own words ask for an install (the board's Now line).
   if (/\binstall\b/i.test(nowLine(ticket.description))) return { action: "install", reason: "Assigned to you", why: "Assigned to you: it waits for your install" };
@@ -208,7 +209,7 @@ export function installWindowReviewMetadata(ticket: ActionableTicket, decision: 
 export function ticketWaitsOnPerson(ticket: ActionableTicket, now: number): boolean {
   const kind = kindOf(ticket);
   if (TERMINAL.has(kind) || ticket.status === "ready_for_pm") return false;
-  if (ticket.status === "ready" || ticket.status === "ready_for_earl") return true;
+  if (needsOversight(ticket.status)) return true;
   if (!isPersonAssignee(ticket.assignee.id)) return false;
   const metadata = ticket.metadata;
   const fullNow = nowLine(ticket.description);

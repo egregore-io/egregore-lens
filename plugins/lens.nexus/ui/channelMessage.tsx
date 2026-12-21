@@ -104,7 +104,7 @@ export function ChannelMessageTurn({
           ? "Sent"
           : undefined);
   const author = chatItemAuthorFromMetadata(metadata);
-  // v23 A-171: at rest channel rows show avatar, name, and time only; kind,
+  // A-171: at rest channel rows show avatar, name, and time only; kind,
   // harness, and session id live in the agent hover card.
   const quietAuthor = author ? { id: author.id, name: author.name } : null;
   const details = nexusAuthorFromMetadata(metadata, author);
@@ -114,7 +114,7 @@ export function ChannelMessageTurn({
     stripNexusAttachmentBlock(content),
   );
   // Every quote block shows as its own quote card, in place, with the
-  // author's words between them in order (T-1798).
+  // author's words between them in order.
   const { segments, body: visibleContent, leadingQuotesOnly } = layoutQuotedMessage(afterReply);
   const controls = useMessageAccessory(visibleContent,
     !streaming && role === "assistant" && author?.kind === "agent", role, author?.kind);

@@ -22,7 +22,7 @@ from typing import Any, Callable
 
 from lens.domains.board import store as board_store
 from lens.domains.projects import board_lane
-from lens.stores.board_schema import ensure_board_v2_schema
+from lens.stores.board_schema import ensure_board_schema
 from lens.stores.scaffold_cache import _connect_ui_cache_db
 
 logger = logging.getLogger(__name__)
@@ -388,7 +388,7 @@ _DOC_FOLDER_MAP: dict[str, tuple[str, ...]] = {
     "report": ("reports/", "records/"),
     "decision": ("decisions/", "specs/"),
     "mockup": ("mockups/",),
-    "receipt": ("reviews/", ".trisha-handoff/", "records/"),
+    "receipt": ("reviews/", ".pm-handoff/", "records/"),
     "research": ("research/",),
 }
 
@@ -615,7 +615,7 @@ def recognize_document(rel_path: str, content: str) -> dict[str, Any]:
     }
 
 
-# ── Git command parser (§10.5, T-1443) ───────────────────────────────────────
+# ── Git command parser (§10.5) ───────────────────────────────────────
 
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
 _PUSH_RANGE_RE = re.compile(
@@ -1050,7 +1050,7 @@ def _check_and_mark_reminder_rate_limit_conn(
     return True
 
 
-def legacy_oacpbp(
+def evaluate_r1_branch_naming_conn(
     conn: Any,
     *,
     branch: str,
@@ -1078,7 +1078,7 @@ def legacy_oacpbp(
         f"Naming tip: branch '{branch}' does not match <type>/t<id>-<slug>-<agent> "
         f"(suggested: {suggested}) so Action Board auto-links your worktree, branch, and commits."
     )
-    # Route branch_naming telemetry as a structured, correlated Lens log bridge event into logs.db (T-1890).
+    # Route branch_naming telemetry as a structured, correlated Lens log bridge event into logs.db.
     clean_recipient = (agent_id or agent_name or "").strip()
     try:
         from lens.trace_context import emit_lens_nexus_event
@@ -1127,7 +1127,7 @@ def legacy_oacpbp(
     }
 
 
-def legacy_kajheg(
+def evaluate_r2_missing_link_at_handoff(
     *,
     item_id: str,
     session_id: str = "_",
@@ -1136,7 +1136,7 @@ def legacy_kajheg(
     """R2: remind at handoff (in_review/done) if ticket has zero branch/worktree AND zero doc links."""
     conn = _connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         conn.execute("BEGIN IMMEDIATE")
         item_row = board_store._select_item_row(conn, item_id)
         if item_row is None:
@@ -1181,7 +1181,7 @@ def legacy_kajheg(
         conn.close()
 
 
-def legacy_pnaoah(
+def evaluate_r3_unlinked_work_on_idle(
     *,
     agent_id: str,
     session_id: str,
@@ -1194,7 +1194,7 @@ def legacy_pnaoah(
     ts_ms = int(now_ms) if now_ms is not None else int(time.time() * 1000)
     conn = _connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         conn.execute("BEGIN IMMEDIATE")
         item_id = board_store.resolve_active_ticket_at_conn(conn, agent_id, ts_ms)
         if item_id is None:
@@ -1497,7 +1497,7 @@ def list_activity(
     eff_limit = max(1, min(int(limit), 200))
     conn = _connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         params: list[Any] = [item_id]
         clauses = ["item_id = ?"]
         if cursor and ":" in cursor:
@@ -1561,7 +1561,7 @@ def list_activity(
         conn.close()
 
 
-# ── Envelope ingestion (§10.2–10.5, §10.7, T-1443) ──────────────────────────
+# ── Envelope ingestion (§10.2–10.5, §10.7) ──────────────────────────
 
 
 def _auto_link_specs_for_envelope(envelope: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1686,7 +1686,7 @@ def _prune_removed_worktree_links(
     ts_ms = int(removed_at_ms) if removed_at_ms is not None else int(time.time() * 1000)
     conn = _connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         conn.execute("BEGIN IMMEDIATE")
         now = time.time()
         lc_row = conn.execute(
@@ -1764,7 +1764,7 @@ def _promote_unattributed_for_branch(
     conn = _connect_ui_cache_db()
     matched_rows: list[tuple[str, dict[str, Any]]] = []
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         open_rows = conn.execute(
             "SELECT id, envelope_json FROM board_unattributed_queue WHERE state = 'open'"
         ).fetchall()
@@ -1798,7 +1798,7 @@ def _promote_unattributed_for_branch(
             )
         conn = _connect_ui_cache_db()
         try:
-            ensure_board_v2_schema(conn)
+            ensure_board_schema(conn)
             conn.execute("BEGIN IMMEDIATE")
             conn.execute(
                 """
@@ -1844,7 +1844,7 @@ def _ingest_single_envelope(
     conn = _connect_ui_cache_db()
     reminders: list[dict[str, Any]] = []
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         conn.execute("BEGIN IMMEDIATE")
         resolution = resolve_attribution_conn(conn, env)
 
@@ -1857,7 +1857,7 @@ def _ingest_single_envelope(
         ):
             target_tid = resolution["targets"][0][0] if resolution["targets"] else "_"
             target_ref = resolution["targets"][0][1] if resolution["targets"] else ""
-            r1 = legacy_oacpbp(
+            r1 = evaluate_r1_branch_naming_conn(
                 conn,
                 branch=str(payload["branch"]),
                 session_id=str(env.get("sessionId") or "_"),
@@ -2001,7 +2001,7 @@ def _ingest_single_envelope(
         # Clear pending marker ONLY after prune/add_link/promote succeeded for this target.
         mark_conn = _connect_ui_cache_db()
         try:
-            ensure_board_v2_schema(mark_conn)
+            ensure_board_schema(mark_conn)
             mark_conn.execute("BEGIN IMMEDIATE")
             mark_conn.execute(
                 "DELETE FROM board_activity_effects_pending WHERE idempotency_key = ?",
@@ -2134,7 +2134,7 @@ def reattribute_link(
     atomically to ``target_item_ref``, tombstoning the old ticket so re-reads never revert it."""
     conn = _connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         conn.execute("BEGIN IMMEDIATE")
         target_item_id = board_store.resolve_item_id_by_ref_conn(conn, str(target_item_ref or "").strip())
         if target_item_id is None:
@@ -2329,7 +2329,7 @@ def list_unattributed(
     cutoff_ms = ts_ms - UNATTRIBUTED_GRACE_MS
     conn = _connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         if include_within_grace:
             rows = conn.execute(
                 """
@@ -2382,7 +2382,7 @@ def resolve_unattributed(
 
     conn = _connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute(
             "SELECT id, kind, path_or_ref, envelope_json, state FROM board_unattributed_queue WHERE id = ?",
@@ -2483,7 +2483,7 @@ def _is_ignored_nerve_center_path(root: Path, path: Path) -> bool:
     for part in rel.parts:
         if part in _IGNORED_DIRS:
             return True
-        if part.startswith(".") and part != ".trisha-handoff":
+        if part.startswith(".") and part != ".pm-handoff":
             return True
     name = path.name
     if name.endswith((".tmp", ".part", "~", ".swp")):
@@ -2519,7 +2519,7 @@ def scan_nerve_center_once(
         dirnames[:] = [
             d
             for d in dirnames
-            if d not in _IGNORED_DIRS and (not d.startswith(".") or d == ".trisha-handoff")
+            if d not in _IGNORED_DIRS and (not d.startswith(".") or d == ".pm-handoff")
         ]
         for fname in sorted(filenames):
             fpath = Path(dirpath) / fname
@@ -2596,7 +2596,7 @@ class NerveCenterWatcher:
             dirnames[:] = [
                 d
                 for d in dirnames
-                if d not in _IGNORED_DIRS and (not d.startswith(".") or d == ".trisha-handoff")
+                if d not in _IGNORED_DIRS and (not d.startswith(".") or d == ".pm-handoff")
             ]
             for fname in filenames:
                 if not fname.lower().endswith((".md", ".html")):
@@ -2782,7 +2782,7 @@ def run_deterministic_audit(
 
     conn = _connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         # 1. Drain unattributed_queue
         open_rows = conn.execute(
             "SELECT id, kind, path_or_ref, agent_id, seen_at_ms, envelope_json FROM board_unattributed_queue WHERE state = 'open'"
@@ -2811,7 +2811,7 @@ def run_deterministic_audit(
                     pass
         conn = _connect_ui_cache_db()
         try:
-            ensure_board_v2_schema(conn)
+            ensure_board_schema(conn)
             res = resolve_attribution_conn(conn, env)
         finally:
             conn.close()
@@ -2833,7 +2833,7 @@ def run_deterministic_audit(
                 )
             conn = _connect_ui_cache_db()
             try:
-                ensure_board_v2_schema(conn)
+                ensure_board_schema(conn)
                 conn.execute("BEGIN IMMEDIATE")
                 conn.execute(
                     """
@@ -2852,7 +2852,7 @@ def run_deterministic_audit(
     # 2. Re-attribute misattributed origin='auto', rule='active_ticket' links when an explicit ref now exists
     conn = _connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         auto_active_links = conn.execute(
             """
             SELECT id, from_id, kind, to_type, to_ref, to_version, metadata_json
@@ -2883,7 +2883,7 @@ def run_deterministic_audit(
 
         conn = _connect_ui_cache_db()
         try:
-            ensure_board_v2_schema(conn)
+            ensure_board_schema(conn)
             new_item_id = board_store.resolve_item_id_by_ref_conn(conn, explicit_refs[0])
             if new_item_id is None or new_item_id == from_id:
                 continue
@@ -2953,7 +2953,7 @@ def run_deterministic_audit(
     }
     conn = _connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         conn.execute("BEGIN IMMEDIATE")
         conn.execute(
             """
@@ -2981,7 +2981,7 @@ def maybe_run_periodic_audit(
     ts_ms = int(now_ms) if now_ms is not None else int(time.time() * 1000)
     conn = _connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         row = conn.execute("SELECT last_run_at_ms FROM board_audit_state WHERE id = 'default'").fetchone()
     finally:
         conn.close()

@@ -27,10 +27,10 @@ import { countChangedTextRuns, useSiblingMockupVersions } from "./mockupVersions
 import { useMockupOwner } from "./useMockupOwner";
 import { withOwnerLead } from "@/ui/features/comments/CommentMentions";
 
-// T-332 (C47 N1): review a mock-up with the file review's own store and layer. Notes, replies,
+// (C47 N1): review a mock-up with the file review's own store and layer. Notes, replies,
 // resolve, keep, delete and text edits go through comments.review exactly as Files does; only the
-// canvas differs (the live mock-up, served by Lens). T-1172 (C47 N2): notes go to the mock-up's
-// owner. T-1035 slice 1: Save never sends; the page's one Send island sends. T-981 (Operator 12-10):
+// canvas differs (the live mock-up, served by Lens). (C47 N2): notes go to the mock-up's
+// owner. slice 1: Save never sends; the page's one Send island sends.
 // each waiting note goes to the owner plus the agents it @mentions, one ordinary Nexus send each,
 // the note's text only (no screenshot).
 
@@ -56,27 +56,27 @@ export type MockupReviewHostProps = Readonly<{
   onSelectPath?: (path: string) => void;
   /** Every review file this host reads or saves (a run's Notes panel counts from it at once). */
   onFileChange?: (path: string, file: ReviewFile) => void;
-  /** The agent whose chat message opened the mock-up: its default owner (T-1172). */
+  /** The agent whose chat message opened the mock-up: its default owner. */
   sourceAgent?: string | null;
-  /** A design run board (C47 R): constant viewport size, V2 label, its guest reported for previews. */
+  /** A design run board (C47 R): constant viewport size, label, its guest reported for previews. */
   board?: { width: number; height: number; displayWidth: number };
   boardLabel?: ReactNode;
   onGuest?: (guestId: number | null) => void;
-  /** C47 R: Edit text picks go to the design run's V2 sheet with the shown review version. */
+  /** C47 R: Edit text picks go to the design run's sheet with the shown review version. */
   /** Open one note from a design run's Notes panel. */
   openNoteRequest?: { id: string; serial: number } | null;
   /** G8: open this review version first (a run link's `version`); the latest otherwise. */
   initialVersion?: number;
-  /** T-1574: pick at this point (fractions of the board) once this board is live. */
+  /** pick at this point (fractions of the board) once this board is live. */
   pickAt?: { x: number; y: number; serial: number } | null;
   onPickAtDone?: () => void;
   onEditPick?: (pick: { anchor: ReviewAnchor; original: string; current: string; version: number; path: string }) => void;
-  /** T-1765: a design run's docked note linked to this board (outline its element, light its pin). */
+  /** a design run's docked note linked to this board (outline its element, light its pin). */
   linkedNoteId?: string | null;
   linkPulse?: boolean;
-  /** T-1765: centre this note's element in the board without opening its card. */
+  /** centre this note's element in the board without opening its card. */
   revealNote?: { id: string; serial: number } | null;
-  /** T-1773: Edit (an element) on this board: the change set the page previews and its reports. */
+  /** Edit (an element) on this board: the change set the page previews and its reports. */
   elementEdit?: {
     edit: MockupEditSpec | null;
     onInspect: (info: ElementInfo | null, failed: string[]) => void;
@@ -354,7 +354,7 @@ function MockupReviewVisit({
     [delivery],
   );
   const ownerControl = owner.chip;
-  // T-1773: Send to the owner. The same resolution and Nexus send a note's Send uses (T-981): the
+  // Send to the owner. The same resolution and Nexus send a note's Send uses: the
   // file owner by its stored id against the delivery current at the click, one ordinary DM.
   const sendToOwner = useCallback(async (text: string, key: string) => {
     const now = deliveryNow.current;
@@ -796,7 +796,7 @@ function MockupReviewVisit({
             rect: [anchor.x, anchor.y, anchor.width, anchor.height],
             key: anchor.key,
             quote: anchor.quote,
-            // T-981: the owner's @name leads the note unless the text already mentions them.
+            // the owner's @name leads the note unless the text already mentions them.
             body: withOwnerLead(body, target),
             project_id: project ?? undefined,
           });
@@ -805,10 +805,10 @@ function MockupReviewVisit({
           return next.created_thread_id;
         }}
         onReply={async (id, body) => {
-          // T-1035 slice 1: a reply is saved like a note and waits for Send.
+          // slice 1: a reply is saved like a note and waits for Send.
           if (markFor(id).thread.state === "closed") await port.reopenThread(id);
           try {
-            // T-981 r2 (C47 N1): the owner's @name leads a saved reply, as it leads a new note.
+            // (C47 N1): the owner's @name leads a saved reply, as it leads a new note.
             await port.appendComment(id, withOwnerLead(body, target));
           } finally {
             await refresh();
@@ -844,7 +844,7 @@ function MockupReviewVisit({
               saved(current);
               throw new Error(LATEST_VERSION_HINT);
             }
-            // T-981 (Operator 12-10): each note to its owner plus whom it mentions, resolved now.
+            // each note to its owner plus whom it mentions, resolved now.
             return await sendWaitingReviewNotes({
               port,
               notes,

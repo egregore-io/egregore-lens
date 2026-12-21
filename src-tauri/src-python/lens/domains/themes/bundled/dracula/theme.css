@@ -4,7 +4,7 @@
    orange #ffb86c · pink #ff79c6 · purple #bd93f9 · red #ff5555 ·
    yellow #f1fa8c.
    Hand-tuned surface ladder: this started as an appearance knob preset and
-   the two-color palette deriver washed it into grey-blue mush (Owner:
+   the two-color palette deriver washed it into grey-blue mush (Operator:
    "looks awful") — a real identity needs its own ladder. Plain token
    overrides; the lens-theme cascade layer does the rest. */
 :root {
@@ -42,18 +42,18 @@
   --lens-warning-faint: color-mix(in srgb, #ffb86c 15%, transparent);
   --lens-glass-tint: #bd93f9;
   --lens-glass-ink: #bd93f9;
-  /* Colorful theme → white New-chat slab (Owner's rail ruling). */
+  /* Colorful theme → white New-chat slab (Operator's rail ruling). */
   --lens-rail-primary-bg: #f8f8f2;
   --lens-rail-primary-ink: #282a36;
   /* Right/side panel matches the left rail card, with a CLEAR border so
-     it never bleeds into main (Owner). */
+     it never bleeds into main (Operator). */
   --lens-side-panel-border: #44475a;
   --lens-side-panel-bg: #21222c;
   --lens-row-selected: color-mix(in srgb, #bd93f9 12%, transparent);
-  /* Idle session-dot ring rides the lane color (Owner: per-theme dots). */
+  /* Idle session-dot ring rides the lane color (Operator: per-theme dots). */
   --lens-rail-dot: color-mix(in srgb, #bd93f9 55%, transparent);
   /* Quiet flat hairline in Dracula's own slate instead of the white fade;
-     the fully-clean edge treatment is One Dark's (Owner). */
+     the fully-clean edge treatment is One Dark's (Operator). */
   --lens-rail-handle: #44475a;
   --lens-split-handle: transparent;
 

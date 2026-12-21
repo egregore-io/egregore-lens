@@ -1,4 +1,4 @@
-"""T-1685: Deterministic tests for zero-config brief-link parsing, Design mock-ups,
+"""Deterministic tests for zero-config brief-link parsing, Design mock-ups,
 idempotent save sync, manual-link & tombstone preservation, and one-time backfill.
 """
 from __future__ import annotations
@@ -25,12 +25,12 @@ def isolated_board_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def test_extract_real_brief_shape() -> None:
     brief = (
-        "One-to-one visual reproduction required. Owner approved the exact T-1558 Design Runs V2 interface.\n\n"
-        "Approved mock-up (T-1558): /home/developer/Downloads/temp/t1558-design-run-mockups/design-run-v2.html "
+        "One-to-one visual reproduction required. Operator approved the exact T-1558 Design Runs V2 interface.\n\n"
+        "Approved mock-up (T-1558): /home/operator/Downloads/temp/t1558-design-run-mockups/design-run-v2.html "
         "(screens and notes.md in the same folder).\n\n"
         "Provide matched mock/build captures. "
         "[Full plan and approved mock-up](lens://project/58838ccc278b435c9cb1a7142f505dad/plans/design-runs-in-mock-ups)\n\n"
-        "Evidence: /home/developer/Downloads/temp/t1561-evidence/INDEX.md\n"
+        "Evidence: /home/operator/Downloads/temp/t1561-evidence/INDEX.md\n"
         "Self reference T-1561 should be ignored."
     )
     parsed = brief_links.extract_brief_links(brief, self_ref="T-1561", mockup_search_roots=[])
@@ -38,7 +38,7 @@ def test_extract_real_brief_shape() -> None:
     mockups = [c for c in parsed if c.to_type == "mockup"]
     assert len(mockups) == 1
     assert mockups[0].kind == "approved_mockup"
-    assert mockups[0].to_ref == "/home/developer/Downloads/temp/t1558-design-run-mockups/design-run-v2.html"
+    assert mockups[0].to_ref == "/home/operator/Downloads/temp/t1558-design-run-mockups/design-run-v2.html"
     assert mockups[0].metadata["briefOrder"] == 0
     assert mockups[0].metadata["label"] == "design-run-v2.html"
     assert mockups[0].metadata["rule"] == "brief_parse"
@@ -51,7 +51,7 @@ def test_extract_real_brief_shape() -> None:
     assert urls[0].metadata["label"] == "Full plan and approved mock-up"
 
     files = [c for c in parsed if c.to_type == "file"]
-    assert [f.to_ref for f in files] == ["/home/developer/Downloads/temp/t1561-evidence/INDEX.md"]
+    assert [f.to_ref for f in files] == ["/home/operator/Downloads/temp/t1561-evidence/INDEX.md"]
     assert files[0].metadata["docKind"] == "file"
 
     tickets = [c for c in parsed if c.to_type == "item"]
@@ -63,7 +63,7 @@ def test_extract_real_brief_shape() -> None:
 
 
 def test_extract_multiple_mockups_in_order_and_mockup_owner_marker(tmp_path: Path) -> None:
-    # 1. Sibling mock-ups in brief order (Owner's T-1632 example) resolved against search root
+    # 1. Sibling mock-ups in brief order (Operator's example) resolved against search root
     analytics_dir = tmp_path / "analytics-mockups"
     analytics_dir.mkdir()
     checker = analytics_dir / "checker-v1.html"
@@ -82,7 +82,7 @@ def test_extract_multiple_mockups_in_order_and_mockup_owner_marker(tmp_path: Pat
     # 2. Non-'mockup'-named folder with a .mockup-owner marker
     custom_dir = tmp_path / "profile-v7-review"
     custom_dir.mkdir()
-    (custom_dir / ".mockup-owner").write_text("orbit\n", encoding="utf-8")
+    (custom_dir / ".mockup-owner").write_text("maintainer\n", encoding="utf-8")
     sub = custom_dir / "screens"
     sub.mkdir()
     a_html = sub / "first.html"
@@ -153,7 +153,7 @@ def test_extract_files_folders_decisions_branches_commits_and_safety() -> None:
         "Part of T-1626 under D-119.\n"
         "Touches `src/ui/workbench/chrome/TitleBar.tsx:173-249`, `src/ui/features/sessionBrief/`, "
         "`src/schemas`, and `plugins/lens.nexus/ui/agentBrief.tsx`.\n"
-        "Branch: `feat/t1685-brief-link-parsing-vector` @ `40aee9a2f` (base fe504767).\n"
+        "Branch: `feat/t42-brief-link-parsing-validator` @ `40aee9a2f` (base fe504767).\n"
         "Also calls GET /api/v1/capabilities and https://example.com/docs/T-9999/deadbeef1.\n"
         "Traversal attempt /tmp/../etc/passwd must be dropped.\n"
         "```\n"
@@ -173,26 +173,26 @@ def test_extract_files_folders_decisions_branches_commits_and_safety() -> None:
     }
     assert [c.to_ref for c in parsed if c.to_type == "item"] == ["T-1626"]
     assert [c.to_ref for c in parsed if c.to_type == "decision"] == ["D-119"]
-    assert [c.to_ref for c in parsed if c.to_type == "branch"] == ["feat/t1685-brief-link-parsing-vector"]
+    assert [c.to_ref for c in parsed if c.to_type == "branch"] == ["feat/t42-brief-link-parsing-validator"]
     assert [c.to_ref for c in parsed if c.to_type == "commit"] == ["40aee9a2f", "fe504767"]
 
 
 def test_sync_on_create_and_update_is_idempotent_preserves_manual_and_prunes_stale(
     isolated_board_db: Path,
 ) -> None:
-    target = board_store.create_item(title="Parent design spec", actor="triage")
+    target = board_store.create_item(title="Parent design spec", actor="triager")
     target_ref = target["ref"]
 
     initial_brief = (
         f"Implements {target_ref} (and ignores non-existent T-999999).\n"
         "Mock-ups: analytics-mockups/checker-v1.html + usage-blocks-v1.html\n"
         "Plan: [Analytics plan](lens://project/proj-1/plans/analytics-v1)\n"
-        "Branch: feat/t1685-demo-vector @ 40aee9a2f"
+        "Branch: feat/t42-demo-validator @ 40aee9a2f"
     )
     ticket = board_store.create_item(
         title="Wire analytics UI",
         description=initial_brief,
-        actor="triage",
+        actor="triager",
     )
 
     def active_summary(item: dict) -> list[tuple[str, str, str, str]]:
@@ -207,7 +207,7 @@ def test_sync_on_create_and_update_is_idempotent_preserves_manual_and_prunes_sta
         ("approved_mockup", "mockup", "analytics-mockups/checker-v1.html", "brief_parse"),
         ("approved_mockup", "mockup", "analytics-mockups/usage-blocks-v1.html", "brief_parse"),
         ("documented_by", "url", "lens://project/proj-1/plans/analytics-v1", "brief_parse"),
-        ("implemented_in", "branch", "feat/t1685-demo-vector", "brief_parse"),
+        ("implemented_in", "branch", "feat/t42-demo-validator", "brief_parse"),
         ("implemented_in", "commit", "40aee9a2f", "brief_parse"),
     ])
 
@@ -226,10 +226,10 @@ def test_sync_on_create_and_update_is_idempotent_preserves_manual_and_prunes_sta
         from_id=ticket["id"],
         kind="documented_by",
         to_type="document",
-        to_ref="/home/developer/notes/manual-spec.md",
+        to_ref="/home/operator/notes/manual-spec.md",
         metadata={"docKind": "spec"},
         origin="manual",
-        actor="owner",
+        actor="operator",
     )
     board_store.add_link(
         from_id=ticket["id"],
@@ -242,24 +242,24 @@ def test_sync_on_create_and_update_is_idempotent_preserves_manual_and_prunes_sta
     )
 
     # Re-saving identical description is completely idempotent (no duplicates).
-    unchanged = board_store.update_item(ticket["id"], description=initial_brief, actor="triage")
+    unchanged = board_store.update_item(ticket["id"], description=initial_brief, actor="triager")
     assert len([l for l in unchanged["boardLinks"] if l["state"] == "active"]) == 8
 
-    # Editing the brief removes usage-blocks-v1.html & feat/t1685-demo-vector, adds v2 mock-up.
+    # Editing the brief removes usage-blocks-v1.html & feat/demo-worker, adds revision 2 mock-up.
     updated_brief = (
         f"Implements {target_ref}.\n"
         "Mock-ups: analytics-mockups/checker-v1.html + overview-v2.html\n"
-        "Also references /home/developer/notes/manual-spec.md"
+        "Also references /home/operator/notes/manual-spec.md"
     )
-    updated = board_store.update_item(ticket["id"], description=updated_brief, actor="triage")
+    updated = board_store.update_item(ticket["id"], description=updated_brief, actor="triager")
     got = active_summary(updated)
     assert ("approved_mockup", "mockup", "analytics-mockups/checker-v1.html", "brief_parse") in got
     assert ("approved_mockup", "mockup", "analytics-mockups/overview-v2.html", "brief_parse") in got
     # Stale brief_parse links were pruned.
     assert ("approved_mockup", "mockup", "analytics-mockups/usage-blocks-v1.html", "brief_parse") not in got
-    assert ("implemented_in", "branch", "feat/t1685-demo-vector", "brief_parse") not in got
+    assert ("implemented_in", "branch", "feat/t42-demo-validator", "brief_parse") not in got
     # Manual link was preserved untouched and NOT duplicated by brief_parse!
-    manual_matches = [l for l in updated["boardLinks"] if l["toRef"] == "/home/developer/notes/manual-spec.md"]
+    manual_matches = [l for l in updated["boardLinks"] if l["toRef"] == "/home/operator/notes/manual-spec.md"]
     assert len(manual_matches) == 1
     assert manual_matches[0]["origin"] == "manual"
     # Non-brief auto link was preserved untouched.
@@ -268,7 +268,7 @@ def test_sync_on_create_and_update_is_idempotent_preserves_manual_and_prunes_sta
 
 def test_tombstone_blocks_readding_removed_brief_link(isolated_board_db: Path) -> None:
     brief = "Mock-up: analytics-mockups/checker-v1.html + usage-blocks-v1.html"
-    ticket = board_store.create_item(title="Tombstone test", description=brief, actor="triage")
+    ticket = board_store.create_item(title="Tombstone test", description=brief, actor="triager")
     usage_link = next(
         l for l in ticket["boardLinks"] if l["toRef"] == "analytics-mockups/usage-blocks-v1.html"
     )
@@ -276,14 +276,14 @@ def test_tombstone_blocks_readding_removed_brief_link(isolated_board_db: Path) -
         item_id=ticket["id"],
         link_id=usage_link["id"],
         suppress_auto=True,
-        actor="owner",
+        actor="operator",
     )
 
     # Re-saving brief with an edit still mentioning usage-blocks-v1.html must NOT resurrect it.
     refreshed = board_store.update_item(
         ticket["id"],
         description=brief + "\nUpdated note.",
-        actor="triage",
+        actor="triager",
     )
     active_refs = {l["toRef"] for l in refreshed["boardLinks"] if l["state"] == "active"}
     assert "analytics-mockups/checker-v1.html" in active_refs
@@ -295,7 +295,7 @@ def test_legacy_sync_preserves_explicit_manual_links_without_collision(
 ) -> None:
     conn = sqlite3.connect(str(isolated_board_db))
     try:
-        bv2.ensure_board_v2_schema(conn)
+        bv2.ensure_board_schema(conn)
         conn.execute("BEGIN IMMEDIATE")
         item_id = "legacy-item-1"
         now_ms = int(time.time() * 1000)
@@ -345,12 +345,12 @@ def test_one_time_open_ticket_backfill_skips_closed_and_runs_once(
 ) -> None:
     conn = sqlite3.connect(str(isolated_board_db))
     try:
-        bv2.ensure_board_v2_schema(conn)
+        bv2.ensure_board_schema(conn)
         now = time.time()
-        # Simulate pre-T-1685 existing tickets by inserting rows directly & clearing backfill flag.
+        # Simulate pre-existing tickets by inserting rows directly & clearing backfill flag.
         conn.execute("DELETE FROM board_meta WHERE key = 'board_v2_brief_links_backfilled'")
         for iid, status, desc in (
-            ("open-1", "in_review", "Approved mock-up: /home/developer/Downloads/temp/t1558-design-run-mockups/design-run-v2.html"),
+            ("open-1", "in_review", "Approved mock-up: /home/operator/Downloads/temp/t1558-design-run-mockups/design-run-v2.html"),
             ("open-2", "todo", "Design: analytics-mockups/checker-v1.html + usage-blocks-v1.html"),
             ("closed-done", "done", "Design: analytics-mockups/done-v1.html"),
             ("closed-dropped", "dropped", "Design: analytics-mockups/dropped-v1.html"),
@@ -366,8 +366,8 @@ def test_one_time_open_ticket_backfill_skips_closed_and_runs_once(
             )
         conn.commit()
 
-        # Running ensure_board_v2_schema executes the one-time open-ticket backfill.
-        bv2.ensure_board_v2_schema(conn)
+        # Running ensure_board_schema executes the one-time open-ticket backfill.
+        bv2.ensure_board_schema(conn)
 
         flag = conn.execute(
             "SELECT value FROM board_meta WHERE key = 'board_v2_brief_links_backfilled'"
@@ -376,7 +376,7 @@ def test_one_time_open_ticket_backfill_skips_closed_and_runs_once(
 
         open1_links = board_store._project_item_links_conn(conn, "open-1")["boardLinks"]
         assert [l["toRef"] for l in open1_links] == [
-            "/home/developer/Downloads/temp/t1558-design-run-mockups/design-run-v2.html"
+            "/home/operator/Downloads/temp/t1558-design-run-mockups/design-run-v2.html"
         ]
 
         open2_links = board_store._project_item_links_conn(conn, "open-2")["boardLinks"]
@@ -389,7 +389,7 @@ def test_one_time_open_ticket_backfill_skips_closed_and_runs_once(
         assert board_store._project_item_links_conn(conn, "closed-done")["boardLinks"] == []
         assert board_store._project_item_links_conn(conn, "closed-dropped")["boardLinks"] == []
 
-        # Insert another raw row and call ensure_board_v2_schema again: fast path skips re-backfilling.
+        # Insert another raw row and call ensure_board_schema again: fast path skips re-backfilling.
         conn.execute(
             """
             INSERT INTO board_items
@@ -400,7 +400,7 @@ def test_one_time_open_ticket_backfill_skips_closed_and_runs_once(
             (now, now),
         )
         conn.commit()
-        bv2.ensure_board_v2_schema(conn)
+        bv2.ensure_board_schema(conn)
         assert board_store._project_item_links_conn(conn, "after-flag")["boardLinks"] == []
     finally:
         conn.close()

@@ -1,4 +1,4 @@
-"""Host IPC command surface for Lens plugin MCP tools (T-781).
+"""Host IPC command surface for Lens plugin MCP tools.
 
 Exposes catalog discovery, authenticated tool execution, per-agent focus
 toggles (exposure only — never permission grants), and caller-attributed audit

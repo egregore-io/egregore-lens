@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Reference chips and their peek (Owner 2026-11-25, approved reference-styles
+// Reference chips and their peek (approved reference-styles
 // mock-ups, direction A): each kind and state draws its chip; every prefix
 // form parses (!T-n / T-n, !D-n / D-n, &name / #name, @name, full paths);
 // nothing that is not a reference becomes one; a reference in backticks is
@@ -41,9 +41,9 @@ const task = (over: Task = {}): Task => ({
   id: "task-242",
   ref: "T-242",
   title: "Message to an agy agent refused",
-  description: "**Now:** PASSED by prism.\n- r5 packaged\n- real timings",
+  description: "**Now:** PASSED by peer.\n- r5 packaged\n- real timings",
   status: "in_review",
-  assignee: { type: "profile", id: "nimbus" },
+  assignee: { type: "profile", id: "navigator" },
   project: "Nexus",
   egregoreProjectId: "",
   updatedAt: Date.now() - 7 * 60_000,
@@ -60,7 +60,7 @@ const decision = (over: Task = {}): Task => ({
   recommended_key: "a",
   state: "decided",
   asked_by: { type: "agent", id: "triage", label: "triage" },
-  answer: { option_label: "Yes, as a quiet row", option_key: "a", text: null, note: "have the pm make the report", by: { type: "user", id: "owner", label: "Owner" } },
+  answer: { option_label: "Yes, as a quiet row", option_key: "a", text: null, note: "have the pm make the report", by: { type: "user", id: "host", label: "Host" } },
   created_at: Date.now() - 3_600_000,
   decided_at: Date.now() - 3_600_000,
   ...over,
@@ -132,7 +132,7 @@ const GATEWAY = { gateway: "http://g" };
 function nexusKinds(peeks: Partial<Record<"agent" | "channel" | "message", (token: string, entry: ScopedReferenceEntry, signal: AbortSignal) => ReferencePeekData | Promise<ReferencePeekData | null> | null>> = {}) {
   const open = vi.fn(() => true);
   const kinds = [
-    { id: "test.nexus/agent", grammar: { type: "sigil-name", sigil: "@" } as const, names: { nimbus: "a_nimbus", prism: "a_prism" }, peek: peeks.agent },
+    { id: "test.nexus/agent", grammar: { type: "sigil-name", sigil: "@" } as const, names: { navigator: "a_navigator", peer: "a_peer" }, peek: peeks.agent },
     { id: "test.nexus/channel", grammar: { type: "sigil-name", sigil: "#" } as const, names: { Nexus: "g\n#Nexus" }, peek: peeks.channel },
     { id: "test.nexus/message", grammar: { type: "prefixed-hex", prefix: "m_" } as const, names: { ["ab".repeat(8)]: "m_" + "ab".repeat(8) }, peek: peeks.message },
   ];
@@ -163,9 +163,9 @@ describe("every prefix form parses; nothing else does", () => {
 
   it("channels with # and legacy &, agents with @ (a plugin's kinds, only what its owner knows here)", async () => {
     nexusKinds();
-    render(<Scoped><ReferenceText text="plan in &Nexus (was #Nexus), ask @nimbus; not &Other or @nobody" /></Scoped>);
+    render(<Scoped><ReferenceText text="plan in &Nexus (was #Nexus), ask @navigator; not &Other or @nobody" /></Scoped>);
     const drawn = chips().map((element) => [element.dataset.chip, element.querySelector(".lens-refchip-written")?.textContent, shown(element)]);
-    expect(drawn).toEqual([["channel", "&Nexus", "Nexus"], ["channel", "#Nexus", "Nexus"], ["agent", "@nimbus", "nimbus"]]);
+    expect(drawn).toEqual([["channel", "&Nexus", "Nexus"], ["channel", "#Nexus", "Nexus"], ["agent", "@navigator", "navigator"]]);
     // Both legacy &Nexus and #Nexus render the Lucide Hash SVG mark (zero & glyphs) while keeping written text.
     const channelChips = chips().filter((element) => element.dataset.chip === "channel");
     expect(channelChips).toHaveLength(2);
@@ -185,7 +185,7 @@ describe("every prefix form parses; nothing else does", () => {
 
   it("no false positives: words, paths, versions, hex ids, entities and ampersands", async () => {
     nexusKinds();
-    const text = "T-shirt a/b src/T-4/x v1.2.3 1.0.0-T-2 f483b093 c8b81b14 T-0 !T-0 xT-3 T-1.md R&D a & b &amp; &&Nexus x&Nexus mail@nimbus.dev C#Nexus";
+    const text = "T-shirt a/b src/T-4/x v1.2.3 1.0.0-T-2 f483b093 c8b81b14 T-0 !T-0 xT-3 T-1.md R&D a & b &amp; &&Nexus x&Nexus mail@navigator.dev C#Nexus";
     render(<Scoped><ReferenceText text={text} /></Scoped>);
     expect(chips()).toEqual([]);
     expect(scanReferences(text)).toEqual([]);
@@ -237,7 +237,7 @@ describe("each kind and state draws its chip", () => {
 
   it("an agent, a channel and a Nexus message are their own chips; a web link stays a link", async () => {
     nexusKinds();
-    render(<Scoped><StreamdownMarkdown content={`@nimbus posted in &Nexus (m_${"ab".repeat(8)}); docs https://docs.rs/vt100`} /></Scoped>);
+    render(<Scoped><StreamdownMarkdown content={`@navigator posted in &Nexus (m_${"ab".repeat(8)}); docs https://docs.rs/vt100`} /></Scoped>);
     await settle();
     expect(chips().map((element) => element.dataset.chip)).toEqual(["agent", "channel", "link"]);
     expect(chip("agent").querySelector("svg")).not.toBeNull();
@@ -250,15 +250,15 @@ describe("each kind and state draws its chip", () => {
 describe("in inline code", () => {
   it("a span that is one reference IS the chip; inside a longer span the reference is marked in place, still code", async () => {
     nexusKinds();
-    render(<Scoped><StreamdownMarkdown content={"Whole: `!T-242`, `#Nexus`, `@nimbus`. Longer: `nexus post &Nexus \"T-242 r4 is with @prism\"`\n\nEND"} /></Scoped>);
+    render(<Scoped><StreamdownMarkdown content={"Whole: `!T-242`, `#Nexus`, `@navigator`. Longer: `nexus post &Nexus \"T-242 r4 is with @peer\"`\n\nEND"} /></Scoped>);
     await screen.findByText(/END/);
     await settle();
     const whole = chips().filter((element) => !element.closest("code"));
     const inside = chips().filter((element) => element.closest("code"));
     expect(whole.map((element) => element.dataset.chip)).toEqual(["ticket", "channel", "agent"]);
     for (const element of whole) expect(element.querySelector("code")).toBeNull();
-    expect(inside.map((element) => element.textContent)).toEqual(["&Nexus", "T-242", "@prism"]);
-    expect(inside[0].closest("code")?.textContent).toBe("nexus post &Nexus \"T-242 r4 is with @prism\"");
+    expect(inside.map((element) => element.textContent)).toEqual(["&Nexus", "T-242", "@peer"]);
+    expect(inside[0].closest("code")?.textContent).toBe("nexus post &Nexus \"T-242 r4 is with @peer\"");
   });
 });
 
@@ -273,8 +273,8 @@ describe("shared typed document chips", () => {
 
   it.each(["PASS", "HOLD"] as const)("uses the recorded %s verdict, reviewer and round", verdict => {
     const path = "/tmp/notes.md";
-    render(<FileChip path={path} written={path} documentKind="review" verdict={verdict} round={2} reviewer="@runner" />);
-    expect(shown(chip("file"))).toBe(`${verdict} · R2 · @runner`);
+    render(<FileChip path={path} written={path} documentKind="review" verdict={verdict} round={2} reviewer="@tester" />);
+    expect(shown(chip("file"))).toBe(`${verdict} · R2 · @tester`);
     expect(chip("file").dataset.verdict).toBe(verdict);
     expect(chip("file").textContent).toBe(path);
   });
@@ -402,14 +402,14 @@ describe("the peek: lazy, cached, cancelled", () => {
 
   it("an agent, a channel and a message peek show their owner's real answer", async () => {
     nexusKinds({
-      agent: () => ({ type: "agent", name: "nimbus", harness: "agy", state: "busy", work: "building T-242 round 4" }),
+      agent: () => ({ type: "agent", name: "navigator", harness: "agy", state: "busy", work: "building T-242 round 4" }),
       channel: () => ({ type: "channel", name: "Nexus", members: 6, messages: [
-        { from: "Operator", when: Date.now() - 60_000, text: "when I hover on a ticket I want the title" },
+        { from: "Operator One", when: Date.now() - 60_000, text: "when I hover on a ticket I want the title" },
         { from: "triage", when: Date.now(), text: "Right. Ticket hover: the full title" },
       ] }),
-      message: () => ({ type: "message", from: "prism", where: "DM → triage", when: Date.now(), text: "Official c41b7476 HELD on three P1s" }),
+      message: () => ({ type: "message", from: "peer", where: "DM → triage", when: Date.now(), text: "Official c41b7476 HELD on three P1s" }),
     });
-    render(<Scoped><ReferenceText text={`@nimbus &Nexus m_${"ab".repeat(8)}`} /></Scoped>);
+    render(<Scoped><ReferenceText text={`@navigator &Nexus m_${"ab".repeat(8)}`} /></Scoped>);
     const texts: string[] = [];
     let agentHarnessLabel: string | null = null;
     for (const kind of ["agent", "channel", "link"]) {
@@ -430,9 +430,9 @@ describe("the peek: lazy, cached, cancelled", () => {
     }
     expect(agentHarnessLabel).toBe("Antigravity");
     expect(texts[0]).not.toContain("Antigravity");
-    expect(texts[0]).toMatch(/neon.*Working.*building T-242 round 4/);
-    expect(texts[1]).toMatch(/Nexus.*channel.*6 members.*Operator.*when I hover.*trisha.*Right\. Ticket hover/);
-    expect(texts[2]).toMatch(/paul.*DM → trisha.*Official c41b7476 HELD/);
+    expect(texts[0]).toMatch(/navigator.*Working.*building T-242 round 4/);
+    expect(texts[1]).toMatch(/Nexus.*channel.*6 members.*Operator One.*when I hover.*triage.*Right\. Ticket hover/);
+    expect(texts[2]).toMatch(/peer.*DM → triage.*Official c41b7476 HELD/);
   });
 });
 
@@ -471,7 +471,7 @@ describe("keyboard", () => {
     act(() => trigger.focus());
     const peek = await screen.findByRole("dialog", {}, { timeout: 2000 });
     await waitFor(() => expect(peek.textContent).toContain("Message to an agy agent refused"));
-    expect(peek.textContent).toContain("nimbus");
+    expect(peek.textContent).toContain("navigator");
     fireEvent.keyDown(trigger, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
@@ -511,7 +511,7 @@ it("recovers a ticket’s unsent reply after a temporary alias lookup failure", 
 
 describe("trailing punctuation and exact-file-exists resolution", () => {
   it("resolves Operator's real case '(note, /home/operator/Downloads/temp/x.md):' as ready with): outside the chip", async () => {
-    const path = "/home/developer/Downloads/temp/x.md";
+    const path = "/home/operator/Downloads/temp/x.md";
     files[path] = { contents: "# notes", size_bytes: 7 };
     const view = render(<StreamdownMarkdown content={`(note, ${path}):`} />);
     await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
@@ -677,7 +677,7 @@ describe("trailing punctuation and exact-file-exists resolution", () => {
   });
 
   it("falls back to stripped path even when an exact candidate fails with a non-missing error", async () => {
-    const path = "/home/developer/Downloads/temp/x.md";
+    const path = "/home/operator/Downloads/temp/x.md";
     files[`${path}):`] = new Error("Invalid path");
     files[`${path})`] = new Error("Invalid path");
     files[path] = { contents: "# x", size_bytes: 3 };
@@ -977,7 +977,7 @@ describe("trailing punctuation and exact-file-exists resolution", () => {
   });
 
   it("linkifies bare file paths after self-closing foreign tags (<svg />, <svg/>, <math />)", async () => {
-    const operatorPath = "/home/developer/Downloads/temp/x.md";
+    const operatorPath = "/home/operator/Downloads/temp/x.md";
     files[operatorPath] = { contents: "# x", size_bytes: 3 };
     files["/tmp/after-svg.md"] = { contents: "# svg", size_bytes: 5 };
     files["/tmp/after-math.md"] = { contents: "# math", size_bytes: 6 };

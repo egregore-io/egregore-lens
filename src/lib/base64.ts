@@ -15,7 +15,7 @@ function normalizeBase64(input: string, urlSafe: boolean): string {
 /**
  * Decode standard (or URL-safe) base64 into bytes without throwing an uncaught
  * Window.atob DOMException on whitespace, missing padding, or malformed data
- * (T-1878). Returns null on invalid input after recording a structured failure.
+ *. Returns null on invalid input after recording a structured failure.
  */
 export function tryDecodeBase64Bytes(
   input: string,

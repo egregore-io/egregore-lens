@@ -209,7 +209,7 @@ export function fileCommentProjectId({
 }
 
 /** A persisted owner and its live delivery route for one confirmed non-project file. */
-/** A project file's assigned owner as resolved against the project's linked agents (T-981 r3). */
+/** A project file's assigned owner as resolved against the project's linked agents. */
 export type ProjectFileOwner = { path: string; target: CommentDeliveryTarget | null };
 
 export type StandaloneFileAgent = {
@@ -248,7 +248,7 @@ export function useFileReaderComments({
   ownerControl: ReactNode;
   ownershipBar: ReactNode;
   standaloneAgent: StandaloneFileAgent | null;
-  /** A project file's assigned owner, for the review host (T-981 r3). */
+  /** A project file's assigned owner, for the review host. */
   projectFileOwner: ProjectFileOwner | null;
 } {
   const port = useRuntimeCommentsPort();
@@ -363,7 +363,7 @@ export function useFileReaderComments({
     standalone, ownerPath, delivery, ownership.ownerTarget,
     ownership.saving, selectStandaloneOwner,
   ]);
-  // T-981 r3 (real-app B): a project file's owner, for the review host's routing.
+  // (real-app B): a project file's owner, for the review host's routing.
   const projectFileOwner = useMemo<ProjectFileOwner | null>(
     () => (!standalone && ownerPath ? { path: ownerPath, target: ownership.saving ? null : ownership.ownerTarget } : null),
     [standalone, ownerPath, ownership.ownerTarget, ownership.saving],

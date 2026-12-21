@@ -44,6 +44,7 @@ NEXUS_COMMANDS = {
     "agent_config_set_groups",
     "agent_config_set_project_member",
     "agent_config_set_scope",
+    "agent_doctor",
     "agent_launch",
     "agent_lifecycle_status",
     "agent_lifecycle_submit",
@@ -76,6 +77,8 @@ NEXUS_COMMANDS = {
     "device_revoke",
     "device_update_grants",
     "devices_overview",
+    "dlq_discard",
+    "dlq_retry",
     "dm",
     "dm_agent",
     "dm_history",
@@ -180,6 +183,7 @@ NEXUS_COMMANDS = {
     "session_subagents",
     "session_transcript",
     "session_transcript_cached",
+    "session_transcript_recording",
     "set_agent_avatar",
     "set_agent_job_role",
     "set_gateway_url",
@@ -203,6 +207,7 @@ NEXUS_COMMANDS = {
     "thread_metadata",
     "threads",
     "voice_binding",
+    "voice_cleanup",
     "voice_configure",
     "voice_model_set_enabled",
     "voice_models",
@@ -308,7 +313,7 @@ def test_storage_scoped_per_plugin(tmp_path, monkeypatch):
 
 
 def test_lane_subscribe_requires_lane_uses(tmp_path):
-    # T-1170 replaced the never-delivering subscribe/emit streams with lanes:
+    # replaced the never-delivering subscribe/emit streams with lanes:
     # subscribing is gated by the manifest's laneUses (same property: gated).
     from lens.bus import LaneBus
     from lens.bus.registry import BusRefused
@@ -376,7 +381,7 @@ def test_nexus_loads_through_the_real_loader(monkeypatch, tmp_path):
 
     import lens_nexus_plugin.backend as backend_module
 
-    rows = [{"name": "core-leads", "members": ["owner"], "lastAt": None}]
+    rows = [{"name": "core-leads", "members": ["operator"], "lastAt": None}]
     real_client = httpx.AsyncClient
 
     def factory(**kwargs):
@@ -393,7 +398,7 @@ def test_nexus_loads_through_the_real_loader(monkeypatch, tmp_path):
     assert payload["threads"][0]["name"] == "core-leads"
 
 
-# -- beatrice's audit (conformance gaps in 1027b86) ----------------------------
+# -- reviewer's audit (conformance gaps in 1027b86) ----------------------------
 
 def test_loader_rejects_namespace_segment_collision(tmp_path):
     """lens.alpha + other.alpha share the wire namespace 'alpha' — the second
@@ -408,7 +413,7 @@ def test_loader_rejects_namespace_segment_collision(tmp_path):
 
 
 def test_lane_publish_is_gated_to_declared_lanes(tmp_path):
-    # T-1170: publishing replaces emit; a plugin publishes only on lanes it may.
+    # publishing replaces emit; a plugin publishes only on lanes it may.
     from lens.bus import LaneBus
     from lens.bus.registry import BusRefused
 
@@ -614,10 +619,10 @@ def test_nexus_register_posts_identity(monkeypatch, tmp_path):
 
     monkeypatch.setattr(backend_module.httpx, "AsyncClient", factory)
     asyncio.new_event_loop().run_until_complete(
-        dispatch("nexus.register", {"name": "Operator"}, object())
+        dispatch("nexus.register", {"name": "Operator One"}, object())
     )
     assert seen["path"] == "/api/v1/register"
-    assert seen["body"] == {"name": "Operator"}
+    assert seen["body"] == {"name": "Operator One"}
 
 
 def test_observe_tail_projects_reader_events(monkeypatch, tmp_path):
@@ -752,7 +757,7 @@ async def test_project_message_ingress_routes_ticket_update_with_declared_provid
         "kind": "note",
         "body": "Progress update",
     })
-    evidence = dict(source="http://gateway", sender_id="nimbus", message_id="msg_u1",
+    evidence = dict(source="http://gateway", sender_id="inspector", message_id="msg_u1",
                     body=envelope, app_handle=object(), channel="ticket-updates")
     assert await host.receive_project_message("nexus", kind="nexus-agent", **evidence)
     filed.assert_awaited_once_with(provider_id="lens.nexus", integration_id="nexus", kind="nexus-agent", **evidence)

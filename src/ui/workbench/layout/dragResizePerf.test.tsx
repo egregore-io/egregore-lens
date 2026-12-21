@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-648: Verify layout drag/resize perf invariants (GPU translate3d drag with
+// Verify layout drag/resize perf invariants (GPU translate3d drag with
 // pointerup commit, focusFloatingSurface no-op guard, panelDragSignals).
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -656,11 +656,11 @@ describe("drag/resize/floating-chat perf invariants", () => {
       expect(composerBaseBlur).toBeGreaterThan(composerLayerStart);
       expect(composerOverride).toBeGreaterThan(composerBaseBlur);
       expect(composerCss.slice(composerOverride)).toContain("backdrop-filter: none;");
-      // T-910 story 1 retired FloatingChatWindow and its chat-shell.css rules;
+      // story 1 retired FloatingChatWindow and its chat-shell.css rules;
       // the composer overrides above are what remains to drop while dragging.
     });
 
-    // T-910 story 2: the floating composer and transcript retired with
+    // story 2: the floating composer and transcript retired with
     // FloatingChatWindow (story 1); no stylesheet keeps rules for them.
     it("keeps no rules for the retired floating composer or transcript", () => {
       for (const file of [
@@ -730,7 +730,7 @@ describe("drag/resize/floating-chat perf invariants", () => {
       styleEl.textContent = flattenedCss;
       document.head.appendChild(styleEl);
 
-      // T-910 story 2: every chat composer is the docked composer in its
+      // story 2: every chat composer is the docked composer in its
       // auxbar (the floating composer retired with FloatingChatWindow).
       const auxbar = document.createElement("div");
       auxbar.className = "lens-composer-auxbar";

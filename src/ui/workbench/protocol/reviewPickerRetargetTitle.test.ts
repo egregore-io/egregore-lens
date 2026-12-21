@@ -6,18 +6,18 @@ it('retargeting through another declared picker entry must not retain the old su
  const ids=createIdFactory();
  const a=openSurface(createDefaultLayout(ids),panePickerOpenInput(entry('Alice','alice')),ids);
  const picker=openSurface(a.state,{kind:'picker',title:'New pane',placement:'tab',regionAffinity:'right'},ids);
- const b=convertSurface(picker.state,picker.surfaceId,panePickerOpenInput(entry('Bravo','bravo')),ids);
+ const b=convertSurface(picker.state,picker.surfaceId,panePickerOpenInput(entry('Bot','bot')),ids);
  expect(b.surfaceId).toBe(a.surfaceId);
- expect(b.state.surfaces[b.surfaceId].params).toEqual({target:'bravo'});
- expect(b.state.surfaces[b.surfaceId].title).toBe('Bravo');
+ expect(b.state.surfaces[b.surfaceId].params).toEqual({target:'bot'});
+ expect(b.state.surfaces[b.surfaceId].title).toBe('Bot');
 });
 it('different chat bindings remain separate panes with their requested titles',()=>{
  const ids=createIdFactory();
  const input=(title:string)=>({...panePickerOpenInput(entry(title,title)),chatBinding:{resolverId:'test.resolver',target:{agent:title}}});
  const a=openSurface(createDefaultLayout(ids),input('Alice'),ids);
  const picker=openSurface(a.state,{kind:'picker',title:'New pane',placement:'tab',regionAffinity:'right'},ids);
- const b=convertSurface(picker.state,picker.surfaceId,input('Bravo'),ids);
+ const b=convertSurface(picker.state,picker.surfaceId,input('Bot'),ids);
  expect(b.surfaceId).not.toBe(a.surfaceId);
- expect(b.state.surfaces[b.surfaceId].title).toBe('Bravo');
+ expect(b.state.surfaces[b.surfaceId].title).toBe('Bot');
  expect(b.state.surfaces[a.surfaceId].title).toBe('Alice');
 });

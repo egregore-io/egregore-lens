@@ -8,14 +8,14 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import type { CommentsPort } from "@/ports/comments/CommentsPort";
 import type { ProjectDoc } from "@/ui/extensions/host";
 
-const PATH = "/home/owner/project/.internal/docs/brief.md";
+const PATH = "/home/operator/project/.internal/docs/brief.md";
 
 const { fakePort } = vi.hoisted(() => {
   // The backend reads the page's header author while no owner was ever set.
   const ownership = {
-    path: "/home/owner/project/.internal/docs/brief.md",
+    path: "/home/operator/project/.internal/docs/brief.md",
     storageKind: "record",
-    owner: { kind: "agent", id: "Plank", label: "Plank", recipient: null },
+    owner: { kind: "agent", id: "Planner", label: "Planner", recipient: null },
     source: "page_author",
     projectId: "project-1",
   };
@@ -51,7 +51,7 @@ function page(template: string): string {
   return [
     "---",
     `template: ${template}`,
-    "author: Pliny",
+    "author: Planner",
     "plugins: [action-board]",
     "---",
     "",
@@ -121,9 +121,9 @@ describe("page comments on a Nerve Center page", () => {
     try {
       const { container, replaceContent } = renderPage(page("brief"));
       const currentOwner = () => container.querySelector('.lens-page-owner[data-owner-source="author"]')?.textContent;
-      await waitFor(() => expect(currentOwner()).toContain("Plank"));
+      await waitFor(() => expect(currentOwner()).toContain("Planner"));
       owner = { ...original, owner: { ...original.owner, id: "Ari", label: "Ari" } };
-      replaceContent(page("brief").replace("author: Pliny", "author: Ari"));
+      replaceContent(page("brief").replace("author: Planner", "author: Ari"));
       await waitFor(() => expect(currentOwner()).toContain("Ari"));
     } finally {
       read.mockRestore();

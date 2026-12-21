@@ -260,7 +260,7 @@ registerPaneContribution({
   title: "Brief",
   Icon: Info,
   headerInset: "offset",
-  // Rail-anchored: never detachable, never floating (Owner). openSurface
+  // Rail-anchored: never detachable, never floating (Operator). openSurface
   // passes detachable:false — the conformance gate requires them to match.
   detachable: false,
   Render: egregoreChatEnabled ? EgregoreBriefSurface : WorkspaceLanding,

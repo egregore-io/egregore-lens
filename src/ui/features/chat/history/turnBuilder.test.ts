@@ -155,4 +155,28 @@ test("attaching or detaching the tail thinking indicator keeps the turn key stab
   assert.equal(idleTurns.length, 1);
   assert.equal(busyTurns.length, 1);
   assert.equal(busyTurns[0]!.key, idleTurns[0]!.key);
+  assert.equal(
+    busyTurns[0]!.kind === "turn" && busyTurns[0]!.items.some((item) => item.kind === "thinking"),
+    true,
+  );
+});
+
+test("never emits an orphaned thinking indicator on an empty stream or after an assistant reply", () => {
+  const emptyBusy = turnsOf([], true);
+  assert.equal(
+    emptyBusy.some((t) => t.kind === "turn" && t.items.some((item) => item.kind === "thinking")),
+    false,
+  );
+
+  const assistantTail = turnsOf(
+    [
+      msg("u1", "check status", "user_message", { role: "user" }),
+      msg("a1", "All clear.", "assistant_message", { role: "assistant" }),
+    ],
+    true,
+  );
+  assert.equal(
+    assistantTail.some((t) => t.kind === "turn" && t.items.some((item) => item.kind === "thinking")),
+    false,
+  );
 });

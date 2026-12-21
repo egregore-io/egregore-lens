@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Timber's SOURCE HOLD on 202efd784 (records/2026-12-10-t981-s3s4-202efd784-review-timber.md),
+// Sender's SOURCE HOLD on 202efd784 (records/s3s4-202efd784-review-sender.md),
 // H1-H3, reproduced through the supported comment panel (CommentThreads with the REAL
 // comments port and runtime bindings, the fake backend behind `window.lensElectron`), with
 // the text typed one key at a time as a person types it: each key is a keydown, the field's
@@ -138,13 +138,13 @@ describe("H1 (Operator 12-10): a comment goes to whom it @mentions plus the owne
   // field, `TaskOwnerControl`); a projectless task resolves it from the live roster
   // (`matchProjectlessAssignee`). The asker is not the owner.
   it.each([
-    ["the asker (not the owner)", "asker", "typed", ["bravo"]],
-    ["the asker (not the owner)", "asker", "picked", ["bravo"]],
-    ["the assignee (the owner)", "owner", "typed", ["anna", "bravo"]],
-    ["the assignee (the owner)", "owner", "picked", ["anna", "bravo"]],
+    ["the asker (not the owner)", "asker", "typed", ["bot"]],
+    ["the asker (not the owner)", "asker", "picked", ["bot"]],
+    ["the assignee (the owner)", "owner", "typed", ["anna", "bot"]],
+    ["the assignee (the owner)", "owner", "picked", ["anna", "bot"]],
   ] as const)("projectless, A is %s (%s); @B %s: recipients are %j", async (_who, role, how, expected) => {
     const ANNA = direct("anna");
-    const WORKER = direct("bravo");
+    const WORKER = direct("bot");
     const send = sender();
     const delivery = {
       targets: [], rosterTargets: [ANNA, WORKER], projectManagerLinkId: null, ownerLinkId: role === "owner" ? ANNA.linkId : null,
@@ -156,13 +156,13 @@ describe("H1 (Operator 12-10): a comment goes to whom it @mentions plus the owne
     const input = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /Start a comment thread/i });
     await typeKeys(input, "please check ");
     expect(chips(input)).toEqual(role === "owner" ? ["anna (owner)"] : []);
-    if (how === "typed") await typeKeys(input, "@bravo ");
+    if (how === "typed") await typeKeys(input, "@bot ");
     else {
       await typeKeys(input, "@bo");
       await pressEnter(input);
     }
     // The owner leads, then this comment's mentions.
-    expect(chips(input)).toEqual(role === "owner" ? ["anna (owner)", "bravo"] : ["bravo"]);
+    expect(chips(input)).toEqual(role === "owner" ? ["anna (owner)", "bot"] : ["bot"]);
     fireEvent.click(screen.getByRole("button", { name: /^Send/ }));
     await waitFor(() => expect(send).toHaveBeenCalled());
     await flush();
@@ -211,7 +211,7 @@ describe("H2: one tokenizer: wherever a chip is shown, the send goes to that age
 describe("H3 (Operator 12-10, no sticky membership): after a remove and re-add, routing is this comment's mentions plus the owner", () => {
   it("A on the thread, @B typed; A removed and re-added elsewhere; delete @B, mention A: Send is enabled and goes only to A (resolved at Send; no row is used or added)", async () => {
     const ANNA = linked("anna");
-    const WORKER = linked("bravo");
+    const WORKER = linked("bot");
     const send = sender();
     const delivery: CommentDelivery = {
       targets: [ANNA, WORKER], projectManagerLinkId: null, ownerLinkId: null, unavailableReason: null, send,
@@ -225,7 +225,7 @@ describe("H3 (Operator 12-10, no sticky membership): after a remove and re-add, 
     // No owner here: only this comment's mentions get it (A's row is no default).
     await typeKeys(input, "fyi @bo");
     await pressEnter(input);
-    expect(chips(input)).toEqual(["bravo"]);
+    expect(chips(input)).toEqual(["bot"]);
     // Another pane removes A and adds A back: a new recipient row.
     await act(async () => {
       await removeCommentRecipient(thread.id, first.id);
@@ -235,7 +235,7 @@ describe("H3 (Operator 12-10, no sticky membership): after a remove and re-add, 
     const fresh = (await rows(thread.id)).find((row) => row.recipient.target_id === "a_anna")!;
     expect(fresh.id).not.toBe(first.id);
     // Delete the @B mention (Backspace), then mention A explicitly.
-    await backspace(input, "bravo ".length + 1);
+    await backspace(input, "bot ".length + 1);
     expect(input.value).toBe("fyi ");
     await typeKeys(input, "@an");
     await pressEnter(input);
@@ -256,7 +256,7 @@ describe("H3 (Operator 12-10, no sticky membership): after a remove and re-add, 
 describe("Operator's rule (12-10) on threads: the owner leads; no sticky membership; each comment is routed by itself", () => {
   const COORDINATOR = linked("triage");
   const RAY = linked("ray");
-  const BUILDER = linked("nimbus");
+  const BUILDER = linked("navigator");
 
   function deliveryOf(send: CommentDelivery["send"], extra: Partial<CommentDelivery> = {}): CommentDelivery {
     return {
@@ -309,12 +309,12 @@ describe("Operator's rule (12-10) on threads: the owner leads; no sticky members
     render(<Bridge><CommentThreads subject={PROJECT} delivery={deliveryOf(send)} presentation="card" /></Bridge>);
     const input = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /Comment on/i });
     await flush();
-    await typeKeys(input, "@nimbus can you take this");
-    expect(chips(input)).toEqual(["triage (owner)", "nimbus"]);
+    await typeKeys(input, "@navigator can you take this");
+    expect(chips(input)).toEqual(["triage (owner)", "navigator"]);
     fireEvent.click(screen.getByRole("button", { name: /^Send( to [^#]*)?$/ }));
     await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
     await flush();
-    expect(send.mock.calls.map(([target]) => target.label)).toEqual(["triage", "nimbus"]);
+    expect(send.mock.calls.map(([target]) => target.label)).toEqual(["triage", "navigator"]);
   });
 
   it("the project manager is no default: with no owner and no mention, nobody is sent to", async () => {
@@ -329,8 +329,8 @@ describe("Operator's rule (12-10) on threads: the owner leads; no sticky members
 
 describe("Real-app bug 2: a projectless file thread (file-owner delivery) has the same composer", () => {
   it("mentions, in-field chips with the file owner leading, and the route is owner plus mentions", async () => {
-    const INTEGRATOR = direct("Orbit");
-    const WORKER = direct("bravo");
+    const INTEGRATOR = direct("Observer");
+    const WORKER = direct("bot");
     const send = sender();
     const delivery = {
       fileOwnerOnly: true, targets: [INTEGRATOR], rosterTargets: [INTEGRATOR, WORKER], projectManagerLinkId: null, ownerLinkId: INTEGRATOR.linkId,
@@ -340,18 +340,18 @@ describe("Real-app bug 2: a projectless file thread (file-owner delivery) has th
     const input = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /Start a comment thread/i });
     expect(input.getAttribute("aria-autocomplete")).toBe("list");
     await typeKeys(input, "make this a grid ");
-    expect(chips(input)).toEqual(["Orbit (owner)"]);
+    expect(chips(input)).toEqual(["Observer (owner)"]);
     await typeKeys(input, "@bo");
     await pressEnter(input);
-    expect(chips(input)).toEqual(["Orbit (owner)", "bravo"]);
+    expect(chips(input)).toEqual(["Observer (owner)", "bot"]);
     fireEvent.click(screen.getByRole("button", { name: /^Send/ }));
     await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
     await flush();
-    expect(send.mock.calls.map(([target]) => target.label)).toEqual(["Orbit", "bravo"]);
+    expect(send.mock.calls.map(([target]) => target.label)).toEqual(["Observer", "bot"]);
   });
 });
 
-// T-981 r3.1 (real-app C, the isolated app on 44e25bae4): a projectless FILE's targets are
+// (real-app C, the isolated app on 44e25bae4): a projectless FILE's targets are
 // built with the file-owner identity (crossProjectCommentDelivery: `fileOwnerRecipient`). The
 // store admits several direct recipients as direct-agent identities, and the send then found
 // no target for either admitted row: nothing reached the provider, both were recorded failed
@@ -368,7 +368,7 @@ describe("Real-app C: owner plus mention on a projectless file reach both", () =
   }
   it("@worker with owner ray: both are sent, owner first, and the saved text leads with @ray", async () => {
     const RAY = fileOwnerTarget("ray");
-    const WORKER = fileOwnerTarget("bravo");
+    const WORKER = fileOwnerTarget("bot");
     const send = sender();
     const delivery = {
       fileOwnerOnly: true, targets: [RAY], rosterTargets: [WORKER], projectManagerLinkId: null, ownerLinkId: RAY.linkId,
@@ -379,11 +379,11 @@ describe("Real-app C: owner plus mention on a projectless file reach both", () =
     await typeKeys(input, "loose file check ");
     await typeKeys(input, "@bo");
     await pressEnter(input);
-    expect(chips(input)).toEqual(["ray (owner)", "bravo"]);
+    expect(chips(input)).toEqual(["ray (owner)", "bot"]);
     fireEvent.click(screen.getByRole("button", { name: /^Send/ }));
     await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
     await flush();
-    expect(send.mock.calls.map(([target]) => target.label)).toEqual(["ray", "bravo"]);
+    expect(send.mock.calls.map(([target]) => target.label)).toEqual(["ray", "bot"]);
     expect(send.mock.calls[0]![1].text).toContain("@ray loose file check");
     expect(screen.queryByText(/no longer linked/)).toBeNull();
   });

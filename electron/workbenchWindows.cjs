@@ -1,4 +1,4 @@
-// OS windows of one Lens app (T-1806, re-ported from T-910 story 4, c91577e42): the main
+// OS windows of one Lens app (shared window handling, c91577e42): the main
 // window plus pop-outs, each a real BrowserWindow running the whole workbench with its own
 // layout (panes, tabs, Brief area).
 //
@@ -11,11 +11,11 @@
 //
 // A tab moves as data: its open input (same surface id) and the state its carriers export
 // (drafts, queue, scroll, surface state). A terminal tab's PTY is handed to the new window's
-// webContents by the T-975 owner check before the destination takes the tab; on any
+// webContents by the owner check before the destination takes the tab; on any
 // failure it is handed back. No two windows ever own one PTY.
 //
-// T-1806: each pop-out's serialized layout is also mirrored here (lens:window-save-layout)
-// and kept in the pop-out list on disk, so a renderer storage failure (the T-1724 case:
+// each pop-out's serialized layout is also mirrored here (lens:window-save-layout)
+// and kept in the pop-out list on disk, so a renderer storage failure (the case:
 // denied read, quota) loses neither a restored window's layout nor the tabs a closing
 // pop-out could not send itself.
 
@@ -35,7 +35,7 @@ const STORE_VERSION = 1;
 /**
  * @param {object} deps
  * @param {(options: {windowId: string, bounds: object|null, onCreated: (win: any) => void}) => Promise<any>} deps.createWindow
- *   the main window's own creator (same webPreferences, guards, T-975 tracking); resolves
+ * the main window's own creator (same webPreferences, guards, tracking); resolves
  *   once the app entry has loaded.
  * @param {(win: any, channel: string, payload: any) => void} deps.send
  * @param {{handOff(endpointId: string, from: any, to: any): {handedOff: boolean}}} deps.terminal
@@ -100,7 +100,7 @@ function createWorkbenchWindows(deps) {
       title: kind === "main" ? "Lens" : "Lens pop-out",
       surfaces: [],
       bounds: null,
-      // T-1806: the pop-out's own serialized layout, mirrored from its renderer.
+      // the pop-out's own serialized layout, mirrored from its renderer.
       layout: null,
       allowClose: false,
       closing: false,
@@ -444,12 +444,12 @@ function createWorkbenchWindows(deps) {
       windowId: entry.windowId,
       deliveries: [...entry.inbox],
       awaitingTabs: entry.awaitingTabs,
-      // T-1806: the layout this pop-out last saved here (its storage may have lost it).
+      // the layout this pop-out last saved here (its storage may have lost it).
       ...(entry.kind === "popout" && entry.layout ? { savedLayout: entry.layout } : {}),
     };
   }
 
-  /** T-1806: a pop-out mirrors its layout here; a main window has its own saved layout. */
+  /** a pop-out mirrors its layout here; a main window has its own saved layout. */
   function saveLayout(event, raw) {
     const entry = senderEntry(event);
     if (!entry || entry.kind !== "popout") return false;

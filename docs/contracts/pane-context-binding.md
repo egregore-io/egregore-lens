@@ -121,8 +121,8 @@ const nexusThreadContext: PaneContextBinding = {
   origin: {
     source: {
       kind: "lens.plugins.nexus.agent",
-      id: "harbor",
-      label: "harbor",
+      id: "editor",
+      label: "editor",
     },
     reason: "opened-from-thread-author",
   },

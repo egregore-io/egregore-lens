@@ -103,7 +103,7 @@ export function AppHeader() {
   // contribution: an extension surface by its extensionSurfaceId (e.g.
   // "nexus-conversation", which the Nexus plugin claims). The pane bridge
   // reports every extension surface as "extension", so no plugin ever claimed
-  // the gesture and the brief did not open (Owner, 2026-12-02).
+  // the gesture and the brief did not open.
   const mainContributionId =
     mainSurface?.kind === "extension" && mainSurface.extensionSurfaceId
       ? mainSurface.extensionSurfaceId
@@ -147,14 +147,14 @@ export function AppHeader() {
         cancelable: true,
         // Claimants must verify the ACTIVE main surface is theirs — a stale
         // "last visited lane" claim hijacked egregore sessions to the nexus
-        // agent brief (Owner, 2026-07-05).
+        // agent brief.
         detail: {
           mainContributionId,
           mainExtensionId: mainSurface?.extensionId ?? null,
           mainChatBinding: mainSurface?.chatBinding ?? null,
           mainPanePresentation: mainPane?.presentation ?? null,
           // The gesture is for THIS main pane: claimants read its identity
-          // here, never a global "last active" lane (Bravo, 2026-12-02).
+          // here, never a global "last active" lane.
           mainSurfaceId: mainSurface?.id ?? null,
           mainSurfaceParams: mainSurface?.params ?? null,
         },
@@ -178,7 +178,7 @@ export function AppHeader() {
       if (!isSlotStateAllowed("right", true)) return;
       layout.restoreRegion("right");
       // Forcing the rail open onto an EMPTY region lands on the New-pane
-      // picker (Owner, 2026-07-05) — an open region with nothing in it reads
+      // picker — an open region with nothing in it reads
       // as broken.
       if (rightRegion.tree == null && rightRegion.previousTree == null) {
         layout.openSurface(newPanePickerOpenInput(mainSurface));
@@ -236,7 +236,7 @@ export function AppHeader() {
       }),
     [cycleNumber, layout.state, mainContribution, mainSurface, sessionTitle, slotLocks],
   );
-  // ⓘ has EXACTLY ONE behavior (Owner 2026-07-05): it opens the ⓘ pane — the
+  // ⓘ has EXACTLY ONE behavior: it opens the ⓘ pane — the
   // session brief as the right-rail inspector. A cancelable event first lets
   // the owning extension supply its brief for the same pane; native chats fall
   // back to the kernel brief when unclaimed.
@@ -275,7 +275,7 @@ export function AppHeader() {
     sessionInspectTarget,
   ]);
 
-  // v23 A-147: when a Brief is already open and active in the right rail,
+  // A-147: when a Brief is already open and active in the right rail,
   // switching the active tiled chat in main retargets that single Brief to the
   // newly selected main chat pane (never opening a closed rail).
   const activeRightSurface = rightRegion.activeSurfaceId
@@ -352,7 +352,7 @@ export function AppHeader() {
     headerContract.sideStrip.kind === "exclusive-chrome";
   // presentation:"inspector" surfaces (the session/agent brief) have NO
   // named tab — the ⓘ chip represents them (named tabs are for DM side
-  // chats; Owner 2026-07-05). Prefer the active inspector if multiple briefly
+  // chats). Prefer the active inspector if multiple briefly
   // coexist, and retire any superseded right-rail inspector so ⓘ always tracks
   // the single current Brief.
   const rightInspectorSurfaces = rightSurfaces.filter(
@@ -374,7 +374,7 @@ export function AppHeader() {
     }
   }, [inspectorActive, inspectorSurface, layout, rightInspectorSurfaces]);
 
-  // T-910: the chat's Brief button now sits on the row of the tab the Brief
+  // the chat's Brief button now sits on the row of the tab the Brief
   // follows (main's active chat), drawn by that pane. Same press as before.
   const pressBriefRef = useRef<() => void>(() => {});
   pressBriefRef.current = () => {
@@ -402,7 +402,7 @@ export function AppHeader() {
     : rightSurfaces
   ).filter((surface) => surface.presentation !== "inspector");
   // The strip renders with panes open OR whenever a session owns main — the
-  // v23 rail header: a lone rail pane's row sits at the end of the tab strip
+  // rail header: a lone rail pane's row sits at the end of the tab strip
   // (TiledRegion seats it there, so the pane draws no row of its own).
   const railSeatSurface = sideOpen ? railStripSeatSurface(layout) : null;
   // ⓘ must be reachable on a session even when the right region is closed
@@ -500,8 +500,8 @@ export function AppHeader() {
     );
   }
 
-  // T-910: every work-area pane draws its own tab strip and row on its plate
-  // (main-v3), alone or split, so the band over main seats nothing: it is
+  // every work-area pane draws its own tab strip and row on its plate
+  // (main design), alone or split, so the band over main seats nothing: it is
   // no window-drag area and lets presses through to the panes underneath.
   // The pane rows get what this seat used to carry (the surface's header
   // controls, an app page's controls, the chat's Brief button) through
@@ -519,7 +519,7 @@ export function AppHeader() {
         style={headerStyle}
       >
         <div aria-hidden="true" className="lens-header-divider" />
-        {/* T-949 (Owner): this slot sits over the top of the left rail, where
+        {/* (Operator): this slot sits over the top of the left rail, where
           the spine's Projects button is. The header is a window drag region,
           and the OS takes a real press inside one before the page sees it
           (pointer-events: none does not exempt it; 034e8def fixed only the
@@ -667,7 +667,7 @@ function HeaderEditorTabs({
           ref={strip}
           className="lens-header-side-tabs"
         >
-          {/* v23 Brief mini tab (B-077): ⓘ only, first, never closable. It is
+          {/* Brief mini tab (B-077): ⓘ only, first, never closable. It is
               offered only while the main window is a chat (or the Brief is
               already showing); on other screens it is not in the strip. */}
           {sessionAvailable || sessionActive ? (

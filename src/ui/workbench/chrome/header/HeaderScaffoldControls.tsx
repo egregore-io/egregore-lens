@@ -31,10 +31,10 @@ import type { InternalNotesState, NoteBlock } from "@/lib/types";
 export function HeaderBuiltInScaffoldsPill({ hidden = false }: { hidden?: boolean }) {
   const layout = useLayoutPort();
   const sideOpen = layout.state.regions.right.mode === "open";
-  // T-970: wait for the project folder; home only when there is none.
+  // wait for the project folder; home only when there is none.
   const shellCwd = useLocalShellCwd();
   const sessionKey = selectedOperatorShellSession(layout)?.sessionKey;
-  // The selected chat's own Shell tab, else the window's Main shell (T-910 story 3).
+  // The selected chat's own Shell tab, else the window's Main shell (story 3).
   const shellOpen = sessionKey
     ? isShellTabOpen(layout, { sessionKey })
     : isShellTabOpen(layout);

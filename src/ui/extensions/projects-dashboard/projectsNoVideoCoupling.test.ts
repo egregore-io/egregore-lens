@@ -1,5 +1,5 @@
 // @vitest-environment node
-// T-1761: One-way dependency invariant — standalone plugins like lens.video may
+// One-way dependency invariant — standalone plugins like lens.video may
 // consume Projects' public context API, but Projects and the plugin integration
 // schema must never depend on, list, or reference Video.
 import fs from "node:fs";

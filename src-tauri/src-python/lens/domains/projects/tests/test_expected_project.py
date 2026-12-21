@@ -1,5 +1,5 @@
 """The update door's optional expected-project precondition (board successor 4,
-Bravo 2026-11-24): a project-scoped automation (the plan-comment sync) asserts
+): a project-scoped automation (the plan-comment sync) asserts
 the project it expects INSIDE the update transaction, before any mutation or
 event. A ticket now in another project (or with none, or the reverse) is
 refused with a clear code; nothing is written and nothing is emitted."""

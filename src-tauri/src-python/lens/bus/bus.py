@@ -1,4 +1,4 @@
-"""The Lens event bus (T-1170 / T-1895): Nexus-backed delivery behind the Lens lane protocol.
+"""The Lens event bus: Nexus-backed delivery behind the Lens lane protocol.
 
 * Plugin manifests, publish/subscribe API, event types, required subscribers,
   tombstones and alarms stay unchanged.
@@ -215,7 +215,7 @@ class LaneBus:
         self._required: dict[tuple[str, str], _RequiredSub] = {}
         self._now: dict[str, _NowLane] = {}
         self._alarm_reason: str | None = None
-        # Refusal counters update lock-free inside _refuse() (T-1857).
+        # Refusal counters update lock-free inside _refuse.
         self._refusal_counters: dict[str, itertools.count[int]] = {}
         self._refusals: dict[str, int] = {}
         # Nexus registration caches keyed by transport boot_id so a Nexus restart
@@ -483,7 +483,7 @@ class LaneBus:
 
     # ----------------------------------------------------------------- refuse
     def _refuse(self, actor: str, lane: str, event_type: str | None, err: BusRefused) -> BusRefused:
-        # T-1857: a refused or undeclared event is only a log line, takes no
+        # a refused or undeclared event is only a log line, takes no
         # bus lock, and blocks nothing (never calls _set_core_bus or acquires
         # self._lock while a caller may hold a SQLite write lock).
         counter = self._refusal_counters.get(err.reason)
@@ -550,7 +550,7 @@ class LaneBus:
             key = str(payload[decl.key])
         origin_actor = actor or {"kind": "plugin", "id": publisher}
         if conn is None:
-            # Keep store lookup + empty-store write atomic with bind_store() (T-1876).
+            # Keep store lookup + empty-store write atomic with bind_store.
             with self._stores_lock:
                 store = self._store_for_locked(decl)
                 with store.write() as c:
@@ -599,7 +599,7 @@ class LaneBus:
         self._delivery = deliver
 
     def _after_write(self, lane: str | None) -> None:
-        """Writes never wait on delivery (plan §6.2 / T-1895)."""
+        """Writes never wait on delivery (plan §6.2)."""
         if self._delivery == "sync":
             self.pump(lane)
         elif self._delivery == "thread":

@@ -1,15 +1,15 @@
 {
-  "comment": "The ask-user Lens command as the agent script prints it (plugins/lens.nexus/skills/lens-commands/lens_command.py ask --source coordinator --id ask_fixture1 --file <input>). The Python test checks the script still prints exactly this line; the TypeScript tests check Lens draws the same card from it as from the lens_ask_user tool call with the same input.",
-  "source": "coordinator",
+  "comment": "The ask-user Lens command as the agent script prints it (plugins/lens.nexus/skills/lens-commands/lens_command.py ask --source translator --id ask_fixture1 --file <input>). The Python test checks the script still prints exactly this line; the TypeScript tests check Lens draws the same card from it as from the lens_ask_user tool call with the same input.",
+  "source": "translator",
   "id": "ask_fixture1",
   "input": {
     "questions": [
       {
         "header": "Deploy",
-        "question": "Ship the Control Center phase 1 candidate to Operator's window tonight?",
+        "question": "Ship the Control Center phase 1 candidate to Director's window tonight?",
         "options": [
           { "label": "Yes (Recommended)", "description": "Tests are green and the screenshots look right" },
-          { "label": "Wait for review", "description": "Let Bravo review the shared workbench change first" }
+          { "label": "Wait for review", "description": "Let Clerk review the shared workbench change first" }
         ]
       },
       {
@@ -21,5 +21,5 @@
       }
     ]
   },
-  "envelope": "{\"type\":\"ask-user\",\"source\":\"coordinator\",\"payload\":{\"id\":\"ask_fixture1\",\"questions\":[{\"header\":\"Deploy\",\"question\":\"Ship the Control Center phase 1 candidate to Operator's window tonight?\",\"options\":[{\"label\":\"Yes (Recommended)\",\"description\":\"Tests are green and the screenshots look right\"},{\"label\":\"Wait for review\",\"description\":\"Let Bravo review the shared workbench change first\"}]},{\"id\":\"next\",\"header\":\"Next\",\"question\":\"Which command types should phase 2 add first?\",\"multiSelect\":true,\"options\":[{\"label\":\"File a report\"},{\"label\":\"Record a decision\"},{\"label\":\"Update a ticket\"}]}]}}"
+  "envelope": "{\"type\":\"ask-user\",\"source\":\"translator\",\"payload\":{\"id\":\"ask_fixture1\",\"questions\":[{\"header\":\"Deploy\",\"question\":\"Ship the Control Center phase 1 candidate to Director's window tonight?\",\"options\":[{\"label\":\"Yes (Recommended)\",\"description\":\"Tests are green and the screenshots look right\"},{\"label\":\"Wait for review\",\"description\":\"Let Clerk review the shared workbench change first\"}]},{\"id\":\"next\",\"header\":\"Next\",\"question\":\"Which command types should phase 2 add first?\",\"multiSelect\":true,\"options\":[{\"label\":\"File a report\"},{\"label\":\"Record a decision\"},{\"label\":\"Update a ticket\"}]}]}}"
 }

@@ -1,17 +1,17 @@
 # Chat Row-Renderer Registry Contract — standard-contract spec
 
-Status: RATIFIED (liv, 2026-07-04) · authored cara
-Tracker row: C3 in /home/developer/Projects/egregore-lens/internal/trackers/missing-contracts-hunt.md
+Status: RATIFIED (editor, 2026-07-04) · authored author
+Tracker row: C3
 Origin: the #33 extension point (channel renderer evicted from core) + the
-height-estimation boundary flagged in percy's #33 report and never pinned.
-> **Tracker** · row C3 · stage: **🟦 QUEUED** · spec: cara · build: cara
+height-estimation boundary flagged in maintainer's #33 report and never pinned.
+> **Tracker** · row C3 · stage: **🟦 QUEUED** · spec: author · build: author
 > 🟦 gate queued
 > Hub: [00-index.md](./00-index.md) · Burn-down: [PROD-READINESS.md](./PROD-READINESS.md)
 
 ## 0. Decision — what owns this seam
 
 The registry at
-/home/developer/Projects/egregore-lens/src/ui/features/chat/rendering/chatRenderRegistry.ts
+src/ui/features/chat/rendering/chatRenderRegistry.ts
 is the ONLY router from a row's `renderKind` to a special renderer. Core keeps
 a closed built-in switch; registered (plugin) kinds resolve by fallthrough.
 `ChatRenderKind = BuiltInChatRenderKind | (string & {})` — core never
@@ -117,4 +117,4 @@ plugin leaves the row on the default message path (readable plain text).
 
 The estimator-extension design (versioned kernel-API change when a plugin
 needs it); lane decoration rules (owned by
-/home/developer/Projects/egregore-lens/docs/contracts/session-lane-purity.md).
+docs/contracts/session-lane-purity.md).

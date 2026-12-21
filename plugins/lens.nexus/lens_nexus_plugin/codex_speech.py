@@ -81,7 +81,7 @@ def _configured_mcp_server_names(codex_home: Path | None = None) -> list[str]:
 
     Reads only config.toml server names (never auth.json) so Read Aloud can
     disable every user MCP server via `-c mcp_servers={...}` while leaving
-    CODEX_HOME and Codex's own auth.json refresh untouched (T-1874).
+    CODEX_HOME and Codex's own auth.json refresh untouched.
     """
     home = codex_home or Path(os.environ.get("CODEX_HOME") or (Path.home() / ".codex"))
     config_path = home / "config.toml"
@@ -119,7 +119,7 @@ def _disable_mcp_servers_override(codex_home: Path | None = None) -> tuple[str, 
     Passing `-c mcp_servers={}` deep-merges an empty table and leaves user
     servers enabled; setting `<name>.enabled=false` for each configured server
     stops codex app-server from spawning MCP sidecars (lens-mcp + graphify =
-    ~275 MB PSS spike, T-1874) without replacing CODEX_HOME.
+    ~275 MB PSS spike) without replacing CODEX_HOME.
     """
     names = _configured_mcp_server_names(codex_home)
     if not names:
@@ -129,7 +129,7 @@ def _disable_mcp_servers_override(codex_home: Path | None = None) -> tuple[str, 
 
 
 def _emit_mcp_override_log(disabled_servers: list[str]) -> None:
-    """Emit structured log for the Read Aloud Codex MCP disable override (T-1874)."""
+    """Emit structured log for the Read Aloud Codex MCP disable override."""
     summary = f"Read Aloud Codex launching with {len(disabled_servers)} MCP server(s) disabled"
     logging.getLogger(__name__).info(
         "%s: %s", summary, ",".join(disabled_servers) if disabled_servers else "none"
@@ -321,7 +321,7 @@ class Peer:
         self.browser.stdin.write(b"play\n")
         if not json.loads(await self.browser.stdout.readline())["armed"]:
             raise ValueError
-        # V3 acknowledges appendSpeech as context but needs a turn trigger.
+        # acknowledges appendSpeech as context but needs a turn trigger.
         _write(self.proc, _PREFIX + "appendSpeech", {
             "threadId": self.thread, "text": speech_wording.passage(text),
         }, 5)

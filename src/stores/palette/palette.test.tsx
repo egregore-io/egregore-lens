@@ -18,7 +18,7 @@ describe("palette store", () => {
     const runSpy = vi.fn();
     let listeners = new Set<() => void>();
     let rows: PaletteItem[] = [
-      { id: "rover", kind: "person", label: "rover", run: runSpy },
+      { id: "scout", kind: "person", label: "scout", run: runSpy },
     ];
     const source: PaletteItemSource = {
       getSnapshot: () => rows,
@@ -32,7 +32,7 @@ describe("palette store", () => {
     const { result } = renderHook(() => usePaletteItems());
 
     expect(result.current).toHaveLength(1);
-    expect(result.current[0]!.id).toBe("lens.nexus:rover");
+    expect(result.current[0]!.id).toBe("lens.nexus:scout");
 
     const captured = result.current[0]!;
     captured.run();

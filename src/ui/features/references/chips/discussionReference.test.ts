@@ -95,7 +95,7 @@ describe("a discussion alias and its stored owner", () => {
 
 const entry = (number: number, kind = "reply") => ({
   id: "e-" + number, ref: "TH-8#" + number, thread_id: thread.id, number, kind, body: "comment " + number,
-  created_at: number, author: { type: "agent", id: "agent-2", label: "Alpha" },
+  created_at: number, author: { type: "agent", id: "agent-2", label: "Ace" },
 });
 const page = (rows: ReturnType<typeof entry>[], before: number | null = null) => ({
   thread_id: thread.id, entries: rows, before,

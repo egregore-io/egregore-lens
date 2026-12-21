@@ -134,6 +134,7 @@ import { isTicketTabKept, keepTicketTabOpen, openLinkedTicketPopup, openTicketPo
 import { TicketFrameControls } from "./actionBoardTicketHeader";
 import { useSurfaceFramePlacement } from "@/ui/workbench/frame/surfaceHeader";
 import { useTicketOpenCue } from "./actionBoardTicketCue";
+import { useJiraPullOnBoardOpen } from "./jira/jiraBoard";
 
 export { listGrouping };
 
@@ -180,7 +181,7 @@ type LockedProject = Readonly<{ id: string; name: string; icon?: string | null; 
  */
 function boardRoute(params: Record<string, unknown>, lockedProject: LockedProject | null) {
   const route = getActionBoardRouteState(params);
-  // T-1768: a board with no view of its own opens on Settings > Action Board's
+  // a board with no view of its own opens on Settings > Action Board's
   // default view (a project's board has no Calendar view).
   if (typeof params.view !== "string") {
     const preferred = readTicketViewPrefs().defaultView;
@@ -189,7 +190,7 @@ function boardRoute(params: Record<string, unknown>, lockedProject: LockedProjec
   return lockedProject ? { ...route, routeProjectId: lockedProject.id, routeProject: lockedProject.name } : route;
 }
 
-/** T-1768: the grouping a board with no choice of its own starts on. */
+/** the grouping a board with no choice of its own starts on. */
 function defaultGrouping(lockedProject: LockedProject | null, routeProjectId: string, preferred: DefaultGrouping): ListGrouping {
   const automatic = !lockedProject && routeProjectId ? "status" : "flat";
   if (preferred === "auto") return automatic;
@@ -279,6 +280,8 @@ function ActionBoard({ historyOwner, active = true, params, setParams, selection
   const updateSurfaceParams = setParams;
   const route = boardRoute(params, lockedProject);
   const { filter, routeProject, routeProjectId, routeTrack, search, view } = route;
+  // Immediate pull-only Jira refresh when Operator opens the board (compensates for 60s fallback poll).
+  useJiraPullOnBoardOpen(active, lockedProject?.id ?? routeProjectId);
   // Only navigable route fields belong in the in-memory stack, never
   // transient search text, drafts, or one-shot task-opening requests.
   const phone = usePhoneBoard();
@@ -391,7 +394,7 @@ function ActionBoard({ historyOwner, active = true, params, setParams, selection
 
   // Filters that read kinds run again when the boards' columns land (C37).
   // Defer filtering on the search query so keystrokes commit immediately even
-  // when route updates arrive through an external layout/param store (T-1154).
+  // when route updates arrive through an external layout/param store.
   const deferredSearch = useDeferredValue(search);
   const searchBoardItems = useLensRuntimeOptional()?.actionItems?.searchBoardItems;
   const ranked = search.trim() && (view === "list" || view === "kanban") && trackTab !== "overview" ? searchBoardItems : undefined;
@@ -491,11 +494,11 @@ function ActionBoard({ historyOwner, active = true, params, setParams, selection
       setAssistantError(null);
       setAssistantRunning(true);
       // An assistant capture STARTS at its submit, for a NEW text-only request
-      // (Bravo: the same request submitted on B is planned afresh on B): its
+      // (Reviewer: the same request submitted on B is planned afresh on B): its
       // visit and board scope are taken here, once, and held end to end. It
       // never carries A's session, messages or projects, nor A's remainder,
       // into B, nor a P1 remainder into P2; it never writes, caches or opens
-      // anything for another visit (board successor 2, Bravo 2026-11-24).
+      // anything for another visit (board successor 2).
       const visit = currentBoardVisit();
       const scope = captureScope;
       try {
@@ -919,7 +922,7 @@ export function ActionBoardHeaderControls({
 
 /**
  * Echo search keystrokes immediately in local input state while committing the
- * board route/filter update inside a non-blocking React transition (T-1154).
+ * board route/filter update inside a non-blocking React transition.
  * External route changes still resync the input without clobbering in-flight
  * typing.
  */
@@ -973,7 +976,7 @@ function ActionBoardControls({ params }: { params: Record<string, unknown> }) {
   );
   // Filters that read kinds run again when the boards' columns land (C37).
   // Defer filtering on the search query so keystrokes commit immediately even
-  // when route updates arrive through an external layout/param store (T-1154).
+  // when route updates arrive through an external layout/param store.
   const deferredSearch = useDeferredValue(search);
   const filteredItems = useFilteredActionItems(items, { filter, routeProject, routeProjectId, search: deferredSearch, track: trackTab });
   const overview = Boolean(routeProjectId) && trackTab === "overview";
@@ -993,7 +996,7 @@ function ActionBoardControls({ params }: { params: Record<string, unknown> }) {
   );
 }
 
-/** The Ideas door (v25): its count; pressed, the board shows Ideas; again, the List. */
+/** The Ideas door: its count; pressed, the board shows Ideas; again, the List. */
 function IdeasDoor({ view, count, onChoose }: { view: ActionView; count: number; onChoose(view: ActionView): void }) {
   return (
     <button type="button" className="lens-board-ideas-door" aria-pressed={view === "ideas"}
@@ -1006,7 +1009,7 @@ function IdeasDoor({ view, count, onChoose }: { view: ActionView; count: number;
   );
 }
 
-/** Dedicated Archived view toggle (T-1335 / D-112a): hidden from active columns & counts. */
+/** Dedicated Archived view toggle (D-112a): hidden from active columns & counts. */
 function ArchivedDoor({ view, onChoose }: { view: ActionView; onChoose(view: ActionView): void }) {
   return (
     <button type="button" className="lens-board-ideas-door" aria-pressed={view === "archived"}
@@ -1160,7 +1163,7 @@ function BoardToolbar({ phone, project, projects, params, writeParams, items, ma
 
 /**
  * The project toolbar's search. On a narrow toolbar it is the search icon,
- * opening into the field only while focused (Bravo's R2 hold: an open field
+ * opening into the field only while focused (Reviewer's R2 hold: an open field
  * left over the pills after blur took their clicks). A query left behind
  * shows as a marked icon named "Search: <query>"; clicking it reopens the
  * field with the query; Escape empties it.
@@ -1213,7 +1216,7 @@ function BoundTaskDetail({ taskRef, threadRef, contract }: {
   const { task, loaded } = useActionBoardTask(taskRef);
   const taskId = task?.id ?? null;
   const selection = useMemo(() => createMemoryBoardScope(taskId).selection, [taskId]);
-  // The ticket's own rail tab: its number and a short title (the hand check of 2026-11-25);
+  // The ticket's own rail tab: its number and a short title (the hand check in the earlier design);
   // while the ticket loads or is not on this board, its number: never a previous ticket's.
   const title = task ? railTabTitle(task) : (contract.title === taskRef ? null : taskRef);
   const { updateParams, close } = contract.actions;
@@ -1290,7 +1293,7 @@ export function railTabTitle(task: Pick<ActionItem, "ref" | "title" | "descripti
 
 /**
  * One ticket, by id, as the rail shows it (the same component), with its own
- * selection and draft: the pop-up's content (v4: "both places use the same
+ * selection and draft: the pop-up's content (revision 4: "both places use the same
  * ticket component; headers differ only in controls").
  */
 export function ActionBoardTicketDetail({ taskId, initialTask, initialThreadRef, headerActions, showBack = true, outsideBoard = false, onClose }: {
@@ -1541,7 +1544,7 @@ function ActionBoardItemDetail({
   // unsaved edits or an unsent Discussion reply. It shares the status
   // control's busy state. Once it lands the detail stays open, every draft in
   // it (edits, Discussion and Updates replies, hidden thread replies) kept,
-  // and says "Moved to Ideas" (Bravo hold 3: nothing is closed for the person).
+  // and says "Moved to Ideas" (Reviewer hold 3: nothing is closed for the person).
   const sendToIdeas = (opened: BoardIntent, unsentReply: () => boolean = () => false) => {
     if (!selected || depth !== 0 || changingStatus || movingToIdeas || selected.idea) return;
     const itemId = selected.id;
@@ -1756,7 +1759,7 @@ function ActionBoardItemDetail({
         setEditingId(null);
       }}
       onStatusChange={changeStatus}
-      // Only the ticket's own detail moves it (Bravo hold 4): moving a subtask
+      // Only the ticket's own detail moves it (Reviewer hold 4): moving a subtask
       // to Ideas detaches it from its story, which unmounts an inline nested
       // detail and every draft in it. Inline, the entry only points there.
       onMoveToIdeas={selected && !selected.idea ? (depth === 0 ? sendToIdeas : pointToOwnDetail) : null}

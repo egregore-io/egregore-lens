@@ -28,7 +28,7 @@ import {
   type TooltipView,
 } from "@codemirror/view";
 
-// Comments on line ranges, from the line-number gutter (Owner: "highlight line
+// Comments on line ranges, from the line-number gutter (Operator: "highlight line
 // numbers and make it into a comment thread"). Click a number to choose that
 // line, shift-click or drag for a range; a comment control appears beside the
 // last chosen line, and lines that already carry threads show a mark that
@@ -38,7 +38,7 @@ import {
 // selection (vim would enter Visual mode, typing would replace it), and the
 // gutter is outside contentDOM, so it works read-only and with vim alike.
 // The other way round, text the person selects (pointer or keys) chooses its
-// lines at once and goes with the comment as its quote (Owner: selecting text
+// lines at once and goes with the comment as its quote (Operator: selecting text
 // and commenting on exactly that selection); the selection collapsing takes
 // that choice away, never one made on the line numbers.
 // Threads come in as data through an effect. The user's own edits move marks

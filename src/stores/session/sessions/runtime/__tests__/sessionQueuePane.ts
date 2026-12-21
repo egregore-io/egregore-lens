@@ -1,4 +1,4 @@
-// T-969 test harness: one session host wired as SessionRuntimeProvider wires
+// test harness: one session host wired as SessionRuntimeProvider wires
 // it (production turn actions, production navigation with its real local
 // reset and background hydration, one session queue store), over a backend
 // fake that behaves like the real one: a session runs one turn at a time and

@@ -10,8 +10,8 @@ Ported from ``direct_agent.py:605-865`` (``send`` / ``_send_attempts`` /
 API used: ``egregore.Agent.session(session_id=...)`` returns an async CM yielding
 an ``AgentSession``; ``AgentSession.send(content, mode=..., verbose=True)`` returns
 an async iterable of typed egregore events.
-  Sources: /home/developer/Projects/egregore-v2/egregore/core/agent/session_controller.py
-           /home/developer/Projects/egregore-v2/egregore/interfaces/agui/translate.py
+  Sources: egregore/core/agent/session_controller.py
+           egregore/interfaces/agui/translate.py
 """
 
 from __future__ import annotations
@@ -248,7 +248,7 @@ def _result_resolver(egregore_agent: Any) -> Callable[[str], str | None]:
     """Return a callable that resolves a result_id against the agent's pact.
 
     Mirrors ``agui/app.py::_result_resolver``.
-    Source: /home/developer/Projects/egregore-v2/egregore/interfaces/agui/app.py
+    Source: egregore/interfaces/agui/app.py
     """
 
     def resolve(result_id: str) -> str | None:

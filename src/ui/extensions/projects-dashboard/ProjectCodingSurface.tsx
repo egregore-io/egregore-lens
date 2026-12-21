@@ -493,7 +493,7 @@ export function ProjectCodingSurface({
   const persistPlanContent = useCallback(
     async (nextContent: string): Promise<ProjectDoc | null> => {
       if (!projectId || !doc || !sessionId) return null;
-      // Neither plan writer may receive a shortened buffer (T-517): it would
+      // Neither plan writer may receive a shortened buffer: it would
       // replace the whole plan with its transport preview.
       if (codingTextIsShortened(savedContent, nextContent)) {
         setConflict(CODING_SHORTENED_TEXT_REASON);

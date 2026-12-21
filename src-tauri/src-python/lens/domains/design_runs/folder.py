@@ -1,4 +1,4 @@
-"""A plain mock-up folder read as a design run (T-1743).
+"""A plain mock-up folder read as a design run.
 
 Mock-up folders hold HTML pages and their ``-vN`` siblings, never a ``design-run.json``. So that
 every folder opens in the same Mock-ups design, the read model the pane draws is derived here at
@@ -12,7 +12,7 @@ Rules (filenames only; nothing else is inferred)::
 
 A version's parent is the version before it in its page; an edit's parent is the version its
 name comes from. An edit is labelled after that version (``A2e1``), titled "edit N", and carries
-``edit: {of, number, changes, by}`` (T-1773: Lens's own "Save as new version" writes it, with a
+``edit: {of, number, changes, by}`` (Lens's own "Save as new version" writes it, with a
 ``<file>.edits.json`` change set beside it); the versions after it keep their numbers. Labels come from each page's ``<title>``, else the index's link text, else the
 filename. Board entries are the folder's own files, so review notes, text edits, review versions
 and approvals stay bound to each file exactly as the single-page viewer binds them.
@@ -197,7 +197,7 @@ def derive(path: str | Path) -> dict | None:
             edit = key[3]
             extra: dict = {}
             if edit:
-                # T-1773: an edit sits under the version it came from ("edit N"); versions keep their numbers.
+                # an edit sits under the version it came from ("edit N"); versions keep their numbers.
                 parent, source_label = by_source.get(source, (None, f"{letter}{source[0]}"))
                 label = f"{source_label}e{edit}"
                 while label in used_labels:

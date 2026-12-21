@@ -33,26 +33,26 @@ function runtime(api: Record<string, unknown>) {
 it("merges legacy and board events without repeating mirrored changes or showing comments or raw payloads", () => {
   const events = ticketEvents("i", [update, {...update, itemId: "other", id: "foreign"}], [
     status,
-    { ...status, id: "a", type: "item.assigned", payload: { after: {owner: "Bravo"} }, createdAt: 3 },
+    { ...status, id: "a", type: "item.assigned", payload: { after: {owner: "Bot"} }, createdAt: 3 },
     { ...status, id: "r", type: "review.verdict", payload: {verdict: "HOLD", body: "Check inputs", stdout: "private"}, createdAt: 4 },
     { ...status, id: "c", type: "item.commented", payload: {body: "private"} },
     { ...status, id: "d", key: "other" },
   ]);
-  expect(events.map(e => e.summary)).toEqual(["Held · Check inputs", "Assigned to Bravo", update.body]);
+  expect(events.map(e => e.summary)).toEqual(["Held · Check inputs", "Assigned to Bot", update.body]);
   expect(events[0]?.timestampMs).toBe(4000);
   expect(JSON.stringify(events)).not.toContain("private");
 });
 
 it("labels confirmed inbox assignments once even when mirrored, never inferring from non-urgent intent", () => {
-  const mirror = { ...update, kind: "assignee_change" as const, body: "Assigned to Bravo" };
-  const event = { ...status, type: "item.assigned", payload: { after: {owner:"Bravo"}, skipInbox: false } };
-  expect(ticketEvents("i", [mirror], [event]).map(e => e.summary)).toEqual(["Assigned to Bravo"]);
+  const mirror = { ...update, kind: "assignee_change" as const, body: "Assigned to Bot" };
+  const event = { ...status, type: "item.assigned", payload: { after: {owner:"Bot"}, skipInbox: false } };
+  expect(ticketEvents("i", [mirror], [event]).map(e => e.summary)).toEqual(["Assigned to Bot"]);
   const receipt = { ...status, id: "receipt", type: "inbox.queued", createdAt: 4,
-    payload: { itemId:"i", rule:"assigned,comment", recipientId:"Bravo", queuedInInbox:true, topic:"private" } };
+    payload: { itemId:"i", rule:"assigned,comment", recipientId:"Bot", queuedInInbox:true, topic:"private" } };
   expect(ticketEvents("i", [mirror], [event, receipt, receipt,
     {...receipt, id:"other", payload:{...receipt.payload, rule:"reassigned"}},
     {...receipt, id:"no", payload:{...receipt.payload, queuedInInbox:false}},
-  ]).map(e => e.summary)).toEqual(["Assignment to Bravo · queued in inbox", "Assigned to Bravo"]);
+  ]).map(e => e.summary)).toEqual(["Assignment to Bot · queued in inbox", "Assigned to Bot"]);
 });
 
 it("keeps compact subtasks open on ticket refresh and preserves nested card interaction", () => {
@@ -295,14 +295,14 @@ it("shows automatic link provenance and releases Builds when the slot disappears
 it("projects each round's reviewer and verdict, newest first, without substituting the assignee", async () => {
   const listReviewRounds = vi.fn(async () => ({rounds: [
     { round: 1, roundRef: "a", reviewerId: "triage", pin: "abc123", verdict: "HOLD", body:"Missing test" },
-    { round: 2, roundRef: "b", reviewerId: "runner", pin: "def456", verdict: "PASS", body:"Verified" },
+    { round: 2, roundRef: "b", reviewerId: "tester", pin: "def456", verdict: "PASS", body:"Verified" },
   ]}));
   render(<LensRuntimeProvider runtime={runtime({ listReviewRounds })}>
     <TicketReview item={{...item, assignee:{type:"profile",id:"builder"}}} />
   </LensRuntimeProvider>);
   expect(await screen.findByText("Passed · Round 2")).toBeTruthy();
   expect(listReviewRounds).toHaveBeenCalledWith("i");
-  expect(screen.getByText("runner")).toBeTruthy();
+  expect(screen.getByText("tester")).toBeTruthy();
   expect(screen.getByText("Held · Round 1").closest("details")?.open).toBe(false);
   expect(screen.getByText("triage")).toBeTruthy();
   expect(screen.queryByText("builder")).toBeNull();
@@ -315,21 +315,21 @@ it("displays git provenance on push/commit links and moves a link to another tic
     kind: "implemented_in",
     toType: "pin",
     toRef: "deadbeef9",
-    toVersion: "feat/t12-work-kernel",
+    toVersion: "feat/t12-work-keeper",
     origin: "auto",
     rule: "branch_name",
-    metadata: { agentName: "kernel", harness: "codex", model: "o3", origin: "auto", rule: "branch_name" },
+    metadata: { agentName: "keeper", harness: "codex", model: "o3", origin: "auto", rule: "branch_name" },
   };
   const pushLink = {
     id: "lnk_push1",
     fromId: item.id,
     kind: "implemented_in",
     toType: "push",
-    toRef: "origin/feat/t12-work-kernel",
+    toRef: "origin/feat/t12-work-keeper",
     toVersion: "deadbeef9",
     origin: "auto",
     rule: "branch_name",
-    metadata: { agentName: "kernel", harness: "agy", model: "gemini-2.5-pro", origin: "auto", rule: "branch_name" },
+    metadata: { agentName: "keeper", harness: "agy", model: "gemini-2.5-pro", origin: "auto", rule: "branch_name" },
   };
   const listBoardLinks = vi.fn()
     .mockResolvedValueOnce({ links: [commitLink, pushLink] })
@@ -346,10 +346,10 @@ it("displays git provenance on push/commit links and moves a link to another tic
   render(<LensRuntimeProvider runtime={runtime({ listBoardLinks, reattributeBoardLink })}>
     <TicketPage item={{ ...item, ref: "T-12" }} editing={false} story="Story body" subtasks={null} comments={null} related={null} />
   </LensRuntimeProvider>);
-  await screen.findByText("kernel · codex · o3");
-  expect(screen.getByText("kernel · agy · gemini-2.5-pro")).toBeTruthy();
+  await screen.findByText("keeper · codex · o3");
+  expect(screen.getByText("keeper · agy · gemini-2.5-pro")).toBeTruthy();
   expect(screen.getByText("Push")).toBeTruthy();
-  expect(screen.getByText("origin/feat/t12-work-kernel")).toBeTruthy();
+  expect(screen.getByText("origin/feat/t12-work-keeper")).toBeTruthy();
 
   fireEvent.click(screen.getByLabelText("Move deadbeef9 to another ticket"));
   const input = screen.getByLabelText("Target ticket for deadbeef9");
@@ -361,7 +361,7 @@ it("displays git provenance on push/commit links and moves a link to another tic
     toItemRef: "T-99",
     fromItemRef: "T-12",
   }));
-  await waitFor(() => expect(screen.queryByText("kernel · codex · o3")).toBeNull());
+  await waitFor(() => expect(screen.queryByText("keeper · codex · o3")).toBeNull());
 });
 
 it("renders multiple linked mock-ups in briefOrder inside the Design row", () => {

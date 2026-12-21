@@ -1,9 +1,9 @@
-// The redrawn Action Board list (Operator approved 2026-11-25), mounted with the
+// The redrawn Action Board list (Operator approved), mounted with the
 // app's shipped stylesheets for the Chromium layout check
 // (tests/browser/action-board-list.mjs): `?surface=tab` is the project
 // page's Action Board tab (the real ActionBoardProjectView over the test
 // backend), `?surface=widget` the Overview's panel. 270 tickets shaped like
-// the Nexus board of 2026-11-25 (made up, deterministic): most done, a few
+// the Nexus board in the earlier design (made up, deterministic): most done, a few
 // in review, in progress, blocked; stories with 3, 7 and 12 subtasks; long
 // titles; the person's own tickets; times in status from minutes to days.
 // `window.__expected` carries what the check compares against, computed here
@@ -48,7 +48,7 @@ const VERBS = ["never reaps finished child processes", "re-reads a long transcri
   "shows a reply's paragraphs in the wrong order", "holds a send while an observer stalls", "loses history on resume",
   "counts the backlog twice", "keeps its position in the commit", "writes events down first", "refills a gap from the harness transcript"];
 const TAILS = ["", "", " (found 2026-11-25)", ": admin-only routes reachable by an ordinary agent through a double slash", " and the stuck sends", " in the narrow pane"];
-const OWNERS = ["coordinator", "discussion", "worker", "prism", "helper-agent", "pm-agent", "integrator", "", "operator"];
+const OWNERS = ["translator", "moderator", "packer", "proctor", "helper-agent", "pm-agent", "validator", "", "director"];
 const TYPES = ["type:bug", "type:feature", "type:chore", "type:improvement", ""];
 const PRIORITIES = ["urgent", "high", "medium", "low", "none"] as const;
 
@@ -67,11 +67,11 @@ function ticket(status: string, patch: Partial<ActionItem> = {}): ActionItem {
     id: `t${ref}`,
     ref: `T-${ref}`,
     title,
-    description: rand() < 0.5 ? `**Now:** Round ${1 + Math.floor(rand() * 3)} by ${pick(OWNERS) || "worker"} with prism; waits for !T-12 and @discussion, then the daemon build\n\n**Left:**\n- review` : "",
+    description: rand() < 0.5 ? `**Now:** Round ${1 + Math.floor(rand() * 3)} by ${pick(OWNERS) || "packer"} with proctor; waits for !T-12 and @moderator, then the daemon build\n\n**Left:**\n- review` : "",
     status,
     priority: pick(PRIORITIES),
     labels: label ? [label, "gateway"] : ["board"],
-    assignee: { type: "user", id: status === "backlog" || status === "todo" ? pick(OWNERS.filter((owner) => owner !== "operator")) : pick(OWNERS.filter((owner) => owner !== "operator")) },
+    assignee: { type: "user", id: status === "backlog" || status === "todo" ? pick(OWNERS.filter((owner) => owner !== "director")) : pick(OWNERS.filter((owner) => owner !== "director")) },
     project: "Nexus",
     egregoreProjectId: PROJECT,
     createdAt: now - 20 * DAY,
@@ -86,10 +86,10 @@ const items: ActionItem[] = [];
 const add = (list: ActionItem[]) => { items.push(...list); return list; };
 // The person's own: in review, todo, and one in the backlog (all Needs you: assigned and not terminal).
 add([
-  ticket("in_review", { assignee: { type: "user", id: "operator" }, title: "Gateway r9: fixes found after installing r8", statusChangedAt: now - 33 * MIN,
-    description: "**Now:** Install Gateway package r9d: passed prism, restarts the Gateway only" }),
-  ticket("todo", { assignee: { type: "user", id: "operator" }, title: "Gateway: admin-only routes reachable by an ordinary agent through a double slash" }),
-  ticket("backlog", { assignee: { type: "user", id: "operator" }, title: "Someday: a backlog ticket of the person" }),
+  ticket("in_review", { assignee: { type: "user", id: "director" }, title: "Gateway r9: fixes found after installing r8", statusChangedAt: now - 33 * MIN,
+    description: "**Now:** Install Gateway package r9d: passed proctor, restarts the Gateway only" }),
+  ticket("todo", { assignee: { type: "user", id: "director" }, title: "Gateway: admin-only routes reachable by an ordinary agent through a double slash" }),
+  ticket("backlog", { assignee: { type: "user", id: "director" }, title: "Someday: a backlog ticket of the person" }),
 ]);
 // A stale one: in progress for three days.
 const stale = add([ticket("in_progress", { title: "Daemon revives all sessions that were online before a restart", statusChangedAt: now - 3 * DAY - HOUR,
@@ -117,7 +117,7 @@ if (typeof __FIXTURE_ITEMS__ !== "undefined" && __FIXTURE_ITEMS__) {
 }
 
 // Each ticket stays in its own column. No seeded thread explicitly addresses the person.
-const needsYou = items.filter(item => !["done", "cancelled"].includes(item.status) && item.assignee.id === "operator");
+const needsYou = items.filter(item => !["done", "cancelled"].includes(item.status) && item.assignee.id === "director");
 const order = [["backlog", "Backlog"], ["todo", "Todo"], ["in_progress", "In Progress"], ["in_review", "In Review"], ["blocked", "Blocked"], ["done", "Done"], ["cancelled", "Cancelled"]];
 window.__expected = {
   groups: order.map(([status, label]) => [label!, items.filter(item => item.status === status).length]),
@@ -191,7 +191,7 @@ const DECISIONS = {
   view: { state: "current", readAt: now, openTotal: EMPTY ? 0 : 1, decisions: EMPTY ? [] : [{
     id: "d1", ref: "D-45", projectId: PROJECT, title: "Which recorder owns the rolling window, the daemon or the Gateway, once replay lands?",
     context: "", recommendation: "", options: [{ key: "a", label: "The daemon", description: "", recommended: true }],
-    askedBy: { type: "agent", id: "coordinator", label: "coordinator" }, createdAt: now - 26 * HOUR, revision: 1,
+    askedBy: { type: "agent", id: "translator", label: "translator" }, createdAt: now - 26 * HOUR, revision: 1,
   }] },
   retry: null, answer: null, remove: null,
 } as unknown as ProjectOpenDecisions;
@@ -203,7 +203,7 @@ const THREADS = EMPTY ? [] : items.filter((item) => item.status === "in_progress
 function Widget() {
   // The Overview's Action Board widget in the real bento (its header and link), with the
   // Overview's Actionables at the top of its body.
-  const shown = EMPTY ? items.map((item) => ({ ...item, assignee: { type: "user" as const, id: "discussion" } })) : items;
+  const shown = EMPTY ? items.map((item) => ({ ...item, assignee: { type: "user" as const, id: "moderator" } })) : items;
   const actionables = useOverviewActionables({ projectId: PROJECT, actions: shown as never, actionsUnavailable: false, decisions: DECISIONS, discussionThreads: THREADS });
   const contract = { ...createActionBoardProjectIntegration(), Render: (props: ProjectIntegrationRenderProps) => <ActionBoardProjectIntegrationView {...props} items={shown} /> };
   return (

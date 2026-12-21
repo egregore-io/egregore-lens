@@ -1,7 +1,8 @@
-// v23/v27 Overview at a glance (C-011 to C-014, Plank's answer on the three
+// v23/v27 Overview at a glance (C-011 to C-014, Visitor's answer on the three
 // live sections): four tiles under the hero, Needs you, Metrics (folded),
 // Active work & tracks, then Activity (folded, remembered per project).
 import { useId, useState } from "react";
+import { needsOversight } from "@/runtime/types/boardStatus";
 import { ChevronDown } from "lucide-react";
 import { Button, Identicon } from "@/ui/design/primitives";
 import {
@@ -76,7 +77,7 @@ export function overviewTicketTiles(projectId: string, tickets: readonly Persist
     open++;
     if (ticket.priority === "urgent") urgent++;
     if ((kind === "waiting" && ticket.status !== "paused") || ticket.blocked) blocked++;
-    if (kind === "review" && !["ready", "ready_for_earl", "ready_for_pm"].includes(ticket.status)) review.push(ticket);
+    if (kind === "review" && !needsOversight(ticket.status) && ticket.status !== "ready_for_pm") review.push(ticket);
   }
   review.sort((a, b) => b.updatedAt - a.updatedAt);
   return { open, urgent, blocked, review, partial };

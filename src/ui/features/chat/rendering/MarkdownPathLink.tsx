@@ -1,5 +1,5 @@
 // The web link's and the path peek's styles ship with the link, so a surface
-// that draws it outside chat (ticket text, T-1665) gets chat's look too.
+// that draws it outside chat (ticket text) gets chat's look too.
 import "./rendering.css";
 import {
   Children,
@@ -54,6 +54,7 @@ import {
   parseLocalFileLink,
   sanitizeTrailingPathPunctuation,
 } from "./localFileLink";
+import { openLinkFromPhone } from "./phoneLinkOpener";
 
 export {
   decodeBarePathProvenanceTitle,
@@ -271,6 +272,8 @@ export function MarkdownPathLink({
           heading?.scrollIntoView?.({ behavior: "smooth", block: "start" });
           return;
         }
+        // The phone never follows a raw href: it would navigate the app away.
+        if (openLinkFromPhone(event, trimmedHref)) return;
         if (isUnhandledLocal) {
           event.preventDefault();
         }
@@ -304,7 +307,7 @@ export function MarkdownPathLink({
         </>
       );
     }
-    // v23 A-130: locate an existing right-rail Browser by actual tree
+    // A-130: locate an existing right-rail Browser by actual tree
     // membership (never regionAffinity) and always reveal/open through the
     // canonical pane-activation door (never raw unbranded layout.openSurface
     // into main, which fails the navigation conformance guard).
@@ -346,6 +349,7 @@ export function MarkdownPathLink({
       }).catch(() => {});
     };
     const openExternal = () => {
+      if (openLinkFromPhone(null, webUrl)) return;
       const opener = runtime?.workspace?.openDefaultApplication
         ? runtime.workspace.openDefaultApplication(webUrl)
         : window.lensElectron?.openExternal?.(webUrl);
@@ -388,6 +392,7 @@ export function MarkdownPathLink({
                 onClick?.(event);
                 if (event.defaultPrevented) return;
                 event.preventDefault();
+                if (openLinkFromPhone(event, webUrl)) return;
                 openWebLinkDefault();
               }}
               onAuxClick={(event) => {

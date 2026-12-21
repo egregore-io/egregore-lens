@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 //
-// T-969: the native composer's queue strip (AuxiliaryChatBar) mounted over the
+// the native composer's queue strip (AuxiliaryChatBar) mounted over the
 // production session queue: the chat port's queue comes from the real turn
 // actions and navigation over one session queue store (the
 // sessionQueuePane harness), so its row controls act on the real store and

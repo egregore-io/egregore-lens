@@ -1,4 +1,4 @@
-// Access flows kit (T-1544): the pieces only Devices, Remote access, Machines,
+// Access flows kit: the pieces only Devices, Remote access, Machines,
 // pairing and passkey pages use. Generic page parts live in ../kit.
 import { useMemo, type HTMLAttributes, type ReactNode } from "react";
 import { ArrowLeft } from "lucide-react";

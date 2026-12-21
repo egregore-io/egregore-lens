@@ -1,4 +1,4 @@
-// The inline job inspector beside the Jobs list (scripts-v6): the job's identity,
+// The inline job inspector beside the Jobs list (scripts design): the job's identity,
 // its actions, its schedule readings, command, fingerprint, identity activity and
 // run log. On a phone it takes the list's place.
 import { useEffect, useRef } from "react";

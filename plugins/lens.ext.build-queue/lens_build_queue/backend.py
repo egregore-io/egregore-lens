@@ -176,7 +176,7 @@ def _project(root: Path, route: dict) -> Run:
                 if isinstance(result, dict) and isinstance(result.get("testTotals"), dict):
                     totals = result["testTotals"]
     elif isinstance(state, str) and state.startswith("CLOUD_"):
-        backend = "remote-builder"
+        backend = "buildbox-1"
         data = _record(root, "buildbox", "runs", run_id, "receipt.json")
         if data.get("attemptId") == run_id:
             receipt = data

@@ -35,7 +35,7 @@ function makeFile(path: string, contents: string): WorkspaceFileReadResult {
   };
 }
 
-// Preserve the original source coordinates for this excerpt of Bravo's Preview reproduction.
+// Preserve the original source coordinates for this excerpt of Reviewer's Preview reproduction.
 const files: Record<string, WorkspaceFileReadResult> = {
   "list-comments": { ...makeFile("/repo/editor-decisions.md", "\n".repeat(29) + decisions), content_hash: params.get("contentHash") },
   "markdown-localhost": makeFile("/repo/notes.md", mdLines),

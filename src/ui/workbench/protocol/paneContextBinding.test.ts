@@ -57,7 +57,7 @@ describe("matchesPaneContextRequirement (§2.4, generic exact-match only)", () =
       subject: { kind: "lens.plugins.nexus.thread", id: "egregore-lens" },
       scope: { kind: "lens.profile", id: "default" },
       purpose: "lens.auxiliary",
-      refs: [{ kind: "lens.plugins.nexus.agent", id: "harbor" }],
+      refs: [{ kind: "lens.plugins.nexus.agent", id: "helper" }],
     },
   } as const;
 
@@ -88,7 +88,7 @@ const activeSnap = {
   paneContextBinding: {
     subject: { kind: "lens.thread", id: "t1" },
     scope: { kind: "lens.profile", id: "default" },
-    origin: { source: { kind: "lens.agent", id: "harbor" } },
+    origin: { source: { kind: "lens.agent", id: "helper" } },
     purpose: "lens.auxiliary",
   },
 } as const;
@@ -192,7 +192,7 @@ describe("assertPaneContextCompatible (I7 / chat I9, §2.3)", () => {
     expect(() => assertPaneContextCompatible({ chatBinding: { resolverId: "r", target: {} } })).not.toThrow();
   });
 
-  // --- SurfaceAssociation overlap, kind-overlap rule (§2.3:200, Indigo-ratified) ---
+  // --- SurfaceAssociation overlap, kind-overlap rule (§2.3:200, Integrator-ratified) ---
   it("(a) mismatch throws: project association id differs from a same-kind context ref", () => {
     expect(() =>
       assertPaneContextCompatible({
@@ -268,7 +268,7 @@ describe("isPaneContextBinding: whole-object durability (§2.2/I11 — extras, n
     expect(isPaneContextBinding({
       subject,
       scope: { kind: "lens.profile", id: "default" },
-      origin: { source: { kind: "lens.agent", id: "harbor" }, via: [{ kind: "lens.step", id: "s1" }], reason: "opened-from" },
+      origin: { source: { kind: "lens.agent", id: "helper" }, via: [{ kind: "lens.step", id: "s1" }], reason: "opened-from" },
       refs: [{ kind: "lens.file", id: "f1" }],
       metadata: { mode: "thread", nested: { ok: true }, list: [1, 2, 3] },
     })).toBe(true);

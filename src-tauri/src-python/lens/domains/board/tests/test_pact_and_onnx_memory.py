@@ -1,4 +1,4 @@
-"""Regression tests for T-662 PACT trace fallback cap, allocator trim, and ONNX idle worker."""
+"""Regression tests for PACT trace fallback cap, allocator trim, and ONNX idle worker."""
 from __future__ import annotations
 
 import os

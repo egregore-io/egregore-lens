@@ -521,7 +521,7 @@ function PreviewHero({
   );
 }
 
-/** Miniature 3-plate workbench specimen (v27 B-161): renders left rail, center
+/** Miniature 3-plate workbench specimen (B-161): renders left rail, center
  *  chat, and right Brief inspector straight off the live --lens-* tokens so
  *  theme, Glass/Matte finish, Comfortable/Compact density, font size, and chat
  *  width update in real time. */
@@ -725,7 +725,7 @@ function ComponentsPreview() {
 function ChatPreview({ appearance }: { appearance: AppearanceSettings }) {
   return (
     // Live chat-width preview: the pane IS the transcript column, so the
-    // slider visibly narrows/widens it (Owner: the knob previewed nothing).
+    // slider visibly narrows/widens it (Operator: the knob previewed nothing).
     <div
       className="lens-settings-preview-chat"
       style={{ maxWidth: `${appearance.chatWidth}rem`, marginInline: "auto" }}
@@ -779,7 +779,7 @@ const DENSITY_OPTIONS: ReadonlyArray<{ value: DensityMode; label: string }> = [
   { value: "compact", label: "Compact" },
 ];
 
-// Surface Finish (v23): Glass = translucent plates on a lit stage; Matte = the
+// Surface Finish: Glass = translucent plates on a lit stage; Matte = the
 // same plates, flat and solid.
 function SurfaceFinishRow({
   value,
@@ -1089,7 +1089,7 @@ const BUNDLED_THEME_IDS = new Set(
 /** The color knobs the lineup owns. Picking ANY entry resets these (and
  * appearance entries also clear the spine theme) so selection is EXCLUSIVE:
  * one card, one look, one ✓ — a spine theme and a knob preset must never
- * stack (Owner: "I can select two themes at once" bug). Fonts/sizes are
+ * stack (Operator: "I can select two themes at once" bug). Fonts/sizes are
  * personal ergonomics and survive theme switches. */
 const DEFAULT_COLOR_KNOBS: AppearanceKnobs = {
   // Mode is part of an entry's canonical look: the three Obsidian themes are

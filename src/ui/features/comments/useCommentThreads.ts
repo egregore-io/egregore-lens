@@ -24,7 +24,7 @@
 // owner opens it: the published state and the dispatch latch open together,
 // and a page that cannot be applied leaves both closed.
 //
-// Sending to agents (T-981, Owner 2026-12-10: "this is just supposed to be a
+// Sending to agents ("this is just supposed to be a
 // parser: check how many are mentioned, send them all in nexus") is one step
 // after the save, under the same click: at that moment the owner and every
 // @mention are resolved from the host's CURRENT delivery
@@ -96,7 +96,7 @@ export type CommentThreadState = {
 };
 
 /**
- * A Send of a saved comment (T-981, Owner 12-10). Who it goes to is resolved when it is sent,
+ * A Send of a saved comment. Who it goes to is resolved when it is sent,
  * from the host's delivery at that moment: the owner (its exact id) then each agent the typed
  * text @mentions.
  */
@@ -296,7 +296,7 @@ function commitInlineRecipients(
 
 /**
  * What one click authorised, carried unchanged from that click through open,
- * append and send (Bravo 2026-11-24): its owner and refusal epoch. Nothing
+ * append and send: its owner and refusal epoch. Nothing
  * re-reads the current boolean or starts a fresh epoch later.
  */
 type Authority = {
@@ -1106,7 +1106,7 @@ export function useCommentThreads(
     [latch, updateThread],
   );
 
-  // An operation belongs to its owner AND its refusal epoch (Bravo 2026-11-24):
+  // An operation belongs to its owner AND its refusal epoch:
   // it continues only while this owner is current, not refused, and no
   // refusal arrived since it started. A refusal followed by a recovery is a
   // new epoch: a held admission or provider answer never resumes into it,
@@ -1122,7 +1122,7 @@ export function useCommentThreads(
     return () => !controller.refused && controller.refusalSeq === epoch;
   }, []);
 
-  // The Send that follows a save (T-981, Owner 12-10): resolve who it goes to NOW, from the
+  // The Send that follows a save: resolve who it goes to NOW, from the
   // host's delivery at this moment (never a copy from typing), and hand the saved comment to
   // Nexus through `sendComment`: one send per recipient, the outcomes kept for the row.
   const sendSaved = useCallback(

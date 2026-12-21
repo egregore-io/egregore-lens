@@ -23,7 +23,7 @@ export function ExtensionsPage() {
   const extensions = listBundledExtensions().filter((extension) => !isCoreModuleId(extension.id));
   const { tab, review } = usePluginAccessState();
 
-  // T-1771: Back on a review a link opened returns to the view that asked for it.
+  // Back on a review a link opened returns to the view that asked for it.
   const onReviewBack = (fromRequest: boolean) => {
     const request = getPluginAccessState().review;
     clearPluginAccessReview();

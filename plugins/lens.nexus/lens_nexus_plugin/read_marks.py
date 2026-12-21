@@ -26,7 +26,7 @@ Bounded: at most ``READ_MARK_CAPACITY`` conversations per viewer, the
 least recently seen dropped first, and ``VIEWER_CAPACITY`` viewers, the
 oldest dropped with their marks. Never exposes the viewer key.
 
-The lane inbox (card T-248) keeps its read state in the same store, for the
+The lane inbox (card) keeps its read state in the same store, for the
 same viewer: per agent chat, when the inbox first saw it (``since``), the
 newest item it had to show then (``anchor``: what came before it is not new;
 a Lens restart replays a live lane, so arrival times alone cannot say this)
@@ -86,7 +86,7 @@ class StaleReadMark(RuntimeError):
 def read_viewer(gateway: str, name: str, project: str) -> str:
     """The viewer a read mark belongs to: this Gateway and this proved
     local operator (name and project). Never exposed to the renderer."""
-    encoded = json.dumps(["nexus-rail-read-viewer-v1", normalize_gateway_url(gateway),
+    encoded = json.dumps(["nexus-rail-read-viewer", normalize_gateway_url(gateway),
                           ["local-operator", name, project]],
                          ensure_ascii=True, separators=(",", ":")).encode()
     return hashlib.sha256(encoded).hexdigest()
@@ -202,7 +202,7 @@ class ReadMarks:
             viewer TEXT NOT NULL, conversation TEXT NOT NULL, item TEXT NOT NULL,
             state TEXT NOT NULL CHECK (state IN ('read', 'dismissed')), seen INTEGER NOT NULL,
             PRIMARY KEY(viewer, conversation, item))""")
-        # T-1825: persisted computed rail unread marks keyed by (viewer, conversation)
+        # persisted computed rail unread marks keyed by (viewer, conversation)
         # and validated by the caller's exact change signal (lastAt + anchor).
         connection.execute("""CREATE TABLE IF NOT EXISTS rail_unread_cache (
             viewer TEXT NOT NULL, conversation TEXT NOT NULL,

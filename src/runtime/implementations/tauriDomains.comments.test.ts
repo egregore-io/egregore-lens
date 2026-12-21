@@ -56,7 +56,7 @@ const recipient: CommentRecipientIdentity = {
   project_id: "project-1",
   kind: "nexus-agent",
   source: "http://127.0.0.1:8765",
-  target_id: "prism",
+  target_id: "peer",
 };
 
 describe("comments runtime domain", () => {
@@ -78,7 +78,7 @@ describe("comments runtime domain", () => {
     await appendComment("thread-1", {
       kind: "ask",
       body: "Check?",
-      author: { id: "owner", label: "Owner" },
+      author: { id: "host", label: "Host" },
     });
     await closeCommentThread("thread-1");
     await reopenCommentThread("thread-1");
@@ -103,7 +103,7 @@ describe("comments runtime domain", () => {
       ["comments.entry_append", { thread_id: "thread-1", kind: "note", body: "Line one\nline two" }],
       [
         "comments.entry_append",
-        { thread_id: "thread-1", kind: "ask", body: "Check?", author: { id: "owner", label: "Owner" } },
+        { thread_id: "thread-1", kind: "ask", body: "Check?", author: { id: "host", label: "Host" } },
       ],
       ["comments.thread_close", { thread_id: "thread-1" }],
       ["comments.thread_reopen", { thread_id: "thread-1" }],
@@ -134,11 +134,11 @@ describe("comments runtime domain", () => {
   });
 
   it("sends mention metadata only when given", async () => {
-    const metadata: CommentMetadata = { v: 1, mentions: [{ recipient, label: "Prism" }] };
-    await appendComment("thread-1", { kind: "ask", body: "@Prism check?", metadata });
+    const metadata: CommentMetadata = { v: 1, mentions: [{ recipient, label: "Peer" }] };
+    await appendComment("thread-1", { kind: "ask", body: "@Peer check?", metadata });
     await appendComment("thread-1", { kind: "note", body: "plain", metadata: undefined });
     expect(vi.mocked(invokeBackend).mock.calls).toStrictEqual([
-      ["comments.entry_append", { thread_id: "thread-1", kind: "ask", body: "@Prism check?", metadata }],
+      ["comments.entry_append", { thread_id: "thread-1", kind: "ask", body: "@Peer check?", metadata }],
       ["comments.entry_append", { thread_id: "thread-1", kind: "note", body: "plain" }],
     ]);
   });
@@ -150,7 +150,7 @@ describe("comments runtime domain", () => {
       thread_id: "thread-1",
       number: 2,
       kind: "reply",
-      author: { type: "agent", id: "prism", label: "Prism" },
+      author: { type: "agent", id: "peer", label: "Peer" },
       source: "local_reply_door",
       relay: null,
       body: "Checked.",
@@ -175,7 +175,7 @@ describe("comments runtime domain", () => {
           thread_recipient_id: null,
           mention_ordinal: 1,
           link_id: "link-1",
-          label: "Prism",
+          label: "Peer",
           recipient,
           agent_id: null,
           session_id: null,

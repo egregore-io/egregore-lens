@@ -13,7 +13,7 @@ are reported separately; secondary errors do not retry the primary.
 Agent session inputs (including their peeks) stay literal under T-1303.
 
 Status: SPEC IN PROGRESS (2026-07-06)
-Tracker row: C13 in /home/developer/Projects/egregore-lens/docs/contracts/00-index.md
+Tracker row: C13 in docs/contracts/00-index.md
 Origin: side-chat panes mirrored the active chat because pane identity was inferred from ambient session state or mutable params instead of an explicit chat target.
 > Hub: [00-index.md](./00-index.md)
 
@@ -77,14 +77,14 @@ const nexusThreadBinding: ChatPaneBinding = {
 
 const nexusAgentBinding: ChatPaneBinding = {
   resolverId: "lens.nexus.conversation",
-  target: { mode: "session", target: "harbor" },
+  target: { mode: "session", target: "editor" },
   bindingRef: {
     subject: {
       kind: "lens.plugins.nexus.agent",
-      id: "harbor",
-      label: "harbor",
+      id: "editor",
+      label: "editor",
     },
-    title: "harbor",
+    title: "editor",
   },
   metadata: { mode: "session" },
 };

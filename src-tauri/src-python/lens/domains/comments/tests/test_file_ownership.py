@@ -1,5 +1,5 @@
 """Tests for synthetic file ownership, the all-unsent listing, and sending file comments
-(T-981, Owner 12-10): each comment goes to the agents the renderer resolved at Send, one
+: each comment goes to the agents the renderer resolved at Send, one
 ordinary message per agent; no batch, dispatch claim, frozen envelope or replay."""
 from __future__ import annotations
 
@@ -68,10 +68,10 @@ def test_review_change_owner_never_mutates_markdown_or_nested_yaml(store, monkey
     assert initial.source == "none"
     assert initial.owner is None
 
-    saved = set_owner(md, CommentFileOwner(kind="human", id="owner", label="Owner"))
+    saved = set_owner(md, CommentFileOwner(kind="human", id="operator", label="Operator"))
     assert saved.storage_kind == "record"
     assert saved.source == "record"
-    assert saved.owner is not None and saved.owner.id == "owner"
+    assert saved.owner is not None and saved.owner.id == "operator"
     # Synthetic owner NEVER modifies the file on disk!
     assert md.read_text(encoding="utf-8") == bare
 
@@ -88,8 +88,8 @@ def test_review_owner_chip_never_mutates_readonly_workspace_document(store, monk
     md.chmod(0o444)
     original = md.read_bytes()
 
-    saved = set_owner(md, CommentFileOwner(kind="human", id="owner", label="Owner"))
-    assert saved.owner is not None and saved.owner.id == "owner"
+    saved = set_owner(md, CommentFileOwner(kind="human", id="operator", label="Operator"))
+    assert saved.owner is not None and saved.owner.id == "operator"
     assert md.read_bytes() == original
     assert (md.stat().st_mode & 0o777) == 0o444
 
@@ -116,9 +116,9 @@ def test_synthetic_owner_persists_exact_recipient_and_tombstones_mockup_owner(st
         project_id=proj.id,
         kind="nexus_agent",
         source=GATEWAY,
-        target_id="a_bravo",
+        target_id="a_builder",
     )
-    saved = set_owner(html, CommentFileOwner(kind="agent", id="bravo", label="Bravo", recipient=rec))
+    saved = set_owner(html, CommentFileOwner(kind="agent", id="builder", label="Builder", recipient=rec))
     assert saved.source == "record"
     assert saved.owner is not None and saved.owner.recipient == rec
     assert (mockup_dir / ".mockup-owner").read_text(encoding="utf-8") == "nel\n"
@@ -158,8 +158,8 @@ def _accept(snapshot_id: str, message_id: str):
 def test_each_file_comment_is_its_own_message_to_each_agent(store, monkeypatch):
     """Replaces the batch idempotency key test: no batch body or key; one envelope per comment."""
     md, _, rec, t1, t2, e1a, _, e2 = _setup_file_with_saved_entries(store, monkeypatch)
-    first = _send(e1a.id, (rec, "Triage")).recipients[0]
-    second = _send(e2.id, (rec, "Triage")).recipients[0]
+    first = _send(e1a.id, (rec, "Triager")).recipients[0]
+    second = _send(e2.id, (rec, "Triager")).recipients[0]
     assert first.snapshot_id != second.snapshot_id
     one, two = (json.loads(r.message)["payload"] for r in (first, second))
     assert (one["id"], one["content"]) == (t1.ref, "Earlier draft on T1")
@@ -173,8 +173,8 @@ def _setup_file_with_saved_entries(store_dict, monkeypatch):
     proj = project("Plan")
     pid = proj.id
     link_folder(pid, store_dict["tmp"])
-    link = add_project_link(pid, "a_triage")
-    rec = identity(pid, "a_triage")
+    link = add_project_link(pid, "a_triager")
+    rec = identity(pid, "a_triager")
     md = store_dict["tmp"] / "plan.md"
     write(md, "# Plan\n\nFirst paragraph.\n\nSecond paragraph.\n", 1_000_000_000)
 
@@ -204,13 +204,13 @@ def _setup_file_with_saved_entries(store_dict, monkeypatch):
 def test_an_unconfirmed_or_failed_send_stays_unsent_and_a_later_send_reuses_the_row(store, monkeypatch, answer):
     """Replaces 'an uncertain batch keeps its dispatch identity': Nexus's answer is recorded as is."""
     md, _, rec, _, _, entry_a, _, _ = _setup_file_with_saved_entries(store, monkeypatch)
-    row = _send(entry_a.id, (rec, "Triage")).recipients[0]
+    row = _send(entry_a.id, (rec, "Triager")).recipients[0]
     _run(comment_receipt_record_impl(CommentReceiptArgs(
         entry_recipient_id=row.snapshot_id, state=answer, detail="Provider did not confirm",
     ), None))
     unsent = _run(comment_file_unsent_list_impl(CommentFileUnsentListArgs(path=str(md)), None))
     assert entry_a.id in [item.entry.id for item in unsent.items]
-    again = _send(entry_a.id, (rec, "Triage")).recipients[0]
+    again = _send(entry_a.id, (rec, "Triager")).recipients[0]
     assert (again.snapshot_id, again.delivery_state) == (row.snapshot_id, answer)
 
 
@@ -218,7 +218,7 @@ def test_a_send_writes_no_dispatch_claim_batch_or_saved_envelope(store, monkeypa
     """Replaces the pre-dispatch claim guards: Lens keeps no delivery queue of its own."""
     _, _, rec, _, _, entry_a, entry_1b, entry_b = _setup_file_with_saved_entries(store, monkeypatch)
     for entry in (entry_a, entry_1b, entry_b):
-        _send(entry.id, (rec, "Triage"))
+        _send(entry.id, (rec, "Triager"))
     for table in ("comment_dispatch_claims", "comment_delivery_batches", "comment_delivery_batch_members",
                   "comment_file_owner_envelopes", "comment_entry_admissions", "comment_superseded_snapshots"):
         assert db_rows(store["db"], table) == [], table
@@ -229,14 +229,14 @@ def test_a_comment_whose_send_failed_is_sent_again_with_the_others(store, monkey
     """Replaces 'an individual refusal blocks a mixed file-bar payload': no refusal; every
     waiting comment is sent with the plain per-comment send."""
     md, _, rec, _, _, entry_a, _, entry_b = _setup_file_with_saved_entries(store, monkeypatch)
-    refused = _send(entry_a.id, (rec, "Triage")).recipients[0]
+    refused = _send(entry_a.id, (rec, "Triager")).recipients[0]
     _run(comment_receipt_record_impl(CommentReceiptArgs(
         entry_recipient_id=refused.snapshot_id, state="failed", detail="Gateway disconnected before send",
     ), None))
     unsent = _run(comment_file_unsent_list_impl(CommentFileUnsentListArgs(path=str(md)), None))
     assert {entry_a.id, entry_b.id}.issubset(row.entry.id for row in unsent.items)
     for entry in (entry_a, entry_b):
-        row = _send(entry.id, (rec, "Triage")).recipients[0]
+        row = _send(entry.id, (rec, "Triager")).recipients[0]
         _accept(row.snapshot_id, f"m_{entry.id}")
     remaining = _run(comment_file_unsent_list_impl(CommentFileUnsentListArgs(path=str(md)), None))
     assert {entry_a.id, entry_b.id}.isdisjoint(row.entry.id for row in remaining.items)
@@ -250,14 +250,14 @@ def test_file_unsent_list_returns_all_earlier_unsent_entries_and_an_accepted_ans
     assert [item.entry.id for item in unsent.items] == [e1a.id, e1b.id, e2.id]
 
     # Send e1b and accept it: e1a on the same thread MUST still remain unsent.
-    sent_1b = _send(e1b.id, (rec, "Triage")).recipients[0]
+    sent_1b = _send(e1b.id, (rec, "Triager")).recipients[0]
     _accept(sent_1b.snapshot_id, "m_single_1b")
     unsent_after = _run(comment_file_unsent_list_impl(CommentFileUnsentListArgs(path=str(md)), None))
     assert [item.entry.id for item in unsent_after.items] == [e1a.id, e2.id]
 
     # A later Send of e1b that Nexus refuses does not unsend it: it was accepted once.
     _run(comment_receipt_record_impl(CommentReceiptArgs(
-        entry_recipient_id=_send(e1b.id, (rec, "Triage")).recipients[0].snapshot_id,
+        entry_recipient_id=_send(e1b.id, (rec, "Triager")).recipients[0].snapshot_id,
         state="failed", detail="offline",
     ), None))
     assert [i.entry.id for i in _run(comment_file_unsent_list_impl(
@@ -265,12 +265,12 @@ def test_file_unsent_list_returns_all_earlier_unsent_entries_and_an_accepted_ans
 
     # The Send of the waiting notes: one plain send per note, each answer recorded on its row.
     for entry, message_id in ((e1a, "m_1a"), (e2, "m_2")):
-        _accept(_send(entry.id, (rec, "Triage")).recipients[0].snapshot_id, message_id)
+        _accept(_send(entry.id, (rec, "Triager")).recipients[0].snapshot_id, message_id)
     assert _run(comment_file_unsent_list_impl(CommentFileUnsentListArgs(path=str(md)), None)).items == []
 
     # A third comment still cannot claim a provider message id another row holds (C39).
     e3 = _run(comment_entry_append_impl(CommentEntryAppendArgs(thread_id=t2.id, kind="note", body="Later note"), None))
-    third = _send(e3.id, (rec, "Triage")).recipients[0]
+    third = _send(e3.id, (rec, "Triager")).recipients[0]
     with pytest.raises(RuntimeError, match="already belongs"):
         _accept(third.snapshot_id, "m_2")
 
@@ -285,7 +285,7 @@ def test_explicitly_cleared_distinguishes_missing_from_tombstone(store, monkeypa
     assert initial.source == "none"
     assert initial.explicitly_cleared is False
 
-    assigned = set_owner(md, CommentFileOwner(kind="human", id="owner", label="Owner"))
+    assigned = set_owner(md, CommentFileOwner(kind="human", id="operator", label="Operator"))
     assert assigned.owner is not None
     assert assigned.source == "record"
     assert assigned.explicitly_cleared is False
@@ -496,7 +496,7 @@ def test_last_writer_resolves_latest_write_ignoring_reads(store, monkeypatch):
         )
         conn.execute(
             "INSERT INTO sessions (session_id, agent_id, agent_name, project_id) VALUES (?, ?, ?, ?)",
-            ("sess-local", "a_pulse", "pulse", proj.id),
+            ("sess-local", "a_publisher", "publisher", proj.id),
         )
         conn.execute(
             """
@@ -526,8 +526,8 @@ def test_last_writer_resolves_latest_write_ignoring_reads(store, monkeypatch):
         local_lw = _last_file_writer(conn, str(local_target))
     assert local_lw is not None
     assert local_lw["session_id"] == "sess-local"
-    assert local_lw["agent_id"] == "a_pulse"
-    assert local_lw["agent_name"] == "pulse"
+    assert local_lw["agent_id"] == "a_publisher"
+    assert local_lw["agent_name"] == "publisher"
     assert local_lw["project_id"] == proj.id
 
 
@@ -845,8 +845,8 @@ def test_standalone_file_owner_send_keeps_its_receipts(store):
 
 
 def test_projectless_file_thread_sends_to_owner_and_mention_as_direct_recipients(store):
-    """T-981 r3.1 RCA (real-app C), simplified 12-10: a comment on a file outside any project,
-    sent to its owner (ray) and a mentioned agent (bravo), records BOTH rows in request order,
+    """RCA (real-app C), simplified 12-10: a comment on a file outside any project,
+    sent to its owner (ray) and a mentioned agent (reviewer), records BOTH rows in request order,
     each with the direct-agent identity of its endpoint; a second Send reuses them."""
     loose_dir = store["tmp"] / "loose"
     loose_dir.mkdir(parents=True)
@@ -858,7 +858,7 @@ def test_projectless_file_thread_sends_to_owner_and_mention_as_direct_recipients
     }), None))
     assert thread.project_id is None
     entry = _run(comment_entry_append_impl(
-        CommentEntryAppendArgs(thread_id=thread.id, kind="note", body="@ray @bravo loose file check"), None,
+        CommentEntryAppendArgs(thread_id=thread.id, kind="note", body="@ray @builder loose file check"), None,
     ))
 
     def endpoint(agent_id: str) -> CommentFileOwnerEndpoint:
@@ -867,12 +867,12 @@ def test_projectless_file_thread_sends_to_owner_and_mention_as_direct_recipients
     def ident(agent_id: str) -> dict:
         return dict(zip(("project_id", "kind", "source", "target_id"), direct_agent_identity(endpoint(agent_id))))
 
-    first = _send(entry.id, (ident("a_ray"), "ray"), (ident("a_bravo"), "bravo"))
+    first = _send(entry.id, (ident("a_ray"), "ray"), (ident("a_builder"), "builder"))
     got = [(item.label, (item.recipient.project_id, item.recipient.kind, item.recipient.source, item.recipient.target_id))
            for item in first.recipients]
     assert got == [
         ("ray", direct_agent_identity(endpoint("a_ray"))),
-        ("bravo", direct_agent_identity(endpoint("a_bravo"))),
+        ("builder", direct_agent_identity(endpoint("a_builder"))),
     ]
-    again = _send(entry.id, (ident("a_ray"), "ray"), (ident("a_bravo"), "bravo"))
+    again = _send(entry.id, (ident("a_ray"), "ray"), (ident("a_builder"), "builder"))
     assert [item.snapshot_id for item in again.recipients] == [item.snapshot_id for item in first.recipients]

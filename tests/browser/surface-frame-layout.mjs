@@ -3,7 +3,7 @@
 // and the four adopters' REAL header declarations) and checks each adopted
 // surface in each placement at 360, 420, 630 and 1400 px:
 //   one row of at most 40 px; nothing overflows, clips or overlaps; the title
-//   keeps room; the general controls are the v23 corner capsule: folded into
+// keeps room; the general controls are the corner capsule: folded into
 //   three dots at rest, opened by the pointer at the corner (not the rest of
 //   the header), keyboard focus inside it or its open menu (always open on a
 //   popped-out surface and on touch; row icons folded into ⋯ at 440 and below);
@@ -143,7 +143,7 @@ try {
           assert.ok(g.generalOpacity > 0 && g.generalOpacity < 1, `dots opacity ${g.generalOpacity}`);
         });
         await check(`${tag}: the capsule keeps the v23 order`, () => {
-          // v23 capsule order: split right, expand, pop out, ⋯, close (unavailable ones left out).
+          // capsule order: split right, expand, pop out, ⋯, close (unavailable ones left out).
           const order = ["split-right", "expand", "pop-out", "more", "close"];
           assert.deepEqual(g.generalButtons, [...g.generalButtons].sort((x, y) => order.indexOf(x) - order.indexOf(y)));
           for (const id of ["expand", "more"]) assert.ok(g.generalButtons.includes(id), `${id} in the capsule`);
@@ -242,7 +242,7 @@ try {
         await page.click(`${row} [data-frame-action="more"]`);
         const menu = await page.waitForSelector('[data-surface-frame-menu="more"]');
         const text = await menu.textContent();
-        assert.match(text, /Interrupt trisha/);
+        assert.match(text, /Interrupt triage/);
         const box = await menu.boundingBox();
         assert.ok(box.x >= 0 && box.x + box.width <= width + 40 + 0.5, "menu on screen");
         await page.keyboard.press("Escape");

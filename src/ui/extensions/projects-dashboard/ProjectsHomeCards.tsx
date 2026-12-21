@@ -147,7 +147,7 @@ export function CardCounts({ workOnly, todo, backlog, working, needs, blocked, r
     { key: "working", value: working, label: working === 1 ? "agent working" : "agents working", Icon: UserRound, tone: "working" as const },
     { key: "progress", value: progress, label: "in progress", Icon: CirclePlay },
     { key: "review", value: review, label: "in review", Icon: Eye, tone: "review" as const },
-    { key: "ready", value: ready, label: workOnly ? "ready" : "ready for Earl", Icon: CircleCheck },
+    { key: "ready", value: ready, label: workOnly ? "ready" : ready === 1 ? "needs oversight" : "need oversight", Icon: CircleCheck },
     { key: "decisions", value: decisions, label: decisions === 1 ? "open decision" : "open decisions", Icon: Milestone },
     { key: "needs", value: needs, label: "need action", Icon: CircleAlert, tone: "needs" as const },
     { key: "blocked", value: blocked, label: "blocked", Icon: Ban, tone: "blocked" as const },

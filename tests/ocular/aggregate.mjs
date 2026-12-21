@@ -1,4 +1,4 @@
-// Candidate-bound aggregate result producers (Prism m_d1dd2ea2): assemble the
+// Candidate-bound aggregate result producers (Maintainer m_d1dd2ea2): assemble the
 // D3/E1/E2 result documents the final validator requires, derived ONLY from
 // published ocular-evidence/2 case manifests. candidateDigest is a REQUIRED
 // external input from the run seal — this module never invents identity —
@@ -43,7 +43,7 @@ export function buildResultDoc({ gate, runId, readinessSha256, candidateDigest, 
 function writeGate({ runRoot, gate, dirName, runId, readinessSha256, candidateDigest, files }) {
   const staging = path.join(runRoot, "results", `.staging-${dirName}`);
   const finalDir = path.join(runRoot, "results", dirName);
-  // NO-REPLACE publish (Prism m_4854f7e3): a published gate is immutable for
+  // NO-REPLACE publish (Maintainer m_4854f7e3): a published gate is immutable for
   // the run — re-assembly over an existing gate is a refused error, never a
   // silent overwrite.
   if (fs.existsSync(finalDir)) {
@@ -70,7 +70,7 @@ const artifactRefs = (m) => Object.fromEntries(
   Object.entries(m.artifacts).map(([k, v]) => [k, { path: v.path, sha256: v.sha256 }]));
 
 /** Mirror of the ROOT assembler's validate_live_plugin seam
- * (egregore-nexus/scripts/nexus-v015-release-assemble:302-380, Prism
+ * (egregore-nexus/scripts/nexus-v015-release-assemble:302-380, Maintainer
  * m_cac1ee81): the full bound live-plugin result rides NESTED at
  * affordanceCoverage.livePlugin — E2 keeps exactly the canonical three
  * artifacts. Every assertion below matches the root validator so a payload
@@ -291,7 +291,7 @@ export function assembleNexusRelease({
   return { E2 };
 }
 
-// -- release CLI (Prism m_929f38d1 / m_edf538a9) ------------------------------
+// -- release CLI (Maintainer m_929f38d1 / m_edf538a9) ------------------------------
 // Usage inside the packed lab only:
 //   OCULAR_LAB=1 node tests/ocular/aggregate.mjs --release
 // Binding comes ONLY from env: NEXUS_LAB_ROOT + NEXUS_V015_RUN_ID +

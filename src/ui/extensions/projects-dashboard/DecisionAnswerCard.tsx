@@ -36,7 +36,7 @@ const BOX: Record<Mode, (ref: string) => Readonly<{ label: string; placeholder: 
 /**
  * `sentTo`: a Discuss note's recipients Nexus accepted, owner first, shown as avatar chips before
  * `text`; `notSent`: one line per recipient Nexus did not accept (its own words) or that is not a
- * live agent at Send (T-981, Owner 12-10). Nothing is retried.
+ * live agent at Send. Nothing is retried.
  */
 type Status = (Omit<DecisionNotice, "tone"> & {
   tone: "info" | "error" | "done";
@@ -145,7 +145,7 @@ export function DecisionAnswerCard({
   const running = useRef(false);
   const recommended = decision.options.find((option) => option.recommended) ?? null;
   const recipient = sender?.recipientLabel ?? null;
-  // T-981 (Owner 12-10): a Discuss note goes to the owner plus the agents it mentions. Who that
+  // a Discuss note goes to the owner plus the agents it mentions. Who that
   // is NOW shows on its Send as a preview only: Send resolves it again from live data.
   const audience = mode === "discuss" && sender?.audience ? sender.audience(note) : null;
   const discussNames = audience ? (audience.labels.length ? audience.labels.join(", ") : null) : recipient;

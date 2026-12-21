@@ -36,7 +36,7 @@ vi.mock("@/ui/terminal/useLocalShellCwd", () => ({
   LOCAL_SHELL_CWD_PENDING_REASON: "Finding the project folder…",
   useOperatorShellCwd: () => shellCwd,
 }));
-// T-910 story 3: the session Shell opens as a tab (openSessionShellTab), not a drawer.
+// story 3: the session Shell opens as a tab (openSessionShellTab), not a drawer.
 vi.mock("@/ui/terminal/shellTabs", async (load) => ({
   ...await load<typeof import("@/ui/terminal/shellTabs")>(),
   markOperatorSessionShellStarted: markStarted,
@@ -181,7 +181,7 @@ function drawerFixture(seat: "available" | "takeover" = "available") {
   };
 }
 
-// T-910 story 3: replaces "does not prepare or run when the drawer is locked / exclusive /
+// story 3: replaces "does not prepare or run when the drawer is locked / exclusive /
 // parked exclusive". The drawer is retired; a Shell tab opens in the work area, which only a
 // takeover holding it refuses (Coding Mode's bottom Shell and slot locks no longer apply).
 it("does not prepare or run when a takeover holds the work area", async () => {

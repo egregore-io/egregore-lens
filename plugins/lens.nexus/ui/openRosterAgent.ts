@@ -1,5 +1,5 @@
 // Open an agent's chat from a roster row: the rail, the phone left drawer and
-// the phone agent switcher (T-1750) all go through here.
+// the phone agent switcher all go through here.
 import { resolveCurrentAgentOpenAuthority } from "./components/AgentContextMenu";
 import { isRemoteMember, type NexusMember } from "./model";
 import type { NexusUi } from "./runtime";

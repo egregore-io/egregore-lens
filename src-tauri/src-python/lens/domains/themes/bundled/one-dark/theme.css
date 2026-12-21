@@ -4,7 +4,7 @@
    blue #61afef · green #98c379 · red #e06c75 · yellow #e5c07b ·
    orange #d19a66 · purple #c678dd · cyan #56b6c2.
    Hand-tuned surface ladder: as a knob preset the generic deriver washed
-   this palette flat (Owner: "looks awful for one dork") — the identity
+   this palette flat (Operator: "looks awful for one dork") — the identity
    needs its own ladder. Plain token overrides on the lens-theme layer. */
 :root {
   --lens-bg-primary: #282c34;
@@ -42,17 +42,17 @@
   --lens-warning-faint: color-mix(in srgb, #e5c07b 15%, transparent);
   --lens-glass-tint: #61afef;
   --lens-glass-ink: #61afef;
-  /* Greyish on-theme slab (Owner: not white — it fights One Dark's feel). */
+  /* Greyish on-theme slab (Operator: not white — it fights One Dark's feel). */
   --lens-rail-primary-bg: #3e4451;
   --lens-rail-primary-ink: #d7dae0;
   /* Right/side panel matches the left rail card, with a CLEAR border so
-     it never bleeds into main (Owner). */
+     it never bleeds into main (Operator). */
   --lens-side-panel-border: #4b5263;
   --lens-side-panel-bg: #21252b;
   --lens-row-selected: color-mix(in srgb, #61afef 11%, transparent);
-  /* Idle session-dot ring rides the lane color (Owner: per-theme dots). */
+  /* Idle session-dot ring rides the lane color (Operator: per-theme dots). */
   --lens-rail-dot: color-mix(in srgb, #61afef 55%, transparent);
-  /* Quiet boundary (Owner): no edge fade, no idle divider line, no
+  /* Quiet boundary (Operator): no edge fade, no idle divider line, no
      active-tile ring — the surface change separates rail from main;
      hover still glows the drag handle. */
   --lens-rail-handle: none;

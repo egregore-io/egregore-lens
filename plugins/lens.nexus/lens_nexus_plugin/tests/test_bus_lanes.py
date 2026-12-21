@@ -1,4 +1,4 @@
-"""T-1170 B1: the Nexus plugin publishes what it learns from Nexus into its own
+"""B1: the Nexus plugin publishes what it learns from Nexus into its own
 declared lanes instead of the nexus:fleet / transcript_updated emits."""
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ class RecordingLanes:
 def test_manifest_declares_the_nexus_lanes():
     manifest = json.loads(MANIFEST.read_text())
     lanes = {lane["name"]: lane for lane in manifest["lanes"]}
-    # T-1170 B2 adds lens.nexus/asks (its own test is in test_asks_lane.py).
+    # B2 adds lens.nexus/asks (its own test is in test_asks_lane.py).
     assert set(lanes) == {"link", "agents", "messages", "transcripts", "asks", "models"}
     assert lanes["models"]["kind"] == "now"
     assert set(lanes["models"]["types"]) == {"registry.changed"}
@@ -50,7 +50,7 @@ def test_status_and_lifecycle_go_to_the_agents_lane():
 
 def test_messages_carry_ids_and_state_never_the_text():
     lanes = RecordingLanes()
-    event = {"kind": "message", "thread": "general", "from": "triage", "messageId": "m1",
+    event = {"kind": "message", "thread": "general", "from": "translator", "messageId": "m1",
              "body": "SECRET", "text": "SECRET", "content": "SECRET", "ts": 5}
     nexus_lanes.route_fleet_event(lanes, "http://gw", event)
     kind, lane, event_type, key, payload = lanes.calls[0]
@@ -63,7 +63,7 @@ def test_connection_and_push_capability_go_to_the_link_lane():
     lanes = RecordingLanes()
     nexus_lanes.route_fleet_event(lanes, "http://gw", {"kind": "gateway_connection", "gatewayUrl": "http://gw", "state": "disconnected"})
     nexus_lanes.route_fleet_event(lanes, "http://gw", {"kind": "gateway_push_capability", "gatewayUrl": "http://gw", "supported": False})
-    # T-1170 B2 (nel B1 N1): each value type has its own key, so a now-lane
+    # B2 (nel B1 N1): each value type has its own key, so a now-lane
     # snapshot keeps both instead of one overwriting the other.
     assert [(c[1], c[2], c[3]) for c in lanes.calls] == [
         ("lens.nexus/link", "gateway.connection", "connection|http://gw"),

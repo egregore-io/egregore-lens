@@ -1,11 +1,11 @@
 # Rail Composition Contract — standard-contract spec
 
-Status: RATIFIED (liv, 2026-07-04) · authored cara
-Tracker row: L6 in /home/developer/Projects/egregore-lens/internal/trackers/missing-contracts-hunt.md
+Status: RATIFIED (editor, 2026-07-04) · authored author
+Tracker row: L6
 (merged with C7 — same seam). Origin: the band order lives hardcoded in
-/home/developer/Projects/egregore-lens/src/ui/features/projects/ProjectsRail.tsx:82-268;
+src/ui/features/projects/ProjectsRail.tsx:82-268;
 a band can move or vanish and nothing fails.
-> **Tracker** · row L6 · stage: **🟩 ENFORCED** · spec: cara · build: beatrice
+> **Tracker** · row L6 · stage: **🟩 ENFORCED** · spec: author · build: reviewer
 > 🟩 ENFORCED — WorkspaceRail and WorkspaceDock, plus legacy band-order gates
 > Hub: [00-index.md](./00-index.md) · Burn-down: [PROD-READINESS.md](./PROD-READINESS.md)
 

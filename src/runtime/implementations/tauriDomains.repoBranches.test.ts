@@ -26,7 +26,7 @@ const branches = {
   head_branch: "main",
   head_commit: "abc1234",
   branches: [
-    { name: "main", commit: "abc1234", committed_at: 1, author_name: "Alpha", is_head: true, ahead: 0, behind: 0 },
+    { name: "main", commit: "abc1234", committed_at: 1, author_name: "Ace", is_head: true, ahead: 0, behind: 0 },
   ],
   truncated: false,
   branch_limit: 500,
@@ -42,8 +42,8 @@ const resource = { id: "r1", project_id: "p1", kind: "repo", label: "lens", meta
 const owner = {
   link_kind: "nexus-agent",
   source: "http://127.0.0.1:7777",
-  target_id: "a_alpha",
-  name: "alpha",
+  target_id: "a_ace",
+  name: "ace",
   assigned_at: 3,
   link_id: "l1",
 };
@@ -77,13 +77,13 @@ describe("projectRepoBranches", () => {
 describe("setProjectWorkspaceOwner", () => {
   it("assigns by link id with the display name", async () => {
     reply.value = { status: "assigned", resource, assigned: owner };
-    await expect(setProjectWorkspaceOwner("p1", "r1", { linkId: "l1", name: "alpha" })).resolves.toEqual({
+    await expect(setProjectWorkspaceOwner("p1", "r1", { linkId: "l1", name: "ace" })).resolves.toEqual({
       status: "assigned",
       resource,
       assigned: owner,
     });
     expect(vi.mocked(invokeBackend).mock.calls).toEqual([
-      ["projects.set_workspace_owner", { project_id: "p1", resource_id: "r1", link_id: "l1", name: "alpha" }],
+      ["projects.set_workspace_owner", { project_id: "p1", resource_id: "r1", link_id: "l1", name: "ace" }],
     ]);
   });
 

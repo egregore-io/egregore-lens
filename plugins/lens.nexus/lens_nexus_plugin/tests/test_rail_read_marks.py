@@ -1,6 +1,6 @@
 """Unread marks for the project rail's linked channels and agents.
 
-Owner (2026-11-24, 2026-11-25): "so that I can see if there are new messages
+Operator: "so that I can see if there are new messages
 on channels" ... "read receipts on the left rail". The Gateway has no unread
 feed (threads list: name, members, lastAt; no thread id, no count), so Lens
 keeps what the operator last saw, per Gateway and proved local operator, and
@@ -37,11 +37,11 @@ from lens_nexus_plugin.recording_auth import RecordingAuthScope
 
 _A = "http://localhost:19999"
 _B = "http://localhost:20000"
-_ME = "Operator"
+_ME = "Overseer One"
 _REAL_CLIENT = httpx.AsyncClient
 
 
-def _message(index: int, sender: str = "triage") -> dict:
+def _message(index: int, sender: str = "coordinator") -> dict:
     return {"messageId": f"m_{index:03d}", "from": sender, "when": 1_000 + index, "body": f"body {index}"}
 
 
@@ -103,8 +103,8 @@ def test_from_its_first_message_counts_every_message_not_from_the_operator():
 
 # Review M1: messages in the same millisecond are ordered by the page, never
 # by their random ids.
-_SAME_MS = [{"messageId": "m_ffff1111", "from": "triage", "when": 1_000, "body": "first"},
-            {"messageId": "m_00012222", "from": "triage", "when": 1_000, "body": "second"}]
+_SAME_MS = [{"messageId": "m_ffff1111", "from": "coordinator", "when": 1_000, "body": "first"},
+            {"messageId": "m_00012222", "from": "coordinator", "when": 1_000, "body": "second"}]
 
 
 def test_a_baseline_in_a_same_millisecond_tie_is_the_later_message():
@@ -124,7 +124,7 @@ def test_opening_advances_past_a_same_millisecond_tie(tmp_path):
 def test_same_millisecond_neighbours_do_not_make_a_newer_anchor_look_deleted():
     # A full page, all at or after the anchor's time, the anchor beyond it:
     # neighbours sharing its millisecond prove nothing about reaching back.
-    page = [{"messageId": f"m_0000{index:04d}", "from": "triage", "when": 1_000 + (index > 2), "body": ""}
+    page = [{"messageId": f"m_0000{index:04d}", "from": "coordinator", "when": 1_000 + (index > 2), "body": ""}
             for index in range(THREAD_PAGE_LIMIT)]
     mark = thread_unread(page, {"messageId": "m_ffffffff", "when": 1_000}, _ME, limit=THREAD_PAGE_LIMIT)
     assert mark == {"state": "unread", "count": None, "atLeast": THREAD_PAGE_LIMIT}
@@ -133,7 +133,7 @@ def test_same_millisecond_neighbours_do_not_make_a_newer_anchor_look_deleted():
 # Review M3: a message with no usable time is unknown, never an exception.
 @pytest.mark.parametrize("when", [None, "1000", 1.5, True, 0])
 def test_a_message_without_a_usable_time_is_unknown(when):
-    page = [_message(1), {"messageId": "m_bad", "from": "triage", "when": when, "body": ""}]
+    page = [_message(1), {"messageId": "m_bad", "from": "coordinator", "when": when, "body": ""}]
     assert thread_unread(page, _anchor(1), _ME, limit=THREAD_PAGE_LIMIT)["state"] == "unknown"
     assert thread_unread(page, {"origin": True}, _ME, limit=THREAD_PAGE_LIMIT)["state"] == "unknown"
 
@@ -277,7 +277,7 @@ def test_marks_are_per_gateway_and_operator(tmp_path):
     mine = read_viewer(_A, _ME, "default")
     store.record(mine, "thread", thread_key("Nexus"), _anchor(4), now=1, current=_always)
     assert store.anchors(mine, [("thread", thread_key("Nexus"))]) == {thread_key("Nexus"): _anchor(4)}
-    for other in (read_viewer(_B, _ME, "default"), read_viewer(_A, "Ray", "default"),
+    for other in (read_viewer(_B, _ME, "default"), read_viewer(_A, "Relayer", "default"),
                   read_viewer(_A, _ME, "other-project")):
         assert store.anchors(other, [("thread", thread_key("Nexus"))]) == {}
 
@@ -287,7 +287,7 @@ def test_a_late_older_mark_never_moves_the_anchor_back(tmp_path):
     viewer = read_viewer(_A, _ME, "default")
     store.record(viewer, "thread", thread_key("Nexus"), _anchor(9), now=1, current=_always)
     assert store.record(viewer, "thread", thread_key("Nexus"), _anchor(4), now=2, current=_always) == _anchor(9)
-    key = agent_key("a_triage", "s_1")
+    key = agent_key("a_coordinator", "s_1")
     store.record(viewer, "agent", key, {"rootId": "root_1", "revision": 7}, now=3, current=_always)
     assert store.record(viewer, "agent", key, {"rootId": "root_1", "revision": 5}, now=4, current=_always) == {
         "rootId": "root_1", "revision": 7}
@@ -309,7 +309,7 @@ def test_storage_is_bounded_per_operator_oldest_dropped(tmp_path):
     viewer = read_viewer(_A, _ME, "default")
     for index in range(READ_MARK_CAPACITY + 5):
         store.record(viewer, "thread", thread_key(f"c{index}"), _anchor(index + 1), now=index, current=_always)
-    other = read_viewer(_A, "Ray", "default")
+    other = read_viewer(_A, "Relayer", "default")
     store.record(other, "thread", thread_key("c0"), _anchor(1), now=0, current=_always)
     db = sqlite3.connect(tmp_path / "rail-read-marks.sqlite3")
     try:
@@ -377,7 +377,7 @@ def _backend(monkeypatch, tmp_path, *, identity=(_ME, "default"), threads=None, 
     backend._control_scope = RecordingAuthScope(gateway=_A, source="discovery",
                                                 generation=backend._session_source_generation)
     requests: list[httpx.Request] = []
-    listing = threads if threads is not None else [{"name": "Nexus", "members": [_ME, "triage"], "lastAt": 1_007}]
+    listing = threads if threads is not None else [{"name": "Nexus", "members": [_ME, "coordinator"], "lastAt": 1_007}]
     pages = histories if histories is not None else {"Nexus": [_message(index) for index in range(1, 8)]}
 
     def receive(request: httpx.Request) -> httpx.Response:
@@ -455,8 +455,8 @@ def test_another_operator_or_gateway_never_shares_read_state(monkeypatch, tmp_pa
     _seen_thread(mine, "Nexus", 4)
     assert _marks(mine)[0]["count"] == 3
     # Ray, and the same name on Gateway B, start from their own baseline.
-    ray, _state, _requests = _backend(monkeypatch, tmp_path, identity=("Ray", "default"))
-    assert _marks(ray)[0]["state"] == "read"
+    relayer, _state, _requests = _backend(monkeypatch, tmp_path, identity=("Relayer", "default"))
+    assert _marks(relayer)[0]["state"] == "read"
     elsewhere, state, _requests = _backend(monkeypatch, tmp_path)
     state["gateway"] = _B
     elsewhere._control_scope = RecordingAuthScope(gateway=_B, source="discovery",
@@ -494,7 +494,7 @@ def test_a_mark_whose_source_moved_during_the_read_is_discarded(monkeypatch, tmp
     def moving(gateway):
         calls["n"] += 1
         if calls["n"] > 1:
-            backend._control_auth.local_identity = ("Ray", "default")
+            backend._control_auth.local_identity = ("Relayer", "default")
         return original(gateway)
 
     backend._read_viewer = moving
@@ -507,7 +507,7 @@ def test_a_seen_mark_is_dropped_when_the_operator_changes_inside_the_write(monke
     real_record = ReadMarks.record
 
     def switch_then_record(self, viewer, kind, conversation, anchor, *, now, current):
-        backend._control_auth.local_identity = ("Ray", "default")
+        backend._control_auth.local_identity = ("Relayer", "default")
         return real_record(self, viewer, kind, conversation, anchor, now=now, current=current)
 
     monkeypatch.setattr(ReadMarks, "record", switch_then_record)
@@ -523,7 +523,7 @@ def test_an_unchanged_channel_is_not_read_again(monkeypatch, tmp_path):
     _marks(backend)
     assert sum(1 for request in requests if request.url.path.endswith("/history")) == 1
     # Seeing it again invalidates the mark cache and recomputes from the kept copy
-    # without issuing another /history request while lastAt is unchanged (T-1825).
+    # without issuing another /history request while lastAt is unchanged.
     _seen_thread(backend, "Nexus", 7)
     assert _marks(backend)[0]["state"] == "read"
     assert sum(1 for request in requests if request.url.path.endswith("/history")) == 1
@@ -538,7 +538,7 @@ def test_a_channel_not_on_the_gateway_is_unknown_and_not_read(monkeypatch, tmp_p
 
 
 def test_a_channel_the_rail_first_learns_of_is_baselined_at_its_newest_message(monkeypatch, tmp_path):
-    # Owner's point: notice new messages on channels he has NOT been looking at.
+    # Operator's point: notice new messages on channels he has NOT been looking at.
     backend, state, _requests = _backend(monkeypatch, tmp_path)
     assert _marks(backend)[0]["state"] == "read"
     db = sqlite3.connect(tmp_path / "rail-read-marks.sqlite3")
@@ -561,7 +561,7 @@ def test_a_channel_the_rail_first_learns_of_is_baselined_at_its_newest_message(m
 def test_a_channel_created_after_the_baseline_is_unread_from_its_first_message(monkeypatch, tmp_path):
     first, state, _requests = _backend(monkeypatch, tmp_path)
     _marks(first)  # the rail's first sight of this operator on this Gateway, at 1_500
-    fresh = [_message(600, "triage"), _message(601, _ME), _message(602, "prism")]  # whens 1_600..1_602
+    fresh = [_message(600, "coordinator"), _message(601, _ME), _message(602, "recipient")]  # whens 1_600..1_602
     later, later_state, _requests = _backend(monkeypatch, tmp_path,
                                              threads=[{"name": "fresh", "members": [], "lastAt": 1_602}],
                                              histories={"fresh": fresh})
@@ -574,7 +574,7 @@ def test_a_channel_created_after_the_baseline_is_unread_from_its_first_message(m
     assert _marks(empty, threads=("empty",))[0]["state"] == "read"
     grown, _state, _requests = _backend(monkeypatch, tmp_path,
                                         threads=[{"name": "empty", "members": [], "lastAt": 1_800}],
-                                        histories={"empty": [_message(800, "triage")]})
+                                        histories={"empty": [_message(800, "coordinator")]})
     assert _marks(grown, threads=("empty",))[0]["count"] == 1
 
 
@@ -597,16 +597,16 @@ def test_an_agent_chat_mark_reads_its_exact_saved_history(monkeypatch, tmp_path)
         return _page([_hook(3, 0, "text"), _hook(4, 0, "text")], 4)
 
     backend._gateway_session_transcript = transcript
-    seen = _run(backend.rail_seen(NexusRailSeenArgs(expectedGatewayUrl=_A, kind="agent", agentId="a_triage",
+    seen = _run(backend.rail_seen(NexusRailSeenArgs(expectedGatewayUrl=_A, kind="agent", agentId="a_coordinator",
                                                     sessionId="s_1", rootId="root_1", revision=3), None))
     assert seen.recorded is True
-    [mark] = _marks(backend, threads=(), agents=[("a_triage", "s_1")])
+    [mark] = _marks(backend, threads=(), agents=[("a_coordinator", "s_1")])
     assert {key: mark[key] for key in ("kind", "agentId", "sessionId", "state")} == {
-        "kind": "agent", "agentId": "a_triage", "sessionId": "s_1", "state": "unread"}
+        "kind": "agent", "agentId": "a_coordinator", "sessionId": "s_1", "state": "unread"}
     assert "count" not in mark
-    assert reads == [("a_triage", "s_1", _A, "before")]
+    assert reads == [("a_coordinator", "s_1", _A, "before")]
     # Another session of the same agent is another chat, baselined at its head.
-    assert _marks(backend, threads=(), agents=[("a_triage", "s_2")])[0]["state"] == "read"
+    assert _marks(backend, threads=(), agents=[("a_coordinator", "s_2")])[0]["state"] == "read"
 
 
 def test_an_agent_chat_the_rail_first_learns_of_is_baselined_at_its_latest_output(monkeypatch, tmp_path):
@@ -617,9 +617,9 @@ def test_an_agent_chat_the_rail_first_learns_of_is_baselined_at_its_latest_outpu
         return pages[0]
 
     backend._gateway_session_transcript = transcript
-    assert _marks(backend, threads=(), agents=[("a_triage", "s_1")])[0]["state"] == "read"
+    assert _marks(backend, threads=(), agents=[("a_coordinator", "s_1")])[0]["state"] == "read"
     pages.pop(0)
-    assert _marks(backend, threads=(), agents=[("a_triage", "s_1")])[0]["state"] == "unread"
+    assert _marks(backend, threads=(), agents=[("a_coordinator", "s_1")])[0]["state"] == "unread"
     # A chat with no saved history yet: everything the agent writes is new.
     empty = [{"events": [], "has_before": False, "has_after": False, "head": None}]
 
@@ -639,9 +639,9 @@ def test_an_unreadable_agent_history_records_no_baseline(monkeypatch, tmp_path):
         raise RuntimeError("Gateway saved history unavailable")
 
     backend._gateway_session_transcript = broken
-    assert _marks(backend, threads=(), agents=[("a_triage", "s_1")])[0]["state"] == "unknown"
+    assert _marks(backend, threads=(), agents=[("a_coordinator", "s_1")])[0]["state"] == "unknown"
     assert ReadMarks(tmp_path).anchors(read_viewer(_A, _ME, "default"),
-                                       [("agent", agent_key("a_triage", "s_1"))]) == {}
+                                       [("agent", agent_key("a_coordinator", "s_1"))]) == {}
 
 
 def test_leaving_an_agent_chat_records_the_saved_history_head_it_was_watching(monkeypatch, tmp_path):
@@ -655,13 +655,13 @@ def test_leaving_an_agent_chat_records_the_saved_history_head_it_was_watching(mo
         return _page([_hook(3, 0, "text"), _hook(4, 0, "text")], 4)
 
     backend._gateway_session_transcript = transcript
-    _run(backend.rail_seen(NexusRailSeenArgs(expectedGatewayUrl=_A, kind="agent", agentId="a_triage",
+    _run(backend.rail_seen(NexusRailSeenArgs(expectedGatewayUrl=_A, kind="agent", agentId="a_coordinator",
                                              sessionId="s_1", rootId="root_1", revision=3), None))
-    left = _run(backend.rail_seen(NexusRailSeenArgs(expectedGatewayUrl=_A, kind="agent", agentId="a_triage",
+    left = _run(backend.rail_seen(NexusRailSeenArgs(expectedGatewayUrl=_A, kind="agent", agentId="a_coordinator",
                                                     sessionId="s_1", atHead=True), None))
     assert left.recorded is True
-    assert reads[-1] == ("a_triage", "s_1", _A, 1)
-    assert _marks(backend, threads=(), agents=[("a_triage", "s_1")])[0]["state"] == "read"
+    assert reads[-1] == ("a_coordinator", "s_1", _A, 1)
+    assert _marks(backend, threads=(), agents=[("a_coordinator", "s_1")])[0]["state"] == "read"
 
 
 def test_the_args_are_bounded():
@@ -683,7 +683,7 @@ def test_the_args_are_bounded():
 
 
 def test_a_channel_lens_keeps_up_to_date_is_marked_from_its_copy_without_a_read(monkeypatch, tmp_path):
-    """T-200: an open channel's kept copy already holds the list's latest
+    """an open channel's kept copy already holds the list's latest
     message, so its mark is worked out from the copy, not a history read."""
     from lens_nexus_plugin.channel_history import ChannelHistoryStore, channel_viewer
 
@@ -712,7 +712,7 @@ def test_a_kept_copy_behind_the_channel_list_is_not_trusted(monkeypatch, tmp_pat
 def test_rail_unread_batches_thread_topic_subscriptions_once_and_tolerates_subscribe_errors(
     monkeypatch, tmp_path
 ):
-    """T-1159: Subscribing multiple tracked rail channels must refresh the fleet
+    """Subscribing multiple tracked rail channels must refresh the fleet
     reader once for the batch (not N restarts) and never abort unread marks if
     push subscription raises."""
     threads = [

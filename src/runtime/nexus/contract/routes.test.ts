@@ -1,5 +1,5 @@
 // Drift gate: the typed route table must mirror the parked capability
-// registry exactly. When a new snapshot is parked (harbor's deploy freeze),
+// registry exactly. When a new snapshot is parked (editor's deploy freeze),
 // this test names every divergence — update routes.ts from the failures,
 // never the other way around.
 import { describe, expect, it } from "vitest";

@@ -12,7 +12,7 @@ git fetch egregore-io
 git switch -c <you>/<topic> egregore-io/main
 ```
 
-- One lane per topic; lowercase-hyphenated names (`liv/brief-track-a`).
+- One lane per topic; lowercase-hyphenated names (`editor/brief-track-a`).
 - Prefer a worktree over switching the shared checkout:
   `git worktree add ../lens-<topic> <you>/<topic>` — and remove it when the
   lane lands (`git worktree remove ../lens-<topic>`). Removing a worktree
@@ -68,5 +68,4 @@ npm run electron:prealpha
 
 - Design system tokens/rules: `DESIGN.md`, `src/ui/design/`
 - Architecture: `docs/architecture.md`; contracts: `docs/contracts/`
-- Wireframes and specs (untracked by convention): `internal/design/`
 - Coordination: the nexus bus; gate owners review before merge.

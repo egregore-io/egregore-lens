@@ -24,7 +24,7 @@ function describeWindow(bar: UsageStripWindow, now: number): string {
   return `${bar.label}: ${Math.round(bar.percent)}% left${reset}`;
 }
 
-/** CLI Manager's v23 left-rail footer. Every selected account keeps its own windows. */
+/** CLI Manager's left-rail footer. Every selected account keeps its own windows. */
 export function RailUsageStrip() {
   const usage = useUsage();
   const now = useUsageClock();

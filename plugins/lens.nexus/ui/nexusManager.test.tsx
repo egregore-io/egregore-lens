@@ -27,7 +27,7 @@ function makeMockAccounts(): AccountView[] {
       harness: "claude",
       label: "Work Claude",
       profileMode: "isolated",
-      expectedHandle: "owner@example.com",
+      expectedHandle: "principal@example.com",
       status: "active",
       signinHint: null,
       configVersion: 3,
@@ -35,7 +35,7 @@ function makeMockAccounts(): AccountView[] {
       authRevision: 2,
       lastVerifiedAt: "2026-12-14T12:00:00Z",
       attachedIdentities: [
-        { agentId: "agt_01KERNEL", name: "kernel", presence: "online" },
+        { agentId: "agt_01ESTIMATOR", name: "estimator", presence: "online" },
       ],
       usage: {
         windows: [
@@ -186,7 +186,7 @@ describe("Nexus Manager (provider-agnostic Lens UI inside lens.nexus)", () => {
     const list = await screen.findByTestId("nexus-manager-accounts-section");
     const rows = within(list).getAllByRole("button");
     expect(rows.map((row) => row.getAttribute("data-account-ref"))).toEqual(["acc_01ALPHA", "acc_01BETA"]);
-    expect(rows[0]!.textContent).toContain("kernel");
+    expect(rows[0]!.textContent).toContain("estimator");
     expect(rows[0]!.textContent).toContain("Low · 8%");
     expect(rows[1]!.textContent).toContain("Open the harness to finish signing in");
     expect(rows[1]!.textContent).toContain("Sign-in needed");
@@ -202,7 +202,7 @@ describe("Nexus Manager (provider-agnostic Lens UI inside lens.nexus)", () => {
     expect(screen.queryByRole("button", { name: "Rename" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Pin to strip" })).toBeNull();
 
-    fireEvent.change(screen.getByRole("searchbox", { name: "Filter accounts" }), { target: { value: "kernel" } });
+    fireEvent.change(screen.getByRole("searchbox", { name: "Filter accounts" }), { target: { value: "estimator" } });
     expect(within(list).queryByText("Personal Agy")).toBeNull();
     fireEvent.change(screen.getByRole("searchbox", { name: "Filter accounts" }), { target: { value: "missing" } });
     expect(screen.getByText("No accounts match this search.")).toBeTruthy();
@@ -220,7 +220,7 @@ describe("Nexus Manager (provider-agnostic Lens UI inside lens.nexus)", () => {
     render(
       <NexusManagerView
         backend={backend}
-        availableIdentities={[{ agentId: "agt_01KERNEL", name: "kernel", role: "Builder · Lens" }]}
+        availableIdentities={[{ agentId: "agt_01ESTIMATOR", name: "estimator", role: "Builder · Lens" }]}
       />,
     );
     fireEvent.click(await screen.findByRole("button", { name: "Work Claude · Claude Code" }));
@@ -247,12 +247,12 @@ describe("Nexus Manager (provider-agnostic Lens UI inside lens.nexus)", () => {
     await waitFor(() => expect(calls).toContainEqual({ cmd: "accounts_resume", payload: { id: "acc_01ALPHA" } }));
 
     fireEvent.click(screen.getByRole("button", { name: "Detach" }));
-    expect(screen.getByText("New sessions for kernel will need another account.")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Detach kernel" }));
+    expect(screen.getByText("New sessions for estimator will need another account.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Detach estimator" }));
     await waitFor(() =>
       expect(calls).toContainEqual({
         cmd: "identity_detach_account",
-        payload: { agentId: "agt_01KERNEL", harness: "claude" },
+        payload: { agentId: "agt_01ESTIMATOR", harness: "claude" },
       }),
     );
   });
@@ -263,8 +263,8 @@ describe("Nexus Manager (provider-agnostic Lens UI inside lens.nexus)", () => {
       <NexusManagerView
         backend={backend}
         availableIdentities={[
-          { agentId: "agt_01KERNEL", name: "kernel", harness: "claude" },
-          { agentId: "agt_01TRIAGE", name: "triage", harness: "antigravity" },
+          { agentId: "agt_01ESTIMATOR", name: "estimator", harness: "claude" },
+          { agentId: "agt_01COORDINATOR", name: "coordinator", harness: "antigravity" },
         ]}
       />,
     );
@@ -273,12 +273,12 @@ describe("Nexus Manager (provider-agnostic Lens UI inside lens.nexus)", () => {
     const dialog = await screen.findByTestId("nexus-manager-attach");
     expect(dialog.textContent).toContain("Choose which identity should use Personal Agy for new Antigravity sessions.");
     expect(dialog.textContent).toContain("Running sessions keep their original account.");
-    fireEvent.change(within(dialog).getByLabelText("Agent identity"), { target: { value: "agt_01TRIAGE" } });
+    fireEvent.change(within(dialog).getByLabelText("Agent identity"), { target: { value: "agt_01COORDINATOR" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Attach Personal Agy" }));
     await waitFor(() =>
       expect(calls).toContainEqual({
         cmd: "identity_attach_account",
-        payload: { agentId: "agt_01TRIAGE", accountId: "acc_01BETA", replace: true },
+        payload: { agentId: "agt_01COORDINATOR", accountId: "acc_01BETA", replace: true },
       }),
     );
     const directory = await screen.findByTestId("nexus-manager-identities-section");
@@ -351,14 +351,14 @@ describe("Nexus Manager (provider-agnostic Lens UI inside lens.nexus)", () => {
         initialSection="proxy"
         onOpenProfile={onOpenProfile}
         onOpenSettings={onOpenSettings}
-        availableIdentities={[{ agentId: "agt_01KERNEL", name: "kernel" }]}
-        runtimes={[{ runtimeId: "r1", agentId: "agt_01KERNEL", harness: "claude", presence: "online", active: true, startedAt: 1797400000 }]}
+        availableIdentities={[{ agentId: "agt_01ESTIMATOR", name: "estimator" }]}
+        runtimes={[{ runtimeId: "r1", agentId: "agt_01ESTIMATOR", harness: "claude", presence: "online", active: true, startedAt: 1797400000 }]}
       />,
     );
-    expect(await screen.findByText("kernel → Work Claude")).toBeTruthy();
+    expect(await screen.findByText("estimator → Work Claude")).toBeTruthy();
     expect(screen.getByTestId("nexus-manager-proxy-activity").textContent).toContain("Request counts unavailable");
-    fireEvent.click(screen.getByText("kernel → Work Claude"));
-    expect(onOpenProfile).toHaveBeenCalledWith("agt_01KERNEL");
+    fireEvent.click(screen.getByText("estimator → Work Claude"));
+    expect(onOpenProfile).toHaveBeenCalledWith("agt_01ESTIMATOR");
     fireEvent.click(screen.getByRole("button", { name: /Policy details/ }));
     expect(screen.getByText("Routing follows the account chosen when the session started.")).toBeTruthy();
 
@@ -537,7 +537,7 @@ describe("Nexus Manager (provider-agnostic Lens UI inside lens.nexus)", () => {
     render(
       <NexusManagerView
         backend={backend}
-        availableIdentities={[{ agentId: "agt_01TRIAGE", name: "triage", harness: "antigravity" }]}
+        availableIdentities={[{ agentId: "agt_01COORDINATOR", name: "coordinator", harness: "antigravity" }]}
       />,
     );
     fireEvent.click(await screen.findByRole("button", { name: "Personal Agy · Antigravity" }));

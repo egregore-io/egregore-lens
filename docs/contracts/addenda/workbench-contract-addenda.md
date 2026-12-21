@@ -1,7 +1,7 @@
 # Workbench Contract Addenda Holding Note
 
 Status: DISCUSSION HOLDING NOTE (2026-07-07)
-Owner: Indigo
+Owner: Integrator
 Hub: `../00-index.md`
 
 This note parks contract shapes that are not ready to be ratified as standalone
@@ -132,14 +132,14 @@ const binding: ChatPaneBinding = {
 ```ts
 const binding: ChatPaneBinding = {
   resolverId: "lens.nexus.conversation",
-  target: { mode: "session", target: "harbor" },
+  target: { mode: "session", target: "editor" },
   bindingRef: {
     subject: {
       kind: "lens.plugins.nexus.agent",
-      id: "harbor",
-      label: "harbor",
+      id: "editor",
+      label: "editor",
     },
-    title: "harbor",
+    title: "editor",
   },
   metadata: {
     mode: "session",
@@ -151,7 +151,7 @@ const binding: ChatPaneBinding = {
 
 - Whether `lens.auxiliary` should be emitted by core now or held until the
   Egregore auxiliary/subagent story is ready.
-- How a side rail chat should represent origin context. Owner's current rule:
+- How a side rail chat should represent origin context. Operator's current rule:
   a side chat must be independent of the main chat but aware of where it
   spawned from.
 - Whether origin belongs inside `bindingRef.scope`, inside `metadata`, or in a
@@ -159,7 +159,7 @@ const binding: ChatPaneBinding = {
 
 ## Addendum B: Plugin Pane Picker Contract
 
-Approval: Owner approved this direction on 2026-07-07. This lane should be
+Approval: Operator approved this direction on 2026-07-07. This lane should be
 planned as a real contract next to the chat pane binding and settings contracts.
 Graduation target: `../pane-picker.md` C14.
 
@@ -237,7 +237,7 @@ The implementation plan for this lane must include:
 
 ## Addendum C: Settings Page Contract
 
-Approval: Owner approved the settings contribution direction on 2026-07-07, with
+Approval: Operator approved the settings contribution direction on 2026-07-07, with
 one required correction: settings navigation must be treated as the workbench
 left rail.
 Graduation target: `../settings.md` C15.
@@ -337,7 +337,7 @@ This must become its own contract before settings work expands again.
 
 ## Immediate next documents
 
-1. Revise `../chat-pane-binding.md` with Addendum A once Owner approves the
+1. Revise `../chat-pane-binding.md` with Addendum A once Operator approves the
    shape.
 2. Create a new pane picker contract document from Addendum B.
 3. Create a new settings contract document from Addendum C.

@@ -52,7 +52,7 @@ const task242 = {
   description: "Depends on T-243 for final polish.",
   status: "in_progress" as const,
   priority: "high" as const,
-  assignee: { type: "profile" as const, id: "nimbus" },
+  assignee: { type: "profile" as const, id: "navigator" },
   project: "Nexus",
   egregoreProjectId: "p1",
   createdAt: 1000,
@@ -67,7 +67,7 @@ const task243 = {
   description: "Standalone detail body.",
   status: "todo" as const,
   priority: "medium" as const,
-  assignee: { type: "profile" as const, id: "vector" },
+  assignee: { type: "profile" as const, id: "verifier" },
   project: "Nexus",
   egregoreProjectId: "p1",
   createdAt: 1500,
@@ -93,7 +93,7 @@ describe("ticket chip click outside Action Board opens ActionBoardTicketPopup", 
     navToSpy.mockClear();
     scopedOpened.length = 0;
     for (const [kind, grammar, names] of [
-      ["t.nexus/agent", { type: "sigil-name", sigil: "@" }, { nimbus: "a_nimbus" }],
+      ["t.nexus/agent", { type: "sigil-name", sigil: "@" }, { navigator: "a_navigator" }],
       ["t.nexus/channel", { type: "sigil-name", sigil: "#" }, { Nexus: "g\n#Nexus" }],
     ] as const) {
       disposers.push(
@@ -195,7 +195,7 @@ describe("ticket chip click outside Action Board opens ActionBoardTicketPopup", 
           <CaptureLayout>
             <ReferenceScope value={{ gateway: "g" }}>
               <OverlayHost />
-              <StreamdownMarkdown content="Check T-242 with @nimbus in &Nexus and T-243 and T-999" />
+              <StreamdownMarkdown content="Check T-242 with @navigator in &Nexus and T-243 and T-999" />
             </ReferenceScope>
           </CaptureLayout>
         </LayoutStoreProvider>
@@ -241,7 +241,7 @@ describe("ticket chip click outside Action Board opens ActionBoardTicketPopup", 
     // @agent and #channel chips still behave identically without opening any modal.
     fireEvent.click(chip("agent"));
     fireEvent.click(chip("channel"));
-    expect(scopedOpened).toEqual([{ target: "nimbus" }, { target: "Nexus" }]);
+    expect(scopedOpened).toEqual([{ target: "navigator" }, { target: "Nexus" }]);
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
@@ -270,7 +270,7 @@ describe("ticket chip click outside Action Board opens ActionBoardTicketPopup", 
         params: expect.objectContaining({ projectId: "p1", tab: "action-board" }),
       }),
     );
-    // T-910 (main-v3; was: the ticket in the right rail): the ticket opens as a tab in the
+    // (main design; was: the ticket in the right rail): the ticket opens as a tab in the
     // top pane, beside the board.
     expect(layout.state.surfaces[layout.state.regions.main.activeSurfaceId ?? ""]?.params?.taskRef).toBe("T-242");
   });
@@ -334,7 +334,7 @@ describe("ticket chip click outside Action Board opens ActionBoardTicketPopup", 
     });
 
     await waitFor(() => expect(chip("ticket", 2)).toBeTruthy());
-    // Click T-242 (slow), then immediately click T-243 (faster).
+    // Click (slow), then immediately click (faster).
     fireEvent.click(chip("ticket", 0));
     fireEvent.click(chip("ticket", 1));
 
@@ -343,7 +343,7 @@ describe("ticket chip click outside Action Board opens ActionBoardTicketPopup", 
     });
     expect(await screen.findByRole("dialog", { name: "T-243" })).toBeTruthy();
 
-    // Resolving the stale T-242 request later must NOT replace T-243.
+    // Resolving the stale request later must NOT replace.
     act(() => {
       resolveSlow({ ref: "T-242", kind: "task", task: task242 });
     });
@@ -352,7 +352,7 @@ describe("ticket chip click outside Action Board opens ActionBoardTicketPopup", 
     expect(screen.queryByRole("dialog", { name: "T-242" })).toBeNull();
     expect(document.querySelectorAll(".lens-ticket-popup-layer")).toHaveLength(1);
 
-    // If a missing/failed ticket opens while T-243 popup is open, T-243 closes so no popup stacks behind the error overlay.
+    // If a missing/failed ticket opens while popup is open, closes so no popup stacks behind the error overlay.
     fireEvent.click(chip("ticket", 2));
     expect(await screen.findByRole("dialog", { name: "Ticket T-999" })).toBeTruthy();
     expect(screen.queryByRole("dialog", { name: "T-243" })).toBeNull();
@@ -481,7 +481,7 @@ describe("ticket chip click outside Action Board opens ActionBoardTicketPopup", 
     mounted.backend.table.set(task242.id, task242WithMissingChild);
     await waitFor(() => expect(chip("ticket", 0).dataset.chipState).toBe("ready"));
 
-    // Click T-242, then click missing nested T-999 inside the popup -> closing the error shell returns focus to the surviving chat chip.
+    // Click then click missing nested inside the popup -> closing the error shell returns focus to the surviving chat chip.
     const originalChip = chip("ticket", 0);
     act(() => originalChip.focus());
     fireEvent.click(originalChip);
@@ -494,7 +494,7 @@ describe("ticket chip click outside Action Board opens ActionBoardTicketPopup", 
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Ticket T-999" })).toBeNull());
     expect(document.activeElement).toBe(originalChip);
 
-    // Clicking T-243 and then detaching its originating chip before lookup resolves cancels opening.
+    // Clicking and then detaching its originating chip before lookup resolves cancels opening.
     const secondChip = chip("ticket", 1);
     fireEvent.click(secondChip);
     secondChip.remove();
@@ -521,14 +521,14 @@ describe("ticket chip click outside Action Board opens ActionBoardTicketPopup", 
     const parentDialog = await screen.findByRole("dialog", { name: "T-242" });
     const nestedChip = await within(parentDialog).findByRole("button", { name: "T-243" });
 
-    // Focusing the nested T-243 chip opens its portaled preview; ArrowDown enters its Go to Action Board button.
+    // Focusing the nested chip opens its portaled preview; ArrowDown enters its Go to Action Board button.
     act(() => nestedChip.focus());
     const preview = await screen.findByRole("dialog", { name: "T-243 preview" }, { timeout: 2000 });
     const previewButton = await within(preview).findByRole("button", { name: "Go to Action Board" });
     fireEvent.keyDown(nestedChip, { key: "ArrowDown" });
     expect(document.activeElement).toBe(previewButton);
 
-    // Tab inside the owned preview is NOT hijacked back into T-242.
+    // Tab inside the owned preview is NOT hijacked back into T-42.
     fireEvent.keyDown(previewButton, { key: "Tab" });
     expect(preview.contains(document.activeElement)).toBe(true);
 
@@ -579,7 +579,7 @@ describe("ticket chip click outside Action Board opens ActionBoardTicketPopup", 
     mounted.backend.table.set(task245.id, task245);
     await waitFor(() => expect(chip("ticket", 0).dataset.chipState).toBe("ready"));
 
-    // 1) Click T-243 from chat, detach chip, then reject lookup -> NO error dialog opens.
+    // 1) Click from chat, detach chip, then reject lookup -> NO error dialog opens.
     const secondChip = chip("ticket", 1);
     fireEvent.click(secondChip);
     secondChip.remove();
@@ -591,7 +591,7 @@ describe("ticket chip click outside Action Board opens ActionBoardTicketPopup", 
     expect(screen.queryByRole("dialog", { name: "Ticket T-243" })).toBeNull();
     expect(readTicketPopup()).toBeNull();
 
-    // 2) Inside popup T-242, click slow nested T-245 (independent promise), then replace popup with T-244 before T-245 resolves -> T-244 stays intact.
+    // 2) Inside popup click slow nested (independent promise), then replace popup with before resolves -> stays intact.
     fireEvent.click(chip("ticket", 0));
     const parentDialog = await screen.findByRole("dialog", { name: "T-242" });
     const nestedChip = await within(parentDialog).findByRole("button", { name: "T-245" });
@@ -655,14 +655,14 @@ describe("ticket chip click outside Action Board opens ActionBoardTicketPopup", 
     });
     await waitFor(() => expect(chip("ticket", 0).dataset.chipState).toBe("ready"));
 
-    // Start slow T-243 lookup from connected chat chip, then open T-242 directly.
+    // Start slow lookup from connected chat chip, then open directly.
     fireEvent.click(chip("ticket", 1));
     act(() => {
       openLinkedTicketPopup(task242, null);
     });
     await screen.findByRole("dialog", { name: "T-242" });
 
-    // Resolving slow T-243 must NOT replace T-242 even though T-243's chat chip is still mounted.
+    // Resolving slow must NOT replace even though 's chat chip is still mounted.
     act(() => {
       resolveSlowChat({ ref: "T-243", kind: "task", task: task243 });
     });
@@ -752,8 +752,8 @@ describe("ticket chip click outside Action Board opens ActionBoardTicketPopup", 
     fireEvent.keyDown(firstBtn, { key: "Tab", shiftKey: true });
     expect(document.activeElement).toBe(lastBtn);
 
-    // Closing the Decision via Escape restores focus directly to the D-7 chip inside T-242,
-    // and T-242's focus trap resumes cleanly.
+    // Closing the Decision via Escape restores focus directly to the D-7 chip inside
+    // and 's focus trap resumes cleanly.
     fireEvent.keyDown(window, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Decision D-7" })).toBeNull());
     expect(document.activeElement).toBe(decisionChip);
@@ -761,7 +761,7 @@ describe("ticket chip click outside Action Board opens ActionBoardTicketPopup", 
     expect(ticketDialog.contains(document.activeElement)).toBe(true);
 
     // Re-open D-7 and verify clicking Go to board navigates to p1's Action Board
-    // AND closes the full popup stack (both Decision D-7 and originating T-242).
+    // AND closes the full popup stack (both Decision D-7 and originating).
     navToSpy.mockClear();
     act(() => decisionChip.focus());
     fireEvent.click(decisionChip);

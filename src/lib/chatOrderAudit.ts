@@ -1,11 +1,11 @@
 /**
- * Shared structured chat order audit log + per-session misplacement counters (T-1803).
+ * Shared structured chat order audit log + per-session misplacement counters.
  *
  * Records every audited live/reload placement transition to:
  *   1. In-memory reactive per-session counters surfaced in Lens Logs (`LogsDockSurface`).
  *   2. Console (`[lens:order]`) for local dev/journal inspection.
  *   3. Lens's own `logs.append_nexus_events` pipeline (`event: "lens.delivery.order_audit"`,
- *      `component: "lens.delivery"`) so Owner can inspect every message's initial position
+ * `component: "lens.delivery"`) so Operator can inspect every message's initial position
  *      versus its proper PACT/nativePosition index directly in Lens Logs.
  */
 
@@ -197,7 +197,7 @@ export function recordChatOrderAuditEvent(record: ChatOrderAuditRecord): void {
     `${pactDisagreement ? ", pactDisagreement=true" : ""})`;
 
   try {
-    // T-1890: keep full dev verbosity but route strictly through the structured Lens log bridge
+    // keep full dev verbosity but route strictly through the structured Lens log bridge
     // into unified logs.db instead of dumping unstructured JSON lines to journalctl stdout.
     pendingAuditLogs.push({
       event: "lens.delivery.order_audit",

@@ -1,6 +1,6 @@
-/** T-1768: Settings page ids, section keys and row ids (C15 deep links).
+/** Settings page ids, section keys and row ids (C15 deep links).
  * Pure constants file with zero host imports so boot-time extension registration
- * stays out of the extension host barrel (T-1875).
+ * stays out of the extension host barrel.
  */
 export const ACTION_BOARD_SETTINGS_PAGE = "plugin:lens.action-board:settings";
 export const JIRA_ROUTING_PAGE = "plugin:lens.action-board:jira-routing";

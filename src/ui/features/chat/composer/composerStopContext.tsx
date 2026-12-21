@@ -13,7 +13,7 @@ import { surfaceUserActionError } from "@/stores/userActions";
 
 export type StopFeedbackPhase = "idle" | "stopping" | "stopped" | "failed";
 
-/** How long Lens waits for Nexus to confirm turn end after Stop before surfacing Retry (T-1744). */
+/** How long Lens waits for Nexus to confirm turn end after Stop before surfacing Retry. */
 export const STOP_CONFIRMATION_TIMEOUT_MS = 6_000;
 /** How long the transient "Stopped" confirmation lingers after Nexus confirms idle. */
 export const STOPPED_CONFIRMATION_LINGER_MS = 2_500;
@@ -22,7 +22,7 @@ export type ComposerStopCoordinator = {
   laneKey: string;
   /** True while the Stop RPC itself is in flight (guards the Stop button against double-clicks). */
   stopping: boolean;
-  /** Optimistic + confirmed UI feedback phase for the composer status strip (T-1744). */
+  /** Optimistic + confirmed UI feedback phase for the composer status strip. */
   stopPhase: StopFeedbackPhase;
   stopError: string | null;
   canStop: boolean;
@@ -216,7 +216,7 @@ export function useComposerStopCoordinator(
         next.add(laneKey);
         return next;
       });
-      // T-1744: optimistic "Stopping…" immediately on click.
+      // optimistic "Stopping…" immediately on click.
       setLaneFeedback(laneKey, { phase: "stopping", error: null });
 
       let rpcResult: void | { alreadyIdle?: boolean } = undefined;
@@ -232,7 +232,7 @@ export function useComposerStopCoordinator(
           "[lens:stop] interrupt returned error; awaiting turn settlement within stop window",
           error,
         );
-        // T-1789: A cancel error when the turn has already ended (or ends within the stop window)
+        // A cancel error when the turn has already ended (or ends within the stop window)
         // must settle cleanly to "Stopped" with zero red toasts. Never surface a toast eagerly;
         // only report failure if the turn stays active past the confirmation window.
         const alreadyEnded =

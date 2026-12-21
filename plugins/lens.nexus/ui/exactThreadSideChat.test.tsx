@@ -54,12 +54,12 @@ async function harness(gatewayUrl = A) {
       return { configured: true, connected: true, writeAuthenticated: true, gatewayUrl: backend.gatewayUrl, recordingMode: "gateway" };
     }
     if (verb === "members") return { members: [] };
-    if (verb === "threads") return { threads: [{ name: "ops", members: ["harbor"], lastAt: 1 }] };
+    if (verb === "threads") return { threads: [{ name: "ops", members: ["integrator"], lastAt: 1 }] };
     if (verb === "thread_history") {
       if (args?.expectedGatewayUrl !== undefined && args.expectedGatewayUrl !== backend.gatewayUrl) {
         throw new Error("thread gateway no longer matches the captured gateway");
       }
-      return { entries: [{ messageId: "m_1", from: "harbor", when: 1, summary: null, body: `from ${backend.gatewayUrl}` }] };
+      return { entries: [{ messageId: "m_1", from: "integrator", when: 1, summary: null, body: `from ${backend.gatewayUrl}` }] };
     }
     return {};
   });
@@ -140,7 +140,7 @@ describe("exact thread side chat: identity", () => {
       { mode: "thread", gatewayUrl: A },
       { mode: "thread", gatewayUrl: "", target: "ops" },
       { mode: "thread", gatewayUrl: A, target: "" },
-      { mode: "thread", gatewayUrl: A, target: "ops", me: "harbor" },
+      { mode: "thread", gatewayUrl: A, target: "ops", me: "integrator" },
       { mode: "thread", gatewayUrl: A, target: "ops", agentId: "a_x" },
     ]) {
       expect(classifySideChatBinding({ ...exact, target } as ChatPaneBinding)).toEqual({ kind: "malformed" });
@@ -154,7 +154,7 @@ describe("exact thread side chat: identity", () => {
       { gatewayUrl: B },
       { target: "ops-2" },
       { mode: "session" },
-      { me: "harbor" },
+      { me: "integrator" },
       { agentId: "a_x" },
       { sessionId: "s_x" },
     ]) {
@@ -231,7 +231,7 @@ describe("exact thread side chat: the conversation on its captured Gateway", () 
   it.each([
     ["another Gateway", { gatewayUrl: B }],
     ["another thread", { target: "ops-2" }],
-    ["an agent-viewpoint lane", { me: "harbor" }],
+    ["an agent-viewpoint lane", { me: "integrator" }],
   ])("refuses restored params naming %s than the binding: nothing loads", async (_label, change) => {
     const { ui, invoke } = await harness();
     const opened = exactThreadSideChatTarget(OPS, "project-7");

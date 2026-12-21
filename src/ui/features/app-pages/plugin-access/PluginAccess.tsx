@@ -8,7 +8,7 @@ import { PluginInterfaces } from "./PluginInterfaces";
 import { AccessControls, matchesDependency, PluginMark, readInteropPages } from "./pluginInteropPresentation";
 import "./plugin-access.css";
 
-/** T-1771: installed plugins and their access to one another, hosted by the
+/** installed plugins and their access to one another, hosted by the
  * Plugins marketplace page (moved unchanged from Settings > Plugins). */
 export function PluginAccess({ reviewPair, onReviewBack, reviewBackLabel }: {
   reviewPair?: PluginAccessReviewPair | null;

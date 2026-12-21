@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-1773: the engine that previews changes in a mock-up's page and replays a saved change set.
+// the engine that previews changes in a mock-up's page and replays a saved change set.
 import { afterEach, describe, expect, it } from "vitest";
 import { mockupEditEngine } from "../../../../../electron/mockupEditEngine.cjs";
 import engineSource from "../../../../../electron/mockupEditEngine.cjs?raw";

@@ -176,7 +176,7 @@ export interface PdfFileViewerProps {
   file: WorkspaceFileReadResult;
   /**
    * Explorer selection counter; scopes pending mark jumps across cached switches. It does not
-   * start a new review: the Send island is owned by `file.path` (T-1035 r1.2).
+   * start a new review: the Send island is owned by `file.path`.
    */
   fileVisit?: number;
   projectRoot?: string | null;
@@ -204,8 +204,8 @@ export interface PdfFileViewerProps {
   onOpenDefault?: (path: string) => void;
 }
 
-function labelForAnnotation(annotation: PdfAnnotation): string {
-  switch (annotation.kind) {
+function labelForAnnotation(ann: PdfAnnotation): string {
+  switch (ann.kind) {
     case "highlight":
       return "Highlight";
     case "whiteout":
@@ -467,7 +467,7 @@ export function PdfFileViewer({
   onDigitalSignatureDetectedRef.current = onDigitalSignatureDetected;
 
   // One session per file path (bumped only when file.path changes, never on `fileVisit`): the
-  // fence that keeps an earlier file's async work off the file now shown (T-1035 r1.2).
+  // fence that keeps an earlier file's async work off the file now shown.
   const pathSessionRef = useRef(0);
   const inFlightSuggestionIdsRef = useRef<Set<string>>(new Set());
   const suggestionSyncSeqRef = useRef<Map<string, number>>(new Map());
@@ -541,10 +541,10 @@ export function PdfFileViewer({
   const selectedLinkId = fileOwnerMode
     ? fileOwner?.target?.linkId ?? ""
     : chosenLinkId ?? delivery?.projectManagerLinkId ?? deliveryTargets[0]?.linkId ?? "";
-  // Owner 2026-12-10: a review note's owner is the file owner (or the recipient chosen on the card),
+  //: a review note's owner is the file owner (or the recipient chosen on the card),
   // never the project manager by default; with no owner a note goes only to whom it mentions.
   const reviewOwnerLinkId = fileOwnerMode ? selectedLinkId : chosenLinkId ?? "";
-  // T-981 (Owner 12-10): every waiting note goes to the owner (its exact id) plus the agents the
+  // every waiting note goes to the owner (its exact id) plus the agents the
   // note mentions, resolved at Send from the delivery current then (read through a ref).
   const reviewOwnerTarget = fileOwnerMode
     ? fileOwner?.target ?? null
@@ -2315,13 +2315,13 @@ export function PdfFileViewer({
   };
 
   // Annotations & Signatures with lazy edit grant
-  const handleAddAnnotation = (annotation: PdfAnnotation) => {
+  const handleAddAnnotation = (ann: PdfAnnotation) => {
     runWithLazyEditGrant(() => {
       pushSnapshot(
         (draft) => {
-          draft.annotations.push(annotation);
+          draft.annotations.push(ann);
         },
-        { label: labelForAnnotation(annotation) },
+        { label: labelForAnnotation(ann) },
       );
     });
   };
@@ -2879,7 +2879,7 @@ export function PdfFileViewer({
 
   const [markedPageStatus, setMarkedPageStatus] = useState<{ message: string; error?: boolean } | null>(null);
   const [sendingMarkedPages, setSendingMarkedPages] = useState(false);
-  /** T-1035 slice 1: the page's one Send island (its sending phase and last report). */
+  /** slice 1: the page's one Send island (its sending phase and last report). */
   const sendIsland = useReviewSendIsland();
   const markedSendRef = useRef<object | null>(null);
   const resetSendIsland = sendIsland.reset;
@@ -2887,7 +2887,7 @@ export function PdfFileViewer({
     markedSendRef.current = null;
     setMarkedPageStatus(null);
     setSendingMarkedPages(false);
-    // Timber r1.1 #3 / r1.2: this viewer is reused across files, and the island belongs to the file
+    // Sender r1.1 #3 / r1.2: this viewer is reused across files, and the island belongs to the file
     // under review, by path. A different path (or session/surface) gets its own island, and the
     // earlier file's in-flight send can no longer complete it (its ticket is retired); its receipt
     // is still recorded for its own file. Re-selecting the same path advances `fileVisit` but does
@@ -2953,7 +2953,7 @@ export function PdfFileViewer({
   /**
    * The select-to-Ask popover and the ambient bar (Locked Default #2: send saves first). The
    * prompt is saved as a note (or a reply), then sent to the chosen agent plus the agents it
-   * @mentions (T-981, Owner 12-10): one ordinary Nexus send each, resolved at the click from the
+   * @mentions: one ordinary Nexus send each, resolved at the click from the
    * current delivery, the text only. Nexus's answer is shown per recipient; nothing is retried.
    */
   const sendPromptToAgent = useCallback(
@@ -3077,7 +3077,7 @@ export function PdfFileViewer({
   );
 
   // Beside-mark comment handlers
-  // T-1035 slice 1: Save stores the note and never sends it; the Send island sends.
+  // slice 1: Save stores the note and never sends it; the Send island sends.
   const handleCreateMark = useCallback(
     async (
       anchor: ReviewAnchor,
@@ -3122,7 +3122,7 @@ export function PdfFileViewer({
       mark: ReviewMark,
       body: string,
     ) => {
-      // T-1035 slice 1: a reply is saved like a note and waits for Send.
+      // slice 1: a reply is saved like a note and waits for Send.
       if (!commentsPort) {
         throw new Error("File comments are unavailable in this window.");
       }
@@ -3290,7 +3290,7 @@ export function PdfFileViewer({
   }
 
   /**
-   * The Send island (T-981, Owner 12-10): each waiting note to its owner plus the agents it
+   * The Send island: each waiting note to its owner plus the agents it
    * mentions, resolved at the click from the current delivery; one ordinary Nexus send per
    * recipient, the note's text only. Edits are saved first; nothing is captured or retried.
    */
@@ -4034,7 +4034,7 @@ export function PdfFileViewer({
             }}
           />
 
-          {/* T-1035 slice 1: the page's one Send island, bottom right. */}
+          {/* slice 1: the page's one Send island, bottom right. */}
           <ReviewSendIsland
             waiting={waitingIds.length}
             routes={routing.routes}
@@ -4045,7 +4045,7 @@ export function PdfFileViewer({
             onSend={() => void handleSendWaiting()}
           />
 
-          {/* Beside-Mark T-653 Floating Comment Card */}
+          {/* Beside-Mark Floating Comment Card */}
           <PdfMarkFloatingCard
             stageRef={stageShellRef}
             scrollRef={stageRef}

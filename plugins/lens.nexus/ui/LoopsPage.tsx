@@ -28,7 +28,7 @@ import { ProjectJobLibrary } from "./ProjectJobLibrary";
 
 type SectionId = "attention" | "scheduled" | "found" | "global";
 type FoldChoices = Partial<Record<SectionId, boolean>>;
-const LOOPS_FOLDED_KEY = "lens.nexus.loops.folded.v1";
+const LOOPS_FOLDED_KEY = "lens.nexus.loops.folded";
 const SECTION_IDS: readonly SectionId[] = ["attention", "scheduled", "found", "global"];
 
 function flushStorage(): void {
@@ -121,13 +121,13 @@ export type LoopsPageProps = {
   targets?: readonly string[];
   /** Project display name for human-readable previews. */
   projectName?: string;
-  /** Optional raw target -> human display label map (e.g. agent:a_* -> vector). */
+  /** Optional raw target -> human display label map (e.g. agent:a_* -> worker). */
   targetLabels?: ReadonlyMap<string, string>;
   /** Current remote suggestions; distinct from stable local-list matching. */
   wakeTargets?: readonly string[];
   gatewayUrl?: string;
   onDashboard?: () => void;
-  /** Project mode (v23 C-007/C-008): show only this project's jobs, with an
+  /** Project mode (C-007/C-008): show only this project's jobs, with an
    *  "All jobs" door to the machine-wide list instead of its Global group. */
   onOpenAllJobs?: () => void;
   /** Open an agent's profile from a job's owner or recipient row. */
@@ -183,7 +183,7 @@ function FoundRow({ row, targetLabels, inspect, selected }: {
   </li>;
 }
 
-/** A scheduled job's row switch and ⋯ menu on the machine-wide list (scripts-v6). */
+/** A scheduled job's row switch and ⋯ menu on the machine-wide list (scripts design). */
 function RowControls({ row, identity, busy, runUnavailable, actions, openLog, changeIdentity }: {
   row: LoopRow; identity?: SystemIdentity; busy: boolean; runUnavailable: boolean; actions: ManagedActions;
   openLog(): void; changeIdentity(identity: SystemIdentity): void;
@@ -424,7 +424,7 @@ function LoopsView({ backend, projectId, projectName, targets = [], targetLabels
     }
   };
   const pendingIdentity = identityChange && scripts.identities ? scripts.identities.find(row => row.name === identityChange.name) ?? null : null;
-  // The machine-wide page confirms over the list (scripts-v6); a project's list keeps its Delete page.
+  // The machine-wide page confirms over the list (scripts design); a project's list keeps its Delete page.
   if (activeDeletion && projectId) return <DeleteJobPage row={activeDeletion} projectName={projectName} busy={busy}
     error={feedback.failed ? feedback.text : null} keep={() => setDeletion(null)} remove={() => void mutate("delete", activeDeletion)} />;
   const status = <>
@@ -602,7 +602,7 @@ function LoopsView({ backend, projectId, projectName, targets = [], targetLabels
   </div>;
 }
 
-/** v5 Delete job: the job's name and consequence, its row, Keep or Delete. */
+/** Delete job: the job's name and consequence, its row, Keep or Delete. */
 function DeleteJobPage({ row, projectName, busy, error, keep, remove }: {
   row: LoopRow; projectName?: string; busy: boolean; error: string | null; keep(): void; remove(): void;
 }) {
@@ -625,7 +625,7 @@ function DeleteJobPage({ row, projectName, busy, error, keep, remove }: {
   </DetailPage>;
 }
 
-/** v5 Adopt into Nexus: the found job's existing schedule, its owner, and the adopt step. */
+/** Adopt into Nexus: the found job's existing schedule, its owner, and the adopt step. */
 function AdoptPage({ candidate, labels, owners, busy, error, cancel, adopt }: {
   candidate: LoopCandidate; labels?: ReadonlyMap<string, string>; owners: readonly { agentId: string; name: string }[];
   busy: boolean; error: string; cancel(): void; adopt(ownerId: string | null): void;

@@ -574,7 +574,7 @@ describe("usePeerLinks", () => {
     await waitFor(() => {
       expect(screen.getByTestId("links-state").textContent).toBe("laptop:talk");
     });
-    // T-1000: a Talk link refresh lists shared threads only; peer grants are retired (410).
+    // a Talk link refresh lists shared threads only; peer grants are retired (410).
     expect(invoke.mock.calls.some(([v]) => v === "link_threads_list")).toBe(true);
     expect(invoke.mock.calls.some(([v]) => String(v).startsWith("link_grant"))).toBe(false);
 

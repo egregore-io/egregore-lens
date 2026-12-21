@@ -9,7 +9,7 @@ import type {
 } from "./tiling";
 
 // ---------------------------------------------------------------------------
-// Panes and their tabs (T-910 story 1). A pane is a TileLeaf of the work
+// Panes and their tabs (story 1). A pane is a TileLeaf of the work
 // area's tile tree; its tabs are `tabSurfaceIds` in order; its active tab is
 // `surfaceId`. Pure helpers only: the reducer (layoutReducer.openTab/moveTab)
 // does the state changes.
@@ -28,7 +28,7 @@ export type PaneTarget =
   /** A tab in the current pane. */
   | "current"
   /** The right rail (outside the work area): the window's static Files and
-   * Browser tabs live there by default (T-910 railfix, Owner 2026-12-10). */
+   * Browser tabs live there by default (railfix). */
   | "rail";
 
 /** The kinds the default-placement table knows. */
@@ -43,12 +43,12 @@ export type TabPlacementKind =
   | "other";
 
 /**
- * Default placement per kind. From the approved main-v3 mock-up (Owner,
- * 2026-12-09): the top pane holds the chat and takes tickets, pages and plugin
- * views as tabs in its strip; terminals go into the bottom split. Owner's
- * ruling of 2026-12-10 (T-910 railfix) overrides main-v3 for the window's two
+ * Default placement per kind. From the approved main design mock-up (Operator,
+ * ): the top pane holds the chat and takes tickets, pages and plugin
+ * views as tabs in its strip; terminals go into the bottom split. Operator's
+ * ruling in the earlier design (railfix) overrides main design for the window's two
  * static tabs: the Files tab (a chat file link, any file open) and the Browser
- * open in the right rail, as they did before T-910. The ONE table: change a
+ * open in the right rail, as they did before. The ONE table: change a
  * default here. An opener may still name its own target ("Open as tab in
  * main", Move to center).
  */
@@ -102,9 +102,9 @@ export function defaultPaneTargetFor(source: PlacementSource): PaneTarget {
   return DEFAULT_PANE_TARGET[tabPlacementKindOf(source)];
 }
 
-/** A window's static tab (Owner, 2026-12-09: one per window, holding its
+/** A window's static tab (one per window, holding its
  *  files or pages as sub-tabs): the Files tab and the Browser tab. A restore
- *  never prunes one from main (T-910 r2.3). */
+ * never prunes one from main. */
 export function isStaticWindowTab(surface: Pick<SurfaceInstance, "kind"> | null | undefined): boolean {
   return surface?.kind === "files" || surface?.kind === "browser";
 }
@@ -207,18 +207,18 @@ export function currentPaneLeaf(
 
 export type PaneTargetResolution =
   | { kind: "tab"; leafId: string }
-  /** T-910 r2: replace the pane's shown thing (main shows its one thing). */
+  /** replace the pane's shown thing (main shows its one thing). */
   | { kind: "replace"; leafId: string }
   | { kind: "split"; leafId: string; edge: PaneEdge }
-  /** A new bottom split under the whole work area (main-v3's shell row). */
+  /** A new bottom split under the whole work area (main design's shell row). */
   | { kind: "split-root"; edge: "bottom" }
-  /** Not the work area: the right rail (T-910 railfix). */
+  /** Not the work area: the right rail (railfix). */
   | { kind: "rail" };
 
 export type PaneEdge = "left" | "right" | "top" | "bottom";
 
 /**
- * T-910 r2: whether a work-area pane draws its tab strip. The ONE decision:
+ * whether a work-area pane draws its tab strip. The ONE decision:
  * the main pane shows its one thing with no strip, and draws the strip only
  * once it holds a second (deliberately tabbed-in) tab, or while a tab is
  * being dragged (so its strip is a drop target). Every other pane keeps it.
@@ -259,12 +259,12 @@ export function resolvePaneTarget(
     case "current":
       return { kind: "tab", leafId: current.id };
     case "main": {
-      // T-910 r2 (Owner): "by default tabs don't show on main". A plain open
+      // (Operator): "by default tabs don't show on main". A plain open
       // into main replaces its shown thing; a second tab there comes only
       // from a deliberate tab-in (moveTab onto its strip, or a dwell).
       const main = mainPaneLeaf(state) ?? current;
-      // "Open as tab in main" (Owner, r2) tabs in deliberately. The Files tab
-      // is a window's static tab (Owner, 2026-12-09: one per window, holding
+      // "Open as tab in main" (Operator, r2) tabs in deliberately. The Files tab
+      // is a window's static tab (one per window, holding
       // its files as sub-tabs): it joins beside the chat.
       if (options.asTab || tabPlacementKindOf(input) === "file") return { kind: "tab", leafId: main.id };
       return { kind: "replace", leafId: main.id };

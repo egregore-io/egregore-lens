@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-1773: the change set (undo, redo, revert one, discard), its plain words, and the operation
+// the change set (undo, redo, revert one, discard), its plain words, and the operation
 // each inspector field makes.
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";

@@ -1,4 +1,4 @@
-"""T-1649 regression tests: verify Done on Needs-you action items and notify requesting agent over Nexus."""
+"""regression tests: verify Done on Needs-you action items and notify requesting agent over Nexus."""
 from __future__ import annotations
 
 import asyncio
@@ -112,8 +112,8 @@ def test_action_done_verified_clears_persists_and_notifies_agent(
             NeedsYouRequestArgs(
                 type="action",
                 reason="Install pact-memory-mcp a3230072",
-                agent_id="a_vector",
-                agent_name="vector",
+                agent_id="a_validator",
+                agent_name="validator",
                 action_kind="command",
                 command="bash ~/Builds/install-pact-memory-mcp-a3230072.sh",
                 dedupe_key="pending_install:pact-memory-mcp",
@@ -140,7 +140,7 @@ def test_action_done_verified_clears_persists_and_notifies_agent(
         assert res.agent_notified is True
         assert res.agent_notify_error is None
         assert len(delivered) == 1
-        assert delivered[0]["recipient"] == "a_vector"
+        assert delivered[0]["recipient"] == "a_validator"
         assert delivered[0]["gateway_url"] == "http://127.0.0.1:4551"
         assert "verified" in delivered[0]["body"]
     finally:
@@ -177,8 +177,8 @@ def test_action_done_failed_verification_blocks_until_forced(
             NeedsYouRequestArgs(
                 type="action",
                 reason="Install Nexus 8.3.38",
-                agent_id="a_triage",
-                agent_name="triage",
+                agent_id="a_triager",
+                agent_name="triager",
                 action_kind="command",
                 command="bash ~/Builds/install-desktop-8338.sh",
                 dedupe_key="pending_install:nexus",
@@ -239,8 +239,8 @@ def test_action_done_without_verifier_marks_unverified_and_handles_offline_nexus
         NeedsYouRequestArgs(
             type="action",
             reason="Sign in to GitHub CLI",
-            agent_id="a_kernel",
-            agent_name="kernel",
+            agent_id="a_engineer",
+            agent_name="engineer",
             action_kind="command",
             command="gh auth login",
         ),
@@ -287,7 +287,7 @@ def test_action_done_without_verifier_marks_unverified_and_handles_offline_nexus
         NeedsYouRequestArgs(
             type="action",
             reason="Optional cleanup",
-            agent_id="a_vector",
+            agent_id="a_validator",
             action_kind="general",
         ),
         now_fn=clock,

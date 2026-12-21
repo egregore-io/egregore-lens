@@ -5,8 +5,8 @@ const css = readFileSync(new URL("./rendering.css", import.meta.url), "utf8");
 const chips = readFileSync(new URL("../../references/chips/chips.css", import.meta.url), "utf8");
 
 describe("Markdown local-path link theme", () => {
-  // A local file link is a file chip now (approved reference styles, Owner
-  // 2026-11-25): the old cyan outline applies only to anything that is not one,
+  // A local file link is a file chip now (approved reference styles, Operator
+  // context): the old cyan outline applies only to anything that is not one,
   // and the chip takes the file kind's gold tint from --lens-md-code.
   it("keeps the old outline off chips; a file chip is tinted by the file kind's token", () => {
     const rule = css.match(

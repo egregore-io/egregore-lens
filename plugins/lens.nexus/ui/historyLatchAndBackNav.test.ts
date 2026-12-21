@@ -20,13 +20,13 @@ describe("transient history read latch & back-navigation history recovery", () =
     let transcriptCalls = 0;
     const authority = {
       gatewayUrl: "http://127.0.0.1:4100",
-      agentId: "a_timber",
-      sessionId: "s_timber",
+      agentId: "a_drafter",
+      sessionId: "s_drafter",
     };
     const savedRow = {
       id: "saved-1",
       role: "assistant",
-      from: "Timber",
+      from: "Drafter",
       when: 1000,
       text: "Older saved message before back-navigation",
       evidence: {
@@ -46,7 +46,7 @@ describe("transient history read latch & back-navigation history recovery", () =
     const tailRow = {
       id: "live-2",
       role: "assistant",
-      from: "Timber",
+      from: "Drafter",
       when: 2000,
       text: "New live message after back-navigation",
     };
@@ -62,7 +62,7 @@ describe("transient history read latch & back-navigation history recovery", () =
               gatewayUrl: authority.gatewayUrl,
               recordingMode: "gateway",
               writeAuthenticated: true,
-              localOperatorName: "Owner",
+              localOperatorName: "Supervisor",
               localOperatorProject: "default",
               sourceGeneration: "gen-1",
             };
@@ -70,7 +70,7 @@ describe("transient history read latch & back-navigation history recovery", () =
           if (verb === "members") {
             return {
               members: [{
-                name: "Timber",
+                name: "Drafter",
                 agentId: authority.agentId,
                 sessionId: authority.sessionId,
                 kind: "agent",
@@ -114,12 +114,12 @@ describe("transient history read latch & back-navigation history recovery", () =
     const ui = new NexusUi(ctx);
     try {
       await ui.store.refresh();
-      const release = ui.retainSessionObserver("Timber", authority.sessionId, authority);
-      const laneKey = ui.sessionLaneKey("Timber", authority);
+      const release = ui.retainSessionObserver("Drafter", authority.sessionId, authority);
+      const laneKey = ui.sessionLaneKey("Drafter", authority);
 
       // First hydration hits transient "database is locked" while observe_tail returns only the live tail.
       await expect(
-        ui.bootstrapSession("Timber", authority.sessionId, true, authority),
+        ui.bootstrapSession("Drafter", authority.sessionId, true, authority),
       ).rejects.toThrow(/database is locked/i);
       expect(transcriptCalls).toBe(1);
       expect(ui.sessionStream.getSnapshot(laneKey).hasBefore).toBe(false);
@@ -142,8 +142,8 @@ describe("transient history read latch & back-navigation history recovery", () =
     let transcriptCalls = 0;
     const authority = {
       gatewayUrl: "http://127.0.0.1:4100",
-      agentId: "a_timber",
-      sessionId: "s_timber_cap",
+      agentId: "a_drafter",
+      sessionId: "s_drafter_cap",
     };
 
     const ctx = {
@@ -156,7 +156,7 @@ describe("transient history read latch & back-navigation history recovery", () =
               gatewayUrl: authority.gatewayUrl,
               recordingMode: "gateway",
               writeAuthenticated: true,
-              localOperatorName: "Owner",
+              localOperatorName: "Supervisor",
               localOperatorProject: "default",
               sourceGeneration: "gen-1",
             };
@@ -165,7 +165,7 @@ describe("transient history read latch & back-navigation history recovery", () =
             return {
               members: [
                 {
-                  name: "Timber",
+                  name: "Drafter",
                   agentId: authority.agentId,
                   sessionId: authority.sessionId,
                   kind: "agent",
@@ -195,10 +195,10 @@ describe("transient history read latch & back-navigation history recovery", () =
 
     try {
       await ui.store.refresh();
-      const release = ui.retainSessionObserver("Timber", authority.sessionId, authority);
+      const release = ui.retainSessionObserver("Drafter", authority.sessionId, authority);
 
       await expect(
-        ui.bootstrapSession("Timber", authority.sessionId, true, authority),
+        ui.bootstrapSession("Drafter", authority.sessionId, true, authority),
       ).rejects.toThrow(/503/);
       expect(transcriptCalls).toBe(1);
 

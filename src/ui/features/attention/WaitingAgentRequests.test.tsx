@@ -57,10 +57,10 @@ afterEach(() => {
 
 describe("WaitingAgentGroup", () => {
   it("marks the kind before the agent and harness, opens the row and uses real peek steps", () => {
-    const request = waiting("alpha", "edit", {
+    const request = waiting("ace", "edit", {
       lastMessage: "I found the path.",
       steps: [{ kind: "tool", text: "Read notes.md" }, { kind: "agent", text: "I found the path." }],
-      agent: { name: "alpha", harnessLabel: "Antigravity", parent: { name: "cora" } },
+      agent: { name: "ace", harnessLabel: "Antigravity", parent: { name: "cora" } },
     });
     render(
       <>
@@ -69,20 +69,20 @@ describe("WaitingAgentGroup", () => {
       </>,
     );
     expect(screen.getAllByRole("heading").map((heading) => heading.textContent)).toEqual(["Agents waiting1", "Decisions, reviews and tickets2"]);
-    const row = screen.getByRole("button", { name: /Wants to edit a file.*Request ada/ });
+    const row = screen.getByRole("button", { name: /Wants to edit a file.*Request ace/ });
     expect(row.getAttribute("aria-expanded")).toBe("true");
     expect(within(row).getByRole("img", { name: "Wants to edit a file" })).toHaveProperty("className", "lens-waiting-kind");
     expect(within(row).getAllByRole("img").map((mark) => mark.getAttribute("aria-label"))).toEqual([
-      "Wants to edit a file", "cora", "alpha", "Antigravity",
+      "Wants to edit a file", "cora", "ace", "Antigravity",
     ]);
     expect(screen.getByText("I found the path.")).toHaveProperty("className", "lens-waiting-peek-last");
     expect(screen.queryByText("Read notes.md")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "What alpha was doing before asking" }));
+    fireEvent.click(screen.getByRole("button", { name: "What ace was doing before asking" }));
     expect(screen.getByText("Read notes.md").closest("li")?.dataset.kind).toBe("tool");
   });
 
   it("submits a single question choice through the original responder", async () => {
-    const request = waiting("alpha", "question");
+    const request = waiting("ace", "question");
     request.control.presentation!.formPrompt = {
       fields: [{
         id: "question_0",
@@ -100,7 +100,7 @@ describe("WaitingAgentGroup", () => {
   });
 
   it("pages multi-question cards one question per page, preserves keyboard focus and answers, and sends all answers on the last page", async () => {
-    const request = waiting("alpha", "question", { title: "Release configuration" });
+    const request = waiting("ace", "question", { title: "Release configuration" });
     request.control.presentation!.formPrompt = {
       fields: [
         {
@@ -233,7 +233,7 @@ describe("WaitingAgentGroup", () => {
   });
 
   it("keeps multi-field MCP forms unpaged with Submit visible immediately", () => {
-    const request = waiting("alpha", "form", { title: "Server settings" });
+    const request = waiting("ace", "form", { title: "Server settings" });
     request.control.presentation!.formPrompt = {
       fields: [
         { id: "host", label: "Host", type: "text", required: true },
@@ -249,17 +249,17 @@ describe("WaitingAgentGroup", () => {
   });
 
   it("discloses recorded context even when there is no agent message", () => {
-    const request = waiting("alpha", "command", { steps: [{ kind: "tool", text: "Read notes.md" }] });
+    const request = waiting("ace", "command", { steps: [{ kind: "tool", text: "Read notes.md" }] });
     render(<WaitingAgentGroup requests={[request]} openKey={request.key} />);
     expect(screen.getByText("Context")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "What alpha was doing before asking" }));
+    fireEvent.click(screen.getByRole("button", { name: "What ace was doing before asking" }));
     expect(screen.getByText("Read notes.md")).toBeTruthy();
   });
 
   it("opens a valid sign-in URL before offering confirmation", async () => {
     const openExternal = vi.fn(async () => ({ ok: true }));
     vi.stubGlobal("lensElectron", { openExternal });
-    const request = waiting("alpha", "sign-in");
+    const request = waiting("ace", "sign-in");
     request.control.presentation!.signInUrl = "https://example.com/sign-in";
     render(<WaitingAgentGroup requests={[request]} openKey={request.key} />);
     expect(screen.queryByRole("button", { name: "I signed in" })).toBeNull();
@@ -271,7 +271,7 @@ describe("WaitingAgentGroup", () => {
   });
 
   it("keeps Decline available when an unsafe sign-in URL cannot be opened", async () => {
-    const request = waiting("alpha", "sign-in");
+    const request = waiting("ace", "sign-in");
     request.control.presentation!.signInUrl = "javascript:alert(1)";
     render(<WaitingAgentGroup requests={[request]} openKey={request.key} />);
     expect(screen.queryByRole("button", { name: "Open sign-in" })).toBeNull();

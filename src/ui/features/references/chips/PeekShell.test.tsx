@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-842: every peek has one maximum height; the header and the foot (with the
+// every peek has one maximum height; the header and the foot (with the
 // reply composer) stay put and only the middle scrolls.
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { readFileSync } from "node:fs";

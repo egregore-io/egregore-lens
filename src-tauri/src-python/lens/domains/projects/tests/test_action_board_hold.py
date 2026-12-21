@@ -1,6 +1,6 @@
-"""Bravo's hold on the board (columns and stories), as the behaviour it requires.
+"""Reviewer's hold on the board (columns and stories), as the behaviour it requires.
 
-Adapted from his repros (bravo-repros-20261124/test_review.py), which pinned
+Adapted from his repros (reviewer-repros-test_review.py), which pinned
 the faulty behaviour: create was an upsert that bypassed the story, status
 and completion checks; stored status bytes were clipped and persisted; a
 column re-kind or delete rebuilt item_json and dropped keys it does not

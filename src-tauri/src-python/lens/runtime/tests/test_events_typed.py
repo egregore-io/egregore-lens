@@ -35,7 +35,7 @@ _ALLOWED = {
     # (the push counterpart of get_scaffold_state; sibling of the AG-UI
     # relay). Its frames are allowlisted by kind and are not AG-UI events,
     # so the EventEmitter encoder is the wrong seam for it. Ruled a
-    # recognized seam (Owner, 2026-07-04).
+    # recognized seam.
     (LENS_ROOT / "runtime" / "egregore_adapter" / "bus_endpoint.py").resolve(),
 }
 

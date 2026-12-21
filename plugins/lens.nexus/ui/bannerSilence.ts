@@ -1,4 +1,4 @@
-// T-1758: Silence for repeating conversation status banners.
+// Silence for repeating conversation status banners.
 //
 // Dismiss hides one banner in one chat (Conversation.tsx keeps it in the
 // pane's own state). Silence hides a KIND of status banner in every chat:
@@ -8,7 +8,7 @@
 // on: it ends when that chat's state moves away from the signature or the
 // condition clears) or timed ("for 1 hour", "for today").
 //
-// Persistence follows the T-1724 pattern: localStorage carries the record
+// Persistence follows the pattern: localStorage carries the record
 // across launches, and once this session has written a value the in-memory
 // copy wins, so a denied read, a quota-failed write or a stale stored value
 // never brings a silenced banner back within the session.
@@ -41,7 +41,7 @@ export type BannerSilence = Readonly<{
 
 export type BannerSilences = Readonly<Partial<Record<SilenceableBannerKind, BannerSilence>>>;
 
-export const BANNER_SILENCE_STORAGE_KEY = "lens.nexus.bannerSilence.v2";
+export const BANNER_SILENCE_STORAGE_KEY = "lens.nexus.bannerSilence";
 const HOUR_MS = 60 * 60 * 1000;
 
 function isKind(value: unknown): value is SilenceableBannerKind {
@@ -104,7 +104,7 @@ export function isBannerSilenced(
 // record in the plugin's storage dir on the Lens host): every desktop window
 // and the phone (through the mobile peer) read and write that one record.
 // Each client keeps a local copy as cache and fallback: localStorage across
-// launches, and the in-memory copy wins once written this session (T-1724).
+// launches, and the in-memory copy wins once written this session.
 // While the backend is unreachable silence still works locally; unsent
 // changes are pushed when it is back. Per kind, the newer `updatedAt` wins;
 // an Unsilence is a tombstone (`silence: null`) so it propagates too.

@@ -1,6 +1,6 @@
 "use strict";
 
-// T-969: the actual preload adapter over main's actual lens:invoke answer
+// the actual preload adapter over main's actual lens:invoke answer
 // (invokeErrors.cjs answerInvoke + the Python-response mapping). Only the
 // Electron seam itself (contextBridge / ipcRenderer) is stubbed.
 

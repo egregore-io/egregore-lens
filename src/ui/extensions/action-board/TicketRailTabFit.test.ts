@@ -1,4 +1,4 @@
-// Gate 2 fix 6: a ticket's right-rail tab ("T-766 · File comment threads
+// Gate 2 fix 6: a ticket's right-rail tab ("File comment threads
 // disappear…") was clipped by the tab strip with no ellipsis. jsdom applies
 // no CSS, so this pins the rules in the shared header stylesheet; the
 // rendered result is checked in the app.

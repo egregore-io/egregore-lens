@@ -66,9 +66,16 @@ _MAX_DEGRADED_QUEUE_LANES = 512
 _BACKOFF_BASE_S = 0.75
 _BACKOFF_MAX_S = 10.0
 _HEARTBEAT_S = 15.0
-#: T-1170 audit B7: the Gateway's roster change stream (SSE) and its keys.
+#: audit B7: the Gateway's roster change stream (SSE) and its keys.
 MEMBER_EVENTS_PATH = "/api/v1/members/events"
-MEMBER_EVENT_KEYS = ("fleet-roster", "runtimes", "peer-links", "permissions")
+MEMBER_EVENT_KEYS = (
+    "fleet-roster",
+    "runtimes",
+    "peer-links",
+    "permissions",
+    "mcp-grants",
+    "mcp-tools",
+)
 #: The Gateway sends a keepalive every 20 s; three missed means the stream is dead.
 _MEMBER_EVENTS_READ_TIMEOUT_S = 60.0
 
@@ -105,6 +112,38 @@ class _ResumeCursorRejectedError(RuntimeError):
 
 class _FatalAuthError(RuntimeError):
     """Fatal WS/queue authentication failure warranting credential refresh."""
+
+
+#: A server-side observe failure (WS 1011) that repeats on the same resume
+#: cursor will repeat forever: the Gateway replays the same frame and throws
+#: again. After this many identical closes the reader parks and the chat shows
+#: a stream error with a manual Retry. Restart-style closes (1001/1006) and
+#: connect errors never count; they keep the normal backoff.
+_STREAM_ERROR_CLOSE_CODES = frozenset({1011})
+_STREAM_ERROR_STREAK_LIMIT = 3
+_STREAM_ERROR_WINDOW_S = 120.0
+_CLOSE_REASON_MAX = 200
+
+
+class _ObserveSocketClosedError(RuntimeError):
+    """The observe socket ended; carries the server's close code and reason."""
+
+    def __init__(self, close_code: int | None, close_reason: str | None) -> None:
+        self.close_code = close_code
+        self.close_reason = close_reason or None
+        detail = f"code {close_code or 'unknown'}"
+        if self.close_reason:
+            detail += f": {self.close_reason}"
+        super().__init__(f"observe websocket ended ({detail})")
+
+
+def _close_reason_text(value: Any) -> str | None:
+    if isinstance(value, (bytes, bytearray)):
+        value = bytes(value).decode("utf-8", "replace")
+    if not isinstance(value, str):
+        return None
+    text = " ".join(value.split())
+    return text[:_CLOSE_REASON_MAX] or None
 
 
 def _extract_bearer_token(headers: Mapping[str, str] | None) -> str | None:
@@ -620,7 +659,7 @@ class ObserveReader:
         self._recording_headers = dict(headers)
         self._recording_protocols = tuple(protocols)
         self._events: deque[dict[str, Any]] = deque(maxlen=_BUFFER_SIZE)
-        # Bounded per-session delivery_status ring for reconnect/reopen catch-up (T-1897).
+        # Bounded per-session delivery_status ring for reconnect/reopen catch-up.
         # Each ObserveReader instance owns a unique delivery_epoch so a replacement reader
         # never drops events against a retained high cursor from a prior reader.
         self._delivery_epoch: str = f"de_{uuid.uuid4().hex[:12]}"
@@ -641,7 +680,7 @@ class ObserveReader:
         # MID-MESSAGE redelivers tail deltas ("er") and the settled text for
         # an already-rendered messageId — without this, the transcript grew
         # duplicate bubbles and Frankenstein rows like "erHello peter"
-        # (Owner screenshot, 2026-07-11; the store was clean).
+        # (Operator screenshot,; the store was clean).
         self._settled_messages: set[str] = set()
         # A gateway history replay can regenerate a fallback messageId with a
         # different bracket sequence while retaining the same durable stream
@@ -686,7 +725,7 @@ class ObserveReader:
             int, tuple[tuple[str, str, str], str, str, str, bytes]
         ] = {}
         # Active-turn output rows (id(row) -> cursor identity) and rows whose
-        # turn closed cleanly on RUN_FINISHED (T-1114). Evicted with _events.
+        # turn closed cleanly on RUN_FINISHED. Evicted with _events.
         self._current_turn_rows: dict[int, tuple[str, int] | None] = {}
         self._turn_ended_rows: set[int] = set()
         self._open_tool_arg_chunks: dict[str, list[str]] = {}
@@ -698,7 +737,7 @@ class ObserveReader:
         self._pending_inputs: dict[str, dict[str, Any]] = {}
         self._steer_timings: dict[str, SendTiming] = {}
         self._queued_input_ids: set[str] = set()
-        # Structured command surface (SPEC-ws-full-command-access v1): the
+        # Structured command surface (SPEC-ws-full-command-access revision 1): the
         # last commands.catalog frame, and terminal command replies keyed by
         # clientCommandId (command.done / command.err) for backend waiters.
         self._catalog: dict[str, Any] | None = None
@@ -723,7 +762,7 @@ class ObserveReader:
         self._known_command_ids: dict[str, str] = {}
         # Rejected sends (input.err): the gateway correlates by clientMessageId; dropping
         # these made a denied/failed send silently vanish from the UI (nexus WS contract
-        # audit, 2026-07-11). Bounded ring for the backend/UI to surface.
+        # audit). Bounded ring for the backend/UI to surface.
         self._input_errors: deque[dict[str, Any]] = deque(maxlen=32)
         self._input_results: dict[str, dict[str, Any]] = {}
         self._queue_snapshot: dict[str, Any] = {
@@ -762,7 +801,7 @@ class ObserveReader:
         # Per-socket queue hydration state. queue.err is only socket-fatal
         # before the first queue.snapshot of the current socket (subscribe
         # rejection). After hydration the Gateway reuses queue.err for
-        # recoverable snapshot-refresh/event-poll failures (Bravo's review:
+        # recoverable snapshot-refresh/event-poll failures (the review:
         # ws.mjs hydration ~580-603 vs refresh 620-638 / poll 650-718),
         # and the multiplexed session socket must stay up.
         self._queue_hydrated = False
@@ -773,8 +812,8 @@ class ObserveReader:
         self._provenance_count = 0
         self._queue_authority_ok = bool(initial_queue_authority_ok)
         # True when the current degradation came from a typed queue.err
-        # (peer advertised phase/fatal). Bravo's correction (via Prism,
-        # m_012345671ed1b38cd01f4b1196cc5231): typed degradation is only
+        # (peer advertised phase/fatal). the correction (via Maintainer,
+        # direct message): typed degradation is only
         # cleared by explicit queue.restored — never by queue.snapshot.
         # Snapshot-restore remains solely for legacy/untyped peers.
         self._queue_err_typed = False
@@ -1279,7 +1318,7 @@ class ObserveReader:
     def update_headers(self, headers: dict[str, str]) -> None:
         """Update WS/HTTP auth headers in place on routine token rotation and push
         in-band `auth.refresh` over an open WS so Gateway's CommandQueueHub rotates
-        before the previous bearer expires (T-1342)."""
+        before the previous bearer expires."""
         updated = dict(headers)
         self._headers = updated
         self._recording_headers = dict(updated)
@@ -1296,6 +1335,13 @@ class ObserveReader:
         self._input_queue.put(None)
         self._wake_input_sender()
         self._notify_interrupt_waiters()
+        retry_loop = getattr(self, "_stream_retry_loop", None)
+        retry_event = getattr(self, "_stream_retry_event", None)
+        if retry_loop is not None and retry_event is not None:
+            try:
+                retry_loop.call_soon_threadsafe(retry_event.set)
+            except RuntimeError:
+                pass
 
     def _wake_input_sender(self) -> None:
         loop = getattr(self, "_ws_input_loop", None)
@@ -2510,7 +2556,7 @@ class ObserveReader:
         after_seq: int | None = None,
         after_epoch: str | None = None,
     ) -> list[dict[str, Any]]:
-        """Return bounded recent delivery_status events newer than ``after_seq`` (T-1897).
+        """Return bounded recent delivery_status events newer than ``after_seq``.
 
         Sequence filtering only applies when ``after_epoch`` matches this reader's
         ``delivery_epoch``; a replacement reader starts a fresh epoch and replays its
@@ -2635,14 +2681,96 @@ class ObserveReader:
     def _run(self) -> None:
         asyncio.run(self._run_socket_pair())
 
+    def _note_close_streak(self, err: BaseException) -> int:
+        """Count identical server-error closes on one unchanged resume cursor.
+
+        Returns the current streak length (0 when this failure does not count).
+        Anything else (another code or reason, a restart close, a connect
+        error, a cursor that moved) starts over.
+        """
+        code = getattr(err, "close_code", None)
+        reason = getattr(err, "close_reason", None)
+        cursor = getattr(self, "_ws_connect_cursor", None)
+        advanced = getattr(self, "_ws_connect_committed", None) != self.last_stream_id
+        if code not in _STREAM_ERROR_CLOSE_CODES or advanced:
+            self._close_streak = None
+            return 0
+        key = (code, reason, cursor)
+        now = time.monotonic()
+        streak = getattr(self, "_close_streak", None)
+        if streak is None or streak["key"] != key or now - streak["since"] > _STREAM_ERROR_WINDOW_S:
+            streak = {"key": key, "since": now, "count": 0}
+        streak["count"] += 1
+        self._close_streak = streak
+        return streak["count"]
+
+    @property
+    def stream_error(self) -> dict[str, Any] | None:
+        error = getattr(self, "_stream_error", None)
+        return dict(error) if error else None
+
+    def retry_stream(self) -> bool:
+        """Manual Retry: leave the parked stream-error state and reconnect once."""
+        if getattr(self, "_stream_error", None) is None:
+            return False
+        self._stream_error = None
+        self._close_streak = None
+        loop = getattr(self, "_stream_retry_loop", None)
+        event = getattr(self, "_stream_retry_event", None)
+        if loop is not None and event is not None:
+            try:
+                loop.call_soon_threadsafe(event.set)
+            except RuntimeError:
+                pass
+        self._emit_mutation({"op": "stream_error", "active": False})
+        return True
+
+    async def _park_on_stream_error(self, err: BaseException, count: int) -> None:
+        code = getattr(err, "close_code", None)
+        reason = getattr(err, "close_reason", None)
+        self._stream_error = {"closeCode": code, "closeReason": reason, "count": count}
+        self._stream_retry_loop = asyncio.get_running_loop()
+        self._stream_retry_event = asyncio.Event()
+        logger.error(
+            "observe websocket for %s stopped after %d identical closes (code %s): %s",
+            self.name, count, code, reason or "no reason",
+        )
+        self._emit_chat_stream_log(
+            event="chat.observe.reattach",
+            level="error",
+            outcome="held",
+            summary=f"observe websocket for {self.name} stopped reconnecting after {count} identical closes",
+            data={"reason": "stream_error", "closeCode": code, "closeReason": reason, "count": count},
+        )
+        self._emit_mutation({
+            "op": "stream_error", "active": True,
+            "closeCode": code, "closeReason": reason, "count": count,
+        })
+        try:
+            if getattr(self, "_stream_error", None) is not None and not self._stop.is_set():
+                await self._stream_retry_event.wait()
+        finally:
+            self._stream_retry_event = None
+            self._stream_retry_loop = None
+        if not self._stop.is_set():
+            self._emit_chat_stream_log(
+                event="chat.observe.reattach",
+                level="info",
+                outcome="ok",
+                summary=f"observe websocket for {self.name} retrying after stream error",
+                data={"reason": "stream_error_retry", "closeCode": code, "closeReason": reason},
+            )
+
     async def _run_live_connections(self) -> None:
         backoff = _BACKOFF_BASE_S
         while not self._stop.is_set():
             try:
                 await self._run_ws_once()
                 backoff = _BACKOFF_BASE_S
+                self._close_streak = None
             except _ResumeCursorRejectedError as err:
                 self.live = False
+                self._close_streak = None
                 backoff = _BACKOFF_BASE_S
                 logger.info(
                     "observe websocket for %s reattaching without cursor: %s",
@@ -2659,6 +2787,7 @@ class ObserveReader:
                 continue
             except aiohttp.WSServerHandshakeError as err:
                 self.live = False
+                self._close_streak = None
                 logger.warning(
                     "observe websocket for %s dropped: %s (retry in %.0fs)",
                     self.name, err, backoff,
@@ -2674,11 +2803,12 @@ class ObserveReader:
                     self._notify_auth_error(getattr(self, "_last_connect_bearer", None))
             except _FatalAuthError as err:
                 self.live = False
+                self._close_streak = None
                 last_bearer = getattr(self, "_last_connect_bearer", None)
                 current_bearer = _extract_bearer_token(getattr(self, "_headers", None))
                 already_rotated = bool(current_bearer and current_bearer != last_bearer)
                 if already_rotated:
-                    # T-1518: a proactive rotation already updated headers while the
+                    # a proactive rotation already updated headers while the
                     # previous bearer was failing in flight — reconnect immediately on
                     # the fresh bearer without sleeping or triggering a duplicate refresh.
                     logger.info(
@@ -2709,6 +2839,11 @@ class ObserveReader:
                     self._notify_auth_error(last_bearer)
             except (aiohttp.ClientError, OSError, RuntimeError) as err:
                 self.live = False
+                close_data = (
+                    {"closeCode": err.close_code, "closeReason": err.close_reason}
+                    if isinstance(err, _ObserveSocketClosedError)
+                    else {}
+                )
                 logger.warning(
                     "observe websocket for %s dropped: %s (retry in %.0fs)",
                     self.name, err, backoff,
@@ -2718,8 +2853,13 @@ class ObserveReader:
                     level="warn",
                     outcome="fail",
                     summary=f"observe websocket for {self.name} dropped; reconnecting",
-                    data={"reason": "ws_error", "detail": str(err), "backoffSec": backoff},
+                    data={"reason": "ws_error", "detail": str(err), "backoffSec": backoff, **close_data},
                 )
+                count = self._note_close_streak(err)
+                if count >= _STREAM_ERROR_STREAK_LIMIT and not self._stop.is_set():
+                    await self._park_on_stream_error(err, count)
+                    backoff = _BACKOFF_BASE_S
+                    continue
             self.live = False
             last_bearer = getattr(self, "_last_connect_bearer", None)
             deadline = time.monotonic() + backoff
@@ -2785,6 +2925,9 @@ class ObserveReader:
         url = self._display_ws_url()
         query = parse_qs(urlsplit(url).query)
         self._ws_sent_after_id = "after" in query or "afterId" in query
+        cursor_values = query.get("after") or query.get("afterId") or [None]
+        self._ws_connect_cursor = cursor_values[0]
+        self._ws_connect_committed = self.last_stream_id
         try:
             connect_headers = dict(self._headers)
             self._last_connect_bearer = _extract_bearer_token(connect_headers)
@@ -2805,8 +2948,8 @@ class ObserveReader:
                         self._queue_snapshot_fresh_on_socket = False
                         self._accepted_native_observation_owner = None
                         self._last_pushed_transcript_seq = 0
-                    # The typed flag is per-socket (Bravo's review,
-                    # m_012345674fd541af15ecbee76090df37): a stale typed=true
+                    # The typed flag is per-socket (the review,
+                    # direct message): a stale typed=true
                     # from a dropped socket must not suppress snapshot-restore
                     # on this fresh peer, which may be a healthy Gateway that
                     # never emits queue.restored. Authority stays degraded
@@ -2856,24 +2999,46 @@ class ObserveReader:
     async def _receive_messages(
         self, ws: aiohttp.ClientWebSocketResponse
     ) -> None:
-        async for message in ws:
-            if self._stop.is_set():
-                return
-            if message.type == aiohttp.WSMsgType.TEXT:
-                self._consume_message(message.data)
-            elif message.type in (
-                aiohttp.WSMsgType.CLOSED,
-                aiohttp.WSMsgType.CLOSE,
-                aiohttp.WSMsgType.ERROR,
-            ):
-                raise RuntimeError(
-                    "observe websocket closed "
-                    f"(code {getattr(ws, 'close_code', None) or 'unknown'})"
-                )
+        # Receive explicitly: `async for` stops on the CLOSE frame and drops
+        # the server's close reason, which is the only clue to a Gateway-side
+        # observe failure (1011 carries the thrown message).
+        receive = getattr(ws, "receive", None)
+        close_reason: str | None = None
+        if callable(receive):
+            while True:
+                message = await receive()
+                if self._stop.is_set():
+                    return
+                if message.type == aiohttp.WSMsgType.TEXT:
+                    self._consume_message(message.data)
+                    continue
+                if message.type == aiohttp.WSMsgType.CLOSE:
+                    close_reason = _close_reason_text(getattr(message, "extra", None))
+                    code = message.data if isinstance(message.data, int) else None
+                    raise _ObserveSocketClosedError(
+                        code or getattr(ws, "close_code", None), close_reason
+                    )
+                if message.type in (
+                    aiohttp.WSMsgType.CLOSING,
+                    aiohttp.WSMsgType.CLOSED,
+                    aiohttp.WSMsgType.ERROR,
+                ):
+                    break
+        else:
+            async for message in ws:
+                if self._stop.is_set():
+                    return
+                if message.type == aiohttp.WSMsgType.TEXT:
+                    self._consume_message(message.data)
+                elif message.type in (
+                    aiohttp.WSMsgType.CLOSED,
+                    aiohttp.WSMsgType.CLOSE,
+                    aiohttp.WSMsgType.ERROR,
+                ):
+                    break
         if not self._stop.is_set():
-            raise RuntimeError(
-                "observe websocket ended "
-                f"(code {getattr(ws, 'close_code', None) or 'unknown'})"
+            raise _ObserveSocketClosedError(
+                getattr(ws, "close_code", None), close_reason
             )
 
     async def _run_recording_subscription(self) -> None:
@@ -3306,7 +3471,7 @@ class ObserveReader:
                     payload.get("clientMessageId")
                     # interrupt rides the same correlated-envelope discipline:
                     # without it a sent-then-dropped Stop stayed marked queued
-                    # and the reconnect requeue skipped it (Bravo m_164db1e8).
+                    # and the reconnect requeue skipped it (Reviewer m_164db1e8).
                     if payload.get("t") in ("input", "steer", "interrupt")
                     else None
                 )
@@ -3390,7 +3555,7 @@ class ObserveReader:
                                         dispatched.pop(oldest, None)
                                 dispatched[cmd_cid] = time.monotonic()
                 if payload.get("t") in ("input", "steer", "interrupt", "command"):
-                    # Evidence-only send-boundary record (Prism m_647f2264 /
+                    # Evidence-only send-boundary record (Maintainer m_647f2264 /
                     # m_8d4c1813): the exact outbound envelope with its
                     # clientMessageId or clientCommandId, direction=sent.
                     # Lab-gated, bounded, swallowed — never read by behavior.
@@ -3732,7 +3897,7 @@ class ObserveReader:
             )
         )
 
-    # Evidence-only observe provenance (Prism m_37224dd4, option B): inside the
+    # Evidence-only observe provenance (Maintainer m_37224dd4, option B): inside the
     # isolated lab (NEXUS_V015_RUN_ID + NEXUS_LAB_ROOT set) every consumed
     # push frame appends one bounded JSONL record carrying run identity and
     # session/message/cursor correlation plus a receive timestamp, at
@@ -3752,7 +3917,7 @@ class ObserveReader:
             lab_root = os.environ.get("NEXUS_LAB_ROOT")
             if not run_id or not lab_root:
                 return
-            # Prism m_4f5f9c89: a runId without a valid 64-hex readiness
+            # Maintainer m_4f5f9c89: a runId without a valid 64-hex readiness
             # ledger binding is unbound traffic — it must neither write nor
             # consume record budget, or LP8-LP12 could claim unbound
             # evidence out of this file.
@@ -3783,11 +3948,11 @@ class ObserveReader:
             }
             if event.get("t") == "command":
                 # Sent command envelopes (e.g. the visible Compact) bind by
-                # clientCommandId + name (Bravo via Prism m_8d4c1813).
+                # clientCommandId + name (Reviewer via Maintainer m_8d4c1813).
                 record["clientCommandId"] = event.get("clientCommandId")
                 record["name"] = event.get("name")
             if event.get("t") == "command.receipt":
-                # Complete caller-bound completion evidence (Prism
+                # Complete caller-bound completion evidence (Maintainer
                 # m_bacf848f): LP attribution consumes these fields from the
                 # JSONL delta — never from renderer CDP, which is
                 # structurally blind to this Python-owned socket.
@@ -4232,7 +4397,7 @@ class ObserveReader:
                     if event.get("sessionId") != expected:
                         raise RuntimeError("acknowledgement does not match the captured runtime session")
             if frame_t == "queue.err":
-                # Gateway wire contract (Prism, thread:lens-live-blockers):
+                # Gateway wire contract (Maintainer, thread:lens-live-blockers):
                 #   {t: "queue.err", error, phase:
                 #    "subscribe"|"hydrate"|"refresh"|"events", fatal: bool}
                 # fatal=true (initial subscribe / retained-gap hydrate) is
@@ -4240,7 +4405,7 @@ class ObserveReader:
                 # stops serving this socket's queue lane, so no snapshot
                 # will ever restore authority here. Raising fails the
                 # receiver task, _run_ws_once tears the socket down, live
-                # flips False, and backoff/reconnect takes over (Bravo's
+                # flips False, and backoff/reconnect takes over (Reviewer's
                 # "silent subscribe.err" defect stays fixed).
                 # fatal=false (refresh / event-page) degrades queue
                 # authority only; healthy AG-UI streaming/input/command
@@ -4333,7 +4498,7 @@ class ObserveReader:
                 # hydrated on this socket; later queue.err frames are
                 # recoverable. Restore queue authority if it was degraded.
                 self._queue_hydrated = True
-                # Bravo's correction: in typed mode a snapshot hydrates queue
+                # the correction: in typed mode a snapshot hydrates queue
                 # contents but must NOT clear queue-authority degradation —
                 # only explicit queue.restored does. Snapshot-restore is
                 # reserved for legacy/untyped peers that never advertised
@@ -4827,7 +4992,7 @@ class ObserveReader:
             if frame_t == "command.receipt":
                 # Durable caller-bound completion for command intents (e.g.
                 # harness.interrupt). Correlates by clientId — the gateway's
-                # echo of the inbound clientMessageId (Bravo m_f4fe3621).
+                # echo of the inbound clientMessageId (Reviewer m_f4fe3621).
                 receipt = event
                 try:
                     TerminalCommandReceipt.model_validate(receipt)
@@ -5502,7 +5667,7 @@ class ObserveReader:
     def _replay_guard(self, event: dict[str, Any], event_key: str | None) -> bool:
         """True when ``event`` belongs to a re-emitted old user input: drop it.
 
-        Triage's socket (2026-11-25) re-sent 2278 of her old user inputs as
+        Manager's socket re-sent 2278 of her old user inputs as
         NEW frames (ids 1..2278 in the current boot) while the reader had
         already shown that boot's stream up to ~9700; Lens drew them as live
         rows above the next real turn. Within one daemon boot (a non-empty
@@ -6051,8 +6216,8 @@ class ObserveReader:
         key = _compaction_key(episode)
         op_id, source = key
         row_id = _compaction_row_id(op_id, source)
-        when = event.get("timestamp") or event.get("when")
-        when_ms = int(when) if isinstance(when, (int, float)) else int(time.time() * 1000)
+        parsed_when = _agui_event_created_at_ms(event)
+        when_ms = parsed_when if parsed_when is not None else int(time.time() * 1000)
         stream_event_id = getattr(self, "_last_stream_id", None)
         mutations: list[dict[str, Any]] = []
         with self._lock:
@@ -6307,10 +6472,8 @@ class ObserveReader:
         if not isinstance(native_id, str) or not native_id:
             return "rejected"
         bracket_key = (native_id, channel)
-        when = event.get("timestamp") or event.get("when")
-        when_ms = int(when) if isinstance(when, (int, float)) else int(
-            time.time() * 1000
-        )
+        parsed_when = _agui_event_created_at_ms(event)
+        when_ms = parsed_when if parsed_when is not None else int(time.time() * 1000)
         role = (
             "operator"
             if event.get("role") == "user" or "input" in kind.lower()
@@ -6770,16 +6933,14 @@ class ObserveReader:
     ) -> str:
         """TOOL_CALL_* → one row per call, appended on START and mutated in
         place as ARGS accumulate and RESULT completes it. Verified live wire
-        shape (percy, 2026-07-05): toolCallName carries the literal command
+        shape (maintainer): toolCallName carries the literal command
         for shell calls; RESULT (no END on this gateway) carries content."""
         kind = str(event.get("type", ""))
         tool_id = event.get("toolCallId") or event.get("tool_call_id")
         if not isinstance(tool_id, str) or not tool_id:
             return "rejected"
-        when = event.get("timestamp") or event.get("when")
-        when_ms = int(when) if isinstance(when, (int, float)) else int(
-            time.time() * 1000
-        )
+        parsed_when = _agui_event_created_at_ms(event)
+        when_ms = parsed_when if parsed_when is not None else int(time.time() * 1000)
         mutations: list[dict[str, Any]] = []
         cold_materialized = False
         outcome = "projected"
@@ -7754,9 +7915,9 @@ class _RecordingTurn:
                 raise ValueError("recording replay starts inside an incomplete row")
             if len(self.rows) >= MAX_TURN_ROWS:
                 raise ValueError("recording row budget exhausted")
-            when = event.get("timestamp", event.get("when"))
+            parsed_when = _agui_event_created_at_ms(event)
             # Unknown source time is explicitly unknown, never receive time.
-            when_ms = int(when) if type(when) in (int, float) else 0
+            when_ms = parsed_when if parsed_when is not None else 0
             if is_continuation and carried_entry is not None and carried_entry.get("when"):
                 when_ms = int(carried_entry["when"])
             row = {
@@ -8010,7 +8171,7 @@ def _normalize_queue_command(
         "sequence": sequence,
         **({"errorCode": value["errorCode"]} if type(value.get("errorCode")) is int and -2147483648 <= value["errorCode"] <= 2147483647 else {}),
         **({"correlationOwned": value["correlationOwned"]} if type(value.get("correlationOwned")) is bool else {}),
-        # T-1021: the structured terminal reason comes only from this frame,
+        # the structured terminal reason comes only from this frame,
         # never from a remembered command, and is dropped when malformed.
         **(
             {"errorReason": value["errorReason"]}
@@ -8308,14 +8469,15 @@ def _normalize(event: Any) -> dict[str, Any] | None:
     if not isinstance(text, str) or not text:
         return None
     role = "operator" if "input" in kind or event.get("role") == "user" else "agent"
-    when = event.get("timestamp") or event.get("when") or int(time.time() * 1000)
+    parsed_when = _agui_event_created_at_ms(event)
+    when_ms = parsed_when if parsed_when is not None else int(time.time() * 1000)
     row: dict[str, Any] = {
         "id": f"event:{event_key}",
         "messageId": None,
         "streamEventId": event.get("streamEventId"),
         "role": role,
         "from": event.get("from"),
-        "when": int(when),
+        "when": when_ms,
         "text": text,
     }
     if _event_is_api_error_message(event):
@@ -9014,7 +9176,7 @@ def fresh_socket_subscribe_frames(
 
     When the Gateway has negotiated a ``stream_epoch`` (boot/instance ID),
     resubscribe from each topic's last received ``afterSeq`` so reconnects
-    resume cleanly from the last event received (T-1159). When no epoch has
+    resume cleanly from the last event received. When no epoch has
     been negotiated (older Gateway with boot-scoped seqs), reset cursors to 0
     so a daemon restart never silently drops post-restart events.
     """
@@ -9084,7 +9246,7 @@ def _is_transient_subscribe_error(error: Any) -> bool:
 
 
 def _is_unsupported_push_topic_error(error: Any) -> bool:
-    """True only when a pre-T-1161 Gateway permanently rejects a push topic as unsupported.
+    """True only when a pre-Gateway permanently rejects a push topic as unsupported.
 
     Auth/permission denials and transient errors must NOT be misclassified as an
     outdated Gateway.
@@ -9119,6 +9281,37 @@ def topic_event_from_frame(frame: Any, topics: tuple[str, ...]) -> dict[str, Any
 _COLD_START_MESSAGE_STALE_MS = 30_000
 
 
+def _agui_event_created_at_ms(event: dict[str, Any]) -> int | None:
+    """Return the message's own source timestamp (epoch ms) from an AG-UI frame, or None.
+
+    Prefers `createdAt` / `created_at` (emitted by Gateway live frames from daemon hook/transcript
+    timestamps) before falling back to `timestamp` / `when`. Never invents `time.time()`.
+    """
+    for key in ("createdAt", "created_at", "timestamp", "when"):
+        raw = event.get(key)
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool) and raw > 0:
+            return int(raw)
+        if isinstance(raw, str) and raw.strip():
+            text = raw.strip()
+            if text.isdigit():
+                val = int(text)
+                if val > 0:
+                    return val
+                continue
+            if text.endswith("Z"):
+                text = text[:-1] + "+00:00"
+            try:
+                dt = datetime.fromisoformat(text)
+            except ValueError:
+                continue
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            ms = int(dt.timestamp() * 1000)
+            if ms > 0:
+                return ms
+    return None
+
+
 def _event_timestamp_ms(event: dict[str, Any]) -> int | None:
     """Return event timestamp in epoch milliseconds, or None when absent/unparseable."""
     raw_ts = event.get("ts")
@@ -9126,6 +9319,8 @@ def _event_timestamp_ms(event: dict[str, Any]) -> int | None:
         return int(raw_ts * 1000) if raw_ts < 10_000_000_000 else int(raw_ts)
     for key in ("at", "occurredAt", "createdAt", "created_at"):
         raw = event.get(key)
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool) and raw > 0:
+            return int(raw * 1000) if raw < 10_000_000_000 else int(raw)
         if isinstance(raw, str) and raw.strip():
             text = raw.strip()
             if text.endswith("Z"):
@@ -9143,7 +9338,7 @@ def _event_timestamp_ms(event: dict[str, Any]) -> int | None:
 class TopicEventReader:
     """One process-wide subscriber for reserved ``sys.*`` developer events.
 
-    This is the plugin's half of the generic event bus (Owner, 2026-07-10:
+    This is the plugin's half of the generic event bus (
     "not just fleet — a proper bus; Lens just consumes"). One socket, one
     subscribe frame per topic, every event forwarded to ``emit`` verbatim —
     consumers route by ``kind``. Mirrors ObserveReader's connection
@@ -9179,6 +9374,9 @@ class TopicEventReader:
         self._cold_start_topics: set[str] = {
             topic for topic in topics if self._after_seq.get(topic, 0) == 0
         }
+        self._cold_start_cutoff_ms: dict[str, int] = {
+            topic: self._started_at_ms for topic in self._cold_start_topics
+        }
         self._push_unsupported_emitted = False
         self.push_unsupported = False
         self.push_unsupported_error: str | None = None
@@ -9213,9 +9411,69 @@ class TopicEventReader:
             self._cold_start_topics = topics
         return topics
 
+    def _mark_cold_start_topic(self, topic: str, now_ms: int | None = None) -> None:
+        cutoff = int(time.time() * 1000) if now_ms is None else now_ms
+        self._cold_start_set().add(topic)
+        cutoffs = getattr(self, "_cold_start_cutoff_ms", None)
+        if not isinstance(cutoffs, dict):
+            cutoffs = {}
+            self._cold_start_cutoff_ms = cutoffs
+        cutoffs[topic] = cutoff
+
+    def add_topics(self, topics: tuple[str, ...] | list[str]) -> tuple[str, ...]:
+        """Subscribe additional topics on the live WebSocket without tearing down
+        existing topics or resetting their afterSeq cursors."""
+        now_ms = int(time.time() * 1000)
+        with self._loop_lock:
+            existing = set(self.topics)
+            added: list[str] = []
+            for topic in topics:
+                if topic not in existing:
+                    existing.add(topic)
+                    added.append(topic)
+            if not added:
+                return ()
+            self.topics = (*self.topics, *added)
+            for topic in added:
+                self._after_seq.setdefault(topic, 0)
+                self._mark_cold_start_topic(topic, now_ms)
+            loop = self._loop
+            ws = getattr(self, "_ws", None)
+            stream_epoch = self._stream_epoch
+        if loop is not None and ws is not None and not getattr(ws, "closed", False):
+            async def _send_added() -> None:
+                active_ws = getattr(self, "_ws", None)
+                if self._stop.is_set() or active_ws is None or getattr(active_ws, "closed", False):
+                    return
+                for topic in added:
+                    frame: dict[str, Any] = {
+                        "t": "subscribe",
+                        "topic": topic,
+                        "afterSeq": max(0, int(self._after_seq.get(topic, 0))),
+                    }
+                    active_epoch = self._stream_epoch or stream_epoch
+                    if active_epoch:
+                        frame["streamEpoch"] = active_epoch
+                    try:
+                        await active_ws.send_json(frame)
+                    except (aiohttp.ClientError, OSError, RuntimeError):
+                        logger.debug("incremental subscribe skipped for %s on closing socket", topic)
+                        return
+
+            def _schedule() -> None:
+                if not self._stop.is_set():
+                    asyncio.create_task(_send_added())
+
+            try:
+                loop.call_soon_threadsafe(_schedule)
+            except RuntimeError:
+                pass
+        return tuple(added)
+
     def snapshot_cursors(self) -> tuple[dict[str, int], str | None]:
         """Return a copy of per-topic cursors and stream epoch for seamless topic updates."""
-        return dict(self._after_seq), self._stream_epoch
+        with self._loop_lock:
+            return dict(self._after_seq), self._stream_epoch
 
     def update_headers(self, headers: dict[str, str]) -> None:
         """Rotate reconnect credentials and wake a refused member stream."""
@@ -9293,7 +9551,7 @@ class TopicEventReader:
                 stop_async.set()
         runner = asyncio.create_task(self._connect_and_consume())
         stopper = asyncio.create_task(stop_async.wait())
-        # T-1170 audit B7: the roster change stream lives and dies with this socket.
+        # audit B7: the roster change stream lives and dies with this socket.
         members = asyncio.create_task(self._consume_member_events())
         try:
             done, _pending = await asyncio.wait(
@@ -9379,6 +9637,20 @@ class TopicEventReader:
                                         if keys:
                                             await self._emit({"kind": "roster_changed", "keys": keys,
                                                               "gatewayUrl": self.base_url})
+                                    elif kind == "mcp_hub.changed":
+                                        scope = frame.get("scope") if isinstance(frame.get("scope"), str) and frame.get("scope") else "grants"
+                                        event_payload: dict[str, Any] = {
+                                            "kind": "mcp_hub_changed",
+                                            "scope": scope,
+                                            "gatewayUrl": self.base_url,
+                                        }
+                                        if isinstance(frame.get("revision"), int):
+                                            event_payload["revision"] = frame["revision"]
+                                        if isinstance(frame.get("agentId"), str) and frame["agentId"].strip():
+                                            event_payload["agentId"] = frame["agentId"].strip()
+                                        if isinstance(frame.get("op"), str) and frame["op"].strip():
+                                            event_payload["op"] = frame["op"].strip()
+                                        await self._emit(event_payload)
                 except asyncio.CancelledError:
                     self.member_events_live = False
                     raise
@@ -9415,14 +9687,20 @@ class TopicEventReader:
         self._last_connect_bearer = _extract_bearer_token(connect_headers)
         async with aiohttp.ClientSession(headers=connect_headers) as session:
             async with session.ws_connect(url, heartbeat=_HEARTBEAT_S) as ws:
-                self._ws = ws
-                self._retry_tasks = retry_tasks
-                self._retry_backoff = retry_backoff
-                self._refused_topics = refused_topics
-                try:
-                    for frame in fresh_socket_subscribe_frames(
+                now_ms = int(time.time() * 1000)
+                with self._loop_lock:
+                    self._ws = ws
+                    self._retry_tasks = retry_tasks
+                    self._retry_backoff = retry_backoff
+                    self._refused_topics = refused_topics
+                    frames = fresh_socket_subscribe_frames(
                         self._after_seq, stream_epoch=self._stream_epoch
-                    ):
+                    )
+                    for frame in frames:
+                        if frame.get("afterSeq", 0) == 0 and isinstance(frame.get("topic"), str):
+                            self._mark_cold_start_topic(frame["topic"], now_ms)
+                try:
+                    for frame in frames:
                         await ws.send_json(frame)
                     self.live = True
                     async for message in ws:
@@ -9445,7 +9723,8 @@ class TopicEventReader:
                             f"(code {getattr(ws, 'close_code', None) or 'unknown'})"
                         )
                 finally:
-                    self._ws = None
+                    with self._loop_lock:
+                        self._ws = None
                     for task in retry_tasks.values():
                         if not task.done():
                             task.cancel()
@@ -9564,11 +9843,11 @@ class TopicEventReader:
                     if epoch_changed:
                         topics_to_reset = list(self._after_seq.keys())
                         had_nonzero = any(seq > 0 for seq in self._after_seq.values())
-                        self._started_at_ms = int(time.time() * 1000)
-                        cold = self._cold_start_set()
+                        now_ms = int(time.time() * 1000)
+                        self._started_at_ms = now_ms
                         for topic_key in topics_to_reset:
                             self._after_seq[topic_key] = 0
-                            cold.add(topic_key)
+                            self._mark_cold_start_topic(topic_key, now_ms)
                         await self._resubscribe_from_zero(active_ws, topics_to_reset)
                         if had_nonzero:
                             for topic_key in topics_to_reset:
@@ -9588,13 +9867,14 @@ class TopicEventReader:
                     current_seq = frame.get("currentSeq")
                     if isinstance(current_seq, int) and current_seq > 0:
                         # Advance to the server's current head instead of resetting to 0
-                        # and replaying the full historical backlog (T-1519).
+                        # and replaying the full historical backlog.
                         self._after_seq[gap_topic] = current_seq
                         await self._resubscribe_from(active_ws, ((gap_topic, current_seq),))
                     else:
-                        self._started_at_ms = int(time.time() * 1000)
+                        now_ms = int(time.time() * 1000)
+                        self._started_at_ms = now_ms
                         self._after_seq[gap_topic] = 0
-                        self._cold_start_set().add(gap_topic)
+                        self._mark_cold_start_topic(gap_topic, now_ms)
                         await self._resubscribe_from_zero(active_ws, (gap_topic,))
                     try:
                         await self._emit({
@@ -9683,18 +9963,36 @@ class TopicEventReader:
             self._after_seq[topic] = seq
         cold_topics = getattr(self, "_cold_start_topics", None)
         if (
-            event.get("kind") == "message"
-            and isinstance(topic, str)
+            isinstance(topic, str)
             and cold_topics is not None
             and topic in cold_topics
+            and (
+                event.get("kind") == "message"
+                or (
+                    event.get("kind") == "agent_lifecycle"
+                    and topic == FLEET_STATUS_TOPIC
+                )
+            )
         ):
-            event_ts = _event_timestamp_ms(event)
-            started_at_ms = getattr(self, "_started_at_ms", 0)
-            if event_ts is not None and started_at_ms and event_ts < (started_at_ms - _COLD_START_MESSAGE_STALE_MS):
-                # T-1519: advance cursor past historical afterSeq=0 backlog without
-                # flooding lens.nexus/messages with thousands of old notices.
-                return
-            cold_topics.discard(topic)
+            cutoffs = getattr(self, "_cold_start_cutoff_ms", None)
+            if event.get("kind") == "agent_lifecycle" and event.get("lifecycle") == "resync":
+                cold_topics.discard(topic)
+                if isinstance(cutoffs, dict):
+                    cutoffs.pop(topic, None)
+            else:
+                event_ts = _event_timestamp_ms(event)
+                started_at_ms = (
+                    cutoffs.get(topic, getattr(self, "_started_at_ms", 0))
+                    if isinstance(cutoffs, dict)
+                    else getattr(self, "_started_at_ms", 0)
+                )
+                if event_ts is not None and started_at_ms and event_ts < (started_at_ms - _COLD_START_MESSAGE_STALE_MS):
+                    # advance cursor past historical afterSeq=0 backlog without
+                    # flooding lens.nexus/messages or lens.nexus/fleet with stale notices.
+                    return
+                cold_topics.discard(topic)
+                if isinstance(cutoffs, dict):
+                    cutoffs.pop(topic, None)
         try:
             await self._emit(event)
         except Exception:  # noqa: BLE001 — a dead host bridge must not kill the reader

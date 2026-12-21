@@ -18,9 +18,9 @@ afterEach(() => {
 
 describe("ProjectPageSource external author display", () => {
   it("resolves a cached durable agent ID to its display name and hides unknown raw IDs", () => {
-    const knownId = "a_s_01234567c6b4f606c677d51d987be4aa";
+    const knownId = "a_s_01234567008ea7b72ef002acd12835d9";
     const unknownId = "a_s_99999999999999999999999999999999";
-    publishTicketOwnerNames("proj-lens", [{ id: knownId, label: "kernel" }]);
+    publishTicketOwnerNames("proj-lens", [{ id: knownId, label: "keeper" }]);
 
     const source = "---\ntitle: Notes\n---\n\nBody.\n";
     const doc = {
@@ -51,7 +51,7 @@ describe("ProjectPageSource external author display", () => {
     );
 
     const knownAlert = screen.getByRole("alert").textContent ?? "";
-    expect(knownAlert).toContain("kernel saved a newer version");
+    expect(knownAlert).toContain("keeper saved a newer version");
     expect(knownAlert).not.toContain(knownId);
 
     rerender(

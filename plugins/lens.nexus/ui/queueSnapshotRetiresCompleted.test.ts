@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { NexusSessionStreamStore } from "./sessionStreamStore";
 
-const SESSION = "gw::a_timber::s_timber";
+const SESSION = "gw::a_drafter::s_drafter";
 
 describe("retire completed sequence=0 queued prompts after queue-lane drop/reattach", () => {
   it("retires a local queued (sequence=0) command when an authoritative post-send queue_snapshot omits it", () => {
@@ -12,7 +12,7 @@ describe("retire completed sequence=0 queued prompts after queue-lane drop/reatt
       {
         session: SESSION,
         op: "queue_snapshot",
-        runtimeSessionId: "s_timber",
+        runtimeSessionId: "s_drafter",
         queueSequence: 39197,
         queueRevision: 1,
         commands: [],
@@ -24,11 +24,11 @@ describe("retire completed sequence=0 queued prompts after queue-lane drop/reatt
       {
         session: SESSION,
         op: "queue_transition",
-        runtimeSessionId: "s_timber",
+        runtimeSessionId: "s_drafter",
         command: {
           commandId: "cmd_725ec803",
-          clientMessageId: "lens:nexus:Tester:mxptu80z:t26f6gal",
-          sessionId: "s_timber",
+          clientMessageId: "lens:nexus:Drafter:mxptu80z:t26f6gal",
+          sessionId: "s_drafter",
           text: "As much as I like the schedule of projects...",
           state: "queued",
           createdAt: 1797407205030,
@@ -43,7 +43,7 @@ describe("retire completed sequence=0 queued prompts after queue-lane drop/reatt
       {
         session: SESSION,
         op: "queue_snapshot",
-        runtimeSessionId: "s_timber",
+        runtimeSessionId: "s_drafter",
         queueSequence: 39197,
         queueRevision: 1,
         commands: [],
@@ -56,7 +56,7 @@ describe("retire completed sequence=0 queued prompts after queue-lane drop/reatt
       {
         session: SESSION,
         op: "queue_snapshot",
-        runtimeSessionId: "s_timber",
+        runtimeSessionId: "s_drafter",
         queueSequence: 39201,
         queueRevision: 4,
         commands: [],
@@ -72,11 +72,11 @@ describe("retire completed sequence=0 queued prompts after queue-lane drop/reatt
       {
         session: SESSION,
         op: "queue_transition",
-        runtimeSessionId: "s_timber",
+        runtimeSessionId: "s_drafter",
         command: {
           commandId: "cmd_pact_done",
           clientMessageId: "cmsg_pact_done",
-          sessionId: "s_timber",
+          sessionId: "s_drafter",
           text: "already in context",
           state: "queued",
           createdAt: 1797407205030,
@@ -94,7 +94,7 @@ describe("retire completed sequence=0 queued prompts after queue-lane drop/reatt
           kind: "pact_recorded",
           tier: "pact",
           state: "in_context",
-          sessionId: "s_timber",
+          sessionId: "s_drafter",
           clientMessageId: "cmsg_pact_done",
           ts: 1797407206000,
         },

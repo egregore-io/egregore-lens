@@ -24,9 +24,19 @@
   [data-phone-composer] .nx-voice-input .lens-icon-button svg { width: 22px; height: 22px; }
 
   /* The phone composer is inside a clipped scrollport. Reserve space inside
-     it for feedback rather than painting the label above the viewport. */
+     it for feedback rather than painting the label above the viewport, and
+     pin the label into that band: anchored to the button, it would ride up
+     over a draft that grows past one line. */
   html[data-lens-phone] .lens-composer-chrome[data-phone-composer]:has(.nx-voice-status) {
+    position: relative;
     padding-top: 36px;
+  }
+  html[data-lens-phone] .lens-composer-chrome[data-phone-composer] .nx-voice-input {
+    position: static;
+  }
+  html[data-lens-phone] .lens-composer-chrome[data-phone-composer] .nx-voice-status {
+    top: 0;
+    bottom: auto;
   }
   .nx-voice-status {
     position: absolute;

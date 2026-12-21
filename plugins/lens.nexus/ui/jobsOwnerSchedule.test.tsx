@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-1527 adopt for a chosen owner, T-1528 custom schedule time zone and days.
+// adopt for a chosen owner, custom schedule time zone and days.
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LoopsPage } from "./LoopsPage";
@@ -15,7 +15,7 @@ const found: LoopCandidate = {
   unit: "archive-reports.timer", schedule: "*-*-* 17:00:00", enabled: true, last_run: null, next_run: null,
   result: null, attention: null, owner_kind: "system", owner_id: "system",
 };
-const owners = [{ agentId: "a_timber1", name: "Timber" }, { agentId: "a_rover1", name: "Rover" }];
+const owners = [{ agentId: "a_drafter1", name: "Drafter" }, { agentId: "a_scout1", name: "Scout" }];
 
 function backend(handler: (verb: string, args?: Record<string, unknown>) => unknown) {
   const invoke = vi.fn(async (verb: string, args?: Record<string, unknown>) => {
@@ -35,11 +35,11 @@ describe("adopt owner", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Adopt Archive reports" }));
     const review = within(screen.getByRole("region", { name: "Adopt into Nexus" }));
     const owner = review.getByLabelText("Owner") as HTMLSelectElement;
-    expect([...owner.options].map((o) => o.textContent)).toEqual(["System", "Timber", "Rover"]);
-    fireEvent.change(owner, { target: { value: "a_rover1" } });
+    expect([...owner.options].map((o) => o.textContent)).toEqual(["System", "Drafter", "Scout"]);
+    fireEvent.change(owner, { target: { value: "a_scout1" } });
     fireEvent.click(review.getByRole("button", { name: "Adopt job" }));
     await waitFor(() =>
-      expect(invoke).toHaveBeenCalledWith("loops_adopt", { loopId: found.id, ownerId: "a_rover1" }),
+      expect(invoke).toHaveBeenCalledWith("loops_adopt", { loopId: found.id, ownerId: "a_scout1" }),
     );
     expect((await review.findByRole("alert")).textContent).toBe("Owner is not a known agent");
   });
@@ -82,7 +82,7 @@ describe("custom schedule", () => {
 });
 
 describe("preset clears the saved zone and days", () => {
-  // A store that keeps any omitted field, as the pre-T-1621 backend did, so only the
+  // A store that keeps any omitted field, as the pre-backend did, so only the
   // editor's explicit clears can drop a saved zone or day set.
   function store() {
     const rows = new Map<string, Record<string, unknown>>();

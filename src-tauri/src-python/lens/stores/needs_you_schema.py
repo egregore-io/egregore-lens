@@ -1,6 +1,6 @@
 """Needs-you attention items & rate-limit tables in the Lens store (``ui-cache.sqlite3``).
 
-NON-REBUILDABLE PRODUCT DATA (T-1638). Holds open and resolved attention items
+NON-REBUILDABLE PRODUCT DATA. Holds open and resolved attention items
 raised by agents or background jobs (``conversation``, ``action``, and
 non-decision-row ``decision`` requests), plus a sliding-window rate-limit log.
 Open ``action_decisions`` rows are projected live by ``lens.domains.projects.needs_you``

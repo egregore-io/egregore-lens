@@ -1,4 +1,4 @@
-// Read state of the lane inbox (card T-248), per viewer. Kept by the plugin
+// Read state of the lane inbox (card), per viewer. Kept by the plugin
 // backend beside the rail unread marks (rail-read-marks.sqlite3, the same
 // viewer: the connected Gateway and the PROVED local operator), through
 // `inbox_marks` and `inbox_seen`. This tracker asks once per agent chat and

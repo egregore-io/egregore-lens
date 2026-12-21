@@ -4,15 +4,15 @@ import type { PluginContext } from "./plugin-api";
 
 it("lists local editors, restricts dispatch to an unchanged session, reports live activity, and returns only matching proposals", async () => {
   const handlers = new Map<string, Parameters<PluginContext["plugins"]["bind"]>[3]>();
-  const antigravityAgent = { agentId: "a_v", sessionId: "s_v", name: "vector", harness: "antigravity", state: "online" };
-  const codexAgent = { agentId: "a_t", sessionId: "s_t", name: "Timber", harness: "codex", state: "online" };
+  const antigravityAgent = { agentId: "a_v", sessionId: "s_v", name: "prober", harness: "antigravity", state: "online" };
+  const codexAgent = { agentId: "a_t", sessionId: "s_t", name: "Drafter", harness: "codex", state: "online" };
   let sent = 0;
   let reply = "";
   let sentId = "";
   let replyReady = false;
   const invoke = vi.fn(async (verb, args) => {
     if (verb === "status") return { connected: true, writeAuthenticated: true, gatewayUrl: "local" };
-    if (verb === "members") return { members: [antigravityAgent, codexAgent, { ...antigravityAgent, remote: true }, { agentId: "h_1", sessionId: "s_h", name: "Owner", kind: "human" }] };
+    if (verb === "members") return { members: [antigravityAgent, codexAgent, { ...antigravityAgent, remote: true }, { agentId: "h_1", sessionId: "s_h", name: "Supervisor", kind: "human" }] };
     if (verb === "prompt") {
       sent++;
       expect(args.expectedGatewayUrl).toBe("local");
@@ -50,7 +50,7 @@ it("lists local editors, restricts dispatch to an unchanged session, reports liv
   const context = { signal: new AbortController().signal, callerPluginId: "lens.video", deadlineMs: Date.now() + 5000 };
 
   const listed = await handlers.get("editors")!({}, context) as { editors: Array<{ agentId: string; name: string }> };
-  expect(listed.editors.map((e) => e.name)).toEqual(["vector", "Timber"]);
+  expect(listed.editors.map((e) => e.name)).toEqual(["prober", "Drafter"]);
   await expect(handlers.get("editors")!({}, { ...context, callerPluginId: "other" })).rejects.toThrow();
 
   const prepare = async (args: Record<string, string> = {}) =>
@@ -59,12 +59,12 @@ it("lists local editors, restricts dispatch to an unchanged session, reports liv
     handlers.get("dispatch")!({ target, requestId: "one", brief: "Title", skill: "lens-video" }, context);
 
   const old = await prepare({ agentId: "a_v" });
-  expect(old.name).toBe("vector");
+  expect(old.name).toBe("prober");
   antigravityAgent.sessionId = "s_new";
   await expect(send(old.target)).rejects.toThrow();
   expect(sent).toBe(0);
 
-  const fresh = await prepare({ preferredName: "vector" });
+  const fresh = await prepare({ preferredName: "prober" });
   expect(fresh.sessionId).toBe("s_new");
   const receipt = await send(fresh.target);
   await expect(send(fresh.target)).rejects.toThrow();

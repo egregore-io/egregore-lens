@@ -153,7 +153,7 @@ export function ThreadBrief({
     };
 
     // On a known Gateway the brief reads the channel's lane, shared with an
-    // open channel pane: only newer messages are asked for (T-200).
+    // open channel pane: only newer messages are asked for.
     const request = expectedGatewayUrl
       ? ui.channelEntries(name, expectedGatewayUrl)
       : ui.store.threadHistory(name, THREAD_BRIEF_HISTORY_LIMIT);

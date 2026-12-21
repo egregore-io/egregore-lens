@@ -1,4 +1,4 @@
-"""Lens Plugin Tool Registry — manifest-driven MCP tool host (T-781).
+"""Lens Plugin Tool Registry — manifest-driven MCP tool host.
 
 Scans validated ``contributes.agentTools`` from enabled plugins, derives
 client-neutral wire names (``<namespace>__<id>``), validates inputs/outputs
@@ -118,7 +118,7 @@ class ToolOutputInvalidError(PluginToolError):
         super().__init__(-32005, "invalid_output", message)
 
 
-# T-881: the Nexus MCP Hub's own identifier rules (nexus-mcp-hub types.rs validate_provider_id,
+# the Nexus MCP Hub's own identifier rules (nexus-mcp-hub types.rs validate_provider_id,
 # validate_tool_id, wire_tool_name). A plugin tool that breaks them stays usable locally but
 # cannot be published to the Hub; the reason is surfaced where the manifest is registered.
 HUB_MAX_WIRE_NAME_LEN = 64
@@ -363,7 +363,7 @@ class PluginToolRegistry:
             )
             registered_names.append(wire_name)
 
-        # T-881: say at the manifest boundary which tools cannot reach the Hub (others are unaffected).
+        # say at the manifest boundary which tools cannot reach the Hub (others are unaffected).
         for entry in new_entries.values():
             if entry.hub_issue is not None:
                 logger.warning(

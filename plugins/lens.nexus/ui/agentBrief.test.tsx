@@ -20,7 +20,7 @@ import { makeConversation } from "./components/Conversation";
 import { retireIdleRuntimeWatchesForTests } from "./runtimeWatchHub";
 import type { SurfaceRenderProps } from "./plugin-api";
 
-// agent-brief-v7: one brief, no second SessionBrief. Queries read the brief page;
+// agent-brief design: one brief, no second SessionBrief. Queries read the brief page;
 // dialogs (Compact) are portaled and read through rtlScreen.
 const screen = new Proxy(rtlScreen, {
   get(target, prop, receiver) {
@@ -67,20 +67,20 @@ describe("AgentBrief", () => {
       if ((stream as string) === "pact") throw new Error("events:pact capability is not declared");
       return subscribe(stream, handler);
     });
-    render(<AgentBrief ui={ui} name="harbor" />);
+    render(<AgentBrief ui={ui} name="integrator" />);
     await waitFor(() => expect(ui.ctx.fail).toHaveBeenCalledWith(
-      "nexus.session_artifacts(harbor)", expect.objectContaining({ message: expect.stringContaining("Artifact groups unavailable") }),
+      "nexus.session_artifacts(integrator)", expect.objectContaining({ message: expect.stringContaining("Artifact groups unavailable") }),
     ));
-    expect(invoke).toHaveBeenCalledWith("session_artifacts", { name: "harbor", limit: 200 }, { read: true });
+    expect(invoke).toHaveBeenCalledWith("session_artifacts", { name: "integrator", limit: 200 }, { read: true });
     expect(on.mock.calls.some(([stream]) => (stream as string) === "pact")).toBe(false);
     ui.dispose();
   });
-  // T-910 story 2: one conversation wherever it sits (the "side" role retired).
+  // story 2: one conversation wherever it sits (the "side" role retired).
   it("keeps the embedded brief on its captured Gateway", async () => {
     const { ui } = await fakeUi();
     Object.assign(ui.ctx, { chatPlane: { buildConversation: vi.fn(() => ({})) } });
     const View = makeConversation(ui);
-    const props: SurfaceRenderProps = { active: false, updateParams: vi.fn(), params: { mode: "session", target: "harbor", view: "brief", agentId: "a_harbor", sessionId: "s_harbor", gatewayUrl: "http://nexus" } };
+    const props: SurfaceRenderProps = { active: false, updateParams: vi.fn(), params: { mode: "session", target: "integrator", view: "brief", agentId: "a_integrator", sessionId: "s_integrator", gatewayUrl: "http://nexus" } };
     const view = render(<View {...props} />);
     expect(pill().textContent).toBe("Idle");
     const snapshot = ui.store.getSnapshot();
@@ -91,7 +91,7 @@ describe("AgentBrief", () => {
   });
   it.each(["gateway", "member"] as const)("blocks exact lifecycle after captured %s changes", async (change) => {
     const { ui, invoke } = await fakeUi();
-    render(<AgentBrief ui={ui} name="harbor" />);
+    render(<AgentBrief ui={ui} name="integrator" />);
     tab("Session");
     const snapshot = ui.store.getSnapshot();
     const spy = vi.spyOn(ui.store, "getSnapshot").mockReturnValue(change === "gateway"
@@ -105,15 +105,15 @@ describe("AgentBrief", () => {
 
     // Pinned brief omits agent-wide Kill/Evict buttons and refuses handler dispatch.
     cleanup();
-    const authority = { agentId: "a_harbor", sessionId: "s_harbor" };
-    render(<AgentBrief ui={ui} name="harbor" authority={authority} gatewayUrl="http://nexus" />);
+    const authority = { agentId: "a_integrator", sessionId: "s_integrator" };
+    render(<AgentBrief ui={ui} name="integrator" authority={authority} gatewayUrl="http://nexus" />);
     tab("Session");
     expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Evict" })).toBeNull();
     expect(screen.getByTestId("nexus-agent-brief-pinned").textContent).toContain("Agent-wide Stop and Evict are unavailable here");
     await dispatchAgentBriefLifecycle({
       ui,
-      name: "harbor",
+      name: "integrator",
       verb: "kill_agent",
       authority,
       member: snapshot.members[0] ?? null,
@@ -122,7 +122,7 @@ describe("AgentBrief", () => {
     });
     await dispatchAgentBriefLifecycle({
       ui,
-      name: "harbor",
+      name: "integrator",
       verb: "evict_agent",
       authority,
       member: snapshot.members[0] ?? null,
@@ -136,10 +136,10 @@ describe("AgentBrief", () => {
     const { ui, invoke } = await fakeUi({ sessionArtifacts: { total: 1, groups: [{ id: "latest", label: "LATEST", turn: null, artifacts: [
       { id: "wrong", name: "other-agent.md", path: "/tmp/other-agent.md", kind: "md", turn: null, created_at_ms: 1 },
     ] }] } });
-    const legacy = render(<AgentBrief ui={ui} name="harbor" />);
+    const legacy = render(<AgentBrief ui={ui} name="integrator" />);
     expect(await screen.findByText("other-agent.md")).toBeTruthy();
     legacy.unmount(); invoke.mockClear();
-    render(<AgentBrief ui={ui} name="harbor" authority={{ agentId: "a_harbor", sessionId: "s_harbor" }} gatewayUrl="http://nexus" />);
+    render(<AgentBrief ui={ui} name="integrator" authority={{ agentId: "a_integrator", sessionId: "s_integrator" }} gatewayUrl="http://nexus" />);
     await act(async () => {});
     expect(screen.queryByText("other-agent.md")).toBeNull();
     expect(invoke.mock.calls.filter(([verb]) => verb === "session_artifacts")).toEqual([]);
@@ -147,49 +147,49 @@ describe("AgentBrief", () => {
   });
   it("reads live artifacts from only the exact lane and clears them across gateways", async () => {
     const { ui } = await fakeUi();
-    const authority = { agentId: "a_harbor", sessionId: "s_harbor" };
-    const lane = ui.sessionLaneKey("harbor", authority);
+    const authority = { agentId: "a_integrator", sessionId: "s_integrator" };
+    const lane = ui.sessionLaneKey("integrator", authority);
     ui.sessionStream.apply({ session: lane, op: "upsert", row: { id: "input", role: "operator", text: "write", when: 1 } });
     ui.sessionStream.apply({ session: lane, op: "upsert", row: { id: "tool", role: "agent", text: "", when: 2,
       tool: { id: "tool", name: "write_file", args: '{"path":"/tmp/exact.md"}', result: "", status: "done" } } });
-    const view = render(<AgentBrief ui={ui} name="harbor" authority={authority} gatewayUrl="http://nexus" />);
+    const view = render(<AgentBrief ui={ui} name="integrator" authority={authority} gatewayUrl="http://nexus" />);
     expect(await screen.findByText("exact.md")).toBeTruthy();
-    view.rerender(<AgentBrief ui={ui} name="harbor" authority={authority} gatewayUrl="http://other" />);
+    view.rerender(<AgentBrief ui={ui} name="integrator" authority={authority} gatewayUrl="http://other" />);
     expect(screen.queryByText("exact.md")).toBeNull();
     ui.dispose();
   });
   it("keeps an exact runtime across rename and old-name reuse", async () => {
-    const { ui, invoke } = await fakeUi({ runtime: { agentId: "a_harbor", runtimeId: "s_harbor", harness: "opencode", model: "glm-5.2" } });
+    const { ui, invoke } = await fakeUi({ runtime: { agentId: "a_integrator", runtimeId: "s_integrator", harness: "opencode", model: "glm-5.2" } });
     const snapshot = ui.store.getSnapshot();
     const old = snapshot.members[0];
     const spy = vi.spyOn(ui.store, "getSnapshot").mockReturnValue({ ...snapshot, members: [
       { ...old, name: "kestrel", agent: "opencode" },
-      { ...old, name: "harbor", agentId: "a_other", sessionId: "s_other", presence: "offline" },
+      { ...old, name: "integrator", agentId: "a_other", sessionId: "s_other", presence: "offline" },
     ] });
-    const view = render(<AgentBrief ui={ui} name="harbor" authority={{ agentId: "a_harbor", sessionId: "s_harbor" }} gatewayUrl="http://nexus" />);
+    const view = render(<AgentBrief ui={ui} name="integrator" authority={{ agentId: "a_integrator", sessionId: "s_integrator" }} gatewayUrl="http://nexus" />);
     expect(await screen.findByRole("heading", { name: "kestrel" })).toBeTruthy();
-    await waitFor(() => expect(invoke).toHaveBeenCalledWith("agent_runtimes", { agentId: "a_harbor" }, { read: true }));
-    // The model sits in Session settings (agent-brief-v7), never in the hero.
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("agent_runtimes", { agentId: "a_integrator" }, { read: true }));
+    // The model sits in Session settings (agent-brief design), never in the hero.
     expect(within(screen.getByTestId("nexus-agent-brief-hero")).queryByText("glm-5.2")).toBeNull();
     expect(pill().textContent).toBe("Idle");
     view.unmount(); spy.mockRestore(); ui.dispose();
   });
   it("does not rebind an exact brief to a different Gateway", async () => {
     const { ui, invoke } = await fakeUi({ runtimeStream: true });
-    const view = render(<AgentBrief ui={ui} name="harbor" authority={{ agentId: "a_harbor", sessionId: "s_harbor" }} gatewayUrl="http://other" />);
+    const view = render(<AgentBrief ui={ui} name="integrator" authority={{ agentId: "a_integrator", sessionId: "s_integrator" }} gatewayUrl="http://other" />);
     await act(async () => {});
     expect(invoke.mock.calls.some(([verb]) => verb === "runtime_watch" || verb === "agent_runtimes")).toBe(false);
     view.unmount(); ui.dispose();
   });
   it.each(["disconnected", "unavailable", "empty", "gateway"] as const)("qualifies cached busy hero after %s instead of claiming live presence", async (transition) => {
     const { ui, invoke, emit } = await fakeUi({ runtimeStream: true, presence: "busy" });
-    const rendered = render(<AgentBrief ui={ui} name="harbor" />);
+    const rendered = render(<AgentBrief ui={ui} name="integrator" />);
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("runtime_watch", expect.anything(), { read: true }));
     const call = invoke.mock.calls.find(([verb]) => verb === "runtime_watch")!;
     const watchId = (call as unknown as [string, { watchId: string }])[1].watchId;
-    const common = { watchId, gatewayUrl: "http://nexus", agentId: "a_harbor", connectionGeneration: 1, subscriptionId: "hero" };
-    const frame = { t: "runtime.snapshot", subscriptionId: "hero", agentId: "a_harbor", sequence: 1,
-      runtimes: [{ ...structuredClone(telemetryFixture), agentId: "a_harbor", runtimeId: "s_harbor", presence: "busy" }] };
+    const common = { watchId, gatewayUrl: "http://nexus", agentId: "a_integrator", connectionGeneration: 1, subscriptionId: "hero" };
+    const frame = { t: "runtime.snapshot", subscriptionId: "hero", agentId: "a_integrator", sequence: 1,
+      runtimes: [{ ...structuredClone(telemetryFixture), agentId: "a_integrator", runtimeId: "s_integrator", presence: "busy" }] };
     act(() => {
       emit("runtime-snapshot", { ...common, kind: "connecting" });
       emit("runtime-snapshot", { ...common, kind: "frame", frame });
@@ -200,12 +200,12 @@ describe("AgentBrief", () => {
       const snapshot = ui.store.getSnapshot();
       const spy = vi.spyOn(ui.store, "getSnapshot").mockReturnValue({ ...snapshot, status: { ...snapshot.status!, connected: false } });
       restore = () => spy.mockRestore();
-      rendered.rerender(<AgentBrief ui={ui} name="harbor" />);
+      rendered.rerender(<AgentBrief ui={ui} name="integrator" />);
     } else act(() => {
       if (transition === "disconnected") emit("runtime-snapshot", { ...common, kind: "disconnected" });
       else emit("runtime-snapshot", { ...common, kind: "frame", frame: transition === "empty"
         ? { ...frame, sequence: 2, runtimes: [] }
-        : { t: "runtime.unavailable", subscriptionId: "hero", agentId: "a_harbor", sequence: 2, reason: "unavailable" } });
+        : { t: "runtime.unavailable", subscriptionId: "hero", agentId: "a_integrator", sequence: 2, reason: "unavailable" } });
     });
     try {
       const label = transition === "empty" ? "runtime absent" : transition === "unavailable" ? "connection unavailable" : "disconnected";
@@ -214,7 +214,7 @@ describe("AgentBrief", () => {
       expect(pill().getAttribute("title")).toBe(`${label} · last reported busy`);
       expect(pill().dataset.state).toBe("disconnected");
       expect(screen.getByTestId("nexus-agent-brief-stale")).toBeTruthy();
-      expect(ui.store.getSnapshot().members.find(member => member.name === "harbor")?.presence).toBe("busy");
+      expect(ui.store.getSnapshot().members.find(member => member.name === "integrator")?.presence).toBe("busy");
     } finally { restore?.(); rendered.unmount(); ui.dispose(); }
   });
   it.each(["needs_setup", "not_responding"])("renders a ready %s runtime distinctly from offline and preserves terminal access", async presence => {
@@ -223,20 +223,20 @@ describe("AgentBrief", () => {
       presence,
       runtime: { transport: "pty", capabilities: ["prompt", "observe", "attach"] },
     });
-    const rendered = render(<AgentBrief ui={ui} name="harbor" />);
+    const rendered = render(<AgentBrief ui={ui} name="integrator" />);
     try {
       await waitFor(() => expect(invoke).toHaveBeenCalledWith("runtime_watch", expect.anything(), { read: true }));
       const call = invoke.mock.calls.find(([verb]) => verb === "runtime_watch")!;
       const watchId = (call as unknown as [string, { watchId: string }])[1].watchId;
-      const common = { watchId, gatewayUrl: "http://nexus", agentId: "a_harbor", connectionGeneration: 1, subscriptionId: "hero" };
-      const frame = { t: "runtime.snapshot", subscriptionId: "hero", agentId: "a_harbor", sequence: 1,
-        runtimes: [{ ...structuredClone(telemetryFixture), agentId: "a_harbor", runtimeId: "s_harbor", presence,
+      const common = { watchId, gatewayUrl: "http://nexus", agentId: "a_integrator", connectionGeneration: 1, subscriptionId: "hero" };
+      const frame = { t: "runtime.snapshot", subscriptionId: "hero", agentId: "a_integrator", sequence: 1,
+        runtimes: [{ ...structuredClone(telemetryFixture), agentId: "a_integrator", runtimeId: "s_integrator", presence,
           transport: "pty", capabilities: ["prompt", "observe", "attach"] }] };
       act(() => {
         emit("runtime-snapshot", { ...common, kind: "connecting" });
         emit("runtime-snapshot", { ...common, kind: "frame", frame });
       });
-      expect(ui.store.getSnapshot().members.find(member => member.name === "harbor")?.presence).toBe(presence);
+      expect(ui.store.getSnapshot().members.find(member => member.name === "integrator")?.presence).toBe(presence);
       expect(pill().dataset.state).toBe("warning");
       expect(pill().textContent).toBe(presence === "needs_setup" ? "Sign-in required" : "Not responding");
       tab("Session");
@@ -247,39 +247,39 @@ describe("AgentBrief", () => {
   });
   it("seats the live runtime watch, invalidates availability and honors authoritative absence", async () => {
     const { ui, invoke, emit } = await fakeUi({ runtimeStream: true });
-    const rendered = render(<AgentBrief ui={ui} name="harbor" />);
-    await waitFor(() => expect(invoke).toHaveBeenCalledWith("runtime_watch", expect.objectContaining({ agentId: "a_harbor", gatewayUrl: "http://nexus" }), { read: true }));
+    const rendered = render(<AgentBrief ui={ui} name="integrator" />);
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("runtime_watch", expect.objectContaining({ agentId: "a_integrator", gatewayUrl: "http://nexus" }), { read: true }));
     const call = invoke.mock.calls.find(([verb]) => verb === "runtime_watch")!;
     const watchId = (call as unknown as [string, { watchId: string }])[1].watchId;
     expect(pill().textContent).toBe("Awaiting runtime snapshot");
     expect(screen.getByTestId("nexus-agent-brief-stale")).toBeTruthy();
-    const common = { watchId, gatewayUrl: "http://nexus", agentId: "a_harbor", connectionGeneration: 1, subscriptionId: "first" };
+    const common = { watchId, gatewayUrl: "http://nexus", agentId: "a_integrator", connectionGeneration: 1, subscriptionId: "first" };
     const row = structuredClone(telemetryFixture);
-    row.agentId = "a_harbor"; row.runtimeId = "s_harbor";
+    row.agentId = "a_integrator"; row.runtimeId = "s_integrator";
     row.modelReport.telemetry.usage.observation.totalTokens = 7;
     act(() => {
       emit("runtime-snapshot", { ...common, kind: "connecting" });
       emit("runtime-snapshot", { ...common, kind: "frame", frame: {
-        t: "runtime.snapshot", subscriptionId: "first", agentId: "a_harbor", sequence: 1, runtimes: [row],
+        t: "runtime.snapshot", subscriptionId: "first", agentId: "a_integrator", sequence: 1, runtimes: [row],
       } });
     });
     expect(await screen.findByTitle(/7 tokens · session cumulative/)).toBeTruthy();
     expect(document.querySelectorAll('[data-freshness="connected"]')).toHaveLength(2);
     expect(screen.queryByTestId("nexus-agent-brief-stale")).toBeNull();
     act(() => emit("runtime-snapshot", { ...common, kind: "frame", frame: {
-      t: "runtime.unavailable", subscriptionId: "first", agentId: "a_harbor", sequence: 2, reason: "unavailable",
+      t: "runtime.unavailable", subscriptionId: "first", agentId: "a_integrator", sequence: 2, reason: "unavailable",
     } }));
     // Stale readings are named together once, not shown as live numbers.
     expect(pill().textContent).toBe("Connection unavailable");
     expect(screen.getByTestId("nexus-agent-brief-stale").textContent).toMatch(/Readings are out of date/);
     expect(screen.queryByTitle(/7 tokens · session cumulative/)).toBeNull();
     act(() => emit("runtime-snapshot", { ...common, kind: "frame", frame: {
-      t: "runtime.snapshot", subscriptionId: "first", agentId: "a_harbor", sequence: 3, runtimes: [],
+      t: "runtime.snapshot", subscriptionId: "first", agentId: "a_integrator", sequence: 3, runtimes: [],
     } }));
     expect(screen.queryByTitle(/7 tokens · session cumulative/)).toBeNull();
     expect(pill().textContent).toBe("Runtime absent");
     rendered.unmount();
-    // T-910 story 2 r2: the lane's shared watch lingers briefly for the next
+    // story 2 r2: the lane's shared watch lingers briefly for the next
     // consumer, then stops and unwatches.
     expect(invoke).not.toHaveBeenCalledWith("runtime_unwatch", { watchId }, { cleanup: expect.anything() });
     retireIdleRuntimeWatchesForTests(ui.ctx);
@@ -288,16 +288,16 @@ describe("AgentBrief", () => {
   });
   it("labels a stopped canonical runtime historical even while the roster is still online", async () => {
     const { ui, invoke, emit } = await fakeUi({ runtimeStream: true });
-    const rendered = render(<AgentBrief ui={ui} name="harbor" />);
+    const rendered = render(<AgentBrief ui={ui} name="integrator" />);
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("runtime_watch", expect.anything(), { read: true }));
     const call = invoke.mock.calls.find(([verb]) => verb === "runtime_watch")!;
     const watchId = (call as unknown as [string, { watchId: string }])[1].watchId;
-    const common = { watchId, gatewayUrl: "http://nexus", agentId: "a_harbor", connectionGeneration: 1, subscriptionId: "stopped" };
-    const row = { ...structuredClone(telemetryFixture), agentId: "a_harbor", runtimeId: "s_harbor", active: false, stoppedAt: 2 };
+    const common = { watchId, gatewayUrl: "http://nexus", agentId: "a_integrator", connectionGeneration: 1, subscriptionId: "stopped" };
+    const row = { ...structuredClone(telemetryFixture), agentId: "a_integrator", runtimeId: "s_integrator", active: false, stoppedAt: 2 };
     act(() => {
       emit("runtime-snapshot", { ...common, kind: "connecting" });
       emit("runtime-snapshot", { ...common, kind: "frame", frame: {
-        t: "runtime.snapshot", subscriptionId: "stopped", agentId: "a_harbor", sequence: 1, runtimes: [row],
+        t: "runtime.snapshot", subscriptionId: "stopped", agentId: "a_integrator", sequence: 1, runtimes: [row],
       } });
     });
     await waitFor(() => expect(pill().textContent).toBe("Stopped"));
@@ -315,19 +315,19 @@ describe("AgentBrief", () => {
     let resolveOld!: (value: { runtimes: unknown[] }) => void;
     invoke.mockImplementation((verb: string) => verb === "agent_runtimes"
       ? new Promise((resolve) => { resolveOld = resolve; }) : original(verb));
-    const rendered = render(<AgentBrief ui={ui} name="harbor" />);
+    const rendered = render(<AgentBrief ui={ui} name="integrator" />);
     await waitFor(() => expect(resolveOld).toBeTypeOf("function"));
     const next = structuredClone(telemetryFixture);
-    next.agentId = "a_harbor"; next.runtimeId = "s_harbor";
+    next.agentId = "a_integrator"; next.runtimeId = "s_integrator";
     next.modelReport.telemetry.usage.observation.totalTokens = 7;
     invoke.mockImplementation((verb: string) => verb === "agent_runtimes"
       ? Promise.resolve({ runtimes: [next] }) : original(verb));
     const snapshot = ui.store.getSnapshot();
     const spy = vi.spyOn(ui.store, "getSnapshot").mockReturnValue({ ...snapshot,
       status: { ...snapshot.status!, gatewayUrl: "http://new" } });
-    rendered.rerender(<AgentBrief ui={ui} name="harbor" />);
+    rendered.rerender(<AgentBrief ui={ui} name="integrator" />);
     expect(await screen.findByTitle(/7 tokens · session cumulative/)).toBeTruthy();
-    const old = { ...telemetryFixture, agentId: "a_harbor", runtimeId: "s_harbor" };
+    const old = { ...telemetryFixture, agentId: "a_integrator", runtimeId: "s_integrator" };
     await act(async () => resolveOld({ runtimes: [old] }));
     expect(screen.queryByTitle(/120 tokens · session cumulative/)).toBeNull();
     expect(screen.getByTitle(/7 tokens · session cumulative/)).toBeTruthy();
@@ -335,9 +335,9 @@ describe("AgentBrief", () => {
   });
 
   it("displays exact-bound canonical telemetry as a snapshot in the real brief", async () => {
-    const runtime = { ...telemetryFixture, agentId: "a_harbor", runtimeId: "s_harbor" };
+    const runtime = { ...telemetryFixture, agentId: "a_integrator", runtimeId: "s_integrator" };
     const { ui } = await fakeUi({ runtime });
-    render(<AgentBrief ui={ui} name="harbor" />);
+    render(<AgentBrief ui={ui} name="integrator" />);
     expect(await screen.findByTitle(/75% remaining · native/)).toBeTruthy();
     expect(screen.getByTitle(/120 tokens · session cumulative/)).toBeTruthy();
     expect(document.querySelectorAll('[data-freshness="snapshot"]')).toHaveLength(2);
@@ -348,23 +348,23 @@ describe("AgentBrief", () => {
   });
 
   it.each(["agent", "runtime"])("does not display another %s's telemetry", async (changed) => {
-    const runtime = { ...telemetryFixture, agentId: "a_harbor", runtimeId: "s_harbor" };
+    const runtime = { ...telemetryFixture, agentId: "a_integrator", runtimeId: "s_integrator" };
     if (changed === "agent") runtime.agentId = "foreign";
     else runtime.runtimeId = "foreign";
     const { ui, invoke } = await fakeUi({ runtime });
-    render(<AgentBrief ui={ui} name="harbor" />);
-    await waitFor(() => expect(invoke).toHaveBeenCalledWith("agent_runtimes", { agentId: "harbor" }, { read: true }));
+    render(<AgentBrief ui={ui} name="integrator" />);
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("agent_runtimes", { agentId: "integrator" }, { read: true }));
     expect(screen.queryByTitle(/75% remaining · native/)).toBeNull();
     ui.dispose();
   });
 
   it("marks an inactive observer's telemetry historical instead of live", async () => {
     const runtime = structuredClone(telemetryFixture);
-    runtime.agentId = "a_harbor";
-    runtime.runtimeId = "s_harbor";
+    runtime.agentId = "a_integrator";
+    runtime.runtimeId = "s_integrator";
     runtime.modelReport.observerActive = false;
     const { ui } = await fakeUi({ runtime });
-    render(<AgentBrief ui={ui} name="harbor" />);
+    render(<AgentBrief ui={ui} name="integrator" />);
     expect(await screen.findByTestId("nexus-agent-brief-stale")).toBeTruthy();
     expect(screen.queryByTitle(/75% remaining · native/)).toBeNull();
     // The session itself is still live: only its readings are old.
@@ -376,7 +376,7 @@ describe("AgentBrief", () => {
     "rejects Compact completion after its captured %s changes",
     async (changed) => {
       const { ui, invoke } = await fakeUi();
-      render(<AgentBrief ui={ui} name="harbor" />);
+      render(<AgentBrief ui={ui} name="integrator" />);
       await screen.findByTestId("nexus-agent-brief");
       let resolve!: () => void;
       const base = invoke.getMockImplementation()!;
@@ -423,7 +423,7 @@ describe("AgentBrief", () => {
     "rejects Compact when displayed authority becomes %s",
     async (scenario) => {
       const { ui, invoke } = await fakeUi();
-      render(<AgentBrief ui={ui} name="harbor" />);
+      render(<AgentBrief ui={ui} name="integrator" />);
       tab("Usage");
       fireEvent.click(await screen.findByRole("button", { name: "Compact context" }));
       const button = within(rtlScreen.getByRole("dialog")).getByRole("button", { name: "Compact" });
@@ -461,13 +461,13 @@ describe("AgentBrief", () => {
   it("fills the v7 brief from nexus agent data without roles, channels or a second summary", async () => {
     const { ui, invoke, nav } = await fakeUi();
 
-    render(<AgentBrief ui={ui} name="harbor" />);
+    render(<AgentBrief ui={ui} name="integrator" />);
 
     expect(await screen.findByTestId("nexus-agent-brief")).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "harbor" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "integrator" })).toBeTruthy();
     // The roster's reported work is the live label.
     expect(within(screen.getByTestId("nexus-agent-brief-live")).getByText(/deploying/)).toBeTruthy();
-    // v23 A-166: project/folder live in the composer footer, not the Brief.
+    // A-166: project/folder live in the composer footer, not the Brief.
     expect(screen.queryByText("metadata-project")).toBeNull();
     expect(document.querySelector(".nx-ap-avatar .nx-identicon")).toBeTruthy();
     // No project roles in Nexus, and the summary is drawn once.
@@ -485,14 +485,14 @@ describe("AgentBrief", () => {
     );
     expect(kvValue("Capabilities", "nexus-agent-brief-runtime")).toBe("shell, fs.read");
     expect(screen.queryByText("#core-leads")).toBeNull();
-    expect(screen.queryByText("a_harbor")).toBeNull();
+    expect(screen.queryByText("a_integrator")).toBeNull();
 
     await compactNow();
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("compact", {
-        name: "harbor",
-        agentId: "a_harbor",
-        sessionId: "s_harbor",
+        name: "integrator",
+        agentId: "a_integrator",
+        sessionId: "s_integrator",
         expectedGatewayUrl: "http://nexus",
         clientCommandId: expect.stringMatching(/^compact_/),
       }),
@@ -502,16 +502,16 @@ describe("AgentBrief", () => {
     fireEvent.click(screen.getByRole("button", { name: "Stop" }));
     fireEvent.click(screen.getByRole("button", { name: "Evict" }));
     await waitFor(() =>
-      expect(invoke).toHaveBeenCalledWith("kill_agent", { name: "a_harbor" }),
+      expect(invoke).toHaveBeenCalledWith("kill_agent", { name: "a_integrator" }),
     );
-    expect(invoke).toHaveBeenCalledWith("evict_agent", { name: "harbor" });
+    expect(invoke).toHaveBeenCalledWith("evict_agent", { name: "integrator" });
     expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
   });
 
   it("polls nexus members and runtimes after a lifecycle action", async () => {
     const { ui, invoke, setKilled } = await fakeUi();
 
-    render(<AgentBrief ui={ui} name="harbor" />);
+    render(<AgentBrief ui={ui} name="integrator" />);
 
     await waitFor(() => expect(pill().textContent).toBe("Idle"));
     tab("Session");
@@ -527,7 +527,7 @@ describe("AgentBrief", () => {
     fireEvent.click(screen.getByRole("button", { name: "Stop" }));
 
     await waitFor(() =>
-      expect(invoke).toHaveBeenCalledWith("kill_agent", { name: "a_harbor" }),
+      expect(invoke).toHaveBeenCalledWith("kill_agent", { name: "a_integrator" }),
     );
     await waitFor(() =>
       expect(
@@ -551,7 +551,7 @@ describe("AgentBrief", () => {
       },
     });
 
-    render(<AgentBrief ui={ui} name="harbor" />);
+    render(<AgentBrief ui={ui} name="integrator" />);
     expect(await screen.findByTestId("nexus-agent-brief")).toBeTruthy();
     tab("Session");
     expect(screen.getByRole("button", { name: "Open terminal" })).toBeTruthy();
@@ -565,7 +565,7 @@ describe("AgentBrief", () => {
       },
     });
 
-    render(<AgentBrief ui={acpUi} name="harbor" />);
+    render(<AgentBrief ui={acpUi} name="integrator" />);
     expect(await screen.findByTestId("nexus-agent-brief")).toBeTruthy();
     tab("Session");
     expect(screen.queryByRole("button", { name: "Open terminal" })).toBeNull();
@@ -574,7 +574,7 @@ describe("AgentBrief", () => {
   it("renders busy as a live running lane instead of offline", async () => {
     const { ui } = await fakeUi({ presence: "busy" });
 
-    render(<AgentBrief ui={ui} name="harbor" />);
+    render(<AgentBrief ui={ui} name="integrator" />);
 
     await waitFor(() => expect(pill().textContent).toBe("Working"));
     expect(pill().dataset.state).toBe("working");
@@ -586,7 +586,7 @@ describe("AgentBrief", () => {
   it("drilldown shows the agent's recorded PACT artifacts via the plugin command", async () => {
     const { ui, invoke } = await fakeUi({
       sessionArtifacts: {
-        session_id: "harbor",
+        session_id: "integrator",
         total: 1,
         groups: [
           {
@@ -607,7 +607,7 @@ describe("AgentBrief", () => {
         ],
       },
     });
-    render(<AgentBrief ui={ui} name="harbor" />);
+    render(<AgentBrief ui={ui} name="integrator" />);
     expect(await screen.findByText("proof.md")).toBeTruthy();
     tab("Artifacts");
     const latest = screen.getByText("Latest turn").closest("section") as HTMLElement;
@@ -623,12 +623,12 @@ describe("AgentBrief", () => {
     expect(await screen.findByText("No matching artifacts.")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
     expect(screen.getByText("proof.md")).toBeTruthy();
-    expect(invoke).toHaveBeenCalledWith("session_artifacts", { name: "harbor", limit: 200 }, { read: true });
+    expect(invoke).toHaveBeenCalledWith("session_artifacts", { name: "integrator", limit: 200 }, { read: true });
   });
 
   it("drilldown stays honestly empty when the recording has no artifacts", async () => {
     const { ui } = await fakeUi();
-    render(<AgentBrief ui={ui} name="harbor" />);
+    render(<AgentBrief ui={ui} name="integrator" />);
     expect(await screen.findByTestId("nexus-agent-brief")).toBeTruthy();
     expect(screen.queryByText("proof.md")).toBeNull();
   });
@@ -645,7 +645,7 @@ describe("AgentBrief", () => {
     const { ui, invoke } = await fakeUi({
       artifactResponses: [
         {
-          session_id: "harbor",
+          session_id: "integrator",
           total: 3,
           groups: [
             {
@@ -657,7 +657,7 @@ describe("AgentBrief", () => {
           ],
         },
         {
-          session_id: "harbor",
+          session_id: "integrator",
           total: 3,
           groups: [
             {
@@ -668,7 +668,7 @@ describe("AgentBrief", () => {
             },
             {
               id: "earlier",
-              label: "EARLIER",
+              label: "PRINCIPALIER",
               turn: null,
               artifacts: [row("older-a"), row("older-b")],
             },
@@ -677,7 +677,7 @@ describe("AgentBrief", () => {
       ],
     });
 
-    render(<AgentBrief ui={ui} name="harbor" />);
+    render(<AgentBrief ui={ui} name="integrator" />);
 
     await waitFor(() =>
       expect(
@@ -693,7 +693,7 @@ describe("AgentBrief", () => {
 
   it("retains the last artifact projection on read failure without local PACT refresh", async () => {
     const artifact = (name: string) => ({
-      session_id: "harbor",
+      session_id: "integrator",
       total: 1,
       groups: [
         {
@@ -721,11 +721,11 @@ describe("AgentBrief", () => {
       ],
     });
 
-    const first = render(<AgentBrief ui={ui} name="harbor" />);
+    const first = render(<AgentBrief ui={ui} name="integrator" />);
     expect(await screen.findByText("cached.md")).toBeTruthy();
     first.unmount();
 
-    render(<AgentBrief ui={ui} name="harbor" />);
+    render(<AgentBrief ui={ui} name="integrator" />);
     expect(screen.getByText("cached.md")).toBeTruthy();
     await waitFor(() =>
       expect(
@@ -734,7 +734,7 @@ describe("AgentBrief", () => {
     );
     expect(screen.getByText("cached.md")).toBeTruthy();
 
-    emit("pact", { session: "harbor" });
+    emit("pact", { session: "integrator" });
     await act(async () => {});
     expect(screen.queryByText("updated.md")).toBeNull();
     expect(screen.getByText("cached.md")).toBeTruthy();
@@ -749,7 +749,7 @@ describe("AgentBrief", () => {
       },
     });
 
-    render(<AgentBrief ui={ui} name="harbor" />);
+    render(<AgentBrief ui={ui} name="integrator" />);
     expect(await screen.findByTestId("nexus-agent-brief")).toBeTruthy();
     tab("Session");
     fireEvent.click(screen.getByRole("button", { name: "Open terminal" }));
@@ -758,25 +758,25 @@ describe("AgentBrief", () => {
       {
         endpoint: {
           providerId: "lens.plugins.nexus.terminal",
-          endpointId: 'session:["http://nexus","a_harbor","s_harbor"]',
-          title: "harbor",
+          endpointId: 'session:["http://nexus","a_integrator","s_integrator"]',
+          title: "integrator",
           writable: true,
           resizePty: true,
         },
       },
-      { title: "harbor — shared terminal", placement: "split" },
+      { title: "integrator — shared terminal", placement: "split" },
     );
   });
 
   it("does not expose in-flight or failed model switches in Brief", async () => {
     const { ui, invoke, emit } = await fakeUi({ runtimeStream: true });
-    const authority = { agentId: "a_harbor", sessionId: "s_harbor" };
-    render(<AgentBrief ui={ui} name="harbor" authority={authority} gatewayUrl="http://nexus" />);
+    const authority = { agentId: "a_integrator", sessionId: "s_integrator" };
+    render(<AgentBrief ui={ui} name="integrator" authority={authority} gatewayUrl="http://nexus" />);
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("runtime_watch", expect.anything(), { read: true }));
     const watchId = (invoke.mock.calls.find(([verb]) => verb === "runtime_watch")! as unknown as [string, { watchId: string }])[1].watchId;
     const row = structuredClone(telemetryFixture);
-    row.agentId = "a_harbor";
-    row.runtimeId = "s_harbor";
+    row.agentId = "a_integrator";
+    row.runtimeId = "s_integrator";
     Object.assign(row.modelReport, {
       responseReported: {
         status: "observed",
@@ -784,24 +784,24 @@ describe("AgentBrief", () => {
         observation: { modelId: "m/a", source: "acp", observedAt: 45 },
       },
     });
-    const common = { watchId, gatewayUrl: "http://nexus", agentId: "a_harbor", connectionGeneration: 1, subscriptionId: "model-watch" };
+    const common = { watchId, gatewayUrl: "http://nexus", agentId: "a_integrator", connectionGeneration: 1, subscriptionId: "model-watch" };
     act(() => {
       emit("runtime-snapshot", { ...common, kind: "connecting" });
       emit("runtime-snapshot", {
         ...common,
         kind: "frame",
-        frame: { t: "runtime.snapshot", subscriptionId: "model-watch", agentId: "a_harbor", sequence: 1, runtimes: [row] },
+        frame: { t: "runtime.snapshot", subscriptionId: "model-watch", agentId: "a_integrator", sequence: 1, runtimes: [row] },
       });
     });
 
-    const binding = { gateway: "http://nexus", agentId: "a_harbor", sessionId: "s_harbor" };
+    const binding = { gateway: "http://nexus", agentId: "a_integrator", sessionId: "s_integrator" };
     const acpPayload = structuredClone(acpCatalogFixture);
-    acpPayload.binding = { agentId: "a_harbor", runtimeId: "s_harbor", sessionId: "s_harbor" };
+    acpPayload.binding = { agentId: "a_integrator", runtimeId: "s_integrator", sessionId: "s_integrator" };
     act(() => {
       ui.sessionModels.replaceCatalog(binding, acpPayload);
     });
 
-    // v23 A-163: model and effort live in the composer, not the Brief hero.
+    // A-163: model and effort live in the composer, not the Brief hero.
     expect(screen.queryByText("A · response · Low")).toBeNull();
 
     const choice = ui.sessionModels.getSnapshot(binding).acpCatalog!.choices[1]!;
@@ -827,22 +827,22 @@ describe("AgentBrief", () => {
 
   it("projects live compaction, waiting count, queue count, and waiting requests and fails closed on disconnect", async () => {
     const { ui, invoke, emit } = await fakeUi({ runtimeStream: true, hookStream: true });
-    const authority = { agentId: "a_harbor", sessionId: "s_harbor" };
-    const laneKey = ui.sessionLaneKey("harbor", authority);
-    render(<AgentBrief ui={ui} name="harbor" authority={authority} gatewayUrl="http://nexus" />);
+    const authority = { agentId: "a_integrator", sessionId: "s_integrator" };
+    const laneKey = ui.sessionLaneKey("integrator", authority);
+    render(<AgentBrief ui={ui} name="integrator" authority={authority} gatewayUrl="http://nexus" />);
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("runtime_watch", expect.anything(), { read: true }));
     const watchId = (invoke.mock.calls.find(([verb]) => verb === "runtime_watch")! as unknown as [string, { watchId: string }])[1].watchId;
-    const common = { watchId, gatewayUrl: "http://nexus", agentId: "a_harbor", connectionGeneration: 1, subscriptionId: "live-watch" };
+    const common = { watchId, gatewayUrl: "http://nexus", agentId: "a_integrator", connectionGeneration: 1, subscriptionId: "live-watch" };
     const row = structuredClone(telemetryFixture);
-    row.agentId = "a_harbor";
-    row.runtimeId = "s_harbor";
+    row.agentId = "a_integrator";
+    row.runtimeId = "s_integrator";
 
     act(() => {
       emit("runtime-snapshot", { ...common, kind: "connecting" });
       emit("runtime-snapshot", {
         ...common,
         kind: "frame",
-        frame: { t: "runtime.snapshot", subscriptionId: "live-watch", agentId: "a_harbor", sequence: 1, runtimes: [row] },
+        frame: { t: "runtime.snapshot", subscriptionId: "live-watch", agentId: "a_integrator", sequence: 1, runtimes: [row] },
       });
     });
     expect(await screen.findByRole("meter", { name: "Context used · native" })).toBeTruthy();
@@ -853,48 +853,48 @@ describe("AgentBrief", () => {
     )?.[1]?.watchId;
 
     act(() => {
-      ui.sessionStream.bindRuntimeSession(laneKey, "s_harbor");
+      ui.sessionStream.bindRuntimeSession(laneKey, "s_integrator");
       ui.sessionStream.apply({
         session: laneKey,
-        runtimeSessionId: "s_harbor",
+        runtimeSessionId: "s_integrator",
         op: "queue_snapshot",
         queueRevision: 1,
         queueSequence: 1,
         commands: [
-          { commandId: "q-1", clientMessageId: "c-1", sessionId: "s_harbor", text: "hello", state: "queued", createdAt: 10, revision: 1, sequence: 1 },
+          { commandId: "q-1", clientMessageId: "c-1", sessionId: "s_integrator", text: "hello", state: "queued", createdAt: 10, revision: 1, sequence: 1 },
         ],
       });
       ui.sessionStream.apply({
         session: laneKey,
-        runtimeSessionId: "s_harbor",
+        runtimeSessionId: "s_integrator",
         op: "compaction_state",
         state: "active",
         compaction: { operationId: "cmp-1", phase: "started", source: "claude", trigger: "auto" },
       });
       emit("hook-requests", {
         gatewayUrl: "http://nexus",
-        agentId: "a_harbor",
-        sessionId: "s_harbor",
+        agentId: "a_integrator",
+        sessionId: "s_integrator",
         watchId: hookWatchId,
         kind: "frame",
         frame: {
           t: "acp.requests.snapshot",
-          agentId: "a_harbor",
-          sessionId: "s_harbor",
-          runtimeId: "s_harbor",
+          agentId: "a_integrator",
+          sessionId: "s_integrator",
+          runtimeId: "s_integrator",
           streamIncarnation: "inc-1",
           seq: 0,
           items: [
             {
               requestId: "req-1",
               harness: "claude",
-              agentId: "a_harbor",
-              sessionId: "s_harbor",
-              runtimeId: "s_harbor",
+              agentId: "a_integrator",
+              sessionId: "s_integrator",
+              runtimeId: "s_integrator",
               createdAtMs: 1000,
               method: "session/request_permission",
               params: {
-                sessionId: "s_harbor",
+                sessionId: "s_integrator",
                 toolCall: { toolCallId: "tc-1", title: "Run shell" },
                 options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
               },
@@ -915,7 +915,7 @@ describe("AgentBrief", () => {
     act(() => {
       ui.sessionStream.apply({
         session: laneKey,
-        runtimeSessionId: "s_harbor",
+        runtimeSessionId: "s_integrator",
         op: "compaction_state",
         state: "completed",
         compaction: { operationId: "cmp-1", phase: "ended", source: "claude", trigger: "auto" },
@@ -941,10 +941,10 @@ describe("AgentBrief", () => {
     "vetoes cached live facts on %s and keeps the old compaction hidden until a fresh start",
     async (scenario) => {
       const { ui, invoke, emit } = await fakeUi({ runtimeStream: true, hookStream: true });
-      const authority = { agentId: "a_harbor", sessionId: "s_harbor" };
-      const laneKey = ui.sessionLaneKey("harbor", authority);
+      const authority = { agentId: "a_integrator", sessionId: "s_integrator" };
+      const laneKey = ui.sessionLaneKey("integrator", authority);
       const rendered = render(
-        <AgentBrief ui={ui} name="harbor" authority={authority} gatewayUrl="http://nexus" />,
+        <AgentBrief ui={ui} name="integrator" authority={authority} gatewayUrl="http://nexus" />,
       );
       await waitFor(() => expect(invoke).toHaveBeenCalledWith("runtime_watch", expect.anything(), { read: true }));
       const watchId = (invoke.mock.calls.find(([verb]) => verb === "runtime_watch")! as unknown as [
@@ -961,13 +961,13 @@ describe("AgentBrief", () => {
       const common = {
         watchId,
         gatewayUrl: "http://nexus",
-        agentId: "a_harbor",
+        agentId: "a_integrator",
         connectionGeneration: 1,
         subscriptionId: "r1-watch",
       };
       const liveRow = structuredClone(telemetryFixture);
-      liveRow.agentId = "a_harbor";
-      liveRow.runtimeId = "s_harbor";
+      liveRow.agentId = "a_integrator";
+      liveRow.runtimeId = "s_integrator";
 
       // Seed live lane with active compaction, active turn, queued command, and pending hook request
       act(() => {
@@ -978,15 +978,15 @@ describe("AgentBrief", () => {
           frame: {
             t: "runtime.snapshot",
             subscriptionId: "r1-watch",
-            agentId: "a_harbor",
+            agentId: "a_integrator",
             sequence: 1,
             runtimes: [liveRow],
           },
         });
-        ui.sessionStream.bindRuntimeSession(laneKey, "s_harbor");
+        ui.sessionStream.bindRuntimeSession(laneKey, "s_integrator");
         ui.sessionStream.apply({
           session: laneKey,
-          runtimeSessionId: "s_harbor",
+          runtimeSessionId: "s_integrator",
           op: "queue_snapshot",
           queueRevision: 1,
           queueSequence: 1,
@@ -994,7 +994,7 @@ describe("AgentBrief", () => {
             {
               commandId: "q-1",
               clientMessageId: "c-1",
-              sessionId: "s_harbor",
+              sessionId: "s_integrator",
               text: "hello",
               state: "queued",
               createdAt: 10,
@@ -1005,7 +1005,7 @@ describe("AgentBrief", () => {
         });
         ui.sessionStream.apply({
           session: laneKey,
-          runtimeSessionId: "s_harbor",
+          runtimeSessionId: "s_integrator",
           op: "compaction_state",
           state: "active",
           compaction: {
@@ -1017,34 +1017,34 @@ describe("AgentBrief", () => {
         });
         ui.sessionStream.apply({
           session: laneKey,
-          runtimeSessionId: "s_harbor",
+          runtimeSessionId: "s_integrator",
           op: "turn_active",
           turnActive: true,
         });
         emit("hook-requests", {
           gatewayUrl: "http://nexus",
-          agentId: "a_harbor",
-          sessionId: "s_harbor",
+          agentId: "a_integrator",
+          sessionId: "s_integrator",
           watchId: hookWatchId,
           kind: "frame",
           frame: {
             t: "acp.requests.snapshot",
-            agentId: "a_harbor",
-            sessionId: "s_harbor",
-            runtimeId: "s_harbor",
+            agentId: "a_integrator",
+            sessionId: "s_integrator",
+            runtimeId: "s_integrator",
             streamIncarnation: "inc-1",
             seq: 0,
             items: [
               {
                 requestId: "req-1",
                 harness: "claude",
-                agentId: "a_harbor",
-                sessionId: "s_harbor",
-                runtimeId: "s_harbor",
+                agentId: "a_integrator",
+                sessionId: "s_integrator",
+                runtimeId: "s_integrator",
                 createdAtMs: 1000,
                 method: "session/request_permission",
                 params: {
-                  sessionId: "s_harbor",
+                  sessionId: "s_integrator",
                   toolCall: { toolCallId: "tc-1", title: "Run shell" },
                   options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
                 },
@@ -1066,7 +1066,7 @@ describe("AgentBrief", () => {
         });
         restoreStore = () => spy.mockRestore();
         rendered.rerender(
-          <AgentBrief ui={ui} name="harbor" authority={authority} gatewayUrl="http://nexus" />,
+          <AgentBrief ui={ui} name="integrator" authority={authority} gatewayUrl="http://nexus" />,
         );
       } else {
         act(() => {
@@ -1077,7 +1077,7 @@ describe("AgentBrief", () => {
               frame: {
                 t: "runtime.snapshot",
                 subscriptionId: "r1-watch",
-                agentId: "a_harbor",
+                agentId: "a_integrator",
                 sequence: 2,
                 runtimes: [{ ...liveRow, active: false, presence: "offline", stoppedAt: 2 }],
               },
@@ -1089,7 +1089,7 @@ describe("AgentBrief", () => {
               frame: {
                 t: "runtime.snapshot",
                 subscriptionId: "r1-watch",
-                agentId: "a_harbor",
+                agentId: "a_integrator",
                 sequence: 2,
                 runtimes: [],
               },
@@ -1101,7 +1101,7 @@ describe("AgentBrief", () => {
               frame: {
                 t: "runtime.unavailable",
                 subscriptionId: "r1-watch",
-                agentId: "a_harbor",
+                agentId: "a_integrator",
                 sequence: 2,
                 reason: "unavailable",
               },
@@ -1137,7 +1137,7 @@ describe("AgentBrief", () => {
           restoreStore();
           restoreStore = undefined;
           rendered.rerender(
-            <AgentBrief ui={ui} name="harbor" authority={authority} gatewayUrl="http://nexus" />,
+            <AgentBrief ui={ui} name="integrator" authority={authority} gatewayUrl="http://nexus" />,
           );
         } else {
           const recoveredWatch = scenario === "awaitingSnapshot" || scenario === "disconnected"
@@ -1153,7 +1153,7 @@ describe("AgentBrief", () => {
               frame: {
                 t: "runtime.snapshot",
                 subscriptionId: recoveredWatch.subscriptionId,
-                agentId: "a_harbor",
+                agentId: "a_integrator",
                 sequence: 3,
                 runtimes: [{
                   ...liveRow,
@@ -1172,7 +1172,7 @@ describe("AgentBrief", () => {
         act(() => {
           ui.sessionStream.apply({
             session: laneKey,
-            runtimeSessionId: "s_harbor",
+            runtimeSessionId: "s_integrator",
             op: "compaction_state",
             state: "active",
             compaction: {
@@ -1199,21 +1199,21 @@ describe("AgentBrief", () => {
     const { ui, invoke } = await fakeUi({ runtimeStream: true });
     const snapshot = ui.store.getSnapshot();
     const remoteMember = {
-      agentId: "a_vertex",
-      identity: "nexus-identity-vertex",
-      name: "Vertex@agent-box",
-      sessionId: "s_vertex",
+      agentId: "a_announcer",
+      identity: "nexus-identity-announcer",
+      name: "Announcer@agent-box",
+      sessionId: "s_announcer",
       agent: "claude",
       role: "builder",
       presence: "offline",
       currentWork: null,
       remote: true,
       node: "agent-box",
-      remoteName: "Vertex",
+      remoteName: "Announcer",
     };
     const remoteFleetRuntime: NexusRuntime = {
-      agentId: "a_vertex",
-      runtimeId: "s_vertex",
+      agentId: "a_announcer",
+      runtimeId: "s_announcer",
       active: true,
       presence: "online",
       harness: "claude",
@@ -1233,8 +1233,8 @@ describe("AgentBrief", () => {
     const rendered = render(
       <AgentBrief
         ui={ui}
-        name="Vertex@agent-box"
-        authority={{ agentId: "a_vertex", sessionId: "s_vertex", node: "agent-box" }}
+        name="Announcer@agent-box"
+        authority={{ agentId: "a_announcer", sessionId: "s_announcer", node: "agent-box" }}
         gatewayUrl="http://nexus"
       />,
     );
@@ -1280,15 +1280,15 @@ describe("AgentBrief", () => {
       return baseInvoke(verb as never);
     });
 
-    const rendered = render(<AgentBrief ui={ui} name="harbor" />);
+    const rendered = render(<AgentBrief ui={ui} name="integrator" />);
     try {
       tab("Usage");
       const compactBtn = await screen.findByRole("button", { name: "Compact context" });
       expect((compactBtn as HTMLButtonElement).disabled).toBe(false);
 
       // 1. Composer goes uncertain -> Brief button immediately fences (never allows fresh ID!).
-      const authority = { agentId: "a_harbor", sessionId: "s_harbor", gatewayUrl: "http://nexus" };
-      const outcome = await ui.runComposerCompact("harbor", authority, {}, "full", {
+      const authority = { agentId: "a_integrator", sessionId: "s_integrator", gatewayUrl: "http://nexus" };
+      const outcome = await ui.runComposerCompact("integrator", authority, {}, "full", {
         text: "/compact",
         draftKey: 1,
         draftRevision: 1,
@@ -1301,11 +1301,11 @@ describe("AgentBrief", () => {
       expect(compactCalls).toBe(1);
 
       // 2. Correlated terminal releases the fence on Brief; Brief's own uncertain compact also stays fenced!
-      const laneKey = ui.sessionLaneKey("harbor", authority);
+      const laneKey = ui.sessionLaneKey("integrator", authority);
       act(() => {
         ui.sessionStream.apply({
           session: laneKey,
-          runtimeSessionId: "s_harbor",
+          runtimeSessionId: "s_integrator",
           op: "queue_snapshot",
           seq: 0,
           revision: 0,
@@ -1313,9 +1313,9 @@ describe("AgentBrief", () => {
         });
         ui.sessionStream.apply({
           session: laneKey,
-          runtimeSessionId: "s_harbor",
+          runtimeSessionId: "s_integrator",
           op: "command_receipt",
-          sessionId: "s_harbor",
+          sessionId: "s_integrator",
           commandId: "cmd_brief_release",
           clientId: allocatedCid,
           commandKind: "harness.compact",
@@ -1339,7 +1339,7 @@ describe("AgentBrief", () => {
       expect((briefUnconfirmed as HTMLButtonElement).disabled).toBe(true);
       expect(compactCalls).toBe(2);
       expect(
-        ui.runComposerCompact("harbor", authority, {}, "full", {
+        ui.runComposerCompact("integrator", authority, {}, "full", {
           text: "/compact",
           draftKey: 1,
           draftRevision: 2,
@@ -1354,20 +1354,20 @@ describe("AgentBrief", () => {
   describe("agent-brief-v7", () => {
     it("restores real recent DM previews: the last two, oldest first", async () => {
       const dm = { entries: [
-        { messageId: "m1", from: "harbor", when: 1_000, body: "First" },
-        { messageId: "m2", from: "owner", when: 2_000, body: "Second" },
-        { messageId: "m4", from: "harbor", when: 4_000, body: "Newest" },
-        { messageId: "m3", from: "owner", when: 3_000, body: "Third" },
-        { messageId: "m3", from: "owner", when: 3_000, body: "Third" },
+        { messageId: "m1", from: "integrator", when: 1_000, body: "First" },
+        { messageId: "m2", from: "principal", when: 2_000, body: "Second" },
+        { messageId: "m4", from: "integrator", when: 4_000, body: "Newest" },
+        { messageId: "m3", from: "principal", when: 3_000, body: "Third" },
+        { messageId: "m3", from: "principal", when: 3_000, body: "Third" },
       ] };
       const { ui, invoke } = await fakeUi({ dm });
-      render(<AgentBrief ui={ui} name="harbor" />);
+      render(<AgentBrief ui={ui} name="integrator" />);
       const panel = await screen.findByTestId("nexus-agent-brief-dm");
       await waitFor(() => expect(within(panel).getByText("Newest")).toBeTruthy());
-      expect(invoke).toHaveBeenCalledWith("dm_history", { name: "harbor", limit: 6, expectedGatewayUrl: "http://nexus" }, { read: true });
+      expect(invoke).toHaveBeenCalledWith("dm_history", { name: "integrator", limit: 6, expectedGatewayUrl: "http://nexus" }, { read: true });
       const bodies = [...panel.querySelectorAll(".nx-ab-msg p")].map((p) => p.textContent);
       expect(bodies).toEqual(["Third", "Newest"]);
-      // The v5 placeholder is gone.
+      // The placeholder is gone.
       expect(screen.queryByText(/Message previews are not available yet/)).toBeNull();
       ui.dispose();
     });
@@ -1377,14 +1377,14 @@ describe("AgentBrief", () => {
         id: "D-118/TH-617", type: "decision", seq: 2, content: "Ship **Postgres**",
         history: "python3 -I /opt/lens_thread.py --home /data/lens history D-118/TH-617" } });
       const dm = { entries: [
-        { messageId: "m1", from: "Operator", when: 1_000, body: relay },
-        { messageId: "m2", from: "harbor", when: 2_000, body: '{"type":"message-thread","source":"other"}' },
+        { messageId: "m1", from: "Principal One", when: 1_000, body: relay },
+        { messageId: "m2", from: "integrator", when: 2_000, body: '{"type":"message-thread","source":"other"}' },
       ] };
       const { ui } = await fakeUi({ dm });
-      render(<AgentBrief ui={ui} name="harbor" />);
+      render(<AgentBrief ui={ui} name="integrator" />);
       const panel = await screen.findByTestId("nexus-agent-brief-dm");
       const card = await within(panel).findByTestId("action-board-comment");
-      expect(card.querySelector(".nx-abc-title")?.textContent).toBe("Action Board · comment by Operator on D-118");
+      expect(card.querySelector(".nx-abc-title")?.textContent).toBe("Action Board · comment by Principal One on D-118");
       expect(await within(card).findByText("Postgres", { selector: "strong" })).toBeTruthy();
       expect(card.textContent).not.toMatch(/message-thread|payload|python3|lens_thread|history/);
       // Another source's JSON stays as written.
@@ -1394,19 +1394,19 @@ describe("AgentBrief", () => {
     });
 
     it("retargeting the brief A → B drops A's tab, filters and DM previews", async () => {
-      const dm = { entries: [{ messageId: "m1", from: "harbor", when: 1_000, body: "Harbor only" }] };
-      const { ui } = await fakeUi({ dm, sessionArtifacts: { session_id: "harbor", total: 1, groups: [{ id: "latest", label: "LATEST", turn: null,
+      const dm = { entries: [{ messageId: "m1", from: "integrator", when: 1_000, body: "Integrator only" }] };
+      const { ui } = await fakeUi({ dm, sessionArtifacts: { session_id: "integrator", total: 1, groups: [{ id: "latest", label: "LATEST", turn: null,
         artifacts: [{ id: "a1", name: "proof.md", path: "/tmp/proof.md", kind: "md", turn: null, created_at_ms: 1 }] }] } });
-      const view = render(<AgentBrief ui={ui} name="harbor" />);
-      expect(await screen.findByText("Harbor only")).toBeTruthy();
+      const view = render(<AgentBrief ui={ui} name="integrator" />);
+      expect(await screen.findByText("Integrator only")).toBeTruthy();
       tab("Artifacts");
       fireEvent.change(screen.getByPlaceholderText(/Filter artifacts/), { target: { value: "zzz" } });
       expect(screen.getByTestId("nexus-agent-brief").getAttribute("data-tab")).toBe("artifacts");
-      view.rerender(<AgentBrief ui={ui} name="cara" />);
+      view.rerender(<AgentBrief ui={ui} name="caretaker" />);
       const brief = screen.getByTestId("nexus-agent-brief");
       expect(brief.getAttribute("data-tab")).toBe("overview");
-      expect(screen.getByRole("heading", { name: "cara" })).toBeTruthy();
-      expect(screen.queryByText("Harbor only")).toBeNull();
+      expect(screen.getByRole("heading", { name: "caretaker" })).toBeTruthy();
+      expect(screen.queryByText("Integrator only")).toBeNull();
       tab("Artifacts");
       expect((screen.getByPlaceholderText(/Filter artifacts/) as HTMLInputElement).value).toBe("");
       ui.dispose();
@@ -1414,11 +1414,11 @@ describe("AgentBrief", () => {
 
     it("keeps a sparse session compact with honest empty states", async () => {
       const { ui } = await fakeUi({ dm: { entries: [] } });
-      render(<AgentBrief ui={ui} name="harbor" />);
-      expect(await screen.findByText("No direct messages with harbor yet.")).toBeTruthy();
+      render(<AgentBrief ui={ui} name="integrator" />);
+      expect(await screen.findByText("No direct messages with integrator yet.")).toBeTruthy();
       expect(screen.getByText("No artifacts in this session yet.")).toBeTruthy();
       // One summary only: identity and status appear once.
-      expect(screen.getAllByRole("heading", { name: "harbor" })).toHaveLength(1);
+      expect(screen.getAllByRole("heading", { name: "integrator" })).toHaveLength(1);
       expect(screen.getAllByTestId("nexus-agent-brief-status-pill")).toHaveLength(1);
       expect(screen.queryByText("Session details")).toBeNull();
       ui.dispose();
@@ -1426,21 +1426,21 @@ describe("AgentBrief", () => {
 
     it("says when DM previews cannot be read instead of inventing them", async () => {
       const { ui } = await fakeUi({ dm: new Error("dm_history refused") });
-      render(<AgentBrief ui={ui} name="harbor" />);
+      render(<AgentBrief ui={ui} name="integrator" />);
       expect(await screen.findByText("Recent messages are not available here yet.")).toBeTruthy();
       ui.dispose();
     });
 
     it("distinguishes an idle turn from operator-stopped supervision and from the heartbeat", async () => {
       const { ui, invoke, emit } = await fakeUi({ runtimeStream: true });
-      const rendered = render(<AgentBrief ui={ui} name="harbor" />);
+      const rendered = render(<AgentBrief ui={ui} name="integrator" />);
       await waitFor(() => expect(invoke).toHaveBeenCalledWith("runtime_watch", expect.anything(), { read: true }));
       const watchId = (invoke.mock.calls.find(([verb]) => verb === "runtime_watch")! as unknown as [string, { watchId: string }])[1].watchId;
-      const common = { watchId, gatewayUrl: "http://nexus", agentId: "a_harbor", connectionGeneration: 1, subscriptionId: "states" };
-      const row = { ...structuredClone(telemetryFixture), agentId: "a_harbor", runtimeId: "s_harbor", lastHeartbeat: Date.now() - 90_000 };
+      const common = { watchId, gatewayUrl: "http://nexus", agentId: "a_integrator", connectionGeneration: 1, subscriptionId: "states" };
+      const row = { ...structuredClone(telemetryFixture), agentId: "a_integrator", runtimeId: "s_integrator", lastHeartbeat: Date.now() - 90_000 };
       act(() => {
         emit("runtime-snapshot", { ...common, kind: "connecting" });
-        emit("runtime-snapshot", { ...common, kind: "frame", frame: { t: "runtime.snapshot", subscriptionId: "states", agentId: "a_harbor", sequence: 1, runtimes: [row] } });
+        emit("runtime-snapshot", { ...common, kind: "frame", frame: { t: "runtime.snapshot", subscriptionId: "states", agentId: "a_integrator", sequence: 1, runtimes: [row] } });
       });
       await waitFor(() => expect(pill().textContent).toBe("Idle"));
       tab("Session");
@@ -1449,7 +1449,7 @@ describe("AgentBrief", () => {
       expect(kvValue("Heartbeat", "nexus-agent-brief-runtime")).toMatch(/min/);
       expect(screen.queryByTestId("nexus-agent-brief-stale")).toBeNull();
 
-      act(() => emit("runtime-snapshot", { ...common, kind: "frame", frame: { t: "runtime.snapshot", subscriptionId: "states", agentId: "a_harbor", sequence: 2,
+      act(() => emit("runtime-snapshot", { ...common, kind: "frame", frame: { t: "runtime.snapshot", subscriptionId: "states", agentId: "a_integrator", sequence: 2,
         runtimes: [{ ...row, active: false, presence: "offline", stoppedAt: Date.now(), supervisionReport: { reason: "operator_stop" } }] } }));
       await waitFor(() => expect(pill().textContent).toBe("Stopped"));
       expect(kvValue("Supervision", "nexus-agent-brief-status")).toBe("Stopped by operator");
@@ -1465,33 +1465,33 @@ describe("AgentBrief", () => {
 
     it("keeps agent-wide Stop and Evict off a session-pinned brief and on an unpinned one", async () => {
       const { ui, invoke } = await fakeUi();
-      const pinned = render(<AgentBrief ui={ui} name="harbor" authority={{ agentId: "a_harbor", sessionId: "s_harbor" }} gatewayUrl="http://nexus" />);
+      const pinned = render(<AgentBrief ui={ui} name="integrator" authority={{ agentId: "a_integrator", sessionId: "s_integrator" }} gatewayUrl="http://nexus" />);
       await screen.findByTestId("nexus-agent-brief");
       tab("Session");
       expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
       expect(screen.queryByRole("button", { name: "Evict" })).toBeNull();
       expect(screen.getByTestId("nexus-agent-brief-pinned")).toBeTruthy();
       pinned.unmount();
-      render(<AgentBrief ui={ui} name="harbor" />);
+      render(<AgentBrief ui={ui} name="integrator" />);
       await screen.findByTestId("nexus-agent-brief");
       tab("Session");
       expect(screen.queryByTestId("nexus-agent-brief-pinned")).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "Stop" }));
-      await waitFor(() => expect(invoke).toHaveBeenCalledWith("kill_agent", { name: "a_harbor" }));
+      await waitFor(() => expect(invoke).toHaveBeenCalledWith("kill_agent", { name: "a_integrator" }));
       ui.dispose();
     });
 
     it("keeps the existing destinations: Message, Profile and Memory", async () => {
       const { ui, nav } = await fakeUi();
       const open = vi.spyOn(ui, "openConversation").mockImplementation(() => undefined as never);
-      render(<AgentBrief ui={ui} name="harbor" />);
+      render(<AgentBrief ui={ui} name="integrator" />);
       await screen.findByTestId("nexus-agent-brief");
       fireEvent.click(screen.getByRole("button", { name: "Message" }));
-      expect(open).toHaveBeenCalledWith("dm", "harbor", expect.objectContaining({ agentId: "a_harbor", sessionId: "s_harbor" }));
+      expect(open).toHaveBeenCalledWith("dm", "integrator", expect.objectContaining({ agentId: "a_integrator", sessionId: "s_integrator" }));
       fireEvent.click(screen.getByRole("button", { name: "Profile" }));
-      expect(nav.openSurface).toHaveBeenCalledWith("nexus", expect.objectContaining({ view: "profile", agentId: "a_harbor" }), { title: "Nexus" });
+      expect(nav.openSurface).toHaveBeenCalledWith("nexus", expect.objectContaining({ view: "profile", agentId: "a_integrator" }), { title: "Nexus" });
       fireEvent.click(screen.getByRole("button", { name: "Memory" }));
-      expect(nav.openSurface).toHaveBeenCalledWith("nexus", expect.objectContaining({ view: "agent-memory", agentId: "a_harbor" }), { title: "Nexus" });
+      expect(nav.openSurface).toHaveBeenCalledWith("nexus", expect.objectContaining({ view: "agent-memory", agentId: "a_integrator" }), { title: "Nexus" });
       ui.dispose();
     });
   });
@@ -1526,7 +1526,7 @@ async function fakeUi(
     if (verb === "threads") {
       return {
         threads: [
-          { name: "core-leads", members: ["harbor", "cara"], lastAt: null },
+          { name: "core-leads", members: ["integrator", "caretaker"], lastAt: null },
         ],
       };
     }
@@ -1534,10 +1534,10 @@ async function fakeUi(
       return {
         members: [
           {
-            agentId: "a_harbor",
-            identity: "nexus-identity-harbor",
-            name: "harbor",
-            sessionId: "s_harbor",
+            agentId: "a_integrator",
+            identity: "nexus-identity-integrator",
+            name: "integrator",
+            sessionId: "s_integrator",
             agent: "claude",
             role: "verifier",
             project: "metadata-project",
@@ -1552,11 +1552,11 @@ async function fakeUi(
       return {
         runtimes: [
           {
-            name: "harbor",
+            name: "integrator",
             transport: "pty",
             presence: "online",
             harness: "claude",
-            cwd: "/home/developer/Projects/egregore-lens-wt-p17",
+            cwd: "/home/localuser/Projects/egregore-lens-wt-p17",
             capabilities: ["shell", "fs.read"],
             startedAt: Date.now() - 120_000,
             lastHeartbeat: Date.now() - 30_000,
@@ -1570,7 +1570,7 @@ async function fakeUi(
       if (response instanceof Error) throw response;
       if (response !== undefined) return response;
       return (
-        options.sessionArtifacts ?? { session_id: "harbor", total: 0, groups: [] }
+        options.sessionArtifacts ?? { session_id: "integrator", total: 0, groups: [] }
       );
     }
     if (verb === "compact") return { ok: true };

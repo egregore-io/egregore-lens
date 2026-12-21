@@ -46,7 +46,7 @@ def events(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, d
     monkeypatch.setattr(appspace_mod, "CACHE_ROOT", tmp_path / "cache")
     monkeypatch.setattr(helpers_mod, "LENS_DATA_HOME", tmp_path)
     monkeypatch.setattr("lens.domains.projects.crud.emit_change", lambda *a, **k: None)
-    # T-1170 B3: item and column writes go on lens.action-board/items (the
+    # B3: item and column writes go on lens.action-board/items (the
     # action_items_changed notice is gone); record (key, payload) per event.
     recorded: list[tuple[str, dict[str, Any]]] = []
     lane_support.attach(db_path)

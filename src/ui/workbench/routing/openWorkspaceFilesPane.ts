@@ -72,7 +72,7 @@ export function openWorkspaceFilesPane(
     if (!workspaceFilesSeatUnavailable(state, "right")) target = "right";
     else if (!workspaceFilesSeatUnavailable(state, "main")) target = "main";
   }
-  // T-910 railfix (Owner, 2026-12-10): with no seat asked for, the window's one
+  // railfix: with no seat asked for, the window's one
   // Files tab is focused where it already is (Center after "Open as tab in
   // main", a rail, a float), else opened in the right rail. Never in Center by
   // default (paneTabs DEFAULT_PANE_TARGET.file = "rail").

@@ -195,7 +195,7 @@ function railAllCount(): string | null {
 
 function boardTitles(): string[] {
   const board = screen.getByRole("region", { name: "project board" });
-  // The Overview panel's rows (the redrawn list, Owner 2026-11-25).
+  // The Overview panel's rows (the redrawn list).
   return Array.from(board.querySelectorAll(".lens-abl-tt")).map(
     (node) => node.textContent ?? "",
   );

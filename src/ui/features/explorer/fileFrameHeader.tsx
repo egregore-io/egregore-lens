@@ -1,5 +1,5 @@
 // The file viewer's INDIVIDUAL header (docs/contracts/surface-frame.md;
-// surface header v2): path crumb and file name as identity; the saved state
+// surface header revision 2): path crumb and file name as identity; the saved state
 // while editing, Find, placement, and optional seated actions. The file pane
 // itself keeps the labeled Read | Edit switch.
 import type { ReactNode } from "react";
@@ -24,11 +24,11 @@ export function fileFrameDeclaration({
   editing: boolean;
   dirty: boolean;
   findAvailable: boolean;
-  /** Optional one-click File Owner chip + popover control (T-660). */
+  /** Optional one-click File Owner chip + popover control. */
   ownerControl?: ReactNode;
   /** Include a dirty indicator for unified editors (e.g. PDF). */
   unifiedEditor?: boolean;
-  /** Preview placement options kept in ⋯ (v23 B-179). */
+  /** Preview placement options kept in ⋯ (B-179). */
   placementOptions?: readonly SurfaceHeaderOption[];
   /** Copy the active file's absolute path (kept in ⋯). */
   onCopyPath?: (() => void) | null;

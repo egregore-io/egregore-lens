@@ -2,8 +2,8 @@
 // C36 through the real header and the work-area pane: a main extension
 // surface's descriptor fills its pane's row identity; the right-region tab of
 // the same surface kind keeps its instance title; nothing reaches the layout.
-// T-910: the lone main pane's row used to be seated in the app header's title
-// pill; every pane now draws its own row (main-v3), and the row extras
+// the lone main pane's row used to be seated in the app header's title
+// pill; every pane now draws its own row (main design), and the row extras
 // (WorkbenchTileRowExtras) carry the contribution's header controls to it.
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -127,7 +127,7 @@ describe("C36 descriptor through AppHeader", () => {
         kind: "extension-surface",
         extensionId: extension.id,
         extensionSurfaceId: "conversation",
-        params: { target: "bravo" },
+        params: { target: "bot" },
         title: "Stored main title",
       });
     });
@@ -147,7 +147,7 @@ describe("C36 descriptor through AppHeader", () => {
         "[data-pane-leaf] [data-surface-frame-row] [data-frame-identity]",
       ) as HTMLElement;
     await waitFor(() =>
-      expect(pill().querySelector('[data-surface-header="title"]')?.textContent).toBe("live:bravo"),
+      expect(pill().querySelector('[data-surface-header="title"]')?.textContent).toBe("live:bot"),
     );
     expect(pill().querySelector('[data-surface-header="avatar"] svg')).not.toBeNull();
     expect(pill().querySelector('[data-icon="ext-logo"]')).toBeNull();
@@ -171,7 +171,7 @@ describe("C36 descriptor through AppHeader", () => {
     expect(serialized).not.toContain("online");
     const mainId = state.regions.main.activeSurfaceId!;
     expect(state.surfaces[mainId]?.title).toBe("Stored main title");
-    expect(state.surfaces[mainId]?.params).toEqual({ target: "bravo" });
+    expect(state.surfaces[mainId]?.params).toEqual({ target: "bot" });
   });
 
   it("retires the descriptor with the registration: no extra UI event, once, late calls fenced", async () => {
@@ -316,7 +316,7 @@ describe("C36 descriptor through AppHeader", () => {
         extensionId: "lens.nexus",
         extensionSurfaceId: "nexus-agent-brief",
         surfaceId: "ext:nexus-agent-brief",
-        title: "Timber",
+        title: "Tech",
       });
     });
     expect(probe!.layout.state.regions.right.activeSurfaceId).toBe(agentBriefId);
@@ -341,8 +341,8 @@ describe("C36 descriptor through AppHeader", () => {
 });
 
 describe("the header band over the work area never takes presses meant for the panes", () => {
-  // T-910 replaces "a lone main keeps it [the drag area]": a lone main pane
-  // now draws its own tab strip and row under the band too (main-v3), so the
+  // replaces "a lone main keeps it [the drag area]": a lone main pane
+  // now draws its own tab strip and row under the band too (main design), so the
   // band is no window-drag area whether main is split or not.
   it("makes the header band over main no window-drag area, alone and split", async () => {
     const extension = registerBundledExtension(
@@ -371,7 +371,7 @@ describe("the header band over the work area never takes presses meant for the p
     const [first] = buildExtensionSurfaceOpenInputs({
       extensionId: extension.id,
       surfaceId: "chat",
-      params: { target: "beacon" },
+      params: { target: "builder" },
       regionAffinity: "main",
     });
     let firstId = "";

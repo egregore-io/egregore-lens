@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
-// T-981 slice 3 (Owner, TH-544 12-09: "the mention should also be a chip where ever it is"):
+// slice 3 (Operator, TH-544 12-09: "the mention should also be a chip where ever it is"):
 // - every @mention of a known agent is the agent chip INSIDE the field while typing, in the
 //   comment composers and the review box (a mirror layer over the field; the field stays
 //   the textarea or input);
-// - the owner's chip LEADS the field while writing (Owner 12-10), then the typed mentions;
+// - the owner's chip LEADS the field while writing, then the typed mentions;
 // - the comment composer's recipient picker is gone: @mentions replace it;
 // - @mentions in the user's own chat bubble are agent chips, resolved like agent text.
 // Through the REAL comments port and runtime bindings, with the fake backend behind
@@ -46,7 +46,7 @@ function agent(name: string): CommentDeliveryTarget {
   };
 }
 const COORDINATOR = agent("triage");
-const WORKER = agent("bravo");
+const WORKER = agent("bot");
 const RAY = agent("ray");
 
 function delivery(fields: Partial<CommentDelivery> = {}): CommentDelivery {
@@ -126,9 +126,9 @@ describe("chips inside the comment composer", () => {
     const leading = inkChips(field);
     expect(leading.map((chip) => [chip.getAttribute("data-mention"), chip.getAttribute("data-owner")])).toEqual([["triage", "true"]]);
     expect(leading.some((chip) => chip.hasAttribute("data-default"))).toBe(false);
-    type(field, "tighten this, ask @bravo");
+    type(field, "tighten this, ask @bot");
     await flush();
-    expect(inkChips(field).map((chip) => [chip.getAttribute("data-mention"), chip.getAttribute("data-owner")])).toEqual([["triage", "true"], ["bravo", null]]);
+    expect(inkChips(field).map((chip) => [chip.getAttribute("data-mention"), chip.getAttribute("data-owner")])).toEqual([["triage", "true"], ["bot", null]]);
   });
 
   it("an empty field shows its placeholder, not a trailing chip", async () => {
@@ -158,7 +158,7 @@ describe("a mention replaces a default who is not on the thread (third stage bug
     const send = (host as unknown as { send: ReturnType<typeof vi.fn> }).send;
     await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
     expect(send.mock.calls[0]![0].linkId).toBe(RAY.linkId);
-    // The one thread this send opened: a send adds nobody to it (Owner 12-10).
+    // The one thread this send opened: a send adds nobody to it.
     await waitFor(async () => {
       const { threads } = await listCommentThreads({ subject: { kind: "task", taskId: "a1" } });
       expect(threads).toHaveLength(1);
@@ -187,7 +187,7 @@ describe("the review box", () => {
     const { withMentionOwner } = await import("./CommentMentions");
     const candidates = [
       { key: "link-triage", label: "triage", seed: "a_triage", pm: false, projectId: null },
-      { key: "link-bravo", label: "bravo", seed: "a_bravo", pm: false, projectId: null },
+      { key: "link-bot", label: "bot", seed: "a_bot", pm: false, projectId: null },
     ];
     const control = withMentionOwner(
       { candidates, reachOf: () => ({ notified: true, reason: null }) },
@@ -205,8 +205,8 @@ describe("the review box", () => {
     const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: /What should change/ });
     type(field, "tighten this row");
     expect(inkChips(field).map((chip) => [chip.getAttribute("data-mention"), chip.getAttribute("data-owner")])).toEqual([["triage", "true"]]);
-    type(field, "tighten this row, ask @bravo");
-    expect(inkChips(field).map((chip) => [chip.getAttribute("data-mention"), chip.getAttribute("data-owner")])).toEqual([["triage", "true"], ["bravo", null]]);
+    type(field, "tighten this row, ask @bot");
+    expect(inkChips(field).map((chip) => [chip.getAttribute("data-mention"), chip.getAttribute("data-owner")])).toEqual([["triage", "true"], ["bot", null]]);
   });
 });
 

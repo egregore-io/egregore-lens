@@ -4,7 +4,7 @@
 // to either a read (`read`) or a command (`command`) on that spine.
 //
 // DRIFT CONTRACT: routes.test.ts asserts this table is byte-equivalent to
-// the parked snapshot. When harbor freezes the authoritative deploy snapshot,
+// the parked snapshot. When editor freezes the authoritative deploy snapshot,
 // replace contract/{openapi,capabilities}.json and let the test drive the
 // update — never hand-drift this table.
 

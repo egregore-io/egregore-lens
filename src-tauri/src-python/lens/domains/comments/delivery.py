@@ -1,7 +1,7 @@
 """Record who a local comment was sent to (``comments.entry_address``), keep Nexus's answer
 (``comments.receipt_record``) and file the enveloped replies of agents it was sent to.
 
-T-981 (Owner 12-10): Lens resolves the owner and the @mentioned agents at Send and hands each one
+Lens resolves the owner and the @mentioned agents at Send and hands each one
 the comment text through Nexus; it does not admit, freeze, replay, retarget or batch anything.
 """
 from __future__ import annotations
@@ -48,7 +48,7 @@ def _recipient_previously_accepted_on_thread(
     current_number: int,
     snapshot: CommentEntryRecipient,
 ) -> bool:
-    """True when this recipient already received an accepted preceding comment on this thread (T-979 / L6)."""
+    """True when this recipient already received an accepted preceding comment on this thread (L6)."""
     recipient = snapshot.recipient
     row = conn.execute(
         """
@@ -135,7 +135,7 @@ def _address_identity(item: CommentEntryAddressRecipient) -> tuple[str, str, str
 async def comment_entry_address_impl(
     body: CommentEntryAddressArgs, app_handle: "AppHandle",
 ) -> CommentEntryAddressResult:
-    """wire: comments.entry_address (T-981, Owner 12-10).
+    """wire: comments.entry_address.
 
     Records who a saved local comment is sent to, as the renderer resolved them from live data
     at Send (the owner first, then the agents it @mentions), and returns each one's message.

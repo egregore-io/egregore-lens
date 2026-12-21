@@ -1,10 +1,8 @@
 # Session Lifecycle Contract — standard-contract spec
 
-Status: ENFORCED by L5 door-gate build (2026-07-05) · authored warden
-Tracker row: L5 in `internal/trackers/missing-contracts-hunt.md`
-Reference implementation of the pattern: `internal/design/header-contract.md`
-Evidence: `internal/design/rewind-target-discovery.md`
-> **Tracker** · row L5 · stage: **🟩 DONE** · spec: warden · build: resolver DONE (warden, d127a5b); door gates DONE (beatrice)
+Status: ENFORCED by L5 door-gate build (2026-07-05) · authored operator
+Tracker row: L5
+> **Tracker** · row L5 · stage: **🟩 DONE** · spec: operator · build: resolver DONE (operator, d127a5b); door gates DONE (reviewer)
 > 🟩 ENFORCED — I4/I5 live (target discovery on main); lifecycle door gates (I1-I3,I6-I9) live
 > Hub: [00-index.md](./00-index.md) · Burn-down: [PROD-READINESS.md](./PROD-READINESS.md)
 
@@ -106,7 +104,7 @@ Inputs:
   `src-tauri/src-python/lens/context_artifact_reader/context_explorer.py:420-432`;
   the approved MVP source is `open_handle().rewind_targets()` when available,
   else `open_handle().project()` + `open_handle().traces()` as specified in
-  `internal/design/rewind-target-discovery.md:130-174`.
+  the design notes.
 
 State derivation:
 
@@ -125,8 +123,8 @@ Target derivation:
 - For a message row, `mode="at"` targets the revision after the transaction
   that produced the message turn.
 - `mode="before"` targets the revision before that transaction.
-- `first_seen` is never target provenance. Pylon's engine ruling is recorded
-  in `internal/design/rewind-target-discovery.md:17-26`: `first_seen` is
+- `first_seen` is never target provenance. Moderator's engine ruling is recorded
+  in the design notes: `first_seen` is
   branch-local containment, not birth.
 
 ## 3. Invariants (testable statements — each becomes a conformance test)

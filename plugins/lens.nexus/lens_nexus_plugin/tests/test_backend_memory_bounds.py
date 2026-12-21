@@ -1,4 +1,4 @@
-"""Regression tests for T-662 Python backend memory bounds."""
+"""Regression tests for Python backend memory bounds."""
 
 from __future__ import annotations
 
@@ -45,40 +45,40 @@ def test_observe_registry_lru_eviction_releases_buffers_and_protects_pending_wor
     monkeypatch.setattr(threading.Thread, "start", lambda self: None)
     registry = observe.ObserveRegistry(max_readers=3)
 
-    r0 = _make_reader(registry, 0, parked=True)
-    r1 = _make_reader(registry, 1, pending_input=True, parked=True)
-    r2 = _make_reader(registry, 2, parked=True)
+    recently_used = _make_reader(registry, 0, parked=True)
+    pending_input_reader = _make_reader(registry, 1, pending_input=True, parked=True)
+    least_recent = _make_reader(registry, 2, parked=True)
     assert len(registry._readers) == 3
 
-    # Touch r0 via lookup so r0 becomes MRU; r1 has pending work, so r2 is the LRU evictable parked reader.
-    assert registry.lookup("http://127.0.0.1:4242", "aid-0", "sess-0") is r0
+    # Touch recently_used via lookup so recently_used becomes MRU; pending_input_reader has pending work, so least_recent is the LRU evictable parked reader.
+    assert registry.lookup("http://127.0.0.1:4242", "aid-0", "sess-0") is recently_used
 
-    r3 = _make_reader(registry, 3)
+    active_reader = _make_reader(registry, 3)
     assert len(registry._readers) == 3
-    assert r2._stop.is_set()
-    assert len(r2._events) == 0
-    assert len(r2._seen_event_keys) == 0
-    assert len(r2._settled_messages) == 0
+    assert least_recent._stop.is_set()
+    assert len(least_recent._events) == 0
+    assert len(least_recent._seen_event_keys) == 0
+    assert len(least_recent._settled_messages) == 0
 
-    # r0 (MRU parked), r1 (protected by pending input), and r3 (new active) remain live.
-    assert registry.lookup("http://127.0.0.1:4242", "aid-0", "sess-0") is r0
-    assert registry.lookup("http://127.0.0.1:4242", "aid-1", "sess-1") is r1
-    assert registry.lookup("http://127.0.0.1:4242", "aid-3", "sess-3") is r3
+    # recently_used (MRU parked), pending_input_reader (protected by pending input), and active_reader (new active) remain live.
+    assert registry.lookup("http://127.0.0.1:4242", "aid-0", "sess-0") is recently_used
+    assert registry.lookup("http://127.0.0.1:4242", "aid-1", "sess-1") is pending_input_reader
+    assert registry.lookup("http://127.0.0.1:4242", "aid-3", "sess-3") is active_reader
     assert registry.lookup("http://127.0.0.1:4242", "aid-2", "sess-2") is None
 
     # Active-turn parked readers are preserved over idle parked ones; ensure() also unparks.
-    r0.turn_active = True
+    recently_used.turn_active = True
     assert registry.park("agent-3", "sess-3", expected_agent_id="aid-3", base_url="http://127.0.0.1:4242") is True
-    r3.turn_active = False
-    r4 = _make_reader(registry, 4)
-    assert r3._stop.is_set()
-    assert len(r3._events) == 0
-    assert registry.lookup("http://127.0.0.1:4242", "aid-0", "sess-0") is r0
-    assert registry.lookup("http://127.0.0.1:4242", "aid-4", "sess-4") is r4
+    active_reader.turn_active = False
+    newest_reader = _make_reader(registry, 4)
+    assert active_reader._stop.is_set()
+    assert len(active_reader._events) == 0
+    assert registry.lookup("http://127.0.0.1:4242", "aid-0", "sess-0") is recently_used
+    assert registry.lookup("http://127.0.0.1:4242", "aid-4", "sess-4") is newest_reader
 
     registry.stop_all()
-    assert len(r0._events) == 0
-    assert len(r4._events) == 0
+    assert len(recently_used._events) == 0
+    assert len(newest_reader._events) == 0
 
 
 def test_observe_buffer_and_dedupe_bounds_are_tightened():
@@ -308,26 +308,26 @@ def test_observe_park_reclaims_warm_overflow_fences_stale_releases_and_defers_le
         # Reopening a parked warm lane (lane-5) at epoch=2 unparks it; a late stale
         # observe_park(epoch=1) or wrong sourceGeneration MUST NOT re-park it.
         await open_lane(5, epoch=2)
-        r5 = registry.lookup(url, "aid-5", "sess-5")
-        assert r5 is not None and not r5.parked
+        reopened = registry.lookup(url, "aid-5", "sess-5")
+        assert reopened is not None and not reopened.parked
         await park_lane(5, epoch=1)
-        assert not r5.parked
+        assert not reopened.parked
         await park_lane(5, epoch=2, source_gen="stale-gen")
-        assert not r5.parked
+        assert not reopened.parked
 
         # Single unowned RPC acquisition on a closed lane (lane-99) is born parked,
         # protected by its RPC lease, and immediately reaped upon exit when over cap.
-        r99_seen: list[observe.ObserveReader] = []
+        leased_seen: list[observe.ObserveReader] = []
 
         async def fake_session_reader_real():
             r = await be._session_reader("lane-99", "sess-99", "aid-99")
-            r99_seen.append(r)
+            leased_seen.append(r)
             assert r.parked
             return r
 
-        r99 = await fake_session_reader_real()
-        with backend_mod._lease_reader(r99, registry):
-            assert r99.has_pending_work()
+        leased = await fake_session_reader_real()
+        with backend_mod._lease_reader(leased, registry):
+            assert leased.has_pending_work()
             # Explicit observe_stop during an active RPC lease defers stop until lease exit.
             await be.observe_stop(
                 backend_mod.NexusObserveArgs(
@@ -335,10 +335,10 @@ def test_observe_park_reclaims_warm_overflow_fences_stale_releases_and_defers_le
                 ),
                 object(),
             )
-            assert not r99._stop.is_set()
+            assert not leased._stop.is_set()
             assert registry.lookup(url, "aid-99", "sess-99") is None
         # Once the RPC lease releases, the deferred stop completes cleanly.
-        assert r99._stop.is_set()
+        assert leased._stop.is_set()
 
     try:
         asyncio.run(exercise())

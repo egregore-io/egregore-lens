@@ -1,6 +1,6 @@
 /**
  * Async client and yielded ~6 ms main-thread commit scheduler for Lens's
- * dedicated chat pipeline Web Worker (T-1909).
+ * dedicated chat pipeline Web Worker.
  *
  * Guarantees:
  * - Every heavy chat job (cache read/hydrate, cache write/stringify, delivery

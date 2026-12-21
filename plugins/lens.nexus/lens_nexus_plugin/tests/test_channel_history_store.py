@@ -1,4 +1,4 @@
-"""Tests for the Nexus plugin's persisted channel history store (T-200)."""
+"""Tests for the Nexus plugin's persisted channel history store."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from lens_nexus_plugin.channel_history import (
 )
 
 
-def _msg(mid: str, when: int, body: str, sender: str = "triage", summary: str | None = None) -> dict:
+def _msg(mid: str, when: int, body: str, sender: str = "coordinator", summary: str | None = None) -> dict:
     return {
         "messageId": mid,
         "from": sender,
@@ -26,7 +26,7 @@ def _msg(mid: str, when: int, body: str, sender: str = "triage", summary: str | 
 
 
 def test_persists_across_restart_and_sets_private_mode(tmp_path: Path):
-    viewer = channel_viewer("http://127.0.0.1:7777", "Operator", "default")
+    viewer = channel_viewer("http://127.0.0.1:7777", "Overseer One", "default")
     store1 = ChannelHistoryStore(tmp_path)
     store1.reconcile_window(
         viewer,
@@ -44,7 +44,7 @@ def test_persists_across_restart_and_sets_private_mode(tmp_path: Path):
 
 
 def test_merge_after_adds_newer_and_updates_edits(tmp_path: Path):
-    viewer = channel_viewer("http://127.0.0.1:7777", "Operator", "default")
+    viewer = channel_viewer("http://127.0.0.1:7777", "Overseer One", "default")
     store = ChannelHistoryStore(tmp_path)
     store.reconcile_window(
         viewer,
@@ -66,7 +66,7 @@ def test_merge_after_adds_newer_and_updates_edits(tmp_path: Path):
 
 
 def test_reconcile_window_removes_deleted_and_updates_edited_messages(tmp_path: Path):
-    viewer = channel_viewer("http://127.0.0.1:7777", "Operator", "default")
+    viewer = channel_viewer("http://127.0.0.1:7777", "Overseer One", "default")
     store = ChannelHistoryStore(tmp_path)
     store.reconcile_window(
         viewer,
@@ -102,8 +102,8 @@ def test_reconcile_window_removes_deleted_and_updates_edited_messages(tmp_path: 
 
 
 def test_isolated_by_gateway_and_proved_operator(tmp_path: Path):
-    operator_on_first_gateway = channel_viewer("http://127.0.0.1:7777", "Operator", "default")
-    operator_on_second_gateway = channel_viewer("http://127.0.0.1:8888", "Operator", "default")
+    operator_on_first_gateway = channel_viewer("http://127.0.0.1:7777", "Overseer One", "default")
+    operator_on_second_gateway = channel_viewer("http://127.0.0.1:8888", "Overseer One", "default")
     v_gw1_other = channel_viewer("http://127.0.0.1:7777", "Other User", "default")
     store = ChannelHistoryStore(tmp_path)
     store.reconcile_window(operator_on_first_gateway, "Nexus", [_msg("m_1", 1000, "secret")], limit=200)
@@ -113,32 +113,32 @@ def test_isolated_by_gateway_and_proved_operator(tmp_path: Path):
 
 
 def test_enforces_message_and_channel_and_viewer_bounds(tmp_path: Path):
-    legacyDlpmcg = channel_viewer("http://127.0.0.1:7777", "User1", "default")
-    legacyPlaenm = channel_viewer("http://127.0.0.1:7777", "User2", "default")
+    first_viewer = channel_viewer("http://127.0.0.1:7777", "User1", "default")
+    second_viewer = channel_viewer("http://127.0.0.1:7777", "User2", "default")
     store = ChannelHistoryStore(tmp_path, max_messages_per_channel=3, max_channels_per_viewer=2, max_viewers=1)
     store.reconcile_window(
-        legacyDlpmcg,
+        first_viewer,
         "ch-1",
         [_msg(f"m_{i}", i * 100, f"body {i}") for i in range(1, 6)],
         limit=10,
     )
-    assert [r["messageId"] for r in store.read(legacyDlpmcg, "ch-1", limit=10)] == ["m_3", "m_4", "m_5"]
+    assert [r["messageId"] for r in store.read(first_viewer, "ch-1", limit=10)] == ["m_3", "m_4", "m_5"]
 
-    store.reconcile_window(legacyDlpmcg, "ch-2", [_msg("m_a", 100, "a")], limit=10)
-    store.reconcile_window(legacyDlpmcg, "ch-3", [_msg("m_b", 200, "b")], limit=10)
+    store.reconcile_window(first_viewer, "ch-2", [_msg("m_a", 100, "a")], limit=10)
+    store.reconcile_window(first_viewer, "ch-3", [_msg("m_b", 200, "b")], limit=10)
     # ch-1 evicted as oldest channel beyond max_channels_per_viewer=2.
-    assert store.read(legacyDlpmcg, "ch-1", limit=10) == []
-    assert len(store.read(legacyDlpmcg, "ch-2", limit=10)) == 1
-    assert len(store.read(legacyDlpmcg, "ch-3", limit=10)) == 1
+    assert store.read(first_viewer, "ch-1", limit=10) == []
+    assert len(store.read(first_viewer, "ch-2", limit=10)) == 1
+    assert len(store.read(first_viewer, "ch-3", limit=10)) == 1
 
-    # v2 evicts v1 since max_viewers=1.
-    store.reconcile_window(legacyPlaenm, "ch-x", [_msg("m_x", 300, "x")], limit=10)
-    assert store.read(legacyDlpmcg, "ch-2", limit=10) == []
-    assert len(store.read(legacyPlaenm, "ch-x", limit=10)) == 1
+    # revision 2 evicts revision 1 since max_viewers=1.
+    store.reconcile_window(second_viewer, "ch-x", [_msg("m_x", 300, "x")], limit=10)
+    assert store.read(first_viewer, "ch-2", limit=10) == []
+    assert len(store.read(second_viewer, "ch-x", limit=10)) == 1
 
 
 def test_stale_currency_check_blocks_write(tmp_path: Path):
-    viewer = channel_viewer("http://127.0.0.1:7777", "Operator", "default")
+    viewer = channel_viewer("http://127.0.0.1:7777", "Overseer One", "default")
     store = ChannelHistoryStore(tmp_path)
     wrote = store.reconcile_window(
         viewer,
@@ -189,7 +189,7 @@ def _proved_backend(tmp_path: Path, monkeypatch, gateway: str = "http://127.0.0.
     monkeypatch.setattr(
         backend._control_auth,
         "identity",
-        lambda s: ("Operator", "default") if s == scope else None,
+        lambda s: ("Overseer One", "default") if s == scope else None,
     )
     return backend
 
@@ -240,8 +240,8 @@ def test_encode_cursor_matches_the_gateway_cursor():
     from lens_nexus_plugin.channel_history import encode_cursor
 
     # As the Gateway itself answers it for this message (cursor.opaque).
-    assert encode_cursor(1795596685201, "m_01234567c4ccbb5ecb598657eaed254f") == (
-        "eyJ2IjoxLCJhdCI6MTc5NTU5NjY4NTIwMSwiaWQiOiJtXzQxNjY2ZDk4NTk3YTQ0MmZiOWZjNTc3OGVhOTQ3NTE3In0"
+    assert encode_cursor(1795596685201, "m_0123456700885fce6e7fd656cf4ecf80") == (
+        "eyJ2IjoxLCJhdCI6MTc5NTU5NjY4NTIwMSwiaWQiOiJtXzAxMjM0NTY3MDA4ODVmY2U2ZTdmZDY1NmNmNGVjZjgwIn0"
     )
 
 

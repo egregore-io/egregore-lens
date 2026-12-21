@@ -106,6 +106,7 @@ export type NativeModelSwitchRequest = Readonly<{
   modelLabel?: string;
   wait?: import("./acpModelCatalog").NativeSwitchWait;
   nativeSendObserved?: true;
+  failureReason?: "catalog_changed" | "model_not_found";
   nativeRequestId?: number; nativeBindingId?: string; offerBindingId?: string; afterNativeRequestId: number;
   observedAfter: number; status: "sending" | "pending" | "unknown" | "not-sent" | "rejected";
 }>;
@@ -213,6 +214,12 @@ export class NexusSessionModelState {
       }
     }
     const catalog = versioned ? null : parseSessionModelCatalog(value, binding);
+    if (!catalog && loadError && value == null && (current.acpCatalog || current.catalog)) {
+      // A failed read is not new evidence: keep the last good catalog (and the
+      // display names it carries) and only record why the refresh failed.
+      this.commit(binding, { ...current, catalogError: loadError });
+      return false;
+    }
     if (!catalog) {
       this.commit(binding, {
         catalog: null,
@@ -318,12 +325,12 @@ export class NexusSessionModelState {
     this.commit(binding, current);
   }
 
-  settleNativeSwitch(binding: SessionModelBinding, id: number, status: "pending" | "unknown" | "not-sent" | "rejected"): void {
+  settleNativeSwitch(binding: SessionModelBinding, id: number, status: "pending" | "unknown" | "not-sent" | "rejected", failureReason?: "catalog_changed"): void {
     const snapshot = this.getSnapshot(binding);
     if (snapshot.nativeSwitch?.id !== id) return;
     if (nativeSwitchSettled(snapshot.nativeSwitch.status)) return;
     if (status === "pending" && snapshot.nativeSwitch.status !== "sending" && snapshot.nativeSwitch.status !== "pending") return;
-    this.commit(binding, { ...snapshot, nativeSwitch: { ...snapshot.nativeSwitch, status } });
+    this.commit(binding, { ...snapshot, nativeSwitch: { ...snapshot.nativeSwitch, status, ...(failureReason && { failureReason }) } });
   }
 
   /** Retire one native switch begun under a viewer that is no longer
@@ -1251,7 +1258,10 @@ function reconcileNativeSwitch(request: NativeModelSwitchRequest | undefined, ca
   }
   const rejected = catalog.switchFacts.rejected;
   if (rejected && matches(rejected) && fresh(rejected) && owned(rejected)) {
-    return { nativeSwitch: { ...pending, status: rejected.failure === "native-refusal" ? "rejected" : "unknown" } };
+    return { nativeSwitch: {
+      ...pending, status: rejected.failure === "native-refusal" ? "rejected" : "unknown",
+      ...(rejected.modelNotFound && { failureReason: "model_not_found" as const }),
+    } };
   }
   const unconfirmed = catalog.switchFacts.unconfirmed;
   if (unconfirmed && matches(unconfirmed) && fresh(unconfirmed) && owned(unconfirmed)) {

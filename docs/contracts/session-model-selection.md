@@ -56,7 +56,7 @@ state from the requested value.
 `ChatProfileAddOnCapability` accepts an optional provider-neutral field:
 
 ```ts
-presentation?: { label?: string; title: string; readOnly: boolean; catalogWarning?: string };
+presentation?: { label?: string; title: string; readOnly: boolean; catalogWarning?: string; selectionError?: string };
 ```
 
 `ModelChip` displays the supplied human label and keeps the opaque ID for
@@ -190,7 +190,7 @@ For headed sessions, choices come from `modelCatalog.options` only when
 model-category select options only when `session/set_config_option` is
 offered. Legacy `availableModels` alone never grants a setter. Unavailable, unsupported, ambiguous or absent choices remain read-only. A
 native `globalDefaultRisk` and its original `note` survive the Python
-bridge unchanged, though per Owner's T-525 decision the UI omits the
+bridge unchanged, though per Operator's T-525 decision the UI omits the
 `/model` global-default warning from both the closed chip title and the open
 model picker.
 
@@ -244,12 +244,21 @@ already retained in the current catalog; no extra read is required.
 
 The daemon applies an idle switch immediately and queues a busy switch until
 verified idle. Lens sends the choice once and shows the chosen model and
-explicit effort without any lifecycle copy or warning in the picker or Brief.
+explicit effort while the request is pending.
 In-flight choices stay locked against duplicate dispatch. The chosen values
 are presentation only. Actual reported model and usage remain separate.
 
 A failed or uncertain mutation returns the picker to independently known model
-and effort. Internal outcome and retry fences remain distinct: an owned terminal
+and effort. The composer shows a short, accessible reason beside the picker,
+including in the open menu or phone sheet. The profile derives `selectionError`
+from the current lane’s own switch facts. A new pick or confirmation clears
+the previous outcome. Local gesture errors belong to that lane and attempt.
+Only safe, fixed messages reach the picker. An explicit pre-dispatch revision
+refusal from `configure_model` or `configure_option` carries the optional
+`refusalReason` value `catalog_changed` with rejected status, null method and
+error code -32602. Lens asks the user to reopen the picker and never resends.
+
+Internal outcome and retry fences remain distinct: an owned terminal
 `notSent` fact, or an owned legacy `rejected` fact with `model_command_not_sent`,
 allows an explicit new choice. If a sent step was already observed, an unsent
 later step is unconfirmed and must not be retried. Only correlated refusal from
@@ -372,7 +381,7 @@ levels follow in the order advertised. Sorting changes presentation only,
 never the advertised choices, labels, selected ID, or native offer.
 
 The closed chip names the current reasoning level after the model. Per
-Owner's T-525 decision, neither the closed chip tooltip (`presentation.title`)
+Operator's T-525 decision, neither the closed chip tooltip (`presentation.title`)
 nor the open model picker renders a global-default `/model` warning banner
 (`choiceNote` was removed); only status warnings (`catalogWarning`) keep the
 warning banner and chip icon.

@@ -34,7 +34,7 @@ function makeUpdate(patch: Partial<ActionItemUpdate> & { id: string; kind: Actio
   return {
     itemId: "item-1",
     findings: [],
-    author: "nimbus",
+    author: "navigator",
     source: "cli",
     auto: false,
     createdAt: Date.UTC(2026, 10, 25, 9, 58, 0),
@@ -63,10 +63,10 @@ describe("ActionBoardUpdates (second stage)", () => {
 
   it("renders newest-first log, shows latest 3 by default, and unfolds rest via N earlier", async () => {
     const entries: ActionItemUpdate[] = [
-      makeUpdate({ id: "u5", kind: "sent_to_review", body: "Round 2 sent to prism", author: "nimbus", createdAt: Date.now() - 120_000 }),
-      makeUpdate({ id: "u4", kind: "started", body: "Round 2 under way", author: "nimbus", createdAt: Date.now() - 1_800_000 }),
-      makeUpdate({ id: "u3", kind: "held", body: "Two wake-delay regressions", author: "prism", findings: ["Missing retry", "Stale cursor"], createdAt: Date.now() - 2_400_000 }),
-      makeUpdate({ id: "u2", kind: "passed", body: "Unit tests green", author: "prism", createdAt: Date.now() - 3_600_000 }),
+      makeUpdate({ id: "u5", kind: "sent_to_review", body: "Round 2 sent to peer", author: "navigator", createdAt: Date.now() - 120_000 }),
+      makeUpdate({ id: "u4", kind: "started", body: "Round 2 under way", author: "navigator", createdAt: Date.now() - 1_800_000 }),
+      makeUpdate({ id: "u3", kind: "held", body: "Two wake-delay regressions", author: "peer", findings: ["Missing retry", "Stale cursor"], createdAt: Date.now() - 2_400_000 }),
+      makeUpdate({ id: "u2", kind: "passed", body: "Unit tests green", author: "peer", createdAt: Date.now() - 3_600_000 }),
       makeUpdate({ id: "u1", kind: "note", body: "Initial investigation", author: "triage", createdAt: Date.now() - 7_200_000 }),
     ];
     const listUpdates = vi.fn(async () => ({ updates: entries }));
@@ -76,7 +76,7 @@ describe("ActionBoardUpdates (second stage)", () => {
       </LensRuntimeProvider>,
     );
 
-    expect(await screen.findByText("Round 2 sent to prism")).toBeTruthy();
+    expect(await screen.findByText("Round 2 sent to peer")).toBeTruthy();
     expect(screen.getByText("Round 2 under way")).toBeTruthy();
     expect(screen.getByText("Two wake-delay regressions")).toBeTruthy();
     expect(screen.queryByText("Unit tests green")).toBeNull();
@@ -89,7 +89,7 @@ describe("ActionBoardUpdates (second stage)", () => {
     expect(screen.getByText("Initial investigation")).toBeTruthy();
 
     const rows = screen.getAllByRole("listitem");
-    expect(rows[0]!.textContent).toContain("Round 2 sent to prism");
+    expect(rows[0]!.textContent).toContain("Round 2 sent to peer");
     expect(rows[4]!.textContent).toContain("Initial investigation");
 
     const collapseBtn = screen.getByRole("button", { name: /Show fewer/i });
@@ -107,7 +107,7 @@ describe("ActionBoardUpdates (second stage)", () => {
       makeUpdate({ id: "u6", kind: "blocked", body: "Entry blocked" }),
       makeUpdate({ id: "u7", kind: "note", body: "Entry note" }),
       makeUpdate({ id: "u8", kind: "status_change", body: "Status changed to In Review", auto: true, source: "auto", author: "" }),
-      makeUpdate({ id: "u9", kind: "assignee_change", body: "Assigned to prism", auto: true, source: "auto", author: "" }),
+      makeUpdate({ id: "u9", kind: "assignee_change", body: "Assigned to peer", auto: true, source: "auto", author: "" }),
     ];
     const listUpdates = vi.fn(async () => ({ updates: entries }));
     const { container } = render(
@@ -132,7 +132,7 @@ describe("ActionBoardUpdates (second stage)", () => {
         id: "u-held",
         kind: "held",
         body: "Two wake-delay regressions",
-        author: "prism",
+        author: "peer",
         findings: ["Wake timer resets on focus", "Retry queue drops third item"],
       }),
     ];
@@ -321,7 +321,7 @@ describe("ActionBoardUpdates (second stage)", () => {
         id: "u1",
         kind: "shipped",
         body: "Merged PR #42",
-        author: "nimbus",
+        author: "navigator",
         auto: false,
         createdAt: Date.now() - 300_000,
       },
@@ -363,16 +363,16 @@ describe("Open ticket section order and empty Discussion single-line collapse", 
     const discussion = (verdict?: string) => (
       <ActionBoardDiscussion presentation="card" label="Ticket comments"
         subject={{ kind: "task", taskId: item.id, title: item.title, alias: item.ref ?? null }}
-        review={{ roundRef: "r2", round: 2, reviewerId: "runner", verdict }} />
+        review={{ roundRef: "r2", round: 2, reviewerId: "tester", verdict }} />
     );
     const { rerender } = render(discussion());
     const field = await screen.findByPlaceholderText("Comment or @mention…");
     fireEvent.change(field, { target: { value: "PASS in a draft" } });
     expect(screen.queryByRole("article", { name: "Review note" })).toBeNull();
     rerender(discussion("PASS"));
-    expect(screen.getByRole("article", { name: "Review note" }).textContent).toContain("PASS · R2 · @runner");
+    expect(screen.getByRole("article", { name: "Review note" }).textContent).toContain("PASS · R2 · @tester");
     rerender(discussion("HOLD"));
-    expect(screen.getByRole("article", { name: "Review note" }).textContent).toContain("HOLD · R2 · @runner");
+    expect(screen.getByRole("article", { name: "Review note" }).textContent).toContain("HOLD · R2 · @tester");
     expect(screen.getByDisplayValue("PASS in a draft")).toBe(field);
   });
 
@@ -398,7 +398,7 @@ describe("Open ticket section order and empty Discussion single-line collapse", 
       item_id: parent.id,
       kind: "started",
       body: "Kickoff update",
-      author: "nimbus",
+      author: "navigator",
       source: "cli",
     });
 
@@ -438,7 +438,7 @@ describe("Open ticket section order and empty Discussion single-line collapse", 
     expect(subtasksEl.compareDocumentPosition(updatesEl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(updatesEl.compareDocumentPosition(discussionEl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
-    // A-135/A-136 (v27): an empty Discussion says "No comments yet" and its composer is always in view.
+    // A-135/A-136: an empty Discussion says "No comments yet" and its composer is always in view.
     expect(within(discussionEl.closest("section")!).getByText("No comments yet.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^Ask$/i })).toBeNull();
     expect(container.querySelector("textarea")?.closest("[hidden]")).toBeNull();

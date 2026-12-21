@@ -2,7 +2,7 @@
 // A message reference lands on its row even when the row is outside the
 // transcript's drawn window: the landing asks the transcript to reveal it
 // (its own row reveal), then marks it once drawn (found by hand in the review
-// copy, 2026-11-25: an older loaded message was not in the DOM).
+// copy, an older loaded message was not in the DOM).
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { ChatRowRevealContext } from "@/ui/features/chat/lens-copilot/revealChatRow";

@@ -10,7 +10,7 @@ import { allTargetsOf, resolveCommentRecipients } from "@/ui/features/comments/s
 import type { ReviewEntry, ReviewSendRoute, ReviewSentTo } from "./reviewTypes";
 import type { CommentEntry } from "@/runtime/types/comments";
 
-// T-1035 / T-981: Save never sends; the page's Send sends each note to its owner and mentions.
+// Save never sends; the page's Send sends each note to its owner and mentions.
 export const REVIEW_MENTION_HINT = "Mention @agent to route this note; Send sends all waiting notes";
 
 export function reviewMentionCandidates(
@@ -74,7 +74,7 @@ export function buildReviewMentionControl(
  * targets, in the order they are written. Uses strict `@` word-boundary
  * extraction (so emails like `a@b.com` never trigger a send) and an exact
  * case-insensitive label match. A name shared by several targets resolves only
- * when exactly one of them is a local roster agent (T-1172 r2: a project link
+ * when exactly one of them is a local roster agent (a project link
  * saved before a relaunch keeps the agent's old id, so the roster cannot shadow
  * it, yet the live agent is the one the operator means). Otherwise it is
  * ambiguous and never guessed.
@@ -111,7 +111,7 @@ export function resolveReviewMentionTarget(
 /**
  * The text a person typed in a saved review note: the stored body without the owner's lead
  * mention that Save adds (`withOwnerLead`), so the owner is reached only by its exact id,
- * never by name (T-981, Owner 12-10). `ownerLabel` is the owner's name as Save wrote it.
+ * never by name. `ownerLabel` is the owner's name as Save wrote it.
  */
 export function typedReviewText(body: string, ownerLabel: string | null | undefined): string {
   const label = ownerLabel?.trim();
@@ -228,7 +228,7 @@ function scanNoteMentions(
 }
 
 /**
- * Who a review note's newest sent comment went to, from its stored rows (T-981): every
+ * Who a review note's newest sent comment went to, from its stored rows: every
  * recipient Nexus accepted, in the order it was sent (owner first). The same data the comment
  * threads' "Sent to" line reads.
  */

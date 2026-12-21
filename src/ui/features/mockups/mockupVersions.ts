@@ -6,7 +6,7 @@ export type ParsedMockupVersion = Readonly<{
   tag: string;
   order: number;
   suffix: string;
-  /** T-1773: `<stem>-vN-edit-M.html` is edit M of version N (0: not an edit). */
+  /** `<stem>-vN-edit-M.html` is edit M of version N (0: not an edit). */
   edit: number;
 }>;
 

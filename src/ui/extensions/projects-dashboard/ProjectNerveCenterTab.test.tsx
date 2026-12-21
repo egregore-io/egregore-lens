@@ -75,9 +75,9 @@ const DOCS: Record<string, ProjectDocSummary[]> = {
   plans: [doc({ kind: "plans", slug: "v7-plan", title: "Nerve Center v7 build plan", owner: "triage", checklist_done: 3, checklist_total: 4, updated_at: NOW - 6 * 60_000 })],
   reports: [doc({ kind: "reports", slug: "report-24h", title: "24-hour report", owner: "triage", updated_at: NOW - 3 * 3_600_000 })],
   docs: [
-    doc({ kind: "docs", slug: "close-brief", title: "Close brief · Lens r8h.3", header: { section: "briefs", author: "Plank" }, updated_at: NOW - 12 * 60_000 }),
-    doc({ kind: "docs", slug: "glass", title: "Smoked glass token spec", section: "specs", owner: "quartz", updated_at: NOW - 4 * 60_000 }),
-    doc({ kind: "docs", slug: "c45", title: "C45 Agent identity claims", repo: "egregore-lens", owner: "Plank", updated_at: NOW - 5 * 86_400_000 }),
+    doc({ kind: "docs", slug: "close-brief", title: "Close brief · Lens r8h.3", header: { section: "briefs", author: "Planner" }, updated_at: NOW - 12 * 60_000 }),
+    doc({ kind: "docs", slug: "glass", title: "Smoked glass token spec", section: "specs", owner: "scribe", updated_at: NOW - 4 * 60_000 }),
+    doc({ kind: "docs", slug: "c45", title: "C45 Agent identity claims", repo: "egregore-lens", owner: "Planner", updated_at: NOW - 5 * 86_400_000 }),
   ],
   inbox: [],
 };
@@ -199,30 +199,30 @@ describe("Nerve Center home widgets (C-029 to C-036)", () => {
 
   it("says who writes here from owners, with the author header as the fallback", async () => {
     await renderHome();
-    expect(screen.getByLabelText("Who writes here").title).toBe("quartz, triage and 1 other write here");
+    expect(screen.getByLabelText("Who writes here").title).toBe("scribe, triage and 1 other write here");
   });
 
   it("names each page's file owner from the backend, the author only while no owner was set, nobody once cleared", async () => {
     const docs: Record<string, ProjectDocSummary[]> = {
       ...DOCS,
       docs: [
-        // File owner pulse wins over the header author.
-        doc({ kind: "docs", slug: "close-brief", title: "Close brief", header: { section: "briefs", author: "Plank" }, page_owner: "pulse", page_owner_source: "record", updated_at: NOW - 60_000 }),
+        // File owner partner wins over the header author.
+        doc({ kind: "docs", slug: "close-brief", title: "Close brief", header: { section: "briefs", author: "Planner" }, page_owner: "pilot", page_owner_source: "record", updated_at: NOW - 60_000 }),
         // Owner cleared: the header owner and author name nobody.
-        doc({ kind: "docs", slug: "glass", title: "Smoked glass", owner: "quartz", header: { author: "quartz" }, page_owner: null, page_owner_source: "none", updated_at: NOW - 2 * 60_000 }),
+        doc({ kind: "docs", slug: "glass", title: "Smoked glass", owner: "scribe", header: { author: "scribe" }, page_owner: null, page_owner_source: "none", updated_at: NOW - 2 * 60_000 }),
         // Never set: the author stands in.
-        doc({ kind: "docs", slug: "c45", title: "C45", repo: "egregore-lens", page_owner: "Plank", page_owner_source: "page_author", updated_at: NOW - 3 * 60_000 }),
+        doc({ kind: "docs", slug: "c45", title: "C45", repo: "egregore-lens", page_owner: "Planner", page_owner_source: "page_author", updated_at: NOW - 3 * 60_000 }),
       ],
     };
     listProjectDocsMock.mockImplementation(async (_projectId: string, kind: string) => ({ project_id: "p1", kind, docs: docs[kind] ?? [] }));
     await renderHome();
-    expect(screen.getByLabelText("Who writes here").title).toBe("pulse, Plank and 1 other write here");
+    expect(screen.getByLabelText("Who writes here").title).toBe("pilot, Planner and 1 other write here");
     const list = screen.getByRole("list", { name: "All pages" });
     const ownerOf = (title: string) =>
       within(list).getByText(title).closest("button")?.querySelector(".lens-nerve-owner")?.textContent ?? "";
-    expect(ownerOf("Close brief")).toBe("pulse");
+    expect(ownerOf("Close brief")).toBe("pilot");
     expect(ownerOf("Smoked glass")).toBe("");
-    expect(ownerOf("C45")).toBe("Plank");
+    expect(ownerOf("C45")).toBe("Planner");
   });
 
   it("shows Recently updated newest first, with section and age, and opens a page from it", async () => {
@@ -268,7 +268,7 @@ describe("Section landing (C-038) and the narrow section strip", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.queryByRole("region", { name: "Page collections" })).toBeNull();
     fireEvent.change(screen.getByRole("searchbox"), { target: { value: "close" } });
-    fireEvent.change(screen.getByLabelText("Author"), { target: { value: "Plank" } });
+    fireEvent.change(screen.getByLabelText("Author"), { target: { value: "Planner" } });
     fireEvent.change(screen.getByLabelText("Sort pages"), { target: { value: "Title A–Z" } });
     container.scrollTop = 75;
     fireEvent.click(screen.getByRole("button", { name: /Close brief/ }));
@@ -279,7 +279,7 @@ describe("Section landing (C-038) and the narrow section strip", () => {
     expect(container.scrollTop).toBe(75);
     expect(document.activeElement).toBe(restored);
     expect((screen.getByRole("searchbox") as HTMLInputElement).value).toBe("close");
-    expect((screen.getByLabelText("Author") as HTMLSelectElement).value).toBe("Plank");
+    expect((screen.getByLabelText("Author") as HTMLSelectElement).value).toBe("Planner");
     expect((screen.getByLabelText("Sort pages") as HTMLSelectElement).value).toBe("Title A–Z");
     fireEvent.click(screen.getByRole("button", { name: "Nerve Center" }));
     expect(screen.getByRole("region", { name: "Page collections" })).toBeTruthy();
@@ -329,7 +329,7 @@ describe("Section landing (C-038) and the narrow section strip", () => {
     expect(screen.getByText("1 page")).toBeTruthy();
     const rows = within(screen.getByRole("list", { name: "Briefs pages" })).getAllByRole("button");
     expect(rows[0].textContent).toContain("Close brief · Lens r8h.3");
-    expect(rows[0].textContent).toContain("Plank");
+    expect(rows[0].textContent).toContain("Planner");
     // No read state in this build: no read/new chip, never a guess.
     expect(rows[0].querySelector(".lens-nerve-read-chip")).toBeNull();
     fireEvent.click(rows[0]);
@@ -587,7 +587,7 @@ describe("New section (C-039) through the backend", () => {
       id, label, kind: "docs" as const, template, icon: null, hidden: false, source: "seeded" as const, created_by: "Lens", created_at: 1, page_count: 0,
     });
     const base = [seeded("briefs", "Briefs", "brief"), seeded("specs", "Specs", "design")];
-    const notes = { ...seeded("notes", "Notes", "runbook"), source: "project" as const, created_by: "Plank" };
+    const notes = { ...seeded("notes", "Notes", "runbook"), source: "project" as const, created_by: "Planner" };
     const readProjectSections = vi.fn(async () => ({ project_id: "p1", path: "/s.json", sections: added ? [...base, notes] : base }));
     const addProjectSection = vi.fn(async () => {
       added = true;
@@ -605,7 +605,7 @@ describe("New section (C-039) through the backend", () => {
     });
     expect(addProjectSection).toHaveBeenCalledWith("p1", { label: "Notes", template: "runbook" });
     await waitFor(() =>
-      expect(within(dialog.getByRole("list", { name: "Sections" })).getByRole("button", { name: /Notes/ }).textContent).toContain("made by Plank"),
+      expect(within(dialog.getByRole("list", { name: "Sections" })).getByRole("button", { name: /Notes/ }).textContent).toContain("made by Planner"),
     );
   });
 

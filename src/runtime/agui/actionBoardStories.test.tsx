@@ -128,7 +128,7 @@ describe("the project board's List by Stories", () => {
     expect(root().querySelector('[data-group="loose"]')!.querySelectorAll(".lens-abl-row")).toHaveLength(0);
   });
 
-  // Bravo's source hold (32dd21dd, P1): a repeat while a create is in flight
+  // Reviewer's source hold (32dd21dd, P1): a repeat while a create is in flight
   // sends nothing; one story, and the tickets stay in it.
   it("sends one write for a repeated Create story while the first is in flight", async () => {
     await openStories();

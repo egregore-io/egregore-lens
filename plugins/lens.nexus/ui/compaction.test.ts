@@ -35,11 +35,11 @@ function makeFakeCtx(): PluginContext {
 describe("NexusSessionStreamStore compaction state", () => {
   it("tracks active -> verified completed strictly correlated by (operationId, source)", () => {
     const store = new NexusSessionStreamStore();
-    store.bindRuntimeSession("prism", "s_prism");
+    store.bindRuntimeSession("inspector", "s_inspector");
 
     store.apply({
-      session: "prism",
-      runtimeSessionId: "s_prism",
+      session: "inspector",
+      runtimeSessionId: "s_inspector",
       op: "compaction_state",
       state: "active",
       compaction: {
@@ -50,18 +50,18 @@ describe("NexusSessionStreamStore compaction state", () => {
         startedAt: 1_700_000_000_000,
       },
     });
-    expect(store.getSnapshot("prism").compaction.active).toMatchObject({
+    expect(store.getSnapshot("inspector").compaction.active).toMatchObject({
       operationId: "cmp-1",
       phase: "started",
       source: "claude-hook",
       trigger: "auto",
     });
-    expect(store.getSnapshot("prism").compaction.lastCompleted).toBeNull();
+    expect(store.getSnapshot("inspector").compaction.lastCompleted).toBeNull();
 
     // Unmatched source fails closed
     store.apply({
-      session: "prism",
-      runtimeSessionId: "s_prism",
+      session: "inspector",
+      runtimeSessionId: "s_inspector",
       op: "compaction_state",
       state: "completed",
       compaction: {
@@ -72,13 +72,13 @@ describe("NexusSessionStreamStore compaction state", () => {
         durationMs: 10_000,
       },
     });
-    expect(store.getSnapshot("prism").compaction.active?.operationId).toBe("cmp-1");
-    expect(store.getSnapshot("prism").compaction.lastCompleted).toBeNull();
+    expect(store.getSnapshot("inspector").compaction.active?.operationId).toBe("cmp-1");
+    expect(store.getSnapshot("inspector").compaction.lastCompleted).toBeNull();
 
     // Unmatched operationId fails closed
     store.apply({
-      session: "prism",
-      runtimeSessionId: "s_prism",
+      session: "inspector",
+      runtimeSessionId: "s_inspector",
       op: "compaction_state",
       state: "completed",
       compaction: {
@@ -89,13 +89,13 @@ describe("NexusSessionStreamStore compaction state", () => {
         durationMs: 10_000,
       },
     });
-    expect(store.getSnapshot("prism").compaction.active?.operationId).toBe("cmp-1");
-    expect(store.getSnapshot("prism").compaction.lastCompleted).toBeNull();
+    expect(store.getSnapshot("inspector").compaction.active?.operationId).toBe("cmp-1");
+    expect(store.getSnapshot("inspector").compaction.lastCompleted).toBeNull();
 
     // Exact match transitions to lastCompleted
     store.apply({
-      session: "prism",
-      runtimeSessionId: "s_prism",
+      session: "inspector",
+      runtimeSessionId: "s_inspector",
       op: "compaction_state",
       state: "completed",
       compaction: {
@@ -108,8 +108,8 @@ describe("NexusSessionStreamStore compaction state", () => {
         durationMs: 72_000,
       },
     });
-    expect(store.getSnapshot("prism").compaction.active).toBeNull();
-    expect(store.getSnapshot("prism").compaction.lastCompleted).toMatchObject({
+    expect(store.getSnapshot("inspector").compaction.active).toBeNull();
+    expect(store.getSnapshot("inspector").compaction.lastCompleted).toMatchObject({
       operationId: "cmp-1",
       phase: "ended",
       durationMs: 72_000,
@@ -118,10 +118,10 @@ describe("NexusSessionStreamStore compaction state", () => {
 
   it("clears fail-closed without verified completion on cleared, runtime swap, and clearAllCompactions", () => {
     const store = new NexusSessionStreamStore();
-    store.bindRuntimeSession("prism", "s_prism_1");
+    store.bindRuntimeSession("inspector", "s_inspector_1");
     store.apply({
-      session: "prism",
-      runtimeSessionId: "s_prism_1",
+      session: "inspector",
+      runtimeSessionId: "s_inspector_1",
       op: "compaction_state",
       state: "active",
       compaction: { operationId: "cmp-a", phase: "started", source: "claude", trigger: "auto" },
@@ -129,43 +129,43 @@ describe("NexusSessionStreamStore compaction state", () => {
 
     // Explicit fail-closed clear
     store.apply({
-      session: "prism",
-      runtimeSessionId: "s_prism_1",
+      session: "inspector",
+      runtimeSessionId: "s_inspector_1",
       op: "compaction_state",
       state: "cleared",
       reason: "cancelled",
     });
-    expect(store.getSnapshot("prism").compaction).toEqual({ active: null, lastCompleted: null });
+    expect(store.getSnapshot("inspector").compaction).toEqual({ active: null, lastCompleted: null });
 
     // Runtime swap clears fail-closed
     store.apply({
-      session: "prism",
-      runtimeSessionId: "s_prism_1",
+      session: "inspector",
+      runtimeSessionId: "s_inspector_1",
       op: "compaction_state",
       state: "active",
       compaction: { operationId: "cmp-b", phase: "started", source: "claude" },
     });
-    store.bindRuntimeSession("prism", "s_prism_2");
-    expect(store.getSnapshot("prism").compaction).toEqual({ active: null, lastCompleted: null });
+    store.bindRuntimeSession("inspector", "s_inspector_2");
+    expect(store.getSnapshot("inspector").compaction).toEqual({ active: null, lastCompleted: null });
 
     // Disconnect (clearAllCompactions) clears fail-closed
     store.apply({
-      session: "prism",
-      runtimeSessionId: "s_prism_2",
+      session: "inspector",
+      runtimeSessionId: "s_inspector_2",
       op: "compaction_state",
       state: "active",
       compaction: { operationId: "cmp-c", phase: "started", source: "claude" },
     });
     store.clearAllCompactions();
-    expect(store.getSnapshot("prism").compaction).toEqual({ active: null, lastCompleted: null });
+    expect(store.getSnapshot("inspector").compaction).toEqual({ active: null, lastCompleted: null });
   });
 
   it("counts waiting queued/held commands only while compaction is active", () => {
     const store = new NexusSessionStreamStore();
-    store.bindRuntimeSession("prism", "s_prism");
+    store.bindRuntimeSession("inspector", "s_inspector");
     store.apply({
-      session: "prism",
-      runtimeSessionId: "s_prism",
+      session: "inspector",
+      runtimeSessionId: "s_inspector",
       op: "queue_snapshot",
       queueRevision: 2,
       queueSequence: 2,
@@ -177,47 +177,47 @@ describe("NexusSessionStreamStore compaction state", () => {
       ],
     });
     // Not compacting -> 0 waiting
-    expect(countWaitingMessagesDuringCompaction(store.getSnapshot("prism"))).toBe(0);
+    expect(countWaitingMessagesDuringCompaction(store.getSnapshot("inspector"))).toBe(0);
 
     store.apply({
-      session: "prism",
-      runtimeSessionId: "s_prism",
+      session: "inspector",
+      runtimeSessionId: "s_inspector",
       op: "compaction_state",
       state: "active",
       compaction: { operationId: "cmp-q", phase: "started", source: "claude", trigger: "auto" },
     });
-    expect(countWaitingMessagesDuringCompaction(store.getSnapshot("prism"))).toBe(2);
+    expect(countWaitingMessagesDuringCompaction(store.getSnapshot("inspector"))).toBe(2);
 
     // Dismissed command is excluded
-    store.dismissQueueCommand("prism", "c1");
+    store.dismissQueueCommand("inspector", "c1");
     expect(
-      countWaitingMessagesDuringCompaction(store.getSnapshot("prism"), (id) =>
-        store.isQueueCommandDismissed("prism", id),
+      countWaitingMessagesDuringCompaction(store.getSnapshot("inspector"), (id) =>
+        store.isQueueCommandDismissed("inspector", id),
       ),
     ).toBe(1);
 
     // Loss of queue authority MUST suppress cached waiting count
     store.apply({
-      session: "prism",
-      runtimeSessionId: "s_prism",
+      session: "inspector",
+      runtimeSessionId: "s_inspector",
       op: "queue_authority",
       available: false,
       phase: "events",
       error: "event page poll failed",
     });
-    expect(countWaitingMessagesDuringCompaction(store.getSnapshot("prism"))).toBe(0);
+    expect(countWaitingMessagesDuringCompaction(store.getSnapshot("inspector"))).toBe(0);
 
     // Restoring queue authority restores live waiting count
     store.apply({
-      session: "prism",
-      runtimeSessionId: "s_prism",
+      session: "inspector",
+      runtimeSessionId: "s_inspector",
       op: "queue_authority",
       available: true,
       seq: 5,
     });
     expect(
-      countWaitingMessagesDuringCompaction(store.getSnapshot("prism"), (id) =>
-        store.isQueueCommandDismissed("prism", id),
+      countWaitingMessagesDuringCompaction(store.getSnapshot("inspector"), (id) =>
+        store.isQueueCommandDismissed("inspector", id),
       ),
     ).toBe(1);
   });
@@ -230,11 +230,11 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
     const events = (
       stuckLaneFixture as unknown as { transcript: { events: NexusStreamRow[] } }
     ).transcript.events;
-    const laneKey = ui.sessionLaneKey("prism");
+    const laneKey = ui.sessionLaneKey("inspector");
     ui.sessionStream.seed(laneKey, events, false);
     ui.sessionStream.setFollowingHistory(laneKey, true);
 
-    const rows = ui.sessionConversationRows("prism", "Owner");
+    const rows = ui.sessionConversationRows("inspector", "Principal");
     const compactionRows = rows.filter((row) => row.channel === "compaction");
     expect(compactionRows.length).toBeGreaterThanOrEqual(1);
     expect(compactionRows[0]?.compaction).toMatchObject({
@@ -254,8 +254,8 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
     const contract = buildNexusChatContract({
       chatPlane: ctx.chatPlane!,
       mode: "session",
-      target: "prism",
-      operatorName: "Owner",
+      target: "inspector",
+      operatorName: "Principal",
       rows,
       inFlight: false,
       onSubmit: async () => {},
@@ -307,7 +307,7 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
       } as unknown as NexusStreamRow["evidence"],
     });
 
-    const laneKey = ui.sessionLaneKey("prism");
+    const laneKey = ui.sessionLaneKey("inspector");
     ui.sessionStream.seed(
       laneKey,
       [
@@ -335,7 +335,7 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
     );
     ui.sessionStream.setFollowingHistory(laneKey, true);
 
-    const rows = ui.sessionConversationRows("prism", "Owner");
+    const rows = ui.sessionConversationRows("inspector", "Principal");
     const compactionRows = rows.filter((row) => row.channel === "compaction");
     expect(compactionRows).toHaveLength(1);
     expect(compactionRows[0]?.compaction).toMatchObject({
@@ -381,11 +381,11 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
         },
       };
     });
-    const key = ui.sessionLaneKey("prism");
+    const key = ui.sessionLaneKey("inspector");
     ui.sessionStream.seed(key, events, false);
     ui.sessionStream.setFollowingHistory(key, true);
 
-    expect(ui.sessionConversationRows("prism", "Owner")).toMatchObject([
+    expect(ui.sessionConversationRows("inspector", "Principal")).toMatchObject([
       { channel: "compaction", compaction: { operationId, phase: "ended" } },
     ]);
     ui.dispose();
@@ -428,7 +428,7 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
       } as unknown as NexusStreamRow["evidence"],
     });
 
-    const laneKey = ui.sessionLaneKey("prism");
+    const laneKey = ui.sessionLaneKey("inspector");
     ui.sessionStream.seed(
       laneKey,
       [
@@ -491,7 +491,7 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
     );
     ui.sessionStream.setFollowingHistory(laneKey, true);
 
-    const rows = ui.sessionConversationRows("prism", "Owner");
+    const rows = ui.sessionConversationRows("inspector", "Principal");
     const compactionRows = rows.filter((row) => row.channel === "compaction");
     expect(compactionRows).toEqual([]);
     ui.dispose();
@@ -531,7 +531,7 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
       } as unknown as NexusStreamRow["evidence"],
     });
 
-    const laneKey = ui.sessionLaneKey("prism");
+    const laneKey = ui.sessionLaneKey("inspector");
     const page1 = [
       // Legacy A from source-a (auto)
       makeSavedDoc("ev-legacy-a-pre", 1, 1_700_000_000_000, {
@@ -584,7 +584,7 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
     });
     ui.sessionStream.setFollowingHistory(laneKey, true);
 
-    const rows = ui.sessionConversationRows("prism", "Owner");
+    const rows = ui.sessionConversationRows("inspector", "Principal");
     const compactionRows = rows.filter((row) => row.channel === "compaction");
     expect(compactionRows).toHaveLength(1);
     expect(compactionRows[0]?.compaction).toMatchObject({
@@ -630,7 +630,7 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
       } as unknown as NexusStreamRow["evidence"],
     });
 
-    const laneKey = ui.sessionLaneKey("prism");
+    const laneKey = ui.sessionLaneKey("inspector");
     // Seed an initial saved page at revision 1, then a non-adjacent newer page starting at revision 10
     // so historyBreaks marks ev-start (rev 10) with an unread history gap before it.
     const page1 = [
@@ -671,7 +671,7 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
     });
     ui.sessionStream.setFollowingHistory(laneKey, true);
 
-    const rows = ui.sessionConversationRows("prism", "Owner");
+    const rows = ui.sessionConversationRows("inspector", "Principal");
     expect(rows.map((r) => r.body)).toEqual([
       "Before gap",
       "Already drawn right after gap",
@@ -700,7 +700,7 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
       when,
       text: "",
       evidence: {
-        binding: { agentId: "a_beacon", gateway: "http://127.0.0.1:4100", sessionId: "s_beacon" },
+        binding: { agentId: "a_helper", gateway: "http://127.0.0.1:4100", sessionId: "s_helper" },
         recordingId: "rec_1",
         nativeVersion: { branchId: "main", fileIdentity: "file_1", revision: rev },
         entry: {
@@ -723,7 +723,7 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
       } as unknown as NexusStreamRow["evidence"],
     });
 
-    const laneKey = ui.sessionLaneKey("beacon");
+    const laneKey = ui.sessionLaneKey("helper");
     // Seed BOTH a legacy unkeyed thinking/compaction "pre" AND a canonical keyed kind="compaction" "started",
     // PLUS a live observer compaction row for the exact same compaction episode.
     ui.sessionStream.seed(
@@ -737,7 +737,7 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
           text: "",
         }),
         makeSavedDoc("ev-3", 3, 1_700_000_001_050, "compaction", {
-          operationId: "cmp-beacon-1",
+          operationId: "cmp-helper-1",
           source: "claude-hook",
           phase: "started",
           trigger: "manual",
@@ -749,14 +749,14 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
       session: laneKey,
       op: "upsert",
       row: {
-        id: "compaction:claude-hook:cmp-beacon-1",
-        occurrenceId: "compaction:claude-hook:cmp-beacon-1",
+        id: "compaction:claude-hook:cmp-helper-1",
+        occurrenceId: "compaction:claude-hook:cmp-helper-1",
         role: "system",
         channel: "compaction",
         when: 1_700_000_001_050,
         text: "",
         compaction: {
-          operationId: "cmp-beacon-1",
+          operationId: "cmp-helper-1",
           source: "claude-hook",
           phase: "started",
           trigger: "manual",
@@ -765,11 +765,11 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
       },
     });
 
-    const rows = ui.sessionConversationRows("beacon", "Owner");
+    const rows = ui.sessionConversationRows("helper", "Principal");
     const compactionRows = rows.filter((row) => row.channel === "compaction");
     expect(compactionRows).toHaveLength(1);
     expect(compactionRows[0]?.compaction).toMatchObject({
-      operationId: "cmp-beacon-1",
+      operationId: "cmp-helper-1",
       source: "claude-hook",
       phase: "started",
       trigger: "manual",
@@ -780,14 +780,14 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
       session: laneKey,
       op: "upsert",
       row: {
-        id: "compaction:claude-hook:cmp-beacon-1",
-        occurrenceId: "compaction:claude-hook:cmp-beacon-1",
+        id: "compaction:claude-hook:cmp-helper-1",
+        occurrenceId: "compaction:claude-hook:cmp-helper-1",
         role: "system",
         channel: "compaction",
         when: 1_700_000_012_000,
         text: "",
         compaction: {
-          operationId: "cmp-beacon-1",
+          operationId: "cmp-helper-1",
           source: "claude-hook",
           phase: "ended",
           trigger: "manual",
@@ -796,7 +796,7 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
         },
       },
     });
-    const afterEnd = ui.sessionConversationRows("beacon", "Owner").filter((row) => row.channel === "compaction");
+    const afterEnd = ui.sessionConversationRows("helper", "Principal").filter((row) => row.channel === "compaction");
     expect(afterEnd).toHaveLength(1);
     expect(afterEnd[0]?.compaction?.phase).toBe("ended");
     ui.dispose();
@@ -806,10 +806,10 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
     vi.useFakeTimers();
     try {
       const store = new NexusSessionStreamStore();
-      store.bindRuntimeSession("beacon", "s_beacon");
+      store.bindRuntimeSession("helper", "s_helper");
       store.apply({
-        session: "beacon",
-        runtimeSessionId: "s_beacon",
+        session: "helper",
+        runtimeSessionId: "s_helper",
         op: "compaction_state",
         state: "active",
         compaction: {
@@ -820,8 +820,8 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
         },
       });
       store.apply({
-        session: "beacon",
-        runtimeSessionId: "s_beacon",
+        session: "helper",
+        runtimeSessionId: "s_helper",
         op: "upsert",
         row: {
           id: "compaction:claude-hook:cmp-stuck",
@@ -837,14 +837,14 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
           },
         },
       });
-      expect(store.getSnapshot("beacon").compaction.active?.operationId).toBe("cmp-stuck");
+      expect(store.getSnapshot("helper").compaction.active?.operationId).toBe("cmp-stuck");
 
       vi.advanceTimersByTime(COMPACTION_STALE_TIMEOUT_MS - 1);
-      expect(store.getSnapshot("beacon").compaction.active?.operationId).toBe("cmp-stuck");
+      expect(store.getSnapshot("helper").compaction.active?.operationId).toBe("cmp-stuck");
 
       vi.advanceTimersByTime(1);
-      expect(store.getSnapshot("beacon").compaction).toEqual({ active: null, lastCompleted: null });
-      expect(store.getSnapshot("beacon").rows.has("compaction:claude-hook:cmp-stuck")).toBe(false);
+      expect(store.getSnapshot("helper").compaction).toEqual({ active: null, lastCompleted: null });
+      expect(store.getSnapshot("helper").rows.has("compaction:claude-hook:cmp-stuck")).toBe(false);
       store.dispose();
     } finally {
       vi.useRealTimers();
@@ -867,7 +867,7 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
       when,
       text: "",
       evidence: {
-        binding: { agentId: "a_beacon", gateway: "http://127.0.0.1:4100", sessionId: "s_beacon" },
+        binding: { agentId: "a_helper", gateway: "http://127.0.0.1:4100", sessionId: "s_helper" },
         recordingId: "rec_1",
         nativeVersion: { branchId: "main", fileIdentity: "file_1", revision: rev },
         entry: {
@@ -886,7 +886,7 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
       } as unknown as NexusStreamRow["evidence"],
     });
 
-    const laneKey = ui.sessionLaneKey("beacon");
+    const laneKey = ui.sessionLaneKey("helper");
     // Two distinct canonical operations with same source + manual trigger.
     ui.sessionStream.seed(
       laneKey,
@@ -908,7 +908,7 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
       false,
     );
 
-    const rows = ui.sessionConversationRows("beacon", "Owner");
+    const rows = ui.sessionConversationRows("helper", "Principal");
     const cmpRows = rows.filter((row) => row.channel === "compaction");
     expect(cmpRows).toHaveLength(2);
     expect(cmpRows.map((row) => row.compaction?.operationId)).toEqual(["op-a", "op-b"]);
@@ -934,14 +934,14 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
         },
       },
     });
-    const afterEndA = ui.sessionConversationRows("beacon", "Owner").filter((row) => row.channel === "compaction");
+    const afterEndA = ui.sessionConversationRows("helper", "Principal").filter((row) => row.channel === "compaction");
     expect(afterEndA).toHaveLength(2);
     expect(afterEndA[0]?.compaction).toMatchObject({ operationId: "op-a", phase: "ended" });
     expect(afterEndA[1]?.compaction).toMatchObject({ operationId: "op-b", phase: "started" });
 
     // Unkeyed compactions separated by an unread gap must never collapse across the gap,
     // and dropping a late duplicate with gapBefore keeps the divider at the gap boundary.
-    const noteLane = ui.sessionLaneKey("prism");
+    const unreadGapLane = ui.sessionLaneKey("inspector");
     const page1 = [
       makeSavedDoc("p-1", 1, 1_700_000_010_000, "text", { text: "First" }),
       makeSavedDoc("p-leg-1", 2, 1_700_000_011_000, "thinking", {
@@ -951,7 +951,7 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
         text: "",
       }),
     ];
-    ui.sessionStream.seed(noteLane, page1, false, 0, {
+    ui.sessionStream.seed(unreadGapLane, page1, false, 0, {
       hasBefore: false,
       beforeCursor: null,
       canonicalRowIds: page1.map((r) => r.id!),
@@ -967,17 +967,17 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
       }),
       makeSavedDoc("p-2", 11, 1_700_000_055_000, "text", { text: "After gap" }),
     ];
-    ui.sessionStream.seed(noteLane, page2, false, 0, {
+    ui.sessionStream.seed(unreadGapLane, page2, false, 0, {
       hasBefore: false,
       beforeCursor: null,
       canonicalRowIds: page2.map((r) => r.id!),
       headRootId: "root-gap",
       headRevision: 11,
     });
-    ui.sessionStream.setFollowingHistory(noteLane, true);
+    ui.sessionStream.setFollowingHistory(unreadGapLane, true);
 
-    const noteLaneRows = ui.sessionConversationRows("prism", "Owner");
-    const unreadGapLaneCompactions = noteLaneRows.filter((row) => row.channel === "compaction");
+    const unreadGapLaneRows = ui.sessionConversationRows("inspector", "Principal");
+    const unreadGapLaneCompactions = unreadGapLaneRows.filter((row) => row.channel === "compaction");
     expect(unreadGapLaneCompactions).toHaveLength(2);
     expect(unreadGapLaneCompactions[0]?.gapBefore).toBeFalsy();
     expect(unreadGapLaneCompactions[1]?.gapBefore).toBe(true);
@@ -1000,7 +1000,7 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
       when,
       text: "",
       evidence: {
-        binding: { agentId: "a_beacon", gateway: "http://127.0.0.1:4100", sessionId: "s_beacon" },
+        binding: { agentId: "a_helper", gateway: "http://127.0.0.1:4100", sessionId: "s_helper" },
         recordingId: "rec_1",
         nativeVersion: { branchId: "main", fileIdentity: "file_1", revision: rev },
         entry: {
@@ -1020,9 +1020,9 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
     });
 
     // 1) Contiguous window: legacy pre -> keyed start -> compatible legacy post MUST settle to "ended".
-    const witnessLane = ui.sessionLaneKey("beacon");
+    const contiguousLane = ui.sessionLaneKey("helper");
     ui.sessionStream.seed(
-      witnessLane,
+      contiguousLane,
       [
         makeSavedDoc("ev-1", 1, 1_700_000_000_000, "thinking", {
           status: "compaction",
@@ -1046,7 +1046,7 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
       false,
     );
     const upgradedRows = ui
-      .sessionConversationRows("beacon", "Owner")
+      .sessionConversationRows("helper", "Principal")
       .filter((row) => row.channel === "compaction");
     expect(upgradedRows).toHaveLength(1);
     expect(upgradedRows[0]?.compaction).toMatchObject({
@@ -1058,9 +1058,9 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
     });
 
     // 2) Purely keyed start (no prior legacy pre) -> unrelated legacy post MUST NOT settle it.
-    const noteLane = ui.sessionLaneKey("prism");
+    const keyedOnlyLane = ui.sessionLaneKey("inspector");
     ui.sessionStream.seed(
-      noteLane,
+      keyedOnlyLane,
       [
         makeSavedDoc("p-1", 1, 1_700_000_001_000, "compaction", {
           operationId: "cmp-keyed-only",
@@ -1078,7 +1078,7 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
       false,
     );
     const keyedOnlyRows = ui
-      .sessionConversationRows("prism", "Owner")
+      .sessionConversationRows("inspector", "Principal")
       .filter((row) => row.channel === "compaction");
     expect(keyedOnlyRows).toHaveLength(1);
     expect(keyedOnlyRows[0]?.compaction).toMatchObject({
@@ -1089,7 +1089,7 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
     // 3) Unread gap between upgraded start and legacy post MUST break legacy correlation.
     const gapCtx = makeFakeCtx();
     const gapUi = new NexusUi(gapCtx);
-    const gapLane = gapUi.sessionLaneKey("beacon");
+    const gapLane = gapUi.sessionLaneKey("helper");
     const beforeGap = [
       makeSavedDoc("g-1", 1, 1_700_000_000_000, "thinking", {
         status: "compaction",
@@ -1129,7 +1129,7 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
     });
     gapUi.sessionStream.setFollowingHistory(gapLane, true);
     const acrossGapRows = gapUi
-      .sessionConversationRows("beacon", "Owner")
+      .sessionConversationRows("helper", "Principal")
       .filter((row) => row.channel === "compaction");
     expect(acrossGapRows).toHaveLength(1);
     expect(acrossGapRows[0]?.compaction).toMatchObject({
@@ -1145,11 +1145,11 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
     vi.useFakeTimers();
     try {
       const store = new NexusSessionStreamStore();
-      store.bindRuntimeSession("beacon", "s_beacon");
-      store.apply({ session: "beacon", op: "turn_active", turnActive: true });
+      store.bindRuntimeSession("helper", "s_helper");
+      store.apply({ session: "helper", op: "turn_active", turnActive: true });
       store.apply({
-        session: "beacon",
-        runtimeSessionId: "s_beacon",
+        session: "helper",
+        runtimeSessionId: "s_helper",
         op: "compaction_state",
         state: "active",
         compaction: {
@@ -1160,8 +1160,8 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
         },
       });
       store.apply({
-        session: "beacon",
-        runtimeSessionId: "s_beacon",
+        session: "helper",
+        runtimeSessionId: "s_helper",
         op: "upsert",
         row: {
           id: "compaction:claude-hook:cmp-turn-proof",
@@ -1178,26 +1178,26 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
         },
       });
       // Observe a real turn end during active compaction.
-      store.apply({ session: "beacon", op: "turn_active", turnActive: false });
-      const beforeTimeout = store.getSnapshot("beacon");
+      store.apply({ session: "helper", op: "turn_active", turnActive: false });
+      const beforeTimeout = store.getSnapshot("helper");
       expect(beforeTimeout.turnEndRevision).toBeGreaterThan(0);
       const observedTurnEndRevision = beforeTimeout.turnEndRevision;
 
       vi.advanceTimersByTime(COMPACTION_STALE_TIMEOUT_MS);
-      const afterTimeout = store.getSnapshot("beacon");
+      const afterTimeout = store.getSnapshot("helper");
       expect(afterTimeout.compaction).toEqual({ active: null, lastCompleted: null });
       expect(afterTimeout.rows.has("compaction:claude-hook:cmp-turn-proof")).toBe(false);
       // Independent turn-end proof MUST survive stale display timeout untouched!
       expect(afterTimeout.turnEndRevision).toBe(observedTurnEndRevision);
 
       // Same check under native observation authority (liveIdleRevision).
-      store.bindRuntimeSession("prism", "s_prism");
+      store.bindRuntimeSession("inspector", "s_inspector");
       store.apply({
-        session: "prism",
-        runtimeSessionId: "s_prism",
+        session: "inspector",
+        runtimeSessionId: "s_inspector",
         op: "queue_snapshot",
         observation: {
-          sessionId: "s_prism",
+          sessionId: "s_inspector",
           state: "nativeOpen",
           owner: "harness",
           revision: 1,
@@ -1205,8 +1205,8 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
         },
       });
       store.apply({
-        session: "prism",
-        runtimeSessionId: "s_prism",
+        session: "inspector",
+        runtimeSessionId: "s_inspector",
         op: "compaction_state",
         state: "active",
         compaction: {
@@ -1217,24 +1217,24 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
         },
       });
       store.apply({
-        session: "prism",
-        runtimeSessionId: "s_prism",
+        session: "inspector",
+        runtimeSessionId: "s_inspector",
         op: "queue_snapshot",
         observation: {
-          sessionId: "s_prism",
+          sessionId: "s_inspector",
           state: "verifiedIdle",
           owner: "harness",
           revision: 2,
           steerCapability: "none",
         },
       });
-      const laneBeforeTimeout = store.getSnapshot("prism");
+      const laneBeforeTimeout = store.getSnapshot("inspector");
       expect(laneBeforeTimeout.turnEndRevision).toBeGreaterThan(0);
       const observedLiveIdleRevision = laneBeforeTimeout.nativeTurnEvidence?.liveIdleRevision ?? 0;
       expect(observedLiveIdleRevision).toBeGreaterThan(0);
 
       vi.advanceTimersByTime(COMPACTION_STALE_TIMEOUT_MS);
-      const laneAfterTimeout = store.getSnapshot("prism");
+      const laneAfterTimeout = store.getSnapshot("inspector");
       expect(laneAfterTimeout.compaction).toEqual({ active: null, lastCompleted: null });
       expect(laneAfterTimeout.turnEndRevision).toBe(laneBeforeTimeout.turnEndRevision);
       expect(laneAfterTimeout.nativeTurnEvidence?.liveIdleRevision).toBe(observedLiveIdleRevision);
@@ -1246,7 +1246,7 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
 
   it("keeps an operator request separate from a neighboring automatic or unlabelled compaction", () => {
     const ui = new NexusUi(makeFakeCtx());
-    const lane = ui.sessionLaneKey("prism");
+    const lane = ui.sessionLaneKey("inspector");
     ui.sessionStream.seed(lane, [
       { id: "request", role: "operator", when: 1, text: "/compact", settled: true },
       {
@@ -1267,7 +1267,7 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
         compaction: { operationId: "unlabelled", phase: "ended" },
       },
     ], false);
-    const rows = ui.sessionConversationRows("prism", "Owner");
+    const rows = ui.sessionConversationRows("inspector", "Principal");
     expect(rows.map((row) => row.body)).toContain("/compact");
     expect(rows.filter((row) => row.body === "/compact")).toHaveLength(2);
     const unlabelledRow = rows.find((row) => row.compaction?.operationId === "unlabelled");
@@ -1291,7 +1291,7 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
       when,
       text: "",
       evidence: {
-        binding: { agentId: "a_beacon", gateway: "http://127.0.0.1:4100", sessionId: "s_beacon" },
+        binding: { agentId: "a_helper", gateway: "http://127.0.0.1:4100", sessionId: "s_helper" },
         recordingId: "rec_1",
         nativeVersion: { branchId: "main", fileIdentity: "file_1", revision: rev },
         entry: {
@@ -1310,11 +1310,11 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
       } as unknown as NexusStreamRow["evidence"],
     });
 
-    const witnessLane = ui.sessionLaneKey("beacon");
+    const compactFoldLane = ui.sessionLaneKey("helper");
     const page1 = [
       makeSavedDoc("b-0", 1, 1_700_000_000_000, "text", { text: "Before gap" }),
     ];
-    ui.sessionStream.seed(witnessLane, page1, false, 0, {
+    ui.sessionStream.seed(compactFoldLane, page1, false, 0, {
       hasBefore: false,
       beforeCursor: null,
       canonicalRowIds: page1.map((r) => r.id!),
@@ -1349,16 +1349,16 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
       makeSavedDoc("b-6", 10, 1_700_000_030_000, "user_input", { text: "/compact" }),
       makeSavedDoc("b-7", 11, 1_700_000_031_000, "text", { text: "Still here" }),
     ];
-    ui.sessionStream.seed(witnessLane, page2, false, 0, {
+    ui.sessionStream.seed(compactFoldLane, page2, false, 0, {
       hasBefore: false,
       beforeCursor: null,
       canonicalRowIds: page2.map((r) => r.id!),
       headRootId: "root-fold",
       headRevision: 11,
     });
-    ui.sessionStream.setFollowingHistory(witnessLane, true);
+    ui.sessionStream.setFollowingHistory(compactFoldLane, true);
 
-    const rows = ui.sessionConversationRows("beacon", "Owner");
+    const rows = ui.sessionConversationRows("helper", "Principal");
     expect(rows.map((r) => ({ body: r.body, channel: r.channel ?? null, gapBefore: Boolean(r.gapBefore) }))).toEqual([
       { body: "Before gap", channel: null, gapBefore: false },
       { body: "", channel: "compaction", gapBefore: true },
@@ -1371,7 +1371,7 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
     expect(compactions[0]?.compaction).toMatchObject({ phase: "ended", trigger: "manual" });
 
     // Non-followingHistory mixed live+saved stream: bare /compact before affirmative manual compaction folds cleanly too.
-    const noteLane = ui.sessionLaneKey("prism");
+    const noteLane = ui.sessionLaneKey("inspector");
     ui.sessionStream.seed(
       noteLane,
       [
@@ -1387,7 +1387,7 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
       ],
       false,
     );
-    const noteLaneRows = ui.sessionConversationRows("prism", "Owner");
+    const noteLaneRows = ui.sessionConversationRows("inspector", "Principal");
     expect(noteLaneRows).toHaveLength(1);
     expect(noteLaneRows[0]).toMatchObject({
       channel: "compaction",
@@ -1413,7 +1413,7 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
       when,
       text: "",
       evidence: {
-        binding: { agentId: "a_beacon", gateway: "http://127.0.0.1:4100", sessionId: "s_beacon" },
+        binding: { agentId: "a_helper", gateway: "http://127.0.0.1:4100", sessionId: "s_helper" },
         recordingId: "rec_w",
         nativeVersion: { branchId: "main", fileIdentity: "file_w", revision: rev },
         entry: {
@@ -1432,7 +1432,7 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
       } as unknown as NexusStreamRow["evidence"],
     });
 
-    const witnessLane = ui.sessionLaneKey("beacon");
+    const witnessLane = ui.sessionLaneKey("helper");
     const page = [
       // 1. Exact witness match (started carries clientMessageId, ended omits it) -> folds cleanly.
       makeSavedDoc("w-1", 1, 1_700_000_001_000, "user_input", {
@@ -1497,7 +1497,7 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
     });
     ui.sessionStream.setFollowingHistory(witnessLane, true);
 
-    const rows = ui.sessionConversationRows("beacon", "Owner");
+    const rows = ui.sessionConversationRows("helper", "Principal");
     expect(
       rows.map((r) => ({
         body: r.body,

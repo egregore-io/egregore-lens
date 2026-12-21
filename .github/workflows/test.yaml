@@ -32,7 +32,7 @@ jobs:
         env:
           HOT_PATH_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          node --test scripts/check-hot-paths.test.cjs electron/rendererWatch.test.cjs tests/browser/renderer-perf.test.mjs
+          node --test scripts/check-hot-paths.test.cjs electron/rendererWatch.test.cjs electron/preload.test.cjs tests/browser/renderer-perf.test.mjs tests/browser/fleet-relaunch-gate.test.mjs tests/browser/workspace-rail-layout-gate.test.mjs tests/browser/action-board-scroll-gate.test.mjs
           node scripts/check-hot-paths.cjs
 
       - name: Verify the vim core artifact
@@ -41,7 +41,11 @@ jobs:
       - name: Install Playwright chromium
         run: npx playwright install --with-deps chromium
 
-      - name: Check production renderer budgets
+      # Builds dist, then runs the renderer budgets, the Workspace rail layout gate and
+      # the T-1936 phone stability gate (backgrounding, link taps, network faults, two
+      # devices, relay reconnect) on it. The phone gate runs in its own user + network
+      # namespace so tc netem can drop and slow packets on a private loopback.
+      - name: Check production renderer budgets, the Workspace rail layout and phone stability
         run: npm run test:renderer-perf
 
       - name: Typecheck + unit + app behavior suite

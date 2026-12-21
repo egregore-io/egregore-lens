@@ -7,7 +7,7 @@ from typing import ClassVar, Literal
 from pydantic import BaseModel
 
 # How the Electron bridge may carry a result whose text must not be silently
-# shortened (``lens.electron_bridge``; T-517). Not part of the wire shape.
+# shortened (``lens.electron_bridge``). Not part of the wire shape.
 #   "whole_or_marked": sent whole up to the bridge's whole-text ceiling; if it
 #       cannot be, the text is shortened, ``truncated`` becomes true and
 #       ``content_hash`` is dropped, so nothing treats it as the file.
@@ -138,7 +138,7 @@ class WorkspaceFileEditBeginResult(BaseModel):
     ``text`` is the strict UTF-8 decode of the full bytes with any BOM removed;
     it is the edit's baseline, unlike the lossy ``read_workspace_file`` preview.
     It crosses the Electron bridge whole or not at all: a shortened baseline
-    would be saved over the file's tail (T-517).
+    would be saved over the file's tail.
     """
 
     lens_transport: ClassVar[LensTransport] = "whole_or_refused"
@@ -217,7 +217,7 @@ class WorkspaceFileEditSaveResult(BaseModel):
     sha256: str | None = None
 
 
-# --- Binary workspace file edit (C30 binary-safe seam, 50 MiB cap: T-584 / T-519) ---
+# --- Binary workspace file edit (C30 binary-safe seam, 50 MiB cap) ---
 
 
 class BeginWorkspaceBinaryFileEditArgs(BaseModel):

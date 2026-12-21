@@ -11,6 +11,14 @@ function state(payload: unknown = headed) {
   return store;
 }
 
+function feedback(store: NexusSessionModelState) {
+  const readSnapshot = () => store.getSnapshot(binding);
+  return createNexusSessionModelProfile({
+    snapshot: readSnapshot(), readSnapshot, refreshCatalog: async () => readSnapshot(),
+    setDesired: () => false, configureNative: async () => {},
+  }).presentation?.selectionError;
+}
+
 describe("native model switch authority and confirmation", () => {
   it("uses only native advertised headed choices and preserves the global-default caveat", () => {
     const snapshot = state().getSnapshot(binding);
@@ -83,6 +91,7 @@ describe("native model switch authority and confirmation", () => {
     // The rejection was already read, but only the direct receipt owns it.
     store.bindNativeMutationReceipt(binding,request.id,receipt);
     expect(store.getSnapshot(binding).nativeSwitch?.status).toBe("rejected");
+    expect(feedback(store)).toMatch(/model not found/i);
     expect(store.beginNativeSwitch(binding, store.getSnapshot(binding).acpCatalog!.choices[0]!)).not.toBeNull();
   });
 
@@ -107,6 +116,7 @@ describe("native model switch authority and confirmation", () => {
       setDesired: () => false, configureNative: async () => {},
     });
     expect(profile.presentation?.label).toBe("Opus");
+    expect(feedback(store)).toMatch(/not sent/i);
     expect(profile.activeModel?.provider).toBe("claude-opus-4-1");
     expect(profile.presentation?.catalogWarning).toBeUndefined();
     expect(profile.presentation?.readOnly).toBe(false);
@@ -118,8 +128,9 @@ describe("native model switch authority and confirmation", () => {
       snapshot: readSnapshot(), readSnapshot, refreshCatalog: async () => readSnapshot(),
       setDesired: () => false, configureNative: async () => {},
     });
-    expect(offlineProfile.presentation?.label).toBeUndefined();
-    expect(offlineProfile.presentation?.catalogWarning).toBe("The session model catalog request failed.");
+    // A failed read keeps the last good catalog: the label stays, with no chip warning.
+    expect(offlineProfile.presentation?.label).toBe("Opus");
+    expect(offlineProfile.presentation?.catalogWarning).toBeUndefined();
     store.replaceCatalog(binding, headed);
     expect(store.beginNativeSwitch(binding, readSnapshot().acpCatalog!.choices[0]!)).not.toBeNull();
   });
@@ -176,7 +187,9 @@ describe("native model switch authority and confirmation", () => {
     });
     store.replaceCatalog(binding, catalog({ ...own, requestId: 8, observedAt: 40 }));
     expect(store.getSnapshot(binding).nativeSwitch?.status).toBe("pending");
+    expect(feedback(store)).toBeUndefined();
     store.replaceCatalog(binding, catalog({ ...own, observedAt: 41 }));
+    expect(feedback(store)).toMatch(/unconfirmed/i);
     expect(store.getSnapshot(binding).nativeSwitch?.status).toBe("unknown");
   });
 

@@ -1,4 +1,4 @@
-// LIVE nexus messaging verification (Owner ruling, 2026-07-11).
+// LIVE nexus messaging verification (Operator ruling).
 //
 // The app is booted NORMALLY (`npm run electron:dev`, normal gateway discovery
 // to the LIVE daemon) with the script's own opt-in CDP knob

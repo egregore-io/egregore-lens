@@ -21,7 +21,7 @@ import { useGlobalAguiBridge } from "@/stores/session/sessions/runtime/useGlobal
 import { DecisionDiscussion } from "./DecisionDiscussion";
 
 /**
- * Owner 12-10: no sticky membership. The Send names who this one comment goes to and
+ *: no sticky membership. The Send names who this one comment goes to and
  * never claims anyone "will receive later comments on this thread" (the retired join hover).
  */
 function plainSend<T extends HTMLElement>(send: T, names: string): T {
@@ -32,7 +32,7 @@ function plainSend<T extends HTMLElement>(send: T, names: string): T {
 
 const backend = createFakeActionItemsBackend();
 
-// A decision's owner is the project manager (Owner 12-10): every comment goes to them.
+// A decision's owner is the project manager: every comment goes to them.
 const SEND_TO_PM = "Send to triage";
 
 const COORDINATOR: CommentDeliveryTarget = {
@@ -244,7 +244,7 @@ describe("DecisionDiscussion: the thread panel", () => {
     expect(target.linkId).toBe(COORDINATOR.linkId);
     expect(JSON.parse(message.text)).toMatchObject({
       type: "message-thread", source: "action-board",
-      // Owner 12-10: the owner's @name leads the comment sent to them ("@triage I need this to change").
+      //: the owner's @name leads the comment sent to them ("@manager I need this to change").
       payload: { id: `${decision.ref}/TH-1`, type: "decision", seq: 0, content: "@triage Please weigh in" },
     });
     expect(message.key).toMatch(/^lens-comment:/);

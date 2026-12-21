@@ -1,4 +1,4 @@
-"""T-1747: each project's own mock-ups folder, and `lens projects mockups path|new`.
+"""each project's own mock-ups folder, and `lens projects mockups path|new`.
 
 Every test uses tmp_path for the data home and the UI-cache DB; nothing touches a
 real Lens.
@@ -86,18 +86,18 @@ def test_new_creates_topic_folder_with_owner_and_is_idempotent(data_home: Path):
     from lens.domains.projects.mockups import project_mockups_new
 
     project_id = _project()
-    first = project_mockups_new(project_id, "t1747-project-folder", "Maintainer")
+    first = project_mockups_new(project_id, "t1747-project-folder", "Orator")
     folder = data_home / "projects" / project_id / "mockups" / "t1747-project-folder-mockups"
     assert first.path == str(folder.resolve())
     assert first.created is True
-    assert (folder / ".mockup-owner").read_text(encoding="utf-8") == "Maintainer\n"
+    assert (folder / ".mockup-owner").read_text(encoding="utf-8") == "Orator\n"
 
     (folder / "page.html").write_text("<p>keep</p>", encoding="utf-8")
     again = project_mockups_new(project_id, "t1747-project-folder-mockups", "Someone Else")
     assert again.path == first.path
     assert again.created is False
-    assert again.owner == "Maintainer"
-    assert (folder / ".mockup-owner").read_text(encoding="utf-8") == "Maintainer\n"
+    assert again.owner == "Orator"
+    assert (folder / ".mockup-owner").read_text(encoding="utf-8") == "Orator\n"
     assert (folder / "page.html").read_text(encoding="utf-8") == "<p>keep</p>"
 
 
@@ -107,7 +107,7 @@ def test_new_refuses_a_bad_topic(data_home: Path, topic: str):
 
     project_id = _project()
     with pytest.raises(ValueError, match="bad topic"):
-        project_mockups_new(project_id, topic, "Maintainer")
+        project_mockups_new(project_id, topic, "Orator")
     assert list((data_home / "projects" / project_id / "mockups").iterdir()) == []
 
 
@@ -162,10 +162,10 @@ def test_cli_path_and_new_accept_id_or_name(data_home: Path):
     assert _cli(["projects", "mockups", "path", project_id], client) == f"{root}\n"
     assert _cli(["projects", "mockups", "path", "mockup home"], client) == f"{root}\n"
 
-    out = _cli(["projects", "mockups", "new", "Mockup Home", "t1754-integrations", "--owner", "Maintainer"], client)
+    out = _cli(["projects", "mockups", "new", "Mockup Home", "t1754-integrations", "--owner", "Orator"], client)
     assert out == f"{root / 't1754-integrations-mockups'}\n"
-    assert (root / "t1754-integrations-mockups" / ".mockup-owner").read_text(encoding="utf-8") == "Maintainer\n"
-    assert _cli(["projects", "mockups", "new", project_id, "t1754-integrations", "--owner", "Maintainer"], client) == out
+    assert (root / "t1754-integrations-mockups" / ".mockup-owner").read_text(encoding="utf-8") == "Orator\n"
+    assert _cli(["projects", "mockups", "new", project_id, "t1754-integrations", "--owner", "Orator"], client) == out
 
 
 def test_cli_refuses_a_bad_topic_before_contacting_lens(capsys: pytest.CaptureFixture[str]):

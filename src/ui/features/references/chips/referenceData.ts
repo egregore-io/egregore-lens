@@ -53,7 +53,7 @@ const UNAVAILABLE_TTL_MS = 15_000;
 /**
  * Cap concurrent reference/chip bridge probes so passive chip resolution in a
  * long chat never saturates Electron's 96-slot PendingInvokeRegistry or
- * starves interactive board writes and chat commands (T-662).
+ * starves interactive board writes and chat commands.
  */
 export const REFERENCE_MAX_CONCURRENT_LOADS = 2;
 /** The cache's bounds: at most this many answers and this many (estimated) bytes. */
@@ -344,7 +344,7 @@ export function invalidateReferenceData(prefixes: readonly string[]): void {
   }
   // Small sets (and headless tests) refresh synchronously; large caches chunk
   // active-subscriber notifications across animation frames so a board burst
-  // never causes a multi-second synchronous redraw stall (T-1909).
+  // never causes a multi-second synchronous redraw stall.
   const SYNC_CHUNK_LIMIT = 24;
   if (
     matching.length <= SYNC_CHUNK_LIMIT ||
@@ -393,59 +393,241 @@ export function invalidateReferenceData(prefixes: readonly string[]): void {
   drainChunk();
 }
 
-// Re-read ticket and decision chips when their board changes.
-// Coalesce burst events within a single frame so rapid link/board updates while
-// opening a popover never trigger repeated full-cache invalidation storms (T-1909).
+// Re-read or patch ticket and decision chips when their board changes.
+// Coalesce burst events within a single frame so rapid link/board updates never
+// trigger full-cache invalidation storms or abort unrelated lookups.
+type PendingStatusPatch = {
+  ids: string[];
+  status: string;
+  title?: string;
+  owner?: string | null;
+};
+
+function nonEmptyString(value: unknown): string | null {
+  return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
+}
+
+function collectEventIdentifiers(detail: Record<string, unknown>): string[] {
+  const found: string[] = [];
+  for (const field of [
+    "id",
+    "item_id",
+    "itemId",
+    "itemRef",
+    "item_ref",
+    "ref",
+    "decisionId",
+    "decision_id",
+    "decisionRef",
+    "decision_ref",
+  ]) {
+    const val = nonEmptyString(detail[field]);
+    if (val && !found.includes(val)) found.push(val);
+  }
+  return found;
+}
+
+function entryMatchesIdentifier(key: string, entry: Entry | undefined, idOrRef: string): boolean {
+  if (key.endsWith(`:${idOrRef}`)) return true;
+  if (!entry || entry.state.status !== "ready") return false;
+  const data = entry.state.data;
+  if (!data || typeof data !== "object") return false;
+  const record = data as {
+    kind?: unknown;
+    task?: { id?: unknown; ref?: unknown } | null;
+    decision?: { id?: unknown; ref?: unknown } | null;
+  };
+  if (record.kind === "task" && record.task) {
+    return record.task.id === idOrRef || record.task.ref === idOrRef;
+  }
+  if (record.kind === "decision" && record.decision) {
+    return record.decision.id === idOrRef || record.decision.ref === idOrRef;
+  }
+  return false;
+}
+
+function patchCachedTicketStatus(key: string, patch: PendingStatusPatch): boolean {
+  const entry = entries.get(key);
+  if (!entry || entry.state.status !== "ready") return false;
+  const data = entry.state.data;
+  if (!data || typeof data !== "object") return false;
+  const record = data as { kind?: unknown; task?: Record<string, unknown> | null };
+  if (record.kind !== "task" || !record.task) return false;
+  // Abort any pre-change in-flight lookup so an older read cannot overwrite the
+  // pushed status transition.
+  const flight = flights.get(key);
+  if (flight) {
+    flights.delete(key);
+    flight.cancelled = true;
+    flight.controller.abort();
+    if (!flight.started) removeFromQueues(flight);
+  }
+  const nextTask: Record<string, unknown> = {
+    ...record.task,
+    status: patch.status,
+  };
+  if (patch.title !== undefined) nextTask.title = patch.title;
+  if (patch.owner !== undefined) nextTask.owner = patch.owner;
+  putEntry(
+    key,
+    { status: "ready", data: { ...record, task: nextTask } },
+    entry.ttl,
+    entry.dropOnClose,
+  );
+  return true;
+}
+
 function listenForChanges() {
   if (listening || typeof window === "undefined") return;
   listening = true;
   let pendingRaf = 0;
   let pendingFull = false;
-  const pendingItemIds = new Set<string>();
+  const pendingRefreshIds = new Set<string>();
+  const pendingDeletedIds = new Set<string>();
+  const pendingStatusPatches: PendingStatusPatch[] = [];
   const flush = () => {
     pendingRaf = 0;
     const full = pendingFull;
-    const ids = [...pendingItemIds];
+    const refreshIds = [...pendingRefreshIds];
+    const deletedIds = new Set(pendingDeletedIds);
+    const statusPatches = pendingStatusPatches.splice(0, pendingStatusPatches.length);
     pendingFull = false;
-    pendingItemIds.clear();
-    if (full || ids.length === 0) {
+    pendingRefreshIds.clear();
+    pendingDeletedIds.clear();
+    if (full) {
       invalidateReferenceData(["ref:"]);
       return;
     }
-    // Invalidate matching item ref keys when a board event names a specific ticket/decision id.
-    const matchingKeys: string[] = [];
-    for (const key of new Set([...entries.keys(), ...flights.keys()])) {
-      if (!key.startsWith("ref:")) continue;
-      if (ids.some((id) => key.includes(id))) matchingKeys.push(key);
+
+    const allRefKeys = [...new Set([...entries.keys(), ...flights.keys()])].filter((key) =>
+      key.startsWith("ref:"),
+    );
+    const patchedKeys = new Set<string>();
+    const keysToRefresh = new Set<string>();
+
+    // 1. Apply status transitions directly in place (0 RPCs, single-chip notify).
+    for (const patch of statusPatches) {
+      for (const key of allRefKeys) {
+        if (!patch.ids.some((id) => entryMatchesIdentifier(key, entries.get(key), id))) continue;
+        if (patch.ids.some((id) => deletedIds.has(id))) {
+          keysToRefresh.add(key);
+          continue;
+        }
+        if (patchCachedTicketStatus(key, patch)) {
+          patchedKeys.add(key);
+        } else if (flights.has(key) || entries.has(key)) {
+          keysToRefresh.add(key);
+        }
+      }
     }
-    if (matchingKeys.length > 0) {
+
+    // 2. Targeted re-read for non-status item/decision updates (matched by alias OR UUID).
+    if (refreshIds.length > 0) {
+      for (const key of allRefKeys) {
+        const entry = entries.get(key);
+        const matchedDelete = [...deletedIds].some((id) =>
+          entryMatchesIdentifier(key, entry, id),
+        );
+        // An in-flight lookup whose UUID is not yet cached cannot be proven
+        // distinct from a deleted item; abort & re-read it so a pre-delete
+        // response can never land as ready.
+        const unknownInFlightOnDelete =
+          deletedIds.size > 0 && flights.has(key) && (!entry || entry.state.status !== "ready");
+        if (patchedKeys.has(key) && !matchedDelete) continue;
+        if (
+          unknownInFlightOnDelete ||
+          refreshIds.some((id) => entryMatchesIdentifier(key, entry, id))
+        ) {
+          keysToRefresh.add(key);
+        }
+      }
+    }
+
+    if (keysToRefresh.size > 0) {
       for (const hook of invalidateHooks) hook(["ref:"]);
-      for (const key of matchingKeys) refreshReferenceData(key);
-    } else {
-      invalidateReferenceData(["ref:"]);
+      for (const key of keysToRefresh) refreshReferenceData(key);
     }
+  };
+  const scheduleFlush = (immediate = false) => {
+    if (immediate || typeof window.requestAnimationFrame !== "function") {
+      if (pendingRaf && typeof window.cancelAnimationFrame === "function") {
+        window.cancelAnimationFrame(pendingRaf);
+        pendingRaf = 0;
+      }
+      flush();
+      return;
+    }
+    if (!pendingRaf) pendingRaf = window.requestAnimationFrame(flush);
   };
   window.addEventListener(LENS_ACTION_ITEMS_REFRESH_EVENT, (event: Event) => {
     const detail =
       event instanceof CustomEvent && event.detail && typeof event.detail === "object"
         ? (event.detail as Record<string, unknown>)
         : null;
-    const itemId =
-      typeof detail?.id === "string" && detail.id.trim()
-        ? detail.id.trim()
-        : typeof detail?.item_id === "string" && detail.item_id.trim()
-          ? detail.item_id.trim()
-          : null;
-    if (!itemId || detail?.resync === true) {
+    if (!detail || detail.resync === true) {
       pendingFull = true;
-    } else {
-      pendingItemIds.add(itemId);
+      scheduleFlush();
+      return;
     }
-    if (typeof window.requestAnimationFrame === "function") {
-      if (!pendingRaf) pendingRaf = window.requestAnimationFrame(flush);
-    } else {
-      flush();
+    const kind = nonEmptyString(detail.kind);
+    const rawId = nonEmptyString(detail.id);
+    // Ignore Jira sync chatter and pure metadata/track/column reorders that
+    // cannot change any ticket or decision chip.
+    if (detail.jira === true || kind === "jira" || (rawId !== null && rawId.startsWith("jira:"))) {
+      return;
     }
+    if (kind === "track") {
+      return;
+    }
+    if (kind === "column") {
+      const rewritten = typeof detail.rewrittenTaskCount === "number" ? detail.rewrittenTaskCount : 0;
+      const moved = typeof detail.movedTaskCount === "number" ? detail.movedTaskCount : 0;
+      if (rewritten > 0 || moved > 0) {
+        pendingFull = true;
+        scheduleFlush();
+      }
+      return;
+    }
+
+    const ids = collectEventIdentifiers(detail);
+    if (ids.length === 0) {
+      pendingFull = true;
+      scheduleFlush();
+      return;
+    }
+
+    if (detail.deleted === true) {
+      for (const id of ids) {
+        pendingDeletedIds.add(id);
+        pendingRefreshIds.add(id);
+      }
+      scheduleFlush(true);
+      return;
+    }
+
+    const after =
+      detail.after && typeof detail.after === "object"
+        ? (detail.after as Record<string, unknown>)
+        : null;
+    const nextStatus = after ? nonEmptyString(after.status) : null;
+    if (nextStatus) {
+      const title = nonEmptyString(detail.title) ?? undefined;
+      const owner =
+        after && "owner" in after
+          ? (typeof after.owner === "string" ? after.owner : null)
+          : undefined;
+      pendingStatusPatches.push({
+        ids,
+        status: nextStatus,
+        ...(title !== undefined ? { title } : {}),
+        ...(owner !== undefined ? { owner } : {}),
+      });
+      scheduleFlush();
+      return;
+    }
+
+    for (const id of ids) pendingRefreshIds.add(id);
+    scheduleFlush();
   });
 }
 

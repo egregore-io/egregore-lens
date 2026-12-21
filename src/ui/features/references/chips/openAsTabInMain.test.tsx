@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-910 r2 (Owner, item 4): an ordinary open replaces main's one thing; the
+// (Operator, item 4): an ordinary open replaces main's one thing; the
 // explicit way to tab something in is the right-click "Open as tab in main".
 // A ticket chip's menu offers it; it adds the ticket beside main's one thing
 // (main = [chat, ticket]) and the pane's strip shows. Real layout store.
@@ -22,7 +22,7 @@ vi.mock("@/stores/extensions/extensionStore", async (original) => ({
   }],
 }));
 
-const task = { id: "task-242", ref: "T-242", title: "Message refused", description: "", status: "in_review", assignee: { type: "profile", id: "nimbus" }, project: "Nexus", egregoreProjectId: "p1", updatedAt: 0 };
+const task = { id: "task-242", ref: "T-242", title: "Message refused", description: "", status: "in_review", assignee: { type: "profile", id: "navigator" }, project: "Nexus", egregoreProjectId: "p1", updatedAt: 0 };
 
 let port: ReturnType<typeof useLayoutPort> | null = null;
 function Probe() {
@@ -80,7 +80,7 @@ describe("a ticket chip's Open as tab in main", () => {
   });
 });
 
-// T-910 r2.1 (item 5, Timber): "Open as tab in main" on a thing that is open
+// (item 5, Sender): "Open as tab in main" on a thing that is open
 // in a floating window brings that same instance into main as a tab.
 describe("Open as tab in main brings a floating target into main", () => {
   it("the floating instance joins main as a tab, same id, no longer floating", () => {

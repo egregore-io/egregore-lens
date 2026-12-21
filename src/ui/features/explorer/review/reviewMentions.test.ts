@@ -25,17 +25,17 @@ const candidates: MentionCandidate[] = [
 ];
 
 const workerOps: MentionCandidate = {
-  key: "agent-bravo-ops",
-  label: "bravo.ops",
-  seed: "bravo-ops",
+  key: "agent-bot-ops",
+  label: "bot.ops",
+  seed: "bot-ops",
   pm: false,
   projectId: "proj-1",
 };
 
 const qualifiedWorkerOps: MentionCandidate = {
-  key: "agent-bravo-ops-box",
-  label: "bravo.ops@agent-box",
-  seed: "bravo-ops-box",
+  key: "agent-bot-ops-box",
+  label: "bot.ops@agent-box",
+  seed: "bot-ops-box",
   pm: false,
   projectId: "proj-1",
 };
@@ -68,37 +68,37 @@ describe("extractNoteMentions", () => {
   it("extracts fallback bare mentions after whitespace or opening punctuation", () => {
     expect(
       extractNoteMentions(
-        [{ body: "@alice and (@bravo) plus (@Triage Chen)" }],
+        [{ body: "@alice and (@bot) plus (@Triage Chen)" }],
         candidates,
       ),
     ).toEqual([
       { label: "Triage Chen", seed: "triage-chen", projectId: "proj-1" },
       { label: "alice", seed: "alice", projectId: null },
-      { label: "bravo", seed: "bravo", projectId: null },
+      { label: "bot", seed: "bot", projectId: null },
     ]);
   });
 
   it("does not promote a qualified handle @worker.ops@agent-box to local @worker.ops before or after delayed roster load", () => {
-    const entries = [{ body: "Check @bravo.ops@agent-box please" }];
+    const entries = [{ body: "Check @bot.ops@agent-box please" }];
     // Before delayed roster loads (empty candidates)
     expect(extractNoteMentions(entries, [])).toEqual([]);
-    // After delayed roster loads with local bravo.ops
+    // After delayed roster loads with local reviewer.ops
     expect(extractNoteMentions(entries, [workerOps])).toEqual([]);
     // Exact candidate match succeeds
     expect(extractNoteMentions(entries, [workerOps, qualifiedWorkerOps])).toEqual([
-      { label: "bravo.ops@agent-box", seed: "bravo-ops-box", projectId: "proj-1" },
+      { label: "bot.ops@agent-box", seed: "bot-ops-box", projectId: "proj-1" },
     ]);
   });
 
   it("strips trailing sentence periods in fallback mentions while still rejecting dotted qualified or double-dot tokens", () => {
-    expect(extractNoteMentions([{ body: "Ping @bravo." }], [])).toEqual([
-      { label: "bravo", seed: "bravo", projectId: null },
+    expect(extractNoteMentions([{ body: "Ping @bot." }], [])).toEqual([
+      { label: "bot", seed: "bot", projectId: null },
     ]);
-    expect(extractNoteMentions([{ body: "Ping @bravo.ops." }], [])).toEqual([
-      { label: "bravo.ops", seed: "bravo.ops", projectId: null },
+    expect(extractNoteMentions([{ body: "Ping @bot.ops." }], [])).toEqual([
+      { label: "bot.ops", seed: "bot.ops", projectId: null },
     ]);
-    expect(extractNoteMentions([{ body: "Ping @bravo.ops@agent-box." }], [])).toEqual([]);
-    expect(extractNoteMentions([{ body: "Ping @bravo..ops" }], [])).toEqual([]);
+    expect(extractNoteMentions([{ body: "Ping @bot.ops@agent-box." }], [])).toEqual([]);
+    expect(extractNoteMentions([{ body: "Ping @bot..ops" }], [])).toEqual([]);
   });
 });
 
@@ -110,10 +110,10 @@ describe("resolveReviewMentionTarget", () => {
     recipient: { projectId: "", kind: "file-owner:lens.nexus", source: "http://127.0.0.1:4100", targetId: "a_triage" },
   };
   const worker: CommentDeliveryTarget = {
-    linkId: "link-bravo",
-    label: "bravo",
+    linkId: "link-bot",
+    label: "bot",
     state: "online",
-    recipient: { projectId: "", kind: "file-owner:lens.nexus", source: "http://127.0.0.1:4100", targetId: "a_bravo" },
+    recipient: { projectId: "", kind: "file-owner:lens.nexus", source: "http://127.0.0.1:4100", targetId: "a_bot" },
   };
   const shadowedCoordinator: CommentDeliveryTarget = {
     ...coordinator,
@@ -130,12 +130,12 @@ describe("resolveReviewMentionTarget", () => {
   });
 
   it("refuses ambiguous duplicate labels rather than guessing", () => {
-    const duplicateWorker: CommentDeliveryTarget = { ...worker, linkId: "link-bravo-2" };
-    expect(resolveReviewMentionTarget("@bravo check this", [worker, duplicateWorker])).toBeNull();
+    const duplicateWorker: CommentDeliveryTarget = { ...worker, linkId: "link-bot-2" };
+    expect(resolveReviewMentionTarget("@bot check this", [worker, duplicateWorker])).toBeNull();
   });
 });
 
-// T-1172 r2: the standalone mock-up recipients as the cross-project hook builds them.
+// the standalone mock-up recipients as the cross-project hook builds them.
 describe("standalone review mentions over the live roster", () => {
   const GATEWAY = "http://127.0.0.1:4100";
   const roster = (label: string, agentId: string): CommentDeliveryTarget => {
@@ -152,8 +152,8 @@ describe("standalone review mentions over the live roster", () => {
     ...extra,
   });
   const agents = [
-    ["Orbit", "a_s_012345675f3c0759157b4f5fbbf9419a"], ["Orst", "a_orst"], ["nel", "a_nel"], ["nimbus", "a_nimbus"],
-    ["vector", "a_vector"], ["Timber", "a_timber"], ["triage", "a_triage"],
+    ["Observer", "a_s_0123456700914a5b401df0ba5ad1aff5"], ["Orst", "a_orst"], ["nel", "a_nel"], ["navigator", "a_navigator"],
+    ["verifier", "a_verifier"], ["Tech", "a_tech"], ["triage", "a_triage"],
   ] as const;
   const live = agents.map(([label, id]) => roster(label, id));
   // Project links as useCrossProjectCommentDelivery returns them after shadowing:
@@ -161,11 +161,11 @@ describe("standalone review mentions over the live roster", () => {
   // stays online, so the roster cannot shadow it. A current-id link is shadowed.
   const targets: CommentDeliveryTarget[] = [
     ...live,
-    projectLink("Orbit", "egregore-lens", "a_s_old_orbit_session"),
-    projectLink("nimbus", "egregore-nexus", "a_s_old_nimbus_session"),
-    projectLink("nimbus", "egregore-lens", "a_nimbus", { shadowedByRoster: true }),
+    projectLink("Observer", "egregore-lens", "a_s_old_observer_session"),
+    projectLink("navigator", "egregore-nexus", "a_s_old_navigator_session"),
+    projectLink("navigator", "egregore-lens", "a_navigator", { shadowedByRoster: true }),
     projectLink("triage", "egregore-lens", "a_triage", { shadowedByRoster: true }),
-    projectLink("vector", "egregore-nexus", "a_s_gone", { state: "unavailable", shadowedByRoster: true }),
+    projectLink("verifier", "egregore-nexus", "a_s_gone", { state: "unavailable", shadowedByRoster: true }),
   ];
 
   it("offers and resolves every live local roster agent, also when a stale project link shares the name", () => {
@@ -180,25 +180,25 @@ describe("standalone review mentions over the live roster", () => {
   it("orders mentions by the real @mention, not an email or a longer name that starts the same", () => {
     const or = roster("Or", "a_or");
     const withOr = [...targets, or];
-    // P2 (nimbus): "foo@triage.dev" is not a mention, and "@Orbit" is not where "@Or" is written.
-    expect(resolveReviewMentionTargets("mail foo@triage.dev, then @Orbit, then @triage", targets))
+    // P2 (peer): "foo@manager.dev" is not a mention, and "@author" is not where "@Or" is written.
+    expect(resolveReviewMentionTargets("mail foo@triage.dev, then @Observer, then @triage", targets))
       .toEqual([live[0], live[6]]);
-    expect(resolveReviewMentionTargets("@Orbit first, then @Timber, then @Or", withOr)).toEqual([live[0], live[5], or]);
+    expect(resolveReviewMentionTargets("@Observer first, then @Tech, then @Or", withOr)).toEqual([live[0], live[5], or]);
   });
 
   it("resolves every agent a comment mentions, in the order they are written", () => {
-    const body = "trying to add someone else like @Orbit however Orbit doesnt resolve @triage";
+    const body = "trying to add someone else like @Observer however Observer doesnt resolve @triage";
     expect(resolveReviewMentionTargets(body, targets)).toEqual([live[0], live[6]]);
     expect(resolveReviewMentionTarget(body, targets)).toBe(live[0]);
-    expect(resolveReviewMentionTargets("@triage and @Timber and @triage again", targets)).toEqual([live[6], live[5]]);
+    expect(resolveReviewMentionTargets("@triage and @Tech and @triage again", targets)).toEqual([live[6], live[5]]);
   });
 });
 
-// Owner 2026-12-10: each note or reply goes ONLY to the agents it @mentions plus the owner (first).
+//: each note or reply goes ONLY to the agents it @mentions plus the owner (first).
 // The thread's earlier mentions never route a later comment; with no owner, only its mentions.
 describe("reviewSendRoutes: the island's chips, the owner plus whom each note mentions", () => {
-  const integrator = rosterAgent("a_orbit", "Orbit");
-  const builder = rosterAgent("a_nimbus", "nimbus");
+  const integrator = rosterAgent("a_observer", "Observer");
+  const builder = rosterAgent("a_navigator", "navigator");
   const ray = rosterAgent("a_ray", "ray");
   type Item = { id: string; body: string };
   const routesOf = (items: Item[], owner: typeof integrator | null) => {
@@ -209,28 +209,28 @@ describe("reviewSendRoutes: the island's chips, the owner plus whom each note me
   };
 
   it("a note that mentions @builder goes to the owner first and to builder", () => {
-    expect(routesOf([{ id: "n1", body: "@Orbit @nimbus tighten this" }], integrator)).toEqual({
-      routes: [["Orbit", ["n1"]], ["nimbus", ["n1"]]], unrouted: [],
+    expect(routesOf([{ id: "n1", body: "@Observer @navigator tighten this" }], integrator)).toEqual({
+      routes: [["Observer", ["n1"]], ["navigator", ["n1"]]], unrouted: [],
     });
   });
 
   it("each note is routed by its own text only, and the owner is listed once", () => {
-    expect(routesOf([{ id: "a", body: "@Orbit and @nimbus look" }, { id: "b", body: "@Orbit plain" }], integrator)).toEqual({
-      routes: [["Orbit", ["a", "b"]], ["nimbus", ["a"]]], unrouted: [],
+    expect(routesOf([{ id: "a", body: "@Observer and @navigator look" }, { id: "b", body: "@Observer plain" }], integrator)).toEqual({
+      routes: [["Observer", ["a", "b"]], ["navigator", ["a"]]], unrouted: [],
     });
   });
 
   it("with no owner a note goes only to whom it mentions, and a note with neither is unrouted", () => {
-    expect(routesOf([{ id: "n1", body: "@nimbus tighten this" }, { id: "n2", body: "tighten this" }], null)).toEqual({
-      routes: [["nimbus", ["n1"]]], unrouted: ["n2"],
+    expect(routesOf([{ id: "n1", body: "@navigator tighten this" }, { id: "n2", body: "tighten this" }], null)).toEqual({
+      routes: [["navigator", ["n1"]]], unrouted: ["n2"],
     });
   });
 
   it("typedReviewText drops only the owner's lead mention that Save added", () => {
-    expect(typedReviewText("@Orbit tighten this", "Orbit")).toBe("tighten this");
-    expect(typedReviewText("@orbit tighten this", "Orbit")).toBe("tighten this");
-    expect(typedReviewText("tighten @Orbit", "Orbit")).toBe("tighten @Orbit");
-    expect(typedReviewText("@Orbit tighten this", null)).toBe("@Orbit tighten this");
+    expect(typedReviewText("@Observer tighten this", "Observer")).toBe("tighten this");
+    expect(typedReviewText("@observer tighten this", "Observer")).toBe("tighten this");
+    expect(typedReviewText("tighten @Observer", "Observer")).toBe("tighten @Observer");
+    expect(typedReviewText("@Observer tighten this", null)).toBe("@Observer tighten this");
   });
 });
 
@@ -244,16 +244,16 @@ describe("review banner Sent to (display)", () => {
 
   it("lists every recipient Nexus accepted for the newest sent comment, in sent order (owner first)", () => {
     expect(reviewNoteSentTo([
-      entry([row("timber", "a_timber", "accepted_by_bus"), row("ray", "a_ray", "accepted_by_bus"), row("bravo", "a_bravo", "failed")]),
-    ])).toEqual([{ label: "timber", seed: "a_timber" }, { label: "ray", seed: "a_ray" }]);
-    expect(reviewNoteSentTo([entry([row("timber", "a_timber", null)])])).toEqual([]);
+      entry([row("tech", "a_tech", "accepted_by_bus"), row("ray", "a_ray", "accepted_by_bus"), row("bot", "a_bot", "failed")]),
+    ])).toEqual([{ label: "tech", seed: "a_tech" }, { label: "ray", seed: "a_ray" }]);
+    expect(reviewNoteSentTo([entry([row("tech", "a_tech", null)])])).toEqual([]);
   });
 
   it("merges the working notes' recipients once each, the owner first", () => {
     const notes = [
-      { sentTo: [{ label: "ray", seed: "a_ray" }, { label: "timber", seed: "a_timber" }] },
-      { sentTo: [{ label: "bravo", seed: "a_bravo" }, { label: "ray", seed: "a_ray" }] },
+      { sentTo: [{ label: "ray", seed: "a_ray" }, { label: "tech", seed: "a_tech" }] },
+      { sentTo: [{ label: "bot", seed: "a_bot" }, { label: "ray", seed: "a_ray" }] },
     ];
-    expect(reviewSentToAll(notes, "timber").map((who) => who.label)).toEqual(["timber", "ray", "bravo"]);
+    expect(reviewSentToAll(notes, "tech").map((who) => who.label)).toEqual(["tech", "ray", "bot"]);
   });
 });

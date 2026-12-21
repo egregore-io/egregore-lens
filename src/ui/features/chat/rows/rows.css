@@ -404,8 +404,8 @@
     --tool-kind-color: var(--lens-tool-nexus);
   }
 
-  /* Kind color lives in the ICONS only (glyph badge + tag) — Owner removed
-     the tinted left border (2026-07-05). */
+  /* Kind color lives in the ICONS only (glyph badge + tag) — Operator removed
+     the tinted left border. */
 
   /* Expand/collapse-all lives ON the group header row (not floating).
      Quiet by default; reads on hover. */
@@ -528,7 +528,7 @@
   }
 
   /* O1 "envelope rows" — the opened nexus chip: FROM / MSG / SENT grid
-     (Owner's pick). Header is click-to-open when an envelope is attached. */
+     (Operator's pick). Header is click-to-open when an envelope is attached. */
   .lens-tool-row-expand[data-clickable="true"] {
     cursor: pointer;
   }
@@ -987,7 +987,7 @@
   }
 }
 
-/* Optional multi-author byline (metadata.author — liv's chat-plane ruling).
+/* Optional multi-author byline (metadata.author — editor's chat-plane ruling).
    Absent on 1:1 session chats; present on plugin conversations (nexus). */
 .lens-chat-author-byline {
   display: flex;
@@ -1060,7 +1060,7 @@
 }
 
 /* Flow rows with a leading avatar slot. */
-/* Slack look (Owner): avatar is a LEFT COLUMN, byline+body stack to its
+/* Slack look (Operator): avatar is a LEFT COLUMN, byline+body stack to its
    right — the base .lens-chat-item column direction must be overridden. */
 .lens-chat-item-avatared {
   display: flex;

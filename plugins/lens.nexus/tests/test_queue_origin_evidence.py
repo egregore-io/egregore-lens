@@ -12,7 +12,7 @@ from lens_nexus import Nexus
 
 GATEWAY = "http://127.0.0.1:4551"
 PROOF = dict(
-    agent_id="a_bravo", session_id="s_bravo", gateway=GATEWAY,
+    agent_id="a_clerk", session_id="s_clerk", gateway=GATEWAY,
     client_message_id="original", command_id="cmd_original",
     command_seq=20, command_revision=4,
 )
@@ -21,10 +21,10 @@ PROOF = dict(
 def event(**changes):
     # commandKind is the joined CURRENT kind, not immutable admission mode.
     return dict(
-        seq=10, sessionId="s_bravo", commandId="cmd_original",
+        seq=10, sessionId="s_clerk", commandId="cmd_original",
         clientMessageId="original", commandKind="harness.steer",
-        callerName="Owner", callerSessionId="s_owner", callerAgentId=None,
-        callerPrincipalId="h_owner", callerKind="local.human", state="queued",
+        callerName="Director", callerSessionId="s_director", callerAgentId=None,
+        callerPrincipalId="h_director", callerKind="local.human", state="queued",
         mode="queue", revision=1, correlationOwned=True,
     ) | changes
 
@@ -55,7 +55,7 @@ async def prove(nexus, **changes):
 @pytest.mark.asyncio
 async def test_legacy_unmapped_prompt_promotion_uses_immutable_mode_without_stream_effects():
     nexus, requests = client_for(page())
-    bound = nexus.sessions.bind(agent_id="a_bravo", session_id="s_bravo")
+    bound = nexus.sessions.bind(agent_id="a_clerk", session_id="s_clerk")
     bound.stream.enqueue_input("original text", client_message_id="original")
     pending = bound.stream.pending_ids
     outbound = bound.stream.outbound_size

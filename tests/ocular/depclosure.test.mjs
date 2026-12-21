@@ -1,6 +1,6 @@
 // Guard: every bare import specifier used by the ocular runner must be a Node
 // builtin or explicitly declared in package.json. A clean `npm ci` container has
-// no hoisted transitives to lean on (Prism's lab blocker: ERR_MODULE_NOT_FOUND 'ws').
+// no hoisted transitives to lean on (Maintainer's lab blocker: ERR_MODULE_NOT_FOUND 'ws').
 import { describe, it, expect } from "vitest";
 import { builtinModules } from "node:module";
 import { readFileSync, readdirSync } from "node:fs";

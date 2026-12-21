@@ -1,4 +1,4 @@
-// Agents directory, Harnesses and Harness status (v5 agents, harnesses,
+// Agents directory, Harnesses and Harness status (agents, harnesses,
 // harness-status). Real roster, runtimes and per-harness control support.
 import { ArrowLeft, ArrowUpRight, Plus } from "lucide-react";
 import { Button } from "@/ui/design/primitives/controls";
@@ -9,7 +9,7 @@ import {
   harnessLabel,
   isLivePresence,
   presenceBucket,
-  visibleMembers,
+  agentMembers,
 } from "../model";
 import {
   HARNESS_DESCRIPTORS,
@@ -72,8 +72,8 @@ function NewAgentButton({ ui, disabled }: { ui: NexusUi; disabled: boolean }) {
 export function AgentsView({ ui }: { ui: NexusUi }) {
   const snapshot = useNexusSnapshot(ui.store);
   const offline = Boolean(snapshot.gatewayOffline);
-  const members = visibleMembers(snapshot.members);
-  // T-198: sign-in required is its own count, never folded into offline.
+  const members = agentMembers(snapshot.members, snapshot.runtimes);
+  // sign-in required is its own count, never folded into offline.
   const counts = { working: 0, idle: 0, sign_in: 0, offline: 0 };
   for (const member of members) counts[presenceBucket(member.presence)] += 1;
   return (
@@ -123,7 +123,7 @@ function interfaceLabel(descriptor: HarnessDescriptor): string {
 export function HarnessesView({ ui }: { ui: NexusUi }) {
   const snapshot = useNexusSnapshot(ui.store);
   const offline = Boolean(snapshot.gatewayOffline);
-  const members = visibleMembers(snapshot.members);
+  const members = agentMembers(snapshot.members, snapshot.runtimes);
   return (
     <DetailPage data-testid="nexus-harnesses">
       {offline && <GatewayOfflineMark onRetry={() => void ui.store.refresh()} />}
@@ -217,7 +217,7 @@ export function HarnessStatusView({
     HARNESS_DESCRIPTORS.find((item) => item.id === harnessKind(harness)) ??
     (HARNESS_DESCRIPTORS[0] as HarnessDescriptor);
   const controls = harnessControlSupport(descriptor.id);
-  const running = visibleMembers(snapshot.members).filter(
+  const running = agentMembers(snapshot.members, snapshot.runtimes).filter(
     (member) =>
       harnessKind(member.agent) === descriptor.id && isLivePresence(member.presence),
   );

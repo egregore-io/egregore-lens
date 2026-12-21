@@ -71,7 +71,7 @@ def test_agent_launch_sends_cli_parity_spawn_request(monkeypatch):
 
     async def fake_launch(spawn_request):
         calls.append(spawn_request)
-        return {"sessionId": "s_alpha"}
+        return {"sessionId": "s_analyst"}
 
     monkeypatch.setattr(backend, "_launch_via_cli_parity_ingress", fake_launch)
 
@@ -79,7 +79,7 @@ def test_agent_launch_sends_cli_parity_spawn_request(monkeypatch):
         backend.agent_launch(
             NexusAgentLaunchArgs(
                 kind="codex",
-                name="alpha",
+                name="analyst",
                 role="reviewer",
                 initialPrompt="Read the plan.",
                 cwd="/repo",
@@ -89,13 +89,13 @@ def test_agent_launch_sends_cli_parity_spawn_request(monkeypatch):
     )
 
     assert result.model_dump(by_alias=True) == {
-        "name": "alpha",
-        "sessionId": "s_alpha",
+        "name": "analyst",
+        "sessionId": "s_analyst",
     }
     assert calls == [
         {
             "kind": "codex",
-            "name": "alpha",
+            "name": "analyst",
             "identityPolicy": "explicitName",
             "cwd": "/repo",
             "initialPrompt": "Read the plan.",
@@ -115,27 +115,27 @@ def test_agent_launch_accepts_hermes(monkeypatch):
 
     async def fake_launch(spawn_request):
         calls.append(spawn_request)
-        return {"sessionId": "s_hana"}
+        return {"sessionId": "s_herald"}
 
     monkeypatch.setattr(backend, "_launch_via_cli_parity_ingress", fake_launch)
 
     result = _run(
         backend.agent_launch(
-            NexusAgentLaunchArgs(kind="hermes", name="hana"), object()
+            NexusAgentLaunchArgs(kind="hermes", name="herald"), object()
         )
     )
 
     assert result.model_dump(by_alias=True) == {
-        "name": "hana",
-        "sessionId": "s_hana",
+        "name": "herald",
+        "sessionId": "s_herald",
     }
     assert calls[0]["kind"] == "hermes"
 
 
 def test_agent_launch_accepts_every_daemon_harness(monkeypatch):
-    """Owner protocol: one assertion per launchable harness. The plugin's
+    """Operator protocol: one assertion per launchable harness. The plugin's
     Literal must exactly cover the daemon's launch arms (pi excluded —
-    unsupported for now, Owner 2026-07-10)."""
+    unsupported for now)."""
     backend = NexusBackend(_Host({"project": "lens"}))
     calls = []
 
@@ -181,7 +181,7 @@ def test_agent_launch_project_and_role_ride_gateway_metadata(monkeypatch):
     _run(
         backend.agent_launch(
             NexusAgentLaunchArgs(
-                kind="hermes", name="hana2", project="wires"
+                kind="hermes", name="herald2", project="wires"
             ),
             object(),
         )
@@ -191,7 +191,7 @@ def test_agent_launch_project_and_role_ride_gateway_metadata(monkeypatch):
     assert "role" not in spawns[0]
     assert metadata_requests == [
         (
-            "/api/v1/agents/hana2/metadata",
+            "/api/v1/agents/herald2/metadata",
             {
                 "metadata": {
                     "lens": {"project": "wires"},
@@ -206,7 +206,7 @@ def test_agent_launch_project_and_role_ride_gateway_metadata(monkeypatch):
             object(),
         )
     )
-    # Role is ALSO metadata (Owner) — narrow RFC 7396 merge patch preserves siblings server-side.
+    # Role is ALSO metadata (Operator) — narrow RFC 7396 merge patch preserves siblings server-side.
     assert metadata_requests[1] == (
         "/api/v1/agents/rev/metadata",
         {
@@ -231,7 +231,7 @@ def test_agent_launch_uses_implicit_identity_without_name(monkeypatch):
 
     async def fake_launch(spawn_request):
         calls.append(spawn_request)
-        return {"sessionId": "s_generated", "name": "indigo"}
+        return {"sessionId": "s_generated", "name": "interviewer"}
 
     monkeypatch.setattr(backend, "_launch_via_cli_parity_ingress", fake_launch)
 
@@ -240,7 +240,7 @@ def test_agent_launch_uses_implicit_identity_without_name(monkeypatch):
     )
 
     assert result.model_dump(by_alias=True) == {
-        "name": "indigo",
+        "name": "interviewer",
         "sessionId": "s_generated",
     }
     assert calls[0]["identityPolicy"] == "implicit"
@@ -254,14 +254,14 @@ def test_agent_launch_maps_daemon_errors_loudly(monkeypatch):
     backend = NexusBackend(_Host({"project": "lens"}))
 
     async def fake_launch(spawn_request):
-        raise PluginCommandError("name already taken: alpha", kind="conflict")
+        raise PluginCommandError("name already taken: analyst", kind="conflict")
 
     monkeypatch.setattr(backend, "_launch_via_cli_parity_ingress", fake_launch)
 
     with pytest.raises(PluginCommandError) as err:
         _run(
             backend.agent_launch(
-                NexusAgentLaunchArgs(kind="codex", name="alpha"), object()
+                NexusAgentLaunchArgs(kind="codex", name="analyst"), object()
             )
         )
 
@@ -277,7 +277,7 @@ def test_agent_launch_ingress_uses_selected_authenticated_gateway_not_store(
 
     async def post_json(path, payload, *, timeout_s=None):
         calls.append((path, payload, timeout_s))
-        return {"sessionId": "s_alpha"}
+        return {"sessionId": "s_analyst"}
 
     def forbidden_store(_project):
         raise AssertionError("launch must not write the daemon store directly")
@@ -289,7 +289,7 @@ def test_agent_launch_ingress_uses_selected_authenticated_gateway_not_store(
         backend._launch_via_cli_parity_ingress(
             {
                 "kind": "codex",
-                "name": "alpha",
+                "name": "analyst",
                 "identityPolicy": "explicitName",
                 "cwd": "/repo",
                 "project": "lens",
@@ -303,13 +303,13 @@ def test_agent_launch_ingress_uses_selected_authenticated_gateway_not_store(
         )
     )
 
-    assert result == {"sessionId": "s_alpha"}
+    assert result == {"sessionId": "s_analyst"}
     assert calls == [
         (
             "/api/v1/agents",
             {
                 "kind": "codex",
-                "name": "alpha",
+                "name": "analyst",
                 "cwd": "/repo",
                 "headless": False,
             },
@@ -335,15 +335,15 @@ def test_agent_show_accepts_gateway_envelope_and_reads_affordances_from_metadata
         if path.endswith("/metadata"):
             return {
                 "entity": "agent",
-                "id": "a_alpha",
+                "id": "a_analyst",
                 "metadata": {
                     "lens": {"project": "workbench", "role": "reviewer"}
                 },
             }
         return {
             "agent": {
-                "agentId": "a_alpha",
-                "name": "alpha",
+                "agentId": "a_analyst",
+                "name": "analyst",
                 "tier": "agent",
                 "disabled": False,
             },
@@ -352,11 +352,11 @@ def test_agent_show_accepts_gateway_envelope_and_reads_affordances_from_metadata
 
     monkeypatch.setattr(backend, "_get", get)
 
-    result = _run(backend.agent_show(NexusAgentArgs(agentId="a_alpha"), object()))
+    result = _run(backend.agent_show(NexusAgentArgs(agentId="a_analyst"), object()))
     assert result.model_dump(by_alias=True) == {
         "agent": {
-            "agentId": "a_alpha",
-            "name": "alpha",
+            "agentId": "a_analyst",
+            "name": "analyst",
             "tier": "agent",
             "disabled": False,
             "project": "workbench",
@@ -377,7 +377,7 @@ def test_agent_launch_options_reach_gateway_unchanged(
 
     async def post_json(path, payload, *, timeout_s=None):
         calls.append((path, payload, timeout_s))
-        return {"sessionId": "s_alpha"}
+        return {"sessionId": "s_analyst"}
 
     monkeypatch.setattr(backend, "_post_json", post_json)
     monkeypatch.setattr(
@@ -386,12 +386,12 @@ def test_agent_launch_options_reach_gateway_unchanged(
     )
     result = _run(backend.agent_launch(
         NexusAgentLaunchArgs(
-            kind=kind, name="alpha", cwd="/repo", headless=headless,
+            kind=kind, name="analyst", cwd="/repo", headless=headless,
             initialPrompt=prompt,
         ),
         object(),
     ))
-    expected: dict = {"kind": kind, "name": "alpha", "cwd": "/repo", "headless": headless}
+    expected: dict = {"kind": kind, "name": "analyst", "cwd": "/repo", "headless": headless}
     if prompt is not None:
         expected["initialPrompt"] = prompt
     if kind == "claude":
@@ -400,8 +400,8 @@ def test_agent_launch_options_reach_gateway_unchanged(
             "settings": {"promptSuggestionEnabled": False},
         }
     assert calls == [("/api/v1/agents", expected, backend_module._LAUNCH_TIMEOUT_S)]
-    assert result.name == "alpha"
-    assert result.session_id == "s_alpha"
+    assert result.name == "analyst"
+    assert result.session_id == "s_analyst"
 
 
 def test_agent_launch_options_do_not_retry_a_gateway_rejection(monkeypatch):
@@ -416,7 +416,7 @@ def test_agent_launch_options_do_not_retry_a_gateway_rejection(monkeypatch):
     monkeypatch.setattr(backend, "_post_json", post_json)
     with pytest.raises(PluginCommandError) as err:
         _run(backend.agent_launch(
-            NexusAgentLaunchArgs(kind="claude", name="alpha", headless=True,
+            NexusAgentLaunchArgs(kind="claude", name="analyst", headless=True,
                                  initialPrompt="Read the plan."), object(),
         ))
     assert err.value is rejection
@@ -424,7 +424,7 @@ def test_agent_launch_options_do_not_retry_a_gateway_rejection(monkeypatch):
         "/api/v1/agents",
         {
             "kind": "claude",
-            "name": "alpha",
+            "name": "analyst",
             "headless": True,
             "initialPrompt": "Read the plan.",
             "launchConfig": {
@@ -441,11 +441,11 @@ def test_agent_launch_omitted_options_keep_headed_without_initial_prompt(monkeyp
 
     async def post_json(path, payload, *, timeout_s=None):
         calls.append(payload)
-        return {"sessionId": "s_alpha"}
+        return {"sessionId": "s_analyst"}
 
     monkeypatch.setattr(backend, "_post_json", post_json)
-    _run(backend.agent_launch(NexusAgentLaunchArgs(kind="codex", name="alpha"), object()))
-    assert calls == [{"kind": "codex", "name": "alpha", "headless": False}]
+    _run(backend.agent_launch(NexusAgentLaunchArgs(kind="codex", name="analyst"), object()))
+    assert calls == [{"kind": "codex", "name": "analyst", "headless": False}]
 
 
 def test_agent_launch_preserves_explicit_empty_prompt(monkeypatch):
@@ -454,13 +454,13 @@ def test_agent_launch_preserves_explicit_empty_prompt(monkeypatch):
 
     async def post_json(path, payload, *, timeout_s=None):
         calls.append(payload)
-        return {"sessionId": "s_alpha"}
+        return {"sessionId": "s_analyst"}
 
     monkeypatch.setattr(backend, "_post_json", post_json)
     _run(backend.agent_launch(
-        NexusAgentLaunchArgs(kind="codex", name="alpha", initialPrompt=""), object(),
+        NexusAgentLaunchArgs(kind="codex", name="analyst", initialPrompt=""), object(),
     ))
-    assert calls == [{"kind": "codex", "name": "alpha", "headless": False,
+    assert calls == [{"kind": "codex", "name": "analyst", "headless": False,
                       "initialPrompt": ""}]
 
 
@@ -504,7 +504,7 @@ def test_command_intent_client_writes_harness_launch_and_polls_result(tmp_path):
                     conn.execute(
                         "UPDATE command_intents SET status = 'done', "
                         "result_json = ?2 WHERE command_id = ?1",
-                        (row[0], json.dumps({"sessionId": "s_alpha"})),
+                        (row[0], json.dumps({"sessionId": "s_analyst"})),
                     )
                     conn.commit()
                     return
@@ -516,7 +516,7 @@ def test_command_intent_client_writes_harness_launch_and_polls_result(tmp_path):
             "harness.launch",
             {
                 "kind": "codex",
-                "name": "alpha",
+                "name": "analyst",
                 "identityPolicy": "explicitName",
                 "cwd": "/repo",
                 "project": "lens",
@@ -531,7 +531,7 @@ def test_command_intent_client_writes_harness_launch_and_polls_result(tmp_path):
         await worker
         return result
 
-    assert _run(scenario()) == {"sessionId": "s_alpha"}
+    assert _run(scenario()) == {"sessionId": "s_analyst"}
 
 
 def test_hrana_pipeline_closes_its_stream(monkeypatch):
@@ -539,7 +539,7 @@ def test_hrana_pipeline_closes_its_stream(monkeypatch):
     call leaves a dangling open stream (non-null baton); sqld later hands a
     new request a connection abandoned mid-implicit-transaction and its
     cleanup COMMIT fails with "cannot commit - no transaction is active"
-    (caught live against the real sqld store, 2026-07-10)."""
+    (caught live against the real sqld store)."""
     captured: list[dict] = []
 
     class _Response:
@@ -618,17 +618,17 @@ def test_project_launch_keeps_reviewed_gateway_through_metadata_write(monkeypatc
     async def submit(path, body, **kw):
         calls.append((path, kw["captured_scope"]))
         assert "expectedGatewayUrl" not in body
-        return {"sessionId": "s_alpha"}
+        return {"sessionId": "s_analyst"}
 
     monkeypatch.setattr(backend, "_captured_source", capture)
     monkeypatch.setattr(backend, "_post_json", submit)
     monkeypatch.setattr(backend, "_patch_json", submit)
     result = _run(backend.agent_launch(NexusAgentLaunchArgs(
-        kind="codex", name="Alpha", project="Atlas",
+        kind="codex", name="Analyst", project="Atlas",
         expectedGatewayUrl="https://gateway.example", expectedSourceGeneration="view-1",
     ), object()))
-    assert result.session_id == "s_alpha"
+    assert result.session_id == "s_analyst"
     assert calls == [
         ("/api/v1/agents", ("https://gateway.example", marker)),
-        ("/api/v1/agents/Alpha/metadata", ("https://gateway.example", marker)),
+        ("/api/v1/agents/Analyst/metadata", ("https://gateway.example", marker)),
     ]

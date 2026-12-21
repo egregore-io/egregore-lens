@@ -67,15 +67,15 @@ describe("Analytics Checker", () => {
 
   it("shows a dash, never $0.00, for unpriced usage", async () => {
     const api = spied();
-    render(<AnalyticsChecker api={api} onSource={vi.fn()} initialFocus={{ agentId: "a_prism", agentName: "prism" }} />);
+    render(<AnalyticsChecker api={api} onSource={vi.fn()} initialFocus={{ agentId: "a_proctor", agentName: "proctor" }} />);
     await waitFor(() => expect(within(metric("tokens")).getByText("1.02M")).toBeTruthy());
-    expect(api.summary).toHaveBeenLastCalledWith(expect.objectContaining({ agentId: "a_prism" }));
+    expect(api.summary).toHaveBeenLastCalledWith(expect.objectContaining({ agentId: "a_proctor" }));
     expect(within(metric("est-spend")).getByText("—")).toBeTruthy();
     expect(within(metric("est-spend")).getByText("No price")).toBeTruthy();
     expect(screen.getByText(/No model price set/)).toBeTruthy();
     expect(screen.queryByText("$0.00")).toBeNull();
     // Clearing the agent chip reads the whole fleet again.
-    fireEvent.click(screen.getByRole("button", { name: "Clear filter prism" }));
+    fireEvent.click(screen.getByRole("button", { name: "Clear filter proctor" }));
     await waitFor(() => expect(api.summary).toHaveBeenLastCalledWith(expect.objectContaining({ agentId: null })));
   });
 
@@ -121,7 +121,7 @@ describe("Analytics Checker", () => {
     // The unpriced request shows a dash.
     fireEvent.change(screen.getByLabelText("Status"), { target: { value: "all" } });
     await waitFor(() => expect(screen.getAllByTestId("an-log-row").length).toBe(25));
-    const researcher = screen.getAllByTestId("an-log-row").find((row) => row.textContent?.includes("prism"))!;
+    const researcher = screen.getAllByTestId("an-log-row").find((row) => row.textContent?.includes("proctor"))!;
     expect(researcher.textContent).toContain("—");
   });
 
@@ -133,12 +133,12 @@ describe("Analytics Checker", () => {
     await screen.findByText("Prices · USD per 1M tokens");
     expect(api.getConfig).toHaveBeenCalled();
 
-    fireEvent.change(screen.getByLabelText("Limit for runner"), { target: { value: "-4" } });
+    fireEvent.change(screen.getByLabelText("Limit for smith"), { target: { value: "-4" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(await screen.findByText("Enter a positive amount")).toBeTruthy();
     expect(api.setConfig).not.toHaveBeenCalled();
 
-    fireEvent.change(screen.getByLabelText("Limit for runner"), { target: { value: "30" } });
+    fireEvent.change(screen.getByLabelText("Limit for smith"), { target: { value: "30" } });
     fireEvent.change(screen.getByLabelText("Input price for qwen3-coder"), { target: { value: "0.4" } });
     fireEvent.change(screen.getByLabelText("Output price for qwen3-coder"), { target: { value: "1.2" } });
     fireEvent.change(screen.getByLabelText("Alert percent"), { target: { value: "75" } });
@@ -152,7 +152,7 @@ describe("Analytics Checker", () => {
     const saved = vi.mocked(api.setConfig).mock.calls[0][0];
     expect(saved.budgets.map((b) => [b.label, b.limitUsd, b.warnAtPct])).toEqual([
       ["Lens UI", 120, 75],
-      ["runner", 30, 75],
+      ["smith", 30, 75],
     ]);
     // Unchanged built-in prices carry no override; the newly priced local model does.
     expect(saved.modelPriceOverrides).toEqual({

@@ -33,7 +33,7 @@ describe("compactSupport", () => {
 
 describe("compactLane", () => {
   const gatewayUrl = "http://nexus";
-  const member = { name: "harbor", agentId: "a_harbor", sessionId: "s_harbor" };
+  const member = { name: "integrator", agentId: "a_integrator", sessionId: "s_integrator" };
 
   function lane() {
     const invoke = vi.fn().mockResolvedValue(undefined);
@@ -61,7 +61,7 @@ describe("compactLane", () => {
     getSnapshot.mockReturnValue({ ...snapshot, members: [{ ...member, sessionId: "s_new" }] });
     await expect(compactLane(ui, member.name, member, gatewayUrl)).rejects.toThrow("displayed session binding");
     expect(invoke).not.toHaveBeenCalled();
-    expect(fail).toHaveBeenCalledWith("nexus.compact(harbor)", expect.any(Error));
+    expect(fail).toHaveBeenCalledWith("nexus.compact(integrator)", expect.any(Error));
   });
 
   it("rejects a completed call from a Gateway that is no longer current", async () => {
@@ -124,13 +124,13 @@ describe("compactLane", () => {
         status: "uncertain",
         clientCommandId: "cc_orig",
         timeoutMs: 125000,
-        error: "nexus command /compact: observe websocket disconnected for harbor",
+        error: "nexus command /compact: observe websocket disconnected for integrator",
       });
     const promise = compactLane(ui, member.name, member, gatewayUrl, undefined, { pollIntervalMs: 1 });
     await expect(promise).rejects.toBeInstanceOf(CompactUncertainError);
     await promise.catch((err) => {
       expect((err as CompactUncertainError).clientCommandId).toBe("cc_orig");
-      expect((err as Error).message).toBe("observe websocket disconnected for harbor");
+      expect((err as Error).message).toBe("observe websocket disconnected for integrator");
     });
     expect(invoke).toHaveBeenCalledTimes(2);
   });
@@ -261,12 +261,12 @@ describe("requestCompact", () => {
   it("maps CompactUncertainError to kind=uncertain preserving clientCommandId instead of retriable failed", async () => {
     const c = io();
     c.compact.mockRejectedValue(
-      new CompactUncertainError("cc_uncertain_1", "observe websocket disconnected for harbor"),
+      new CompactUncertainError("cc_uncertain_1", "observe websocket disconnected for integrator"),
     );
     expect(await requestCompact({}, "no-note", c)).toEqual({
       kind: "uncertain",
       clientCommandId: "cc_uncertain_1",
-      reason: "observe websocket disconnected for harbor",
+      reason: "observe websocket disconnected for integrator",
     });
   });
 });

@@ -94,7 +94,7 @@ export class HookRequestStore {
   private readonly unsubscribe?: () => void;
   private readonly registration?: Promise<void>;
 
-  /** The last 64-watch cap report sent to the backend (T-1170 B2). */
+  /** The last 64-watch cap report sent to the backend (B2). */
   private reportedCapacity: string | null = null;
   private authority = 0;
   private mode: "checking" | "global" | "legacy" = "checking";
@@ -102,14 +102,14 @@ export class HookRequestStore {
   private invalidated = false;
   private denied = false;
   private retry?: ReturnType<typeof setTimeout>;
-  /** T-1170 B2: a reload or a closed window unwatches its backend watches, so
+  /** B2: a reload or a closed window unwatches its backend watches, so
    * watches of a document that no longer exists never fill the 64-watch cap. */
   private readonly onPageHide = () => this.dispose();
 
   constructor(
     private readonly ctx: Pick<PluginContext, "events" | "backend"> & Partial<Pick<PluginContext, "fail">>,
     loadRoster?: () => Promise<void>,
-    /** T-1170 B2: the asks table, so a reloaded lane keeps its settled asks. */
+    /** B2: the asks table, so a reloaded lane keeps its settled asks. */
     private readonly asks?: AsksLedger,
   ) {
     pageEvents()?.addEventListener("pagehide", this.onPageHide);
@@ -320,7 +320,7 @@ export class HookRequestStore {
     }
   }
 
-  /** T-1170 B2: lanes left unwatched at the 64-watch cap are reported to the
+  /** B2: lanes left unwatched at the 64-watch cap are reported to the
    * backend (a warning line and a lens.nexus/link value), once per change. */
   private reportCapacity(allowed: ReadonlyMap<string, Lane>) {
     if (this.disposed || !this.source || !this.registration) return;
@@ -400,7 +400,7 @@ export class HookRequestStore {
     );
   }
 
-  /** T-910 r2.3: the unwatch is an obligation the invoke seam keeps until it
+  /** the unwatch is an obligation the invoke seam keeps until it
    *  is sent (retried, never refused for waiting); it stays in
    *  pendingUnwatches until then, so a new watch starts only after it. */
   private unwatch(watchId: string): Promise<void> {

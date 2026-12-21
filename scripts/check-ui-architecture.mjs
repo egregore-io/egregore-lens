@@ -104,7 +104,7 @@ const checks = [
     ],
   },
   {
-    // Prime Law (T-910 r2.1, Timber's source review): a plugin drives core
+    // Prime Law (Sender's source review): a plugin drives core
     // layout only through its ctx door (ctx.nav), never the layout store. The
     // extension-host rule above scans only src/ui/extensions, so plugins/ was
     // not covered.

@@ -1,8 +1,14 @@
 // Fixture data for the Team page's tests and screenshot harness only, in the
-// backend's shapes: agent_config_library (T-1612), agent_access_summary
-// (T-1613), memberInstructions (T-1614), memberSince/memberAccount (T-1644). Nothing in the app imports this file.
+// backend's shapes: agent_config_library, agent_access_summary
+//, memberInstructions, memberSince/memberAccount. Nothing in the app imports this file.
 import type {
-  ProjectRolesState, RoleAgentAccessSummaryResult, RoleAgentConfigReadResult, RoleAgentConfigSetScopeInput, RoleMemberAccountSummary, RoleSkillWarning,
+  ProjectRolesState,
+  RoleAgentAccessSummaryResult,
+  RoleAgentConfigReadResult,
+  RoleAgentConfigSetScopeInput,
+  RoleMcpGrantEffectiveResult,
+  RoleMemberAccountSummary,
+  RoleSkillWarning,
 } from "@/ui/extensions/host";
 import type { RolesAgent } from "../roles/RolesAgents";
 import type { TeamConfigLibrary, TeamDriver, TeamTicket } from "./teamModel";
@@ -45,12 +51,12 @@ const codex = { id: "codex", label: "Codex", tooltip: "Codex", emphasis: "muted"
 const claude = { id: "claude", label: "Claude Code", tooltip: "Claude Code", emphasis: "muted" as const };
 
 export const FIXTURE_AGENTS: RolesAgent[] = [
-  { agentId: "a_s_7f3c2e91", name: "coordinator", gatewayUrl: "ws://gw", jobRole: "pm", activity: "idle", online: true, harness: "Claude Code", harnessMark: claude },
-  { agentId: "a_s_19d0b4aa", name: "Tester", gatewayUrl: "ws://gw", jobRole: "builder-ui", activity: "working", online: true, harness: "Codex", harnessMark: codex },
-  { agentId: "a_s_8e21c4f0", name: "Analyst", gatewayUrl: "ws://gw", jobRole: "builder-backend", activity: "working", online: true, harness: "Codex", harnessMark: codex, sessionId: "s1" },
-  { agentId: "a_s_c3a91e02", name: "Bob", gatewayUrl: "ws://gw", jobRole: "designer", activity: null, online: false, harness: "Hermes" },
-  { agentId: "a_s_5be2c07d", name: "Reviewer", gatewayUrl: "ws://gw", jobRole: "reviewer", activity: "idle", online: true, harness: "OpenCode", harnessMark: { id: "opencode", label: "OpenCode", tooltip: "OpenCode", emphasis: "muted" } },
-  { agentId: "a_s_0d4e7b19", name: "Builder", gatewayUrl: "ws://gw", jobRole: null, activity: "idle", online: true, harness: "Claude Code", harnessMark: claude },
+  { agentId: "a_s_7f3c2e91", name: "translator", gatewayUrl: "ws://gw", jobRole: "pm", activity: "idle", online: true, harness: "Claude Code", harnessMark: claude },
+  { agentId: "a_s_19d0b4aa", name: "Steward", gatewayUrl: "ws://gw", jobRole: "builder-ui", activity: "working", online: true, harness: "Codex", harnessMark: codex },
+  { agentId: "a_s_8e21c4f0", name: "Journalist", gatewayUrl: "ws://gw", jobRole: "builder-backend", activity: "working", online: true, harness: "Codex", harnessMark: codex, sessionId: "s1" },
+  { agentId: "a_s_c3a91e02", name: "Clerk", gatewayUrl: "ws://gw", jobRole: "designer", activity: null, online: false, harness: "Hermes" },
+  { agentId: "a_s_5be2c07d", name: "Smith", gatewayUrl: "ws://gw", jobRole: "reviewer", activity: "idle", online: true, harness: "OpenCode", harnessMark: { id: "opencode", label: "OpenCode", tooltip: "OpenCode", emphasis: "muted" } },
+  { agentId: "a_s_0d4e7b19", name: "Sentry", gatewayUrl: "ws://gw", jobRole: null, activity: "idle", online: true, harness: "Claude Code", harnessMark: claude },
 ];
 
 type Entry = { source: string; sourceKind: string; state: string; on: boolean; pre?: string; origin?: string };
@@ -99,7 +105,7 @@ const LAYERS: Record<string, { skills: Record<string, Entry>; tools: Record<stri
   a_s_0d4e7b19: { skills: {}, tools: {} },
 };
 
-/** What the backend's skillWarnings report: coordinator's mockup-review needs playwright. */
+/** What the backend's skillWarnings report: manager's mockup-review needs playwright. */
 const WARNINGS: Record<string, RoleSkillWarning[]> = {
   a_s_7f3c2e91: [{
     skill: "mockup-review", server: "playwright", kind: "hub_provider", reason: "not_enabled",
@@ -107,14 +113,14 @@ const WARNINGS: Record<string, RoleSkillWarning[]> = {
   }],
 };
 
-/** Extra instructions per member in this project (T-1614 memberInstructions). */
+/** Extra instructions per member in this project (memberInstructions). */
 export const FIXTURE_INSTRUCTIONS: Record<string, string> = {
   a_s_8e21c4f0: "When you change how accounts attach, test with two accounts from the same provider. Include the before and after readings in your handoff.",
   a_s_19d0b4aa: "Include phone and desktop screenshots in each design review. Use the same width for the mock-up and the build.",
 };
 
-/** Join date and attached account per member (T-1644), as team-v7 draws them.
- *  Bravo joined before join dates were kept (null); Builder has no account (null). */
+/** Join date and attached account per member, as team design draws them.
+ * Reviewer joined before join dates were kept (null); Reviewer has no account (null). */
 const acct = (id: string, label: string, harness: string): RoleMemberAccountSummary =>
   ({ id, label, harness, profileMode: "isolated", status: "ok" });
 export const FIXTURE_IDENTITY: Record<string, { memberSince: number | null; memberAccount: RoleMemberAccountSummary | null }> = {
@@ -128,14 +134,14 @@ export const FIXTURE_IDENTITY: Record<string, { memberSince: number | null; memb
 
 type Version = { id: string; seq: number; at: number; by: string; size: number; body: string };
 
-/** The saved versions behind FIXTURE_INSTRUCTIONS: v1 by Operator, yesterday (team-v7). */
+/** The saved versions behind FIXTURE_INSTRUCTIONS: revision 1 by Operator, yesterday (team design). */
 function fixtureHistory(agentId: string, now = Date.now()): Version[] {
   const body = FIXTURE_INSTRUCTIONS[agentId];
-  return body ? [{ id: `v1-${agentId}`, seq: 1, at: now - 86_400_000, by: "Operator", size: body.length, body }] : [];
+  return body ? [{ id: `v1-${agentId}`, seq: 1, at: now - 86_400_000, by: "Director", size: body.length, body }] : [];
 }
 
 /** memberInstructions, memberInstructionsMeta and memberInstructionsHistory
- *  (T-1643) for a newest-first history. */
+ * for a newest-first history. */
 function instructionFields(history: readonly Version[]) {
   const latest = history[0];
   return {
@@ -147,7 +153,7 @@ function instructionFields(history: readonly Version[]) {
   };
 }
 
-/** The cascade read; `oldBackend` drops the T-1612+ fields an older backend lacks. */
+/** The cascade read; `oldBackend` drops the + fields an older backend lacks. */
 export function fixtureRead(agentId: string, oldBackend = false): RoleAgentConfigReadResult {
   const layers = LAYERS[agentId] ?? { skills: {}, tools: {} };
   const overrides = [...Object.values(layers.skills), ...Object.values(layers.tools)].some((e) => e.sourceKind === "project_agent");
@@ -207,9 +213,62 @@ export function fixtureTickets(now = Date.now()): TeamTicket[] {
 
 /** A driver over the fixtures that records its writes. Saved or cleared
  *  extra instructions become a new version, read back on the next read; a
- *  stale expectedInstructionsVersion is refused as the T-1643 backend does.
- *  `oldBackend` reads without the T-1612/T-1643 fields. */
-export function fixtureTeamDriver(writes: RoleAgentConfigSetScopeInput[] = [], oldBackend = false): TeamDriver & {
+ * stale expectedInstructionsVersion is refused as the backend does.
+ * `oldBackend` reads without the fields. */
+export function fixtureHubEffective(agentId: string): RoleMcpGrantEffectiveResult {
+  const layers = LAYERS[agentId] ?? { skills: {}, tools: {} };
+  const overrides = Object.entries(layers.tools).map(([target, e]) => ({
+    agentId,
+    agentName: agentId,
+    target,
+    effect: (e.on ? "allow" : "deny") as "allow" | "deny",
+    updatedAt: 1797600000,
+    updatedBy: "operator:Lens:director",
+  }));
+  return {
+    revision: 5,
+    agentId,
+    agentName: agentId,
+    origin: "local",
+    defaultPolicy: "deny_all",
+    overrides,
+    providers: FIXTURE_LIBRARY.hubProviders.map((p) => {
+      const entry = layers.tools[p.id];
+      const allowed = Boolean(entry?.on);
+      return {
+        providerId: p.id,
+        displayName: p.label ?? p.id,
+        online: p.connected,
+        allowed,
+        effect: allowed ? "allow" : "deny",
+        reason: entry ? (allowed ? "Explicit allow" : "Explicit deny") : "Denied by default policy",
+        matchedTarget: entry ? p.id : null,
+        isOverride: Boolean(entry),
+        globalEnabled: true,
+        blockedBy: null,
+        canGrantForAgent: true,
+        tools: p.tools.map((t) => ({
+          toolId: t.name,
+          wireName: `${p.id}__${t.name}`,
+          allowed,
+          effect: allowed ? "allow" : "deny",
+          reason: allowed ? "Allowed" : "Denied",
+          matchedTarget: entry ? p.id : null,
+          isOverride: false,
+          globalEnabled: true,
+          blockedBy: null,
+          canGrantForAgent: true,
+        })),
+      };
+    }),
+  };
+}
+
+export function fixtureTeamDriver(
+  writes: RoleAgentConfigSetScopeInput[] = [],
+  oldBackend = false,
+  hubWrites: Array<{ op: "grant" | "revoke" | "reset"; agent: string; target?: string }> = [],
+): TeamDriver & {
   /** Save a version as if another Lens had, for conflict tests. */
   saveElsewhere(agentId: string, body: string, by?: string): void;
 } {
@@ -223,9 +282,24 @@ export function fixtureTeamDriver(writes: RoleAgentConfigSetScopeInput[] = [], o
   };
   const notes: Record<string, string | null> = { ...FIXTURE_INSTRUCTIONS };
   return {
-    saveElsewhere(agentId, body, by = "Tester") { save(agentId, body, by); },
+    saveElsewhere(agentId, body, by = "Steward") { save(agentId, body, by); },
     async setJobRole() {},
     async sendNote() { return { status: "accepted" }; },
+    async readMcpGrantsEffective(agentId) {
+      return fixtureHubEffective(agentId);
+    },
+    async grantMcpAccess(args) {
+      hubWrites.push({ op: "grant", agent: args.agent, target: args.target });
+      return { revision: 6, changed: true };
+    },
+    async revokeMcpAccess(args) {
+      hubWrites.push({ op: "revoke", agent: args.agent, target: args.target });
+      return { revision: 6, changed: true };
+    },
+    async resetMcpAccess(args) {
+      hubWrites.push({ op: "reset", agent: args.agent, target: args.target });
+      return { revision: 6, removedCount: 1 };
+    },
     async readAgentConfig(args) {
       const agentId = args.agentId ?? "";
       const read = fixtureRead(agentId, oldBackend);
@@ -244,7 +318,7 @@ export function fixtureTeamDriver(writes: RoleAgentConfigSetScopeInput[] = [], o
       writes.push(input);
       if (agentId && typeof body === "string") {
         notes[agentId] = body || null;
-        if (!oldBackend) save(agentId, body, input.instructionsAuthor ?? "earldennison");
+        if (!oldBackend) save(agentId, body, input.instructionsAuthor ?? "operator");
       }
       return {};
     },

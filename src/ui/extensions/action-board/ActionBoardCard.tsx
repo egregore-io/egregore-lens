@@ -1,4 +1,4 @@
-import type { ButtonHTMLAttributes, HTMLAttributes } from "react";
+import { memo, type ButtonHTMLAttributes, type HTMLAttributes } from "react";
 import { Clock } from "lucide-react";
 import { Identicon, identiconMark } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
@@ -43,7 +43,7 @@ export function ActionItemMeta({ item, ownerLabelId, ageLabelId, subtasks, libra
   const table = library && variant === "row";
   const assignee = item.assignee.id;
   const reviewer = item.activeReview?.reviewerId?.trim();
-  // T-981 r2.1: the owner reads by name; an unknown agent shows its id only on hover.
+  // the owner reads by name; an unknown agent shows its id only on hover.
   const owner = useTicketOwnerDisplay()(item.egregoreProjectId, assignee);
   const progress = subtasks ? storyProgress(subtasks) : null;
   const updated = Date.now() - item.updatedAt;
@@ -91,7 +91,7 @@ export function ActionItemMeta({ item, ownerLabelId, ageLabelId, subtasks, libra
   );
 }
 
-export function ActionCardFace({
+export const ActionCardFace = memo(function ActionCardFace({
   item, onMove, toggleProps, ownerLabelId, ageLabelId, titleId, dragProps, subtasks, library, projectName,
 }: TaskMetaProps & {
   /** A pick from the card's status menu, with the intent taken when that menu opened. */
@@ -123,4 +123,4 @@ export function ActionCardFace({
       </div>
     </div>
   );
-}
+});

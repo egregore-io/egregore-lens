@@ -18,7 +18,7 @@ function quote(overrides: Partial<ChatQuote> = {}): ChatQuote {
     id: "q1",
     rowId: "row-1",
     text: "the stall is a queue deadlock on same-second sends",
-    author: "falcon",
+    author: "fixer",
     authorKind: "agent",
     timestamp: AT,
     messageId: "m_4079e6ae",
@@ -42,7 +42,7 @@ describe("quote wire text", () => {
   it("puts one attribution line and the quoted lines above the user's message", () => {
     expect(composeQuotedMessage([quote()], "  can you check that?  ")).toBe(
       [
-        "> Quoting falcon in #nexus-dev, 2026-11-23 06:02 UTC, message m_4079e6ae:",
+        "> Quoting fixer in #nexus-dev, 2026-11-23 06:02 UTC, message m_4079e6ae:",
         "> the stall is a queue deadlock on same-second sends",
         "",
         "can you check that?",
@@ -52,20 +52,20 @@ describe("quote wire text", () => {
 
   it("names a DM peer and a comment thread, and leaves out what is unknown", () => {
     expect(quoteAttribution(quote({ where: { kind: "dm", peer: "faye" } }))).toBe(
-      "Quoting falcon in DM with faye, 2026-11-23 06:02 UTC, message m_4079e6ae:",
+      "Quoting fixer in DM with faye, 2026-11-23 06:02 UTC, message m_4079e6ae:",
     );
     expect(
       quoteAttribution(quote({ where: { kind: "comment-thread", id: "T-4/TH-2" }, messageId: null })),
-    ).toBe("Quoting falcon in comment thread T-4/TH-2, 2026-11-23 06:02 UTC:");
+    ).toBe("Quoting fixer in comment thread T-4/TH-2, 2026-11-23 06:02 UTC:");
     expect(quoteAttribution(quote({ where: null, timestamp: null, messageId: null }))).toBe(
-      "Quoting falcon:",
+      "Quoting fixer:",
     );
   });
 
   it("keeps every line of a multi-line quote inside the block, blank lines included", () => {
     const text = composeQuotedMessage([quote({ text: "first\n\n  second\r\nthird" })], "ok");
     expect(text.split("\n")).toEqual([
-      "> Quoting falcon in #nexus-dev, 2026-11-23 06:02 UTC, message m_4079e6ae:",
+      "> Quoting fixer in #nexus-dev, 2026-11-23 06:02 UTC, message m_4079e6ae:",
       "> first",
       ">",
       ">   second",
@@ -77,10 +77,10 @@ describe("quote wire text", () => {
 
   it("separates several quotes with a blank line, in the order they were added", () => {
     const text = composeQuotedMessage(
-      [quote(), quote({ id: "q2", author: "owner", text: "ship it", messageId: "m_2" })],
+      [quote(), quote({ id: "q2", author: "host", text: "ship it", messageId: "m_2" })],
       "agreed",
     );
-    expect(text).toContain("message m_4079e6ae:\n> the stall is a queue deadlock on same-second sends\n\n> Quoting owner");
+    expect(text).toContain("message m_4079e6ae:\n> the stall is a queue deadlock on same-second sends\n\n> Quoting host");
     expect(text.endsWith("> ship it\n\nagreed")).toBe(true);
   });
 });
@@ -88,20 +88,20 @@ describe("quote wire text", () => {
 describe("reading a quoted message back", () => {
   it("returns each leading quote with its attribution and the remaining body", () => {
     const wire = composeQuotedMessage(
-      [quote(), quote({ id: "q2", author: "owner", where: null, text: "ship it\nnow", messageId: null })],
+      [quote(), quote({ id: "q2", author: "host", where: null, text: "ship it\nnow", messageId: null })],
       "agreed",
     );
     const parsed = parseQuotedMessage(wire);
     expect(parsed.body).toBe("agreed");
     expect(parsed.quotes).toEqual([
       {
-        author: "falcon",
+        author: "fixer",
         text: "the stall is a queue deadlock on same-second sends",
         timestamp: Date.UTC(2026, 10, 23, 6, 2),
         messageId: "m_4079e6ae",
         where: { kind: "channel", name: "nexus-dev" },
       },
-      { author: "owner", text: "ship it\nnow", timestamp: Date.UTC(2026, 10, 23, 6, 2), messageId: null, where: null },
+      { author: "host", text: "ship it\nnow", timestamp: Date.UTC(2026, 10, 23, 6, 2), messageId: null, where: null },
     ]);
   });
 
@@ -117,12 +117,12 @@ describe("reading a quoted message back", () => {
   it("leaves ordinary Markdown blockquotes alone", () => {
     const plain = "> a normal blockquote\n\nbody";
     expect(parseQuotedMessage(plain)).toEqual({ quotes: [], body: plain });
-    const late = "intro\n\n> Quoting falcon:\n> later";
+    const late = "intro\n\n> Quoting fixer:\n> later";
     expect(parseQuotedMessage(late)).toEqual({ quotes: [], body: late });
   });
 
   it("does not treat a bare attribution line without quoted text as a quote", () => {
-    const text = "> Quoting falcon:\n\nbody";
+    const text = "> Quoting fixer:\n\nbody";
     expect(parseQuotedMessage(text)).toEqual({ quotes: [], body: text });
   });
 });
@@ -131,14 +131,14 @@ describe("quote from a transcript row", () => {
   it("takes the author, place and Nexus message id from a channel row", () => {
     const row = messageRow({
       metadata: {
-        author: { id: "s_1", name: "falcon", kind: "agent" },
+        author: { id: "s_1", name: "fixer", kind: "agent" },
         nexus: { mode: "thread", target: "nexus-dev", messageId: "m_4079e6ae" },
       },
     });
     expect(quoteFromRow(row, { text: "queue deadlock" })).toMatchObject({
       rowId: "row-1",
       text: "queue deadlock",
-      author: "falcon",
+      author: "fixer",
       authorKind: "agent",
       timestamp: AT,
       messageId: "m_4079e6ae",
@@ -150,28 +150,28 @@ describe("quote from a transcript row", () => {
     const dm = messageRow({
       role: "user",
       metadata: {
-        author: { id: "owner", name: "owner", kind: "human" },
+        author: { id: "host", name: "host", kind: "human" },
         nexus: { mode: "dm", target: "faye", messageId: "m_9" },
       },
     });
     expect(quoteFromRow(dm, { text: "hi" })).toMatchObject({
-      author: "owner",
+      author: "host",
       authorKind: "human",
       where: { kind: "dm", peer: "faye" },
     });
     const discussion = messageRow({
-      metadata: { taskDiscussion: { taskRef: "T-4", threadRef: "TH-2", sender: "falcon" }, laneOwner: "falcon" },
+      metadata: { taskDiscussion: { taskRef: "T-4", threadRef: "TH-2", sender: "fixer" }, laneOwner: "fixer" },
     });
     expect(quoteFromRow(discussion, { text: "hi" })).toMatchObject({
-      author: "falcon",
+      author: "fixer",
       where: { kind: "comment-thread", id: "T-4/TH-2" },
       messageId: "row-1",
     });
     const decision = messageRow({
-      metadata: { decisionDiscussion: { decisionRef: "D-7", threadRef: "TH-3", sender: "falcon" }, laneOwner: "falcon" },
+      metadata: { decisionDiscussion: { decisionRef: "D-7", threadRef: "TH-3", sender: "fixer" }, laneOwner: "fixer" },
     });
     expect(quoteFromRow(decision, { text: "hi" })).toMatchObject({
-      author: "falcon",
+      author: "fixer",
       where: { kind: "comment-thread", id: "D-7/TH-3" },
       messageId: "row-1",
     });
@@ -257,12 +257,12 @@ describe("answers to list items on the wire", () => {
   it("sends ordinary quotes first and the typed text last, and leaves unanswered items out", () => {
     const text = composeQuotedMessage([quote()], "  thanks  ", [
       itemReply(3, "1. Ship the fix now", "yes, today"),
-      itemReply(4, "2. Hold for Bravo", "   \n "),
+      itemReply(4, "2. Hold for Bot", "   \n "),
       itemReply(5, "3. Revert the references merge", "no, keep it held"),
     ]);
     expect(text).toBe(
       [
-        "> Quoting falcon in #nexus-dev, 2026-11-23 06:02 UTC, message m_4079e6ae:",
+        "> Quoting fixer in #nexus-dev, 2026-11-23 06:02 UTC, message m_4079e6ae:",
         "> the stall is a queue deadlock on same-second sends",
         "",
         TWO_ITEMS,
@@ -270,7 +270,7 @@ describe("answers to list items on the wire", () => {
         "thanks",
       ].join("\n"),
     );
-    expect(text).not.toContain("Hold for Bravo");
+    expect(text).not.toContain("Hold for Bot");
   });
 
   it("keeps an answer's own bytes: fences, blockquotes, links and indentation", () => {
@@ -281,10 +281,10 @@ describe("answers to list items on the wire", () => {
 
   it("keeps a nested item's parent line and a code fence inside the quote", () => {
     const text = composeQuotedMessage([], "", [
-      itemReply(5, "2. Hold for Bravo\n   - nested a", "a is fine"),
+      itemReply(5, "2. Hold for Bot\n   - nested a", "a is fine"),
       itemReply(12, "- with code:\n\n  ```ts\n  const x = 1;\n  ```", "rename x"),
     ]);
-    expect(text).toContain("> 2. Hold for Bravo\n>    - nested a\n\na is fine");
+    expect(text).toContain("> 2. Hold for Bot\n>    - nested a\n\na is fine");
     expect(text).toContain("> - with code:\n>\n>   ```ts\n>   const x = 1;\n>   ```\n\nrename x");
   });
 

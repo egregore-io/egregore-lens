@@ -1,5 +1,5 @@
-// C37: a ring or dot draws the column's KIND (board successor 2, Bravo
-// 2026-11-24): a built-in id keeps its own stage only while its column still
+// C37: a ring or dot draws the column's KIND (board successor 2, Reviewer
+// context): a built-in id keeps its own stage only while its column still
 // has the built-in's kind.
 import { beforeEach, expect, it } from "vitest";
 import { __actionColumnsTest, builtInColumns, knownItemKind } from "./actionBoardColumns";

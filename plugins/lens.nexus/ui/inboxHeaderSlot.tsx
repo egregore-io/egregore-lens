@@ -1,5 +1,5 @@
 /**
- * v23 A-002: the lane's inbox button sits in the chat header, in one group
+ * A-002: the lane's inbox button sits in the chat header, in one group
  * with the terminal switch, instead of floating over the transcript. The lane
  * header declares this empty slot; LaneInbox (which owns the inbox state)
  * portals its tab into it, and draws it over the transcript as before when no

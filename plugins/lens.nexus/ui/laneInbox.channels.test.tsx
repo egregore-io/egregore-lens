@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Owner (2026-11-25): "things sent through channels count as dms, that is
+// Operator: "things sent through channels count as dms, that is
 // wrong there should be a separate section for channels". The lane inbox
 // keeps three kinds apart: direct messages to the agent, channel posts it
 // received, and notifications (everything else Nexus delivers).
@@ -13,15 +13,15 @@ import { LaneInbox, useLaneInboxState } from "./LaneInbox";
 vi.mock("@/stores/workbench/explorer", () => ({ requestExplorerFileOpen: vi.fn() }));
 vi.mock("@/ui/workbench/routing", () => ({ requestPaneActivation: vi.fn() }));
 
-const ME = "s_triage";
+const ME = "s_coordinator";
 const tag = (attrs: Record<string, string>, body: string) =>
   `<nexus ${Object.entries(attrs).map(([key, value]) => `${key}="${value}"`).join(" ")}>${body}</nexus>`;
-const DM = tag({ from: "prism", kind: "agent", scope: "dm", id: "m_dm1", target: `dm:${ME}` }, "a direct message");
-const POST = tag({ from: "Operator", kind: "agent", scope: "thread", id: "m_ch1", target: "thread:Nexus", thread: "Nexus" }, "any way can I restart");
-const POST2 = tag({ from: "nimbus", kind: "agent", scope: "thread", id: "m_ch2", target: "thread:Lens Team", thread: "Lens Team" }, "pin passed");
+const DM = tag({ from: "inspector", kind: "agent", scope: "dm", id: "m_dm1", target: `dm:${ME}` }, "a direct message");
+const POST = tag({ from: "Principal One", kind: "agent", scope: "thread", id: "m_ch1", target: "thread:Nexus", thread: "Nexus" }, "any way can I restart");
+const POST2 = tag({ from: "maintainer", kind: "agent", scope: "thread", id: "m_ch2", target: "thread:Lens Team", thread: "Lens Team" }, "pin passed");
 const NOTE = tag({ from: "pr-watch", kind: "notification", scope: "dm", id: "m_n1" }, "PR #32 passed");
 const row = (key: string, body: string, when: number): NexusConversationRow =>
-  ({ key, author: "Operator", authorKind: "human", sessionId: ME, mine: true, when, body });
+  ({ key, author: "Principal One", authorKind: "human", sessionId: ME, mine: true, when, body });
 const ITEMS = inboxItemsFromRows([row("a", DM, 1_000), row("b", POST, 2_000), row("c", POST2, 3_000), row("d", NOTE, 4_000)]);
 const READS: InboxReads = { since: 500, read: new Set(), dismissed: new Set() };
 
@@ -62,7 +62,7 @@ describe("the panel and the tab", () => {
     const [reads] = useState(READS);
     return (
       <div className="lens-chat-shell-root">
-        <LaneInbox owner="triage" items={ITEMS} reads={reads} state={state} setState={setState}
+        <LaneInbox owner="coordinator" items={ITEMS} reads={reads} state={state} setState={setState}
           onRead={() => {}} onDismiss={() => {}} onReply={() => {}} onOpen={() => {}} onOpenLane={() => {}} />
       </div>
     );

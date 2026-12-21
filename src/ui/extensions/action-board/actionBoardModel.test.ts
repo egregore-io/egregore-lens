@@ -18,12 +18,12 @@ it("treats only the untyped Board owner placeholder as an empty assignee", () =>
   expect(owner(placeholder)).toEqual({ type: "user", id: "" });
   expect(owner({ ...placeholder, type: "profile" })).toEqual({ type: "profile", id: "unassigned" });
   expect(owner("unassigned")).toEqual({ type: "user", id: "unassigned" });
-  expect(owner({ id: "Timber", name: "Timber" })).toEqual({ type: "user", id: "Timber" });
+  expect(owner({ id: "Tech", name: "Tech" })).toEqual({ type: "user", id: "Tech" });
 });
 
 it("matches projected work references and update text but not removed documents", () => {
   const item = normalizeActionItem({ id: "t", title: "Work",
-    latestUpdate: { id: "u", kind: "note", body: "Staging verified", author: "bravo", createdAt: 23, auto: false },
+    latestUpdate: { id: "u", kind: "note", body: "Staging verified", author: "bot", createdAt: 23, auto: false },
     boardLinks: [{ fromId:"t", state:"active", toRef:"specs/board.md" },
       { fromId:"t", state:"pruned", toRef:"obsolete.md" }],
   })!;
@@ -60,7 +60,7 @@ describe("action item track normalisation", () => {
     expect(ref).toBeNull();
     expect(latestUpdate).toBeNull();
     expect(updateCount).toBe(0);
-    // Adapted (board successor 3, Bravo ruling (a)): a missing status stays missing (""), never an invented "todo".
+    // Adapted (board successor 3, Reviewer ruling (a)): a missing status stays missing (""), never an invented "todo".
     // A row from before time in status reads it from its last write (as the store does).
     expect(rest).toEqual({ ...EMPTY_DRAFT, ...legacy, title: "Old row", status: "", statusChangedAt: 2, currentStep: null, sortOrder: null });
   });

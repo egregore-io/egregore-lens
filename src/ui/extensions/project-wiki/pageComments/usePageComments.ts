@@ -96,7 +96,7 @@ export type PageCommentsController = {
   selectOwner: (owner: CommentFileOwnerView | null) => void;
   /** Send N to owner: one batch to the owner (adopting the author as owner first when that is who is shown). */
   sendDrafts: () => void;
-  /** Owner is Owner: the drafts are saved here, nobody is pinged. */
+  /** Owner is Operator: the drafts are saved here, nobody is pinged. */
   saveDrafts: () => void;
   assignPm: () => void;
 };
@@ -336,7 +336,7 @@ export function usePageComments({
   };
 }
 
-/** Whether an owner names this header handle ("@Plank", "plank" and "Plank" alike). */
+/** Whether an owner names this header handle ("@visitor", "visitor" and "Visitor" alike). */
 function sameHandle(owner: { id?: string | null; label?: string | null } | null | undefined, handle: string | null): boolean {
   if (!owner || !handle) return false;
   const want = normalHandle(handle);

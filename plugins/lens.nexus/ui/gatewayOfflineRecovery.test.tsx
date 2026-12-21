@@ -70,20 +70,20 @@ async function workbench(options: { post?: Promise<unknown>; images?: boolean } 
         return { members: [{ ...lane, name: "foreign agent" }] };
       }
       if (server.rosterGate) await server.rosterGate.promise;
-      return { members: [{ name: "Alpha", ...lane, kind: "local.agent", agent: "codex", presence: "online" }] };
+      return { members: [{ name: "Sender", ...lane, kind: "local.agent", agent: "codex", presence: "online" }] };
     }
     if (verb === "threads") {
       return {
         threads: [
-          { name: "ops", members: ["Alpha"] },
-          { name: "other", members: ["Alpha"] },
+          { name: "ops", members: ["Sender"] },
+          { name: "other", members: ["Sender"] },
         ],
       };
     }
-    if (verb === "queue_snapshot") return { target: "Alpha", sessionId: lane.sessionId, commands: [] };
+    if (verb === "queue_snapshot") return { target: "Sender", sessionId: lane.sessionId, commands: [] };
     const messages = server.extraRow ? ["original", "joined"] : ["original"];
     if (verb === "thread_history") {
-      const entries = messages.map((id, index) => ({ messageId: id, from: "Alpha", when: index + 1,
+      const entries = messages.map((id, index) => ({ messageId: id, from: "Sender", when: index + 1,
         body: `${server.viewer} channel ${id}` }));
       // The resumed answer overlaps the last held message, as a replay can.
       return { gatewayUrl: gateway, mode: args.anchor ? "append" : "replace", entries };
@@ -125,7 +125,7 @@ async function workbench(options: { post?: Promise<unknown>; images?: boolean } 
         <Conversation active params={{ mode: "thread", target: channel, gatewayUrl: gateway }} updateParams={() => {}} />
       </section>
       <section aria-label="agent fixture">
-        <Conversation active params={{ mode: "session", target: "Alpha", gatewayUrl: gateway, ...lane }} updateParams={() => {}} />
+        <Conversation active params={{ mode: "session", target: "Sender", gatewayUrl: gateway, ...lane }} updateParams={() => {}} />
       </section>
     </>;
     return runtime ? <LensRuntimeProvider runtime={runtime}>{children}</LensRuntimeProvider> : children;
@@ -157,12 +157,12 @@ it.each(["status", "queue_snapshot"])(
       // The queue can time out while /health and both roster reads still answer.
       server.queueStalled = true;
       await act(async () => {
-        await expect(ui.refreshQueueProjection("Alpha", { ...lane, gatewayUrl: gateway })).rejects.toThrow(/unreachable/);
+        await expect(ui.refreshQueueProjection("Sender", { ...lane, gatewayUrl: gateway })).rejects.toThrow(/unreachable/);
         await vi.advanceTimersByTimeAsync(5_000);
       });
     }
     expect(rail.getByRole("button", { name: /^#\s*ops/i })).toBeTruthy();
-    expect(rail.getByRole("button", { name: /Ada/i })).toBeTruthy();
+    expect(rail.getByRole("button", { name: /Sender/i })).toBeTruthy();
     for (const { dom, label } of surfaces) {
       expect(dom.getAllByText(`first viewer ${label} original`)).toHaveLength(1);
       expect(dom.queryAllByText(/offline/i).length).toBeGreaterThan(0);
@@ -207,7 +207,7 @@ it("keeps the verified panes when the queue retry cannot resolve a healthy Gatew
   const { ui, server, surfaces } = await workbench();
   server.queueStalled = true;
   await act(async () => {
-    await expect(ui.refreshQueueProjection("Alpha", { ...lane, gatewayUrl: gateway })).rejects.toThrow(/unreachable/);
+    await expect(ui.refreshQueueProjection("Sender", { ...lane, gatewayUrl: gateway })).rejects.toThrow(/unreachable/);
     server.resolverFailure = true;
     await ui.store.refresh();
   });

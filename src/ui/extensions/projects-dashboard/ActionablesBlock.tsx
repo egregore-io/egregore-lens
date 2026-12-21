@@ -1,4 +1,4 @@
-// The Overview's Actionables (Owner 2026-11-25: "In overview, we should have
+// The Overview's Actionables ("In overview, we should have
 // actionables, so that I can see at a glance tickets that have been passed
 // to me"; "actionables are decisions, tickets or anything that requires
 // me"). At the very top of the Action Board widget, never folded and never

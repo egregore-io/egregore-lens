@@ -76,7 +76,7 @@ function link(name: string): ProjectRuntimeLink {
     integration_id: "nexus",
   };
 }
-const LINKS = [link("triage"), link("bravo")];
+const LINKS = [link("triage"), link("bot")];
 
 const notifiers = new Set<() => void>();
 function registerProvider() {
@@ -242,7 +242,7 @@ describe("Projects page Fleet selection with a generic provider returning a main
     expect(main.extensionSurfaceId).toBe("conversation");
     expect(main.params).toMatchObject({ mode: "session", target: "triage", agentId: "a_triage" });
     expect(state.activeSurfaceId).toBe(main.id);
-    // T-910 r2 (Owner: "by default tabs don't show on main"): the chat replaced
+    // (Operator: "by default tabs don't show on main"): the chat replaced
     // the dashboard as main's one thing (was: the dashboard stayed a hidden
     // tab behind it).
     expect(regionKinds(current, "main")).toEqual(["conversation"]);
@@ -281,10 +281,10 @@ describe("Projects page Fleet selection with a generic provider returning a main
     expect(regionKinds(current, "main").filter((kind) => kind === "conversation")).toHaveLength(1);
 
     // A different member retargets that same main pane (no second tab).
-    select(current, "bravo");
+    select(current, "bot");
     const state = current().layout.state;
     expect(state.regions.main.activeSurfaceId).toBe(firstId);
-    expect(state.surfaces[firstId!]?.params).toMatchObject({ target: "bravo", agentId: "a_bravo" });
+    expect(state.surfaces[firstId!]?.params).toMatchObject({ target: "bot", agentId: "a_bot" });
     expect(regionKinds(current, "main").filter((kind) => kind === "conversation")).toHaveLength(1);
   });
 

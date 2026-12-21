@@ -104,7 +104,7 @@ describe("pdfDocumentModel", () => {
       { id: "t1", pageId: "src-1", kind: "text", x: 0.1, y: 0.3, width: 0.4, height: 0.08, text: "Reviewed Nov 2026", fontSize: 12 },
       { id: "d1", pageId: "src-1", kind: "draw", points: [{ x: 0.2, y: 0.4 }, { x: 0.35, y: 0.45 }], strokeWidth: 2 },
       { id: "w1", pageId: "src-1", kind: "whiteout", x: 0.1, y: 0.5, width: 0.25, height: 0.05 },
-      { id: "s1", pageId: "src-0", kind: "signature", x: 0.5, y: 0.75, width: 0.25, height: 0.08, pngDataUrl: TINY_PNG_DATA_URL, label: "Owner D." },
+      { id: "s1", pageId: "src-0", kind: "signature", x: 0.5, y: 0.75, width: 0.25, height: 0.08, pngDataUrl: TINY_PNG_DATA_URL, label: "Host D." },
     );
 
     expect(hasStructuralPageChanges(snap, 3)).toBe(false);
@@ -362,18 +362,18 @@ describe("pdfDocumentModel", () => {
     expect(r0[3]).toBeCloseTo(395, 4);
 
     // Page 1 (90°, [0, 0, 400, 600], vpW=600, vpH=400): vx=150..168, vy=200..218 -> px=[200, 218], py=[150, 168]
-    const r1 = readFirstAnnotRect(1);
-    expect(r1[0]).toBeCloseTo(200, 4);
-    expect(r1[1]).toBeCloseTo(150, 4);
-    expect(r1[2]).toBeCloseTo(218, 4);
-    expect(r1[3]).toBeCloseTo(168, 4);
+    const firstResult = readFirstAnnotRect(1);
+    expect(firstResult[0]).toBeCloseTo(200, 4);
+    expect(firstResult[1]).toBeCloseTo(150, 4);
+    expect(firstResult[2]).toBeCloseTo(218, 4);
+    expect(firstResult[3]).toBeCloseTo(168, 4);
 
     // Page 3 (270° + CropBox [50, 80, 400, 500], vpW=420, vpH=350): vx=210..228, vy=70..88 -> px=[312, 330], py=[272, 290]
-    const r3 = readFirstAnnotRect(3);
-    expect(r3[0]).toBeCloseTo(312, 4);
-    expect(r3[1]).toBeCloseTo(272, 4);
-    expect(r3[2]).toBeCloseTo(330, 4);
-    expect(r3[3]).toBeCloseTo(290, 4);
+    const thirdResult = readFirstAnnotRect(3);
+    expect(thirdResult[0]).toBeCloseTo(312, 4);
+    expect(thirdResult[1]).toBeCloseTo(272, 4);
+    expect(thirdResult[2]).toBeCloseTo(330, 4);
+    expect(thirdResult[3]).toBeCloseTo(290, 4);
   });
 
   it("preserves cleartext XMP /Metadata stream when saving an encrypted PDF with /EncryptMetadata false", async () => {

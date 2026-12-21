@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-1767: Forced history reloads, transient reload errors, session re-resolves,
+// Forced history reloads, transient reload errors, session re-resolves,
 // and remounts keep the current transcript visible until fresh data arrives
 // (stale-while-revalidate) with zero blank frames, while preserving isolation
 // across conversation switches, Gateway switches, and authoritative empty states.
@@ -18,22 +18,30 @@ vi.mock("@/ui/features/chat/ChatPanel", () => ({
   ChatPanel: ({
     contract,
     header,
+    transcriptReady = true,
+    transcriptFallback,
   }: {
     contract: { messages?: Array<{ id: string; body: string }> };
     header?: React.ReactNode;
+    transcriptReady?: boolean;
+    transcriptFallback?: React.ReactNode;
   }) => {
     const messages = contract?.messages ?? [];
     renderLog.counts.push(messages.length);
     return (
-      <div data-testid="mock-chat-panel">
+      <div data-testid="mock-chat-panel" data-transcript-ready={String(transcriptReady)}>
         {header}
-        <ul data-testid="mock-chat-messages">
-          {messages.map((msg) => (
-            <li key={msg.id} data-testid="mock-chat-message">
-              {msg.body}
-            </li>
-          ))}
-        </ul>
+        {transcriptReady ? (
+          <ul data-testid="mock-chat-messages">
+            {messages.map((msg) => (
+              <li key={msg.id} data-testid="mock-chat-message">
+                {msg.body}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          transcriptFallback ?? null
+        )}
       </div>
     );
   },
@@ -41,14 +49,14 @@ vi.mock("@/ui/features/chat/ChatPanel", () => ({
 
 const GW_A = "http://127.0.0.1:4100";
 const GW_B = "http://127.0.0.1:4200";
-const baseAuthority = { agentId: "a_vector", sessionId: "s_vector", gatewayUrl: GW_A };
-const baseMember = { ...baseAuthority, name: "vector", agent: "claude", presence: "online" };
+const baseAuthority = { agentId: "a_checker", sessionId: "s_checker", gatewayUrl: GW_A };
+const baseMember = { ...baseAuthority, name: "checker", agent: "claude", presence: "online" };
 const baseStatus: NexusStatus = {
   configured: true,
   connected: true,
   gatewayUrl: GW_A,
   recordingMode: "gateway",
-  localOperatorName: "owner",
+  localOperatorName: "principal",
   localOperatorProject: "default",
   writeAuthenticated: true,
   sourceGeneration: "gen-1",
@@ -133,22 +141,22 @@ function createHarness() {
   const state = {
     status: { ...baseStatus } as NexusStatus,
     members: [baseMember] as Array<Record<string, unknown>>,
-    threads: [{ name: "Nexus", threadId: "th_nexus", members: ["vector", "owner"], lastAt: 1 }],
+    threads: [{ name: "Nexus", threadId: "th_nexus", members: ["checker", "principal"], lastAt: 1 }],
     dmByTarget: {
-      vega: [
-        { messageId: "dm-1", from: "vector", when: 1, body: "dm first" },
-        { messageId: "dm-2", from: "owner", when: 2, body: "dm second" },
+      checker: [
+        { messageId: "dm-1", from: "checker", when: 1, body: "dm first" },
+        { messageId: "dm-2", from: "principal", when: 2, body: "dm second" },
       ],
-      trisha: [
-        { messageId: "dm-t1", from: "triage", when: 1, body: "triage dm" },
+      coordinator: [
+        { messageId: "dm-t1", from: "coordinator", when: 1, body: "coordinator dm" },
       ],
     } as Record<string, Array<{ messageId: string; from: string; when: number; body: string }>>,
     threadByGateway: {
       [GW_A]: [
-        { messageId: "ch-1", from: "vector", when: 1, body: "channel on A" },
+        { messageId: "ch-1", from: "checker", when: 1, body: "channel on A" },
       ],
       [GW_B]: [
-        { messageId: "ch-b1", from: "vector", when: 1, body: "channel on B" },
+        { messageId: "ch-b1", from: "checker", when: 1, body: "channel on B" },
       ],
     } as Record<string, Array<{ messageId: string; from: string; when: number; body: string }>>,
     sessionEvents: [
@@ -199,7 +207,7 @@ function createHarness() {
     if (verb === "dm_history") {
       if (state.holdDm) await state.holdDm;
       if (state.dmError) throw new Error(state.dmError);
-      const name = String(args.name ?? "vector");
+      const name = String(args.name ?? "checker");
       return { entries: state.dmByTarget[name] ?? [] };
     }
     if (verb === "thread_history_cached") {
@@ -263,7 +271,7 @@ describe("stale-while-revalidate reloads and remounts never blank the transcript
     const { ui, state } = createHarness();
     await ui.store.refresh();
     const Conversation = makeConversation(ui);
-    render(<Conversation params={{ mode: "dm", target: "vector" }} active updateParams={() => {}} />);
+    render(<Conversation params={{ mode: "dm", target: "checker" }} active updateParams={() => {}} />);
 
     await waitFor(() => {
       expect(screen.getByText("dm first")).toBeTruthy();
@@ -276,7 +284,7 @@ describe("stale-while-revalidate reloads and remounts never blank the transcript
     // 1. Forced reload that fails transiently must keep previous rows visible.
     state.dmError = "temporary timeout";
     await act(async () => {
-      ui.store.applyBusEvent({ kind: "message", dm: "vector", from: "vector" });
+      ui.store.applyBusEvent({ kind: "message", dm: "checker", from: "checker" });
       await new Promise((r) => setTimeout(r, 40));
     });
     expect(screen.getByText("dm first")).toBeTruthy();
@@ -287,12 +295,12 @@ describe("stale-while-revalidate reloads and remounts never blank the transcript
     state.dmError = null;
     let releaseDm!: () => void;
     state.holdDm = new Promise<void>((resolve) => { releaseDm = resolve; });
-    state.dmByTarget.vega = [
-      ...state.dmByTarget.vega!,
-      { messageId: "dm-3", from: "vector", when: 3, body: "dm third" },
+    state.dmByTarget.checker = [
+      ...state.dmByTarget.checker!,
+      { messageId: "dm-3", from: "checker", when: 3, body: "dm third" },
     ];
     await act(async () => {
-      ui.store.applyBusEvent({ kind: "message", dm: "vector", from: "vector" });
+      ui.store.applyBusEvent({ kind: "message", dm: "checker", from: "checker" });
       await new Promise((r) => setTimeout(r, 40));
     });
     // Still visible while reload is pending
@@ -320,7 +328,7 @@ describe("stale-while-revalidate reloads and remounts never blank the transcript
     };
     await ui.store.refresh();
     const Conversation = makeConversation(ui);
-    const first = render(<Conversation params={{ mode: "dm", target: "vector" }} active updateParams={() => {}} />);
+    const first = render(<Conversation params={{ mode: "dm", target: "checker" }} active updateParams={() => {}} />);
     await waitFor(() => {
       expect(screen.getByText("dm first")).toBeTruthy();
     });
@@ -331,7 +339,7 @@ describe("stale-while-revalidate reloads and remounts never blank the transcript
     let releaseDm!: () => void;
     state.holdDm = new Promise<void>((resolve) => { releaseDm = resolve; });
 
-    render(<Conversation params={{ mode: "dm", target: "vector" }} active updateParams={() => {}} />);
+    render(<Conversation params={{ mode: "dm", target: "checker" }} active updateParams={() => {}} />);
     // Frame 0 MUST already display the previous rows (zero blank frames!)
     expect(screen.getByText("dm first")).toBeTruthy();
     expect(screen.getByText("dm second")).toBeTruthy();
@@ -349,14 +357,14 @@ describe("stale-while-revalidate reloads and remounts never blank the transcript
     const { ui, state } = createHarness();
     await ui.store.refresh();
     const Conversation = makeConversation(ui);
-    const view = render(<Conversation params={{ mode: "dm", target: "vector" }} active updateParams={() => {}} />);
+    const view = render(<Conversation params={{ mode: "dm", target: "checker" }} active updateParams={() => {}} />);
     await waitFor(() => {
       expect(screen.getByText("dm first")).toBeTruthy();
     });
 
     let releaseHeldDm!: () => void;
     state.holdDm = new Promise<void>((resolve) => { releaseHeldDm = resolve; });
-    view.rerender(<Conversation params={{ mode: "dm", target: "triage" }} active updateParams={() => {}} />);
+    view.rerender(<Conversation params={{ mode: "dm", target: "coordinator" }} active updateParams={() => {}} />);
     await waitFor(() => {
       expect(screen.queryByText("dm first")).toBeNull();
     });
@@ -366,11 +374,11 @@ describe("stale-while-revalidate reloads and remounts never blank the transcript
       releaseHeldDm();
     });
     await waitFor(() => {
-      expect(screen.getByText("triage dm")).toBeTruthy();
+      expect(screen.getByText("coordinator dm")).toBeTruthy();
     });
   });
 
-  it("oversized (>100-row) session unmount caches tail before eviction so remount has zero blank frames", async () => {
+  it("oversized (>100-row) session unmount caches tail for offline fallback while online remount shows skeleton then paints settled rows once", async () => {
     const { ui, state } = createHarness();
     // 115 saved rows with no intermediate page cut triggers trimClosedLaneToWarmWindow === "oversized"
     state.sessionEvents = Array.from({ length: 115 }, (_, idx) =>
@@ -380,7 +388,7 @@ describe("stale-while-revalidate reloads and remounts never blank the transcript
     const Conversation = makeConversation(ui);
     const first = render(
       <Conversation
-        params={{ mode: "session", target: "vector", agentId: baseAuthority.agentId, sessionId: baseAuthority.sessionId, gatewayUrl: GW_A }}
+        params={{ mode: "session", target: "checker", agentId: baseAuthority.agentId, sessionId: baseAuthority.sessionId, gatewayUrl: GW_A }}
         active
         updateParams={() => {}}
       />,
@@ -390,29 +398,40 @@ describe("stale-while-revalidate reloads and remounts never blank the transcript
     });
 
     // Unmount and flush microtask so oversized eviction runs on sessionStream
+    // while still caching the tail in localChatCache for offline recovery.
     first.unmount();
     await act(async () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    const laneKey = ui.sessionLaneKey("vector", baseAuthority);
+    const laneKey = ui.sessionLaneKey("checker", baseAuthority);
     expect(ui.sessionStream.getSnapshot(laneKey).rows.size).toBe(0);
+    await waitFor(() => {
+      expect(
+        ui.peekLocalChatCache(
+          { mode: "session", target: "checker", agentId: baseAuthority.agentId, sessionId: baseAuthority.sessionId },
+          GW_A,
+        )?.messages.length ?? 0,
+      ).toBeGreaterThan(0);
+    });
 
-    // Remount while the live session reload is held in flight: frame 0 must show cached tail!
+    // Online remount while live session_transcript is held in flight:
+    // show Obsidian Void skeleton (no empty state, no stale cached-then-replaced flip),
+    // then paint the settled rows in one commit once hydration completes.
     renderLog.counts = [];
     let releaseSession!: () => void;
     state.holdSession = new Promise<void>((resolve) => { releaseSession = resolve; });
 
     render(
       <Conversation
-        params={{ mode: "session", target: "vector", agentId: baseAuthority.agentId, sessionId: baseAuthority.sessionId, gatewayUrl: GW_A }}
+        params={{ mode: "session", target: "checker", agentId: baseAuthority.agentId, sessionId: baseAuthority.sessionId, gatewayUrl: GW_A }}
         active
         updateParams={() => {}}
       />,
     );
-    expect(screen.getByText("saved message 115")).toBeTruthy();
-    expect(renderLog.counts.length).toBeGreaterThan(0);
-    expect(renderLog.counts.every((n) => n > 0)).toBe(true);
+    expect(screen.getByTestId("chat-transcript-skeleton")).toBeTruthy();
+    expect(screen.queryByTestId("nexus-cached-history-banner")).toBeNull();
+    expect(screen.queryByTestId("mock-chat-messages")).toBeNull();
 
     await act(async () => {
       state.holdSession = null;
@@ -421,7 +440,7 @@ describe("stale-while-revalidate reloads and remounts never blank the transcript
     await waitFor(() => {
       expect(screen.getByText("saved message 115")).toBeTruthy();
     });
-    expect(renderLog.counts.every((n) => n > 0)).toBe(true);
+    expect(screen.queryByTestId("chat-transcript-skeleton")).toBeNull();
   });
 
   it("forced session reload with tailUnchanged and empty reload never blanks visible rows", async () => {
@@ -430,7 +449,7 @@ describe("stale-while-revalidate reloads and remounts never blank the transcript
     const Conversation = makeConversation(ui);
     render(
       <Conversation
-        params={{ mode: "session", target: "vector", agentId: baseAuthority.agentId, sessionId: baseAuthority.sessionId, gatewayUrl: GW_A }}
+        params={{ mode: "session", target: "checker", agentId: baseAuthority.agentId, sessionId: baseAuthority.sessionId, gatewayUrl: GW_A }}
         active
         updateParams={() => {}}
       />,
@@ -445,7 +464,7 @@ describe("stale-while-revalidate reloads and remounts never blank the transcript
     state.tailUnchanged = true;
     state.sessionEvents = [];
     await act(async () => {
-      ui.refreshSessionOnReveal("vector", baseAuthority);
+      ui.refreshSessionOnReveal("checker", baseAuthority);
       await new Promise((r) => setTimeout(r, 40));
     });
 
@@ -458,7 +477,7 @@ describe("stale-while-revalidate reloads and remounts never blank the transcript
     const { ui, state } = createHarness();
     await ui.store.refresh();
     const Conversation = makeConversation(ui);
-    render(<Conversation params={{ mode: "session", target: "vector" }} active updateParams={() => {}} />);
+    render(<Conversation params={{ mode: "session", target: "checker" }} active updateParams={() => {}} />);
     await waitFor(() => {
       expect(screen.getByText("session hello")).toBeTruthy();
     });
@@ -496,7 +515,7 @@ describe("stale-while-revalidate reloads and remounts never blank the transcript
     state.holdThread = new Promise<void>((resolve) => { releaseThread = resolve; });
     state.threadByGateway[GW_A] = [
       ...state.threadByGateway[GW_A]!,
-      { messageId: "ch-2", from: "triage", when: 2, body: "channel second on A" },
+      { messageId: "ch-2", from: "coordinator", when: 2, body: "channel second on A" },
     ];
     await act(async () => {
       ui.store.applyBusEvent({ kind: "message", thread: "Nexus" });

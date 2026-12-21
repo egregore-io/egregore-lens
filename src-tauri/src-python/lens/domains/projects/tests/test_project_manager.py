@@ -224,8 +224,8 @@ def _data_version(conn: sqlite3.Connection) -> int:
 def _team(project_id: str) -> tuple[Any, Any, Any]:
     """An earlier thread link (another kind) and two agent links, A then B."""
     _link(project_id, "ops", kind=_THREAD)
-    first = _link(project_id, "prism")
-    second = _link(project_id, "triage")
+    first = _link(project_id, "planner")
+    second = _link(project_id, "triager")
     return first, second, _get(project_id)
 
 
@@ -282,8 +282,8 @@ def test_link_set_lists_every_link_of_the_project_in_association_order(db: Path)
     project_id = _project("Order")
     other = _project("Other")
     thread = _link(project_id, "ops", kind=_THREAD)
-    a = _link(project_id, "prism")
-    _link(other, "prism")
+    a = _link(project_id, "planner")
+    _link(other, "planner")
     legacy_id = "legacy-z"
     conn = _raw(db)
     try:
@@ -337,13 +337,13 @@ def test_get_reports_dangling_without_repairing(db: Path, events: _Events) -> No
     # The stored row's identity changes underneath (never done by Lens code).
     conn = _raw(db)
     try:
-        conn.execute("UPDATE project_runtime_links SET target_id = 'triage-2' WHERE id = ?", (b.id,))
+        conn.execute("UPDATE project_runtime_links SET target_id = 'triager-2' WHERE id = ?", (b.id,))
         conn.commit()
     finally:
         conn.close()
     events.calls.clear()
     changed = _get(project_id)
-    assert (changed.status, changed.link.link_row_id, changed.link.target_id) == ("dangling", b.id, "triage")
+    assert (changed.status, changed.link.link_row_id, changed.link.target_id) == ("dangling", b.id, "triager")
 
     # The stored row disappears without the integration (never done by Lens code).
     conn = _raw(db)
@@ -357,7 +357,7 @@ def test_get_reports_dangling_without_repairing(db: Path, events: _Events) -> No
     assert b.id not in missing.link_set
 
     # Re-adding the same identity creates a new row; the reference is not re-attached.
-    again = _link(project_id, "triage")
+    again = _link(project_id, "triager")
     assert again.id != b.id
     readded = _get(project_id)
     assert (readded.status, readded.link.link_row_id) == ("dangling", b.id)
@@ -380,7 +380,7 @@ def test_initialise_persists_the_first_link_of_the_candidate_kind(db: Path, even
     pm = result.state
     assert (pm.policy, pm.status, pm.revision) == ("auto", "set", 1)
     assert pm.link.model_dump() == {
-        "link_row_id": a.id, "kind": _AGENT, "source": _GW, "target_id": "prism",
+        "link_row_id": a.id, "kind": _AGENT, "source": _GW, "target_id": "planner",
     }
     assert pm.evidence.model_dump() == {"observed_at": _OBSERVED + 5, "source": _GW}
     assert (pm.promoted_from_row_id, pm.promoted_at) == (None, None)
@@ -501,12 +501,12 @@ def test_set_refuses_a_candidate_that_is_not_exactly_a_link_of_this_project(
     other_project = _project("Elsewhere")
     a, b, state = _team(project_id)
     _set(project_id, _expected(state), _cand(a))
-    foreign = _link(other_project, "triage")
+    foreign = _link(other_project, "triager")
     conn = _raw(db)
     try:
         conn.execute(
             "INSERT INTO project_runtime_links (id, project_id, kind, target_id, created_at, updated_at)"
-            " VALUES ('legacy-1', ?, ?, 'triage', 9999, 9999)",
+            " VALUES ('legacy-1', ?, ?, 'triager', 9999, 9999)",
             (project_id, _AGENT),
         )
         conn.commit()
@@ -518,10 +518,10 @@ def test_set_refuses_a_candidate_that_is_not_exactly_a_link_of_this_project(
         "unknown row": _cand(b, link_row_id="0" * 32),
         "wrong kind": _cand(b, kind=_THREAD),
         "wrong source": _cand(b, source=_OTHER_GW, evidence_source=_OTHER_GW),
-        "wrong target": _cand(b, target_id="prism"),
-        "target case": _cand(b, target_id="Triage"),
+        "wrong target": _cand(b, target_id="planner"),
+        "target case": _cand(b, target_id="Triager"),
         "evidence source": _cand(b, evidence_source=_OTHER_GW),
-        "legacy row": {"link_row_id": "legacy-1", "kind": _AGENT, "source": _GW, "target_id": "triage",
+        "legacy row": {"link_row_id": "legacy-1", "kind": _AGENT, "source": _GW, "target_id": "triager",
                        "evidence": {"observed_at": _OBSERVED, "source": _GW}},
     }
     rows = _pm_rows(db)
@@ -637,7 +637,7 @@ def test_stale_link_set_is_refused_with_the_current_state(db: Path, events: _Eve
     project_id = _project(f"Stale set {change}")
     a, b, captured = _team(project_id)
     if change == "added":
-        _link(project_id, "bravo")
+        _link(project_id, "builder")
     else:
         thread_id = captured.link_set[0]
         _run(remove_project_runtime_link_impl(
@@ -798,16 +798,16 @@ def test_revision_is_monotonic_and_bumps_only_on_change(db: Path) -> None:
 
 def test_metadata_edit_and_duplicate_upsert_keep_designation_and_order(db: Path, events: _Events) -> None:
     project_id = _project("Upserts")
-    first = _scoped_link(project_id, "prism", metadata={"label": "Prism"})
-    second = _link(project_id, "triage")
+    first = _scoped_link(project_id, "planner", metadata={"label": "Planner"})
+    second = _link(project_id, "triager")
     state = _get(project_id)
     pm = _initialise(project_id, _expected(state), _cand(first)).state
     rows = _pm_rows(db)
     events.calls.clear()
 
     # The provider refreshes its own link, and the trusted path edits role and metadata.
-    again = _scoped_link(project_id, "prism", metadata={"label": "Prism R."})
-    edited = _link(project_id, "prism", role="primary", metadata={"label": "Lead"})
+    again = _scoped_link(project_id, "planner", metadata={"label": "Planner R."})
+    edited = _link(project_id, "planner", role="primary", metadata={"label": "Lead"})
     assert again.id == edited.id == first.id
     assert (again.createdAt, edited.created_at) == (first.createdAt, first.createdAt)
 
@@ -851,9 +851,9 @@ def _promotion(state: Any, link: Any, **candidate_overrides: Any) -> dict[str, A
 def _crew(project_id: str) -> tuple[Any, Any, Any, Any]:
     """A thread link first, then agent links A, B and C."""
     _link(project_id, "ops", kind=_THREAD)
-    a = _link(project_id, "prism")
-    b = _link(project_id, "triage")
-    c = _link(project_id, "bravo")
+    a = _link(project_id, "planner")
+    b = _link(project_id, "triager")
+    c = _link(project_id, "builder")
     return a, b, c, _get(project_id)
 
 
@@ -923,7 +923,7 @@ def test_removing_the_pm_link_without_valid_evidence_leaves_it_unset(
 ) -> None:
     project_id = _project(f"Unset {case}")
     other_project = _project(f"Unset other {case}")
-    foreign = _link(other_project, "bravo")
+    foreign = _link(other_project, "builder")
     a, b, c, state = _crew(project_id)
     _set(project_id, _expected(state), _cand(b))
     # A later eligible link and a later link of a kind outside the scope.
@@ -938,7 +938,7 @@ def test_removing_the_pm_link_without_valid_evidence_leaves_it_unset(
         "the removed link": _promotion(pm, b),
         "stale revision": {"expected": _expected(pm, designation_revision=0), "candidate": _cand(a)},
         "stale link set": {"expected": _expected(pm, link_set=pm.link_set[:-1]), "candidate": _cand(a)},
-        "wrong target": _promotion(pm, a, target_id="triage"),
+        "wrong target": _promotion(pm, a, target_id="triager"),
         "evidence source": _promotion(pm, a, evidence_source=_OTHER_GW),
         "other project": _promotion(pm, foreign),
     }
@@ -993,8 +993,8 @@ def test_scoped_delete_of_the_pm_link_always_unsets(db: Path, events: _Events) -
 
     assert "promotion" not in RemoveScopedProjectRuntimeLinkArgs.model_fields
     project_id = _project("Scoped unset")
-    first = _scoped_link(project_id, "prism")
-    second = _scoped_link(project_id, "triage")
+    first = _scoped_link(project_id, "planner")
+    second = _scoped_link(project_id, "triager")
     state = _get(project_id)
     pm = _initialise(project_id, _expected(state), _cand(first)).state
     events.calls.clear()
@@ -1017,8 +1017,8 @@ def test_the_scoped_path_cannot_be_handed_promotion_evidence(db: Path) -> None:
     from lens.schemas import ProjectManagerPromotion, RemoveScopedProjectRuntimeLinkArgs
 
     project_id = _project("Scoped guard")
-    first = _scoped_link(project_id, "prism")
-    second = _scoped_link(project_id, "triage")
+    first = _scoped_link(project_id, "planner")
+    second = _scoped_link(project_id, "triager")
     pm = _initialise(project_id, _expected(_get(project_id)), _cand(first)).state
     body = RemoveScopedProjectRuntimeLinkArgs(project_id=project_id, link_id=first.id, owner=_OWNER)
 
@@ -1083,14 +1083,14 @@ def test_link_removals_change_nothing_without_a_stored_reference(db: Path, event
 
 def test_delete_then_readd_does_not_resurrect_the_designation(db: Path, events: _Events) -> None:
     project_id = _project("Readd")
-    a = _link(project_id, "prism")
-    b = _link(project_id, "triage")
+    a = _link(project_id, "planner")
+    b = _link(project_id, "triager")
     pm = _initialise(project_id, _expected(_get(project_id)), _cand(a)).state
 
     _remove(project_id, a.id)
     unset = _get(project_id)
     events.calls.clear()
-    again = _link(project_id, "prism")
+    again = _link(project_id, "planner")
 
     assert again.id != a.id
     after = _get(project_id)
@@ -1210,16 +1210,16 @@ def test_removing_the_pm_link_never_promotes_across_sources(
     db: Path, events: _Events, case: str
 ) -> None:
     project_id = _project(f"Sources {case}")
-    pm_link = _link(project_id, "prism")  # on _GW
+    pm_link = _link(project_id, "planner")  # on _GW
     if case == "same source next" or case in {"stale revision", "evidence mismatch"}:
-        successor = _link(project_id, "triage")
+        successor = _link(project_id, "triager")
         between = None
     elif case == "other source next":
-        successor = _link(project_id, "triage", source=_GW_B)
+        successor = _link(project_id, "triager", source=_GW_B)
         between = None
     else:
         between = _link(project_id, "zoe", source=_GW_B)
-        successor = _link(project_id, "triage")
+        successor = _link(project_id, "triager")
     state = _get(project_id)
     pm = _initialise(project_id, _expected(state), _cand(pm_link)).state
     promotions = {
@@ -1275,7 +1275,7 @@ def test_initialise_takes_the_first_link_across_the_declared_eligible_kinds(
     project_id = _project(f"Across {'-'.join(scope)}")
     _link(project_id, "ops", kind=_THREAD)  # not declared eligible: never counts
     other = _link(project_id, "zoe", kind=_OTHER_AGENT)
-    agent = _link(project_id, "prism")
+    agent = _link(project_id, "planner")
     state = _get(project_id)
 
     later = _initialise(project_id, _expected(state, eligible_kinds=scope), _cand(agent))
@@ -1287,15 +1287,15 @@ def test_initialise_takes_the_first_link_across_the_declared_eligible_kinds(
     # With only the agent kind declared, the agent link is the first.
     narrow = _project(f"Narrow {'-'.join(scope)}")
     _link(narrow, "zoe", kind=_OTHER_AGENT)
-    only = _link(narrow, "prism")
+    only = _link(narrow, "planner")
     result = _initialise(narrow, _expected(_get(narrow), eligible_kinds=[_AGENT]), _cand(only))
     assert (result.status, result.state.link.link_row_id) == ("committed", only.id)
 
 
 def test_initialise_cannot_skip_a_first_eligible_link_on_another_source(db: Path) -> None:
     project_id = _project("First elsewhere")
-    _link(project_id, "prism", source=_GW_B)
-    here = _link(project_id, "triage")
+    _link(project_id, "planner", source=_GW_B)
+    here = _link(project_id, "triager")
     state = _get(project_id)
 
     result = _initialise(project_id, _expected(state), _cand(here))
@@ -1427,7 +1427,7 @@ def test_clear_and_reset_do_not_take_a_scope(db: Path) -> None:
 def test_the_scope_is_never_persisted_or_used_to_recompute_a_designation(db: Path, events: _Events) -> None:
     project_id = _project("Assertion")
     other = _link(project_id, "zoe", kind=_OTHER_AGENT)
-    agent = _link(project_id, "prism")
+    agent = _link(project_id, "planner")
     state = _get(project_id)
     chosen = _initialise(
         project_id, _expected(state, eligible_kinds=[_AGENT, _OTHER_AGENT]), _cand(other)
@@ -1483,8 +1483,8 @@ def test_promotion_takes_the_first_remaining_link_across_the_declared_kinds(
         project_id = _project(name)
         _link(project_id, "ops", kind=_THREAD)            # outside the scope: never counts
         other = _link(project_id, "zoe", kind=_OTHER_AGENT)  # earliest eligible
-        a = _link(project_id, "prism")
-        b = _link(project_id, "triage")
+        a = _link(project_id, "planner")
+        b = _link(project_id, "triager")
         pm = _set(project_id, _expected(_get(project_id), eligible_kinds=scope), _cand(a)).state
         return project_id, other, a, b, pm
 
@@ -1507,7 +1507,7 @@ def test_promotion_takes_the_first_remaining_link_across_the_declared_kinds(
 def test_promotion_needs_the_stored_kind_in_the_captured_scope(db: Path) -> None:
     project_id = _project("Stored kind")
     other = _link(project_id, "zoe", kind=_OTHER_AGENT)
-    a = _link(project_id, "prism")
+    a = _link(project_id, "planner")
     pm = _set(project_id, _expected(_get(project_id)), _cand(a)).state
 
     _remove(project_id, a.id, {"expected": _expected(pm, eligible_kinds=[_OTHER_AGENT]), "candidate": _cand(other)})
@@ -1586,8 +1586,8 @@ def _legacy_removal_unset(db_path: Path, monkeypatch: pytest.MonkeyPatch) -> tup
     with monkeypatch.context() as patch:
         patch.setattr(pms_mod, "_PROJECT_MANAGER_OBJECTS", pms_mod._PROJECT_MANAGER_OBJECTS[:1])
         project_id = _project("Legacy unset")
-        removed = _link(project_id, "prism")
-        remaining = _link(project_id, "triage")
+        removed = _link(project_id, "planner")
+        remaining = _link(project_id, "triager")
         conn = _raw(db_path)
         try:
             assert "vacated_from_row_id" not in {
@@ -1597,7 +1597,7 @@ def _legacy_removal_unset(db_path: Path, monkeypatch: pytest.MonkeyPatch) -> tup
             conn.execute(
                 "INSERT INTO project_manager (project_id, policy, link_row_id, link_kind, link_source,"
                 " link_target_id, evidence_observed_at, evidence_source, revision, promoted_from_row_id,"
-                " promoted_at, updated_at) VALUES (?, 'auto', ?, ?, ?, 'prism', 1000, ?, 1, NULL, NULL, 1.0)",
+                " promoted_at, updated_at) VALUES (?, 'auto', ?, ?, ?, 'planner', 1000, ?, 1, NULL, NULL, 1.0)",
                 (project_id, removed.id, _AGENT, _GW, _GW),
             )
             conn.execute(

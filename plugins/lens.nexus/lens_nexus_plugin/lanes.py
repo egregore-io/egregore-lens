@@ -1,4 +1,4 @@
-"""The Nexus plugin's lanes on the Lens event bus (T-1170 B1).
+"""The Nexus plugin's lanes on the Lens event bus (B1).
 
 The plugin is a Nexus client. What it learns from the Gateway it publishes into
 its own declared lanes (lens-plugin.json#lanes); Lens's bus delivers them. The
@@ -56,7 +56,7 @@ def route_fleet_event(lanes: Any, gateway: str, event: dict[str, Any]) -> None:
         if kind == "loops_changed":
             lanes.set_now(LANE_AGENTS, "loops.changed", "loops", event)
         elif kind == "roster_changed":
-            # T-1170 audit B7: the Gateway's members/events stream.
+            # audit B7: the Gateway's members/events stream.
             where = event.get("gatewayUrl") or gateway
             keys = event.get("keys") or ()
             if "permissions" in keys:

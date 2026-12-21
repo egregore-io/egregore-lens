@@ -122,7 +122,7 @@ export function useSessionTurnActions(deps: Deps) {
     toolCallAnchorsRef,
   } = deps;
 
-  // T-969: the frontend queue is SESSION state, held in the host's session
+  // the frontend queue is SESSION state, held in the host's session
   // queue store under the exact session id. The pane reads and writes only the
   // queue of the session it shows; navigation never clears or moves a queue.
   // A draft (no session yet) accepts no queue rows.
@@ -277,7 +277,7 @@ export function useSessionTurnActions(deps: Deps) {
         beforeSend?: () => boolean;
       } = {},
     ) => {
-      // T-969: the exact composer attempt (host/draft/attempt) this send came
+      // the exact composer attempt (host/draft/attempt) this send came
       // from; carried into the session-mint events so only its own draft is
       // handed to the session it mints.
       const attemptId = optimisticOptions.attemptId;
@@ -324,7 +324,7 @@ export function useSessionTurnActions(deps: Deps) {
       let turnBaseMessageCount = messagesRef.current.length;
       const turnMode = mode ?? apiMode;
       activeTurnModeRef.current = turnMode;
-      // T-969: this attempt's pane visit, captured before the first await.
+      // this attempt's pane visit, captured before the first await.
       // Every outcome of every await below (success, rejection or throw)
       // writes pane state (task, anchor, error, running, stream, mount, meta)
       // only while this attempt is still the pane's foreground one. Once the
@@ -482,10 +482,10 @@ export function useSessionTurnActions(deps: Deps) {
               );
             }
             const epoch = dispatchEpoch;
-            // T-969: the draft this send came from, captured before the await:
+            // the draft this send came from, captured before the await:
             // its navigation epoch and its pending project.
             const draftProjectId = pendingDraftProjectIdRef.current;
-            // T-969: mint WITHOUT binding the backend's current session. A
+            // mint WITHOUT binding the backend's current session. A
             // first send can become detached (the user moves on while it is
             // being created); only a still-foreground attempt binds current,
             // through its initAgent below.
@@ -505,7 +505,7 @@ export function useSessionTurnActions(deps: Deps) {
               profileId: created.profile_id ?? null,
             });
             if (created.session_id && !foreground()) {
-              // T-969: the user started another conversation while this one was
+              // the user started another conversation while this one was
               // being created. The session exists and the user did press Send, so
               // deliver into it, but never retarget the pane: no publish, no
               // mount, no pane state. Its draft (text and attachments for a
@@ -572,7 +572,7 @@ export function useSessionTurnActions(deps: Deps) {
                 }
               }
             }
-            // T-969: still this attempt's pane? If the user moved on during the
+            // still this attempt's pane? If the user moved on during the
             // project write, this attempt is detached: it must not bind the
             // backend's current session.
             if (targetSessionId && !foreground()) {
@@ -651,7 +651,7 @@ export function useSessionTurnActions(deps: Deps) {
           navigationEpoch: navigationEpochRef.current,
           navigationClientId: navigationClientIdRef.current,
         }, { corr: sessionIdRef.current ?? undefined });
-        // T-969: the attempt's own session, captured through the awaits above
+        // the attempt's own session, captured through the awaits above
         // (never whatever the live pane points at when this line runs).
         ensureStillOwned();
         sendIssued = true;
@@ -676,7 +676,7 @@ export function useSessionTurnActions(deps: Deps) {
           sessionId: sessionIdRef.current,
           taskId: result.task_id,
         });
-        // T-969: the acknowledgement belongs to this attempt; another visit's
+        // the acknowledgement belongs to this attempt; another visit's
         // active turn (armed since) must not take its task or anchor.
         if (!foreground()) return;
         if (!acceptActiveTurnEventsRef.current) return;
@@ -796,7 +796,7 @@ export function useSessionTurnActions(deps: Deps) {
   const continueSession = useCallback(async () => {
     const targetSessionId = sessionIdRef.current;
     if (!targetSessionId || inFlightRef.current || acceptActiveTurnEventsRef.current) return;
-    // T-969: this continue belongs to the pane visit it started in; every
+    // this continue belongs to the pane visit it started in; every
     // outcome after an await writes pane state only while that visit stands.
     const continueEpoch = navigationEpochRef.current;
     const ownsPane = () =>
@@ -915,7 +915,7 @@ export function useSessionTurnActions(deps: Deps) {
   }, [runtime]);
 
   const sendQueuedNow = useCallback(async (ids?: string[]) => {
-    // T-969: the queue of the session this pane shows, captured once; every
+    // the queue of the session this pane shows, captured once; every
     // outcome settles in THAT session's queue, whatever the pane shows by then.
     const queueKey = currentQueueKey();
     const queueSessionId = sessionIdRef.current;
@@ -1014,7 +1014,7 @@ export function useSessionTurnActions(deps: Deps) {
     sessionQueues.update(currentQueueKey(), () => []);
   }, [sessionQueues]);
 
-  // T-969: drain the queue of the session this pane shows, by that session's
+  // drain the queue of the session this pane shows, by that session's
   // own drain. A row is claimed in place (never removed) while its dispatch is
   // pending and leaves the queue only on a confirmed send; a failure holds it
   // in its own session's queue as failed (the drain never retries it on its
@@ -1113,7 +1113,7 @@ export function useSessionTurnActions(deps: Deps) {
     const stoppedSessionId = sessionIdRef.current;
     const stoppedTaskId = taskIdRef.current;
     const stopEpoch = navigationEpochRef.current;
-    // T-969: the anchors the stopped attempt owns, captured at the press. A
+    // the anchors the stopped attempt owns, captured at the press. A
     // later attempt in the same session (A→B→A, then send) installs its own
     // anchor under the same key; the old Stop reply must not delete it.
     const stoppedAnchors = stoppedSessionId
@@ -1143,7 +1143,7 @@ export function useSessionTurnActions(deps: Deps) {
         toolCallAnchorsRef.current.delete(key);
       }
     }
-    // T-969: the local clear is for the pane visit that pressed Stop only.
+    // the local clear is for the pane visit that pressed Stop only.
     if (
       navigationEpochRef.current !== stopEpoch ||
       sessionIdRef.current !== stoppedSessionId
@@ -1164,7 +1164,7 @@ export function useSessionTurnActions(deps: Deps) {
       params: Record<string, unknown> = {},
     ) => {
       const targetSessionId = sessionIdRef.current;
-      // T-969: pane writes after each await only while this visit stands.
+      // pane writes after each await only while this visit stands.
       const scaffoldEpoch = navigationEpochRef.current;
       // A draft's mount may mint the pane's session; that is still this visit.
       const ownsPane = () =>

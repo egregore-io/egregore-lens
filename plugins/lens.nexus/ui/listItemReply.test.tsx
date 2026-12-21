@@ -17,22 +17,22 @@ vi.mock("@/stores/ai/providers", () => ({
 }));
 
 const AT = Date.UTC(2026, 10, 24, 8, 21, 40);
-const HEADER = "> Quoting triage in #Nexus, 2026-11-24 08:21 UTC, message m_7c41d2e9:";
-const OLD_HEADER = "> Quoting triage in #Nexus, 2026-11-24 07:05 UTC, message m_old:";
+const HEADER = "> Quoting listAuthor in #Nexus, 2026-11-24 08:21 UTC, message m_7c41d2e9:";
+const OLD_HEADER = "> Quoting listAuthor in #Nexus, 2026-11-24 07:05 UTC, message m_old:";
 const LIST = [
   "Three options for the build:",
   "",
   "1. Ship the fix now",
-  "2. Hold for Bravo",
+  "2. Hold for Implementer",
   "3. Revert the references merge",
 ].join("\n");
 const OLD_LIST = ["Earlier options:", "", "1. Ship the fix now", "2. Something else"].join("\n");
 // The roster as the live Gateway serves it (GET /api/v1/members, read from
-// Owner's Gateway on 2026-11-25): a member's kind is namespaced, "local.agent"
+// Operator's Gateway in the earlier design): a member's kind is namespaced, "local.agent"
 // or "local.human", never the bare word.
 const GATEWAY_ROSTER = {
   members: [
-    { name: "triage", agentId: "a_triage", sessionId: "s_triage", agent: "claude", kind: "local.agent", tier: "agent", presence: "online" },
+    { name: "listAuthor", agentId: "a_coordinator", sessionId: "s_coordinator", agent: "claude", kind: "local.agent", tier: "agent", presence: "online" },
     { name: "pat", sessionId: "s_pat", kind: "local.human", tier: "human", presence: "online" },
   ],
 };
@@ -70,7 +70,7 @@ async function harness(options: {
   /** Runs before a channel's history is answered (to hold or refuse a read). */
   historyGate?: (name: string, gateway: string, expected: string | undefined) => Promise<void> | void;
 } = {}) {
-  const threads = options.threads ?? { Nexus: [entry("m_7c41d2e9", "triage", AT, LIST)] };
+  const threads = options.threads ?? { Nexus: [entry("m_7c41d2e9", "listAuthor", AT, LIST)] };
   // History is answered once the roster is: an author is proved an agent only
   // by the roster, as in the app, where the rail has loaded it first.
   let rosterServed!: () => void;
@@ -85,15 +85,15 @@ async function harness(options: {
     switch (verb) {
       case "status":
         return { configured: true, connected: true, writeAuthenticated: true, gatewayUrl: options.gateway?.() ?? "http://gateway",
-          localOperatorName: "Operator", localOperatorProject: options.project?.() ?? "first" };
+          localOperatorName: "Principal One", localOperatorProject: options.project?.() ?? "first" };
       case "members":
         if (options.membersRefused?.()) throw Error("roster unavailable");
         setTimeout(rosterServed, 0);
         if(options.readMembers) return options.readMembers(args);
         return {
           members: [
-            { name: "triage", agentId: "a_triage", sessionId: "s_triage", agent: "claude", kind: "agent", presence: "online" },
-            { name: "faye", agentId: "a_faye", sessionId: "s_faye", agent: "codex", kind: "agent", presence: "online" },
+            { name: "listAuthor", agentId: "a_coordinator", sessionId: "s_coordinator", agent: "claude", kind: "agent", presence: "online" },
+            { name: "forecaster", agentId: "a_forecaster", sessionId: "s_forecaster", agent: "codex", kind: "agent", presence: "online" },
           ],
         };
       case "channel_roster": {
@@ -106,8 +106,8 @@ async function harness(options: {
         }
         return {
           members: [
-            { name: "triage", agentId: "a_triage", sessionId: "s_triage", agent: "claude", kind: "agent", presence: "online" },
-            { name: "faye", agentId: "a_faye", sessionId: "s_faye", agent: "codex", kind: "agent", presence: "online" },
+            { name: "listAuthor", agentId: "a_coordinator", sessionId: "s_coordinator", agent: "claude", kind: "agent", presence: "online" },
+            { name: "forecaster", agentId: "a_forecaster", sessionId: "s_forecaster", agent: "codex", kind: "agent", presence: "online" },
           ],
         };
       }
@@ -115,7 +115,7 @@ async function harness(options: {
       case "threads":
         await options.holdThreads?.();
         return {
-          threads: Object.keys(threads).map((name) => ({ name, members: ["Operator", "triage", "faye"], lastAt: AT })),
+          threads: Object.keys(threads).map((name) => ({ name, members: ["Principal One", "listAuthor", "forecaster"], lastAt: AT })),
         };
       case "thread_history": {
         await afterRoster();
@@ -159,7 +159,7 @@ async function harness(options: {
     nav: { openSurface: vi.fn() },
     events: { on: () => () => {} },
     storage: {
-      get: (key: string, fallback: unknown) => (key === "identity" ? { name: "Operator" } : fallback),
+      get: (key: string, fallback: unknown) => (key === "identity" ? { name: "Principal One" } : fallback),
       set: vi.fn(),
     },
     chatPlane: createChatPlaneContract(),
@@ -237,7 +237,7 @@ describe("answering an agent's list item by item", () => {
       expect(answerFor("Three options for the build:")).toBe(document.activeElement);
       fireEvent.keyDown(answers()[0]!, { key: "Escape" });
       expect(answers()).toHaveLength(0);
-      for (const [button, value] of [[first!, " "], [third!, "hold"], [second!, "@faye yes"], [third!, "hold it"]] as const) {
+      for (const [button, value] of [[first!, " "], [third!, "hold"], [second!, "@forecaster yes"], [third!, "hold it"]] as const) {
         fireEvent.click(button);
         expect(document.querySelector(".lens-chat-item-reply-tray")).toBeNull();
         fireEvent.change(answers()[0]!, { target: { value } });
@@ -259,7 +259,7 @@ describe("answering an agent's list item by item", () => {
   });
   it("ace review: arrival of B status with delayed fleet still starts the first bound B read after publication",async()=>{
     let gateway="http://A", hold=false;
-    const threads={Nexus:[entry("a","triage",AT,LIST)]};
+    const threads={Nexus:[entry("a","listAuthor",AT,LIST)]};
     const refresh=vi.spyOn(NexusStore.prototype,"refresh");refresh.mockClear();
     const started=deferred(), release=deferred();
     const {Surface,invoke}=await harness({gateway:()=>gateway,threads,holdThreads:()=>{if(hold){started.resolve();return release.promise;}}});
@@ -268,7 +268,7 @@ describe("answering an agent's list item by item", () => {
     const [first]=await itemButtons(row); fireEvent.click(first!);
     fireEvent.change(answerFor("1. Ship the fix now"),{target:{value:"old only"}});
     const store=refresh.mock.contexts[0] as NexusStore;
-    gateway="http://B";hold=true;threads.Nexus=[entry("b","triage",AT,"Fresh B choices:\n\n- continue B")];
+    gateway="http://B";hold=true;threads.Nexus=[entry("b","listAuthor",AT,"Fresh B choices:\n\n- continue B")];
     let pending!:Promise<void>;
     await act(async()=>{pending=store.refresh();await started.promise;});
     await waitFor(()=>expect(answers()).toEqual([]));
@@ -347,8 +347,8 @@ describe("answering an agent's list item by item", () => {
     expect(posts).toHaveLength(0);
   });
   it("scratch: raw HTML in a GFM table belonging to an item invalidates that item's source", async () => {
-    const {Surface} = await harness({threads:{Nexus:[entry("a","triage",AT,
-      "Table case:\n\n- with table:\n\n  | one |\n  | --- |\n  | <q>quoted</q> |"), entry("b","triage",AT+10,LIST)] }});
+    const {Surface} = await harness({threads:{Nexus:[entry("a","listAuthor",AT,
+      "Table case:\n\n- with table:\n\n  | one |\n  | --- |\n  | <q>quoted</q> |"), entry("b","listAuthor",AT+10,LIST)] }});
     render(<Surface params={{mode:"thread",target:"Nexus"}} active updateParams={()=>{}}/>);
     const row = await rowWith("Table case:");
     await within(row).findByText("quoted");
@@ -381,7 +381,7 @@ describe("answering an agent's list item by item", () => {
   });
   it("scratch: B history without B's roster is not proved to come from an agent", async () => {
     let gateway = "http://A";
-    const threads = { Nexus: [entry("a", "triage", AT, LIST)] };
+    const threads = { Nexus: [entry("a", "listAuthor", AT, LIST)] };
     const refresh = vi.spyOn(NexusStore.prototype, "refresh");
     refresh.mockClear();
     const { Surface } = await harness({gateway:()=>gateway,threads,membersRefused:()=>gateway==="http://B"});
@@ -389,7 +389,7 @@ describe("answering an agent's list item by item", () => {
     await itemButtons(await rowWith("Three options for the build:"));
     const store = refresh.mock.contexts[0] as NexusStore;
     gateway = "http://B";
-    threads.Nexus = [entry("b", "triage", AT, "Other person's message:\n\n- B only")];
+    threads.Nexus = [entry("b", "listAuthor", AT, "Other person's message:\n\n- B only")];
     await act(async () => {await store.refresh();});
     const row = await rowWith("Other person's message:");
     expect(within(row).queryAllByRole("button", {name:/^Reply to item/})).toHaveLength(0);
@@ -413,7 +413,7 @@ describe("answering an agent's list item by item", () => {
   it("probe Gateway same-name", async () => {
     let gateway = "http://A";
     const accepted: unknown[] = [];
-    const threads = { Nexus: [entry("m_A", "triage", AT, LIST)] };
+    const threads = { Nexus: [entry("m_A", "listAuthor", AT, LIST)] };
     const refresh = vi.spyOn(NexusStore.prototype, "refresh");
     const { Surface } = await harness({ gateway: () => gateway, threads, post: async (args) => { accepted.push({ gateway, ...args }); return { ok: true } } });
     render(<Surface params={{ mode: "thread", target: "Nexus" }} active updateParams={() => {}} />);
@@ -422,7 +422,7 @@ describe("answering an agent's list item by item", () => {
     fireEvent.change(answerFor("1. Ship the fix now"), { target: { value: "private A answer" } });
     const store = refresh.mock.contexts[0] as NexusStore;
     gateway = "http://B";
-    threads.Nexus = [entry("m_B", "triage", AT, "Gateway B post:\n\n- replacement")];
+    threads.Nexus = [entry("m_B", "listAuthor", AT, "Gateway B post:\n\n- replacement")];
     await act(async () => { await store.refresh(); store.applyBusEvent({kind: "message", thread:"Nexus"}) });
     await rowWith("Gateway B post:");
     fireEvent.click(sendButton());
@@ -430,21 +430,21 @@ describe("answering an agent's list item by item", () => {
     expect(accepted).toEqual([]);
   });
   it("review: a known agent's history row with no bus id is readable but offers no source-addressed replies",async()=>{
-    const {messageId:_,...missing}=entry("", "triage", AT, LIST);
+    const {messageId:_,...missing}=entry("", "listAuthor", AT, LIST);
     const {Surface}=await harness({threads:{Nexus:[missing as Entry]}});
     render(<Surface params={{mode:"thread",target:"Nexus"}} active updateParams={()=>{}}/>);
     const row=await rowWith("Three options for the build:");
     expect(within(row).queryAllByRole("button",{name:/^Reply to item /})).toHaveLength(0);
   });
   it("review: selecting a valid slightly-more-indented nested sibling opens its answer",async()=>{
-    const {Surface}=await harness({threads:{Nexus:[entry("m_nested","triage",AT,"Nested:\n\n- parent\n  - first\n   - second")]}});
+    const {Surface}=await harness({threads:{Nexus:[entry("m_nested","listAuthor",AT,"Nested:\n\n- parent\n  - first\n   - second")]}});
     render(<Surface params={{mode:"thread",target:"Nexus"}} active updateParams={()=>{}}/>);
     const row=await rowWith("Nested:");
     fireEvent.click(await within(row).findByRole("button",{name:"Reply to item - second"}));
     expect(answers()).toHaveLength(1);
   });
   it("review: CRLF lists offer the same replies as LF lists",async()=>{
-    const {Surface}=await harness({threads:{Nexus:[entry("m_crlf","triage",AT,LIST.replaceAll("\n","\r\n"))]}});
+    const {Surface}=await harness({threads:{Nexus:[entry("m_crlf","listAuthor",AT,LIST.replaceAll("\n","\r\n"))]}});
     render(<Surface params={{mode:"thread",target:"Nexus"}} active updateParams={()=>{}}/>);
     const row=await rowWith("Three options for the build:");
     expect(within(row).queryAllByRole("button",{name:/^Reply to item /})).toHaveLength(3);
@@ -510,13 +510,13 @@ describe("answering an agent's list item by item", () => {
   it("keeps Send off for a Reply target or blank rows alone; Enter moves on, Shift+Enter and IME keep typing", async () => {
     const { Surface, invoke } = await harness({
       threads: {
-        Nexus: [entry("m_note", "faye", AT - 60_000, "Plain note from faye"), entry("m_7c41d2e9", "triage", AT, LIST)],
+        Nexus: [entry("m_note", "forecaster", AT - 60_000, "Plain note from forecaster"), entry("m_7c41d2e9", "listAuthor", AT, LIST)],
       },
     });
     render(<Surface params={{ mode: "thread", target: "Nexus" }} active updateParams={() => {}} />);
     const composer = (await screen.findByPlaceholderText("Message # Nexus…")) as HTMLTextAreaElement;
-    const note = await rowWith("Plain note from faye");
-    fireEvent.contextMenu(within(note).getByText("Plain note from faye"), { button: 2, clientX: 20, clientY: 20 });
+    const note = await rowWith("Plain note from forecaster");
+    fireEvent.contextMenu(within(note).getByText("Plain note from forecaster"), { button: 2, clientX: 20, clientY: 20 });
     await screen.findByRole("menuitem", { name: "Copy message" });
     expect(screen.queryByRole("menuitem", { name: "Quote message" })).toBeNull();
     fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
@@ -527,7 +527,7 @@ describe("answering an agent's list item by item", () => {
     const [, second, third] = await itemButtons(await rowWith("Three options for the build:"));
     fireEvent.click(second!);
     fireEvent.click(third!);
-    const box = answerFor("2. Hold for Bravo");
+    const box = answerFor("2. Hold for Implementer");
     await waitFor(() => expect(document.activeElement).toBe(answerFor("3. Revert the references merge")));
     expect(sendButton().disabled).toBe(true);
     box.focus();
@@ -549,11 +549,11 @@ describe("answering an agent's list item by item", () => {
     await waitFor(() => expect(sent(invoke, "post")).toHaveLength(1));
     expect(sent(invoke, "post")[0]!.message).toBe(
       [
-        "> Replying to faye, message m_note:",
-        "> Plain note from faye",
+        "> Replying to forecaster, message m_note:",
+        "> Plain note from forecaster",
         "",
         HEADER,
-        "> 2. Hold for Bravo",
+        "> 2. Hold for Implementer",
         "",
         "line one\nline two",
       ].join("\n"),
@@ -616,7 +616,7 @@ describe("answering an agent's list item by item", () => {
     await act(async () => gate.resolve());
     await waitFor(() => expect(answers().map((box) => box.getAttribute("aria-label"))).toEqual([
       "Your reply to 1. Ship the fix now",
-      "Your reply to 2. Hold for Bravo",
+      "Your reply to 2. Hold for Implementer",
     ]));
     expect(answerFor("1. Ship the fix now").value).toBe("first answer, revised");
     expect(sent(invoke, "post")[0]!.message).toBe(
@@ -627,7 +627,7 @@ describe("answering an agent's list item by item", () => {
   it("tells identical item text apart by message and source, ordered by transcript then source", async () => {
     const { Surface, invoke } = await harness({
       threads: {
-        Nexus: [entry("m_old", "triage", Date.UTC(2026, 10, 24, 7, 5), OLD_LIST), entry("m_7c41d2e9", "triage", AT, LIST)],
+        Nexus: [entry("m_old", "listAuthor", Date.UTC(2026, 10, 24, 7, 5), OLD_LIST), entry("m_7c41d2e9", "listAuthor", AT, LIST)],
       },
     });
     render(<Surface params={{ mode: "thread", target: "Nexus" }} active updateParams={() => {}} />);
@@ -651,20 +651,20 @@ describe("answering an agent's list item by item", () => {
   it("offers nothing on his own posts, unknown authors, an ask-user card, blockquoted lists, or a pane with no chat bar", async () => {
     const ask = JSON.stringify({
       type: "ask-user",
-      source: "triage",
+      source: "listAuthor",
       payload: { id: "ask_lists", questions: [{ id: "q", header: "Pick", question: "Which one?", options: [{ label: "1. first" }, { label: "- second" }] }] },
     });
     const { Surface } = await harness({
       threads: {
         Nexus: [
-          entry("m_mine", "Operator", AT - 4_000, "My own list:\n\n1. mine\n2. also mine"),
+          entry("m_mine", "Principal One", AT - 4_000, "My own list:\n\n1. mine\n2. also mine"),
           entry("m_ghost", "ghost", AT - 3_000, "Unknown list:\n\n- one\n- two"),
-          entry("m_ask", "triage", AT - 2_000, ask),
-          entry("m_quoted", "triage", AT - 1_000, "Quoting a list:\n\n> - inside a quote\n> - also inside"),
-          entry("m_7c41d2e9", "triage", AT, LIST),
+          entry("m_ask", "listAuthor", AT - 2_000, ask),
+          entry("m_quoted", "listAuthor", AT - 1_000, "Quoting a list:\n\n> - inside a quote\n> - also inside"),
+          entry("m_7c41d2e9", "listAuthor", AT, LIST),
         ],
       },
-      dms: { listAuthor: [entry("m_dm", "triage", AT, LIST)] },
+      dms: { listAuthor: [entry("m_dm", "listAuthor", AT, LIST)] },
     });
     const view = render(<Surface params={{ mode: "thread", target: "Nexus" }} active updateParams={() => {}} />);
     expect(await itemButtons(await rowWith("Three options for the build:"))).toHaveLength(3);
@@ -675,7 +675,7 @@ describe("answering an agent's list item by item", () => {
     expect(screen.getAllByRole("button", { name: /^Reply to item / })).toHaveLength(3);
     view.unmount();
     // An agent-viewpoint DM (`me`) has no chat bar.
-    render(<Surface params={{ mode: "dm", target: "triage", me: "harbor" }} active updateParams={() => {}} />);
+    render(<Surface params={{ mode: "dm", target: "listAuthor", me: "integrator" }} active updateParams={() => {}} />);
     await screen.findByText("Three options for the build:");
     await waitFor(() => expect(screen.getAllByRole("listitem").length).toBeGreaterThan(0));
     expect(screen.queryAllByRole("button", { name: /^Reply to item / })).toEqual([]);
@@ -685,7 +685,7 @@ describe("answering an agent's list item by item", () => {
     const { Surface, invoke } = await harness({
       readMembers: async () => GATEWAY_ROSTER,
       threads: {
-        Nexus: [entry("m_pat", "pat", AT - 1_000, "Pat's list:\n\n- one\n- two"), entry("m_7c41d2e9", "triage", AT, LIST)],
+        Nexus: [entry("m_pat", "pat", AT - 1_000, "Pat's list:\n\n- one\n- two"), entry("m_7c41d2e9", "listAuthor", AT, LIST)],
       },
     });
     render(<Surface params={{ mode: "thread", target: "Nexus" }} active updateParams={() => {}} />);
@@ -710,10 +710,10 @@ describe("answering an agent's list item by item", () => {
   it("a DM pane opened cold, before anything primed the store, offers its replies once the roster arrives", async () => {
     const { Surface, invoke } = await harness({
       readMembers: async () => GATEWAY_ROSTER,
-      dms: { listAuthor: [entry("m_dm", "triage", AT, LIST)] },
+      dms: { listAuthor: [entry("m_dm", "listAuthor", AT, LIST)] },
     });
     // No channel pane or rail ran first: the DM pane itself must load the store.
-    render(<Surface params={{ mode: "dm", target: "triage" }} active updateParams={() => {}} />);
+    render(<Surface params={{ mode: "dm", target: "listAuthor" }} active updateParams={() => {}} />);
     expect(await itemButtons(await rowWith("Three options for the build:"))).toHaveLength(3);
     expect(invoke.mock.calls.some(([verb]) => verb === "status")).toBe(true);
   });
@@ -739,13 +739,13 @@ describe("answering an agent's list item by item", () => {
   it("offers a reply per item in a direct chat with an agent: the DM is read, and its answers sent, only on the Gateway it came from; ordinary DM chat is unchanged", async () => {
     const { Surface, invoke } = await harness({
       readMembers: async () => GATEWAY_ROSTER,
-      dms: { listAuthor: [entry("m_dm", "triage", AT, LIST)] },
+      dms: { listAuthor: [entry("m_dm", "listAuthor", AT, LIST)] },
     });
     // A thread pane loads the roster, as the rail does in the app.
     const rail = render(<Surface params={{ mode: "thread", target: "Nexus" }} active updateParams={() => {}} />);
     await itemButtons(await rowWith("Three options for the build:"));
     rail.unmount();
-    render(<Surface params={{ mode: "dm", target: "triage" }} active updateParams={() => {}} />);
+    render(<Surface params={{ mode: "dm", target: "listAuthor" }} active updateParams={() => {}} />);
     const row = await rowWith("Three options for the build:");
     const [first] = await itemButtons(row);
     expect(within(row).getAllByRole("button", { name: /^Reply to item / })).toHaveLength(3);
@@ -756,10 +756,10 @@ describe("answering an agent's list item by item", () => {
     fireEvent.click(sendButton());
     await waitFor(() => expect(sent(invoke, "dm")).toHaveLength(1));
     expect(sent(invoke, "dm")[0]).toEqual({
-      name: "triage",
+      name: "listAuthor",
       expectedGatewayUrl: "http://gateway",
       message: [
-        "> Quoting triage in DM with triage, 2026-11-24 08:21 UTC, message m_dm:",
+        "> Quoting listAuthor in DM with listAuthor, 2026-11-24 08:21 UTC, message m_dm:",
         "> 1. Ship the fix now",
         "",
         "yes, today",
@@ -769,19 +769,19 @@ describe("answering an agent's list item by item", () => {
     // Ordinary quoting and an ordinary DM still go as before.
     fireEvent.contextMenu(within(row).getByText("Three options for the build:"), { button: 2, clientX: 20, clientY: 20 });
     fireEvent.click(await screen.findByRole("menuitem", { name: "Quote message" }));
-    const composer = (await screen.findByPlaceholderText("DM triage…")) as HTMLTextAreaElement;
+    const composer = (await screen.findByPlaceholderText("DM listAuthor…")) as HTMLTextAreaElement;
     fireEvent.change(composer, { target: { value: "noted" } });
     fireEvent.click(sendButton());
     await waitFor(() => expect(sent(invoke, "dm")).toHaveLength(2));
     expect(sent(invoke, "dm")[1]).toEqual({
-      name: "triage",
+      name: "listAuthor",
       expectedGatewayUrl: "http://gateway",
       message: [
-        "> Quoting triage in DM with triage, 2026-11-24 08:21 UTC, message m_dm:",
+        "> Quoting listAuthor in DM with listAuthor, 2026-11-24 08:21 UTC, message m_dm:",
         "> Three options for the build:",
         ">",
         "> 1. Ship the fix now",
-        "> 2. Hold for Bravo",
+        "> 2. Hold for Implementer",
         "> 3. Revert the references merge",
         "",
         "noted",
@@ -793,8 +793,8 @@ describe("answering an agent's list item by item", () => {
     const gate = deferred();
     const { Surface, invoke } = await harness({
       threads: {
-        Nexus: [entry("m_7c41d2e9", "triage", AT, LIST)],
-        Other: [entry("m_other", "faye", AT, "Other options:\n\n- keep\n- drop")],
+        Nexus: [entry("m_7c41d2e9", "listAuthor", AT, LIST)],
+        Other: [entry("m_other", "forecaster", AT, "Other options:\n\n- keep\n- drop")],
       },
       post: async () => gate.promise.then(() => ({ ok: true })),
     });
@@ -838,7 +838,7 @@ describe("answering an agent's list item by item", () => {
     let gateway = "http://A";
     const gate = deferred();
     const accepted: Record<string, unknown>[] = [];
-    const threads = { Nexus: [entry("m_A", "triage", AT, LIST)] };
+    const threads = { Nexus: [entry("m_A", "listAuthor", AT, LIST)] };
     const refresh = vi.spyOn(NexusStore.prototype, "refresh");
     // An earlier test's spy on the same method may still hold its calls.
     refresh.mockClear();
@@ -861,7 +861,7 @@ describe("answering an agent's list item by item", () => {
     const store = refresh.mock.contexts[0] as NexusStore;
     // A → B: the same channel name on another Gateway.
     gateway = "http://B";
-    threads.Nexus = [entry("m_B", "triage", AT, "Gateway B post:\n\n- replacement")];
+    threads.Nexus = [entry("m_B", "listAuthor", AT, "Gateway B post:\n\n- replacement")];
     await act(async () => {
       await store.refresh();
       store.applyBusEvent({ kind: "message", thread: "Nexus" });
@@ -872,7 +872,7 @@ describe("answering an agent's list item by item", () => {
     fireEvent.keyDown(screen.getByPlaceholderText("Message # Nexus…"), { key: "Enter" });
     // B → A: the first visit's waiting row does not come back.
     gateway = "http://A";
-    threads.Nexus = [entry("m_A", "triage", AT, LIST)];
+    threads.Nexus = [entry("m_A", "listAuthor", AT, LIST)];
     await act(async () => {
       await store.refresh();
       store.applyBusEvent({ kind: "message", thread: "Nexus" });
@@ -903,9 +903,9 @@ describe("answering an agent's list item by item", () => {
     const { Surface, invoke } = await harness({
       threads: {
         Nexus: [
-          entry("m_nested", "triage", AT - 2_000, "Nested:\n\n- parent\n  - first\n   - second"),
-          entry("m_tab", "triage", AT - 1_000, "Tabbed:\n\n- outer\n\t- inner"),
-          entry("m_close", "triage", AT, "Closing:\n\n- step\n  - detail\n\n  Then report back"),
+          entry("m_nested", "listAuthor", AT - 2_000, "Nested:\n\n- parent\n  - first\n   - second"),
+          entry("m_tab", "listAuthor", AT - 1_000, "Tabbed:\n\n- outer\n\t- inner"),
+          entry("m_close", "listAuthor", AT, "Closing:\n\n- step\n  - detail\n\n  Then report back"),
         ],
       },
     });
@@ -919,7 +919,7 @@ describe("answering an agent's list item by item", () => {
     fireEvent.click(sendButton());
     await waitFor(() => expect(sent(invoke, "post")).toHaveLength(1));
     const at = (id: string, when: number) =>
-      `> Quoting triage in #Nexus, ${new Date(when).toISOString().slice(0, 10)} ${new Date(when).toISOString().slice(11, 16)} UTC, message ${id}:`;
+      `> Quoting listAuthor in #Nexus, ${new Date(when).toISOString().slice(0, 10)} ${new Date(when).toISOString().slice(11, 16)} UTC, message ${id}:`;
     expect(sent(invoke, "post")[0]!.message).toBe(
       [
         at("m_nested", AT - 2_000),
@@ -948,8 +948,8 @@ describe("answering an agent's list item by item", () => {
     const { Surface, invoke } = await harness({
       threads: {
         Nexus: [
-          entry("m_html", "triage", AT - 1_000, "Quoted for you:\n\n<blockquote>\n\n- quoted excerpt\n\n</blockquote>\n\nMine:\n\n- my own point"),
-          entry("m_crlf", "triage", AT, LIST.replaceAll("\n", "\r\n")),
+          entry("m_html", "listAuthor", AT - 1_000, "Quoted for you:\n\n<blockquote>\n\n- quoted excerpt\n\n</blockquote>\n\nMine:\n\n- my own point"),
+          entry("m_crlf", "listAuthor", AT, LIST.replaceAll("\n", "\r\n")),
         ],
       },
     });
@@ -960,11 +960,11 @@ describe("answering an agent's list item by item", () => {
     expect(html.querySelector("blockquote li button")).toBeNull();
     const [, second] = await itemButtons(await rowWith("Three options for the build:"));
     fireEvent.click(second!);
-    fireEvent.change(answerFor("2. Hold for Bravo"), { target: { value: "hold" } });
+    fireEvent.change(answerFor("2. Hold for Implementer"), { target: { value: "hold" } });
     fireEvent.click(sendButton());
     await waitFor(() => expect(sent(invoke, "post")).toHaveLength(1));
     expect(sent(invoke, "post")[0]!.message).toBe(
-      `${HEADER.replace("m_7c41d2e9", "m_crlf")}\n> 2. Hold for Bravo\n\nhold`,
+      `${HEADER.replace("m_7c41d2e9", "m_crlf")}\n> 2. Hold for Implementer\n\nhold`,
     );
   });
 
@@ -990,7 +990,7 @@ describe("answering an agent's list item by item", () => {
       const postGate = deferred();
       const bGate = deferred();
       const attempts: Record<string, unknown>[] = [];
-      const threads = { Nexus: [entry("m_A", "triage", AT, LIST)] };
+      const threads = { Nexus: [entry("m_A", "listAuthor", AT, LIST)] };
       const refresh = vi.spyOn(NexusStore.prototype, "refresh");
       refresh.mockClear();
       const { Surface } = await harness({
@@ -1015,10 +1015,10 @@ describe("answering an agent's list item by item", () => {
       await waitFor(() => expect(attempts).toHaveLength(1));
       // An A1 answer written while the first send is in flight, never sent.
       fireEvent.click(second!);
-      fireEvent.change(answerFor("2. Hold for Bravo"), { target: { value: "A1 waiting" } });
+      fireEvent.change(answerFor("2. Hold for Implementer"), { target: { value: "A1 waiting" } });
       const store = refresh.mock.contexts[0] as NexusStore;
       gateway = "http://B";
-      threads.Nexus = [entry("m_B", "triage", AT, "Gateway B post:\n\n- replacement")];
+      threads.Nexus = [entry("m_B", "listAuthor", AT, "Gateway B post:\n\n- replacement")];
       await act(async () => {
         await store.refresh();
         store.applyBusEvent({ kind: "message", thread: "Nexus" });
@@ -1027,7 +1027,7 @@ describe("answering an agent's list item by item", () => {
       await waitFor(() => expect(screen.queryAllByRole("button", { name: /^Reply to item / })).toEqual([]));
       expect(answers()).toEqual([]);
       gateway = "http://A";
-      threads.Nexus = [entry("m_A", "triage", AT, LIST)];
+      threads.Nexus = [entry("m_A", "listAuthor", AT, LIST)];
       await act(async () => {
         await store.refresh();
         store.applyBusEvent({ kind: "message", thread: "Nexus" });
@@ -1056,11 +1056,11 @@ describe("answering an agent's list item by item", () => {
     const { Surface } = await harness({
       threads: {
         Nexus: [
-          entry("m_q", "triage", AT - 4_000, "Quoted:\n\n<q>\n\n- quoted line\n\n</q>"),
-          entry("m_code", "triage", AT - 3_000, "Code:\n\n<code>\n\n- code line\n\n</code>"),
-          entry("m_inline", "triage", AT - 2_000, "Inline:\n\n- see <q>this</q> here"),
-          entry("m_compact", "triage", AT - 1_000, "Compact:\n\n- - first\n  - second"),
-          entry("m_7c41d2e9", "triage", AT, LIST),
+          entry("m_q", "listAuthor", AT - 4_000, "Quoted:\n\n<q>\n\n- quoted line\n\n</q>"),
+          entry("m_code", "listAuthor", AT - 3_000, "Code:\n\n<code>\n\n- code line\n\n</code>"),
+          entry("m_inline", "listAuthor", AT - 2_000, "Inline:\n\n- see <q>this</q> here"),
+          entry("m_compact", "listAuthor", AT - 1_000, "Compact:\n\n- - first\n  - second"),
+          entry("m_7c41d2e9", "listAuthor", AT, LIST),
         ],
       },
     });
@@ -1118,7 +1118,7 @@ describe("answering an agent's list item by item", () => {
       readStarted.resolve();await allowResolve.promise;
       const rosterSource=gateway;captured.resolve();await deliver.promise;
       if(args?.expectedGatewayUrl && args.expectedGatewayUrl!==rosterSource) throw Error("wrong roster source");
-      return {members:[{name:"triage",agentId:"a_triage",sessionId:"s_triage",agent:rosterSource==="http://A"?"human":"claude",kind:rosterSource==="http://A"?"human":"agent",presence:"online"}]};
+      return {members:[{name:"listAuthor",agentId:"a_coordinator",sessionId:"s_coordinator",agent:rosterSource==="http://A"?"human":"claude",kind:rosterSource==="http://A"?"human":"agent",presence:"online"}]};
     }});
     render(<Surface params={{mode:"thread",target:"Nexus"}} active updateParams={()=>{}}/>);
     await readStarted.promise;
@@ -1133,8 +1133,8 @@ describe("answering an agent's list item by item", () => {
   it("ambient Nexus DM drops A's quote and fences a fresh B quote to B after a Gateway switch", async () => {
     let gateway = "http://A";
     const dmsByGateway: Record<string, Entry[]> = {
-      "http://A": [entry("m_a1", "triage", AT, "Secret from gateway A")],
-      "http://B": [entry("m_b1", "triage", AT + 60_000, "Fresh message on gateway B")],
+      "http://A": [entry("m_a1", "listAuthor", AT, "Secret from gateway A")],
+      "http://B": [entry("m_b1", "listAuthor", AT + 60_000, "Fresh message on gateway B")],
     };
     const holdGatewayB = deferred();
     const refresh = vi.spyOn(NexusStore.prototype, "refresh");
@@ -1151,7 +1151,7 @@ describe("answering an agent's list item by item", () => {
         }
       },
     });
-    render(<Surface params={{ mode: "dm", target: "triage" }} active updateParams={() => {}} />);
+    render(<Surface params={{ mode: "dm", target: "listAuthor" }} active updateParams={() => {}} />);
 
     // Gateway A proved: Quote opens on Gateway A's row.
     const rowA = await rowWith("Secret from gateway A");
@@ -1177,7 +1177,7 @@ describe("answering an agent's list item by item", () => {
     fireEvent.change(composer, { target: { value: "plain on B" } });
     fireEvent.click(sendButton());
     await waitFor(() => expect(sent(invoke, "dm")).toHaveLength(1));
-    expect(sent(invoke, "dm")[0]).toEqual({ name: "triage", message: "plain on B" });
+    expect(sent(invoke, "dm")[0]).toEqual({ name: "listAuthor", message: "plain on B" });
 
     // Once Gateway B's DM history resolves, Quote works on its proved row.
     await act(async () => {
@@ -1190,9 +1190,9 @@ describe("answering an agent's list item by item", () => {
     fireEvent.click(sendButton());
     await waitFor(() => expect(sent(invoke, "dm")).toHaveLength(2));
     expect(sent(invoke, "dm")[1]).toEqual({
-      name: "triage",
+      name: "listAuthor",
       expectedGatewayUrl: "http://B",
-      message: "> Quoting triage in DM with triage, 2026-11-24 08:22 UTC, message m_b1:\n> Fresh message on gateway B\n\nsend on B",
+      message: "> Quoting listAuthor in DM with listAuthor, 2026-11-24 08:22 UTC, message m_b1:\n> Fresh message on gateway B\n\nsend on B",
     });
   });
 });

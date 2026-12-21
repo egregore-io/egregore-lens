@@ -86,7 +86,7 @@ export type CommentDeliveryTarget = {
   recipient: CommentRecipientInput;
   /** File-only or unlinked direct roster routing, never a project runtime link. */
   direct?: CommentFileOwnerEndpoint;
-  /** True when this target comes from the live connected roster without a project link (T-1073 / T-1055). */
+  /** True when this target comes from the live connected roster without a project link. */
   unlinked?: boolean;
   /** Whether a Nexus roster target is a human or an agent (defaults to agent when omitted). */
   memberKind?: "agent" | "human";
@@ -115,7 +115,7 @@ export type CommentDelivery = {
   /**
    * Live connected-Gateway agents that are not linked to this project (or when
    * the subject has no project): usable for `@mention` routing and projectless
-   * ticket delivery without requiring a project runtime link (T-1073 / T-1055).
+   * ticket delivery without requiring a project runtime link.
    */
   rosterTargets?: readonly CommentDeliveryTarget[];
   /** Saved display label of an exact project link, including while its provider is absent. */
@@ -125,7 +125,7 @@ export type CommentDelivery = {
   /** Display-only project manager link id preserved for picker/mention ordering even when file ownership clears `projectManagerLinkId` (never an implicit owner). */
   displayProjectManagerLinkId?: string | null;
   /**
-   * The subject's OWNER, while it is a target here, else `null` (Owner 2026-12-10): every
+   * The subject's OWNER, while it is a target here, else `null`: every
    * comment goes to the owner plus the agents it @mentions, and the owner's chip leads.
    * A task's owner is its assignee (the ticket's Owner); a decision's is the project
    * manager; a file's is its assigned file owner.
@@ -134,7 +134,7 @@ export type CommentDelivery = {
   /**
    * The owner's stored exact id (a task's assignee, a file's owner agent), whether or not it
    * is a live agent now; `null` or absent: no owner. With `ownerLinkId` null, a send says the
-   * owner isn't reachable instead of skipping them silently (T-981, Owner 12-10). Never a name.
+   * owner isn't reachable instead of skipping them silently. Never a name.
    */
   ownerId?: string | null;
   /** The stored owner's display name, when known (never used to route; only to say who). */

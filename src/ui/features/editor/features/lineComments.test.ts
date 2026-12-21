@@ -169,7 +169,7 @@ describe("the comment control and thread marks", () => {
     expect(onLineRangeComment).toHaveBeenLastCalledWith({ start: 6, end: 6 });
   });
 
-  // Owner, 2026-11-25: selecting text and commenting on exactly that selection works in the source view too.
+  //: selecting text and commenting on exactly that selection works in the source view too.
   it("selected text offers a comment on its lines at once, carrying the text, and a click in the text takes it away", () => {
     const { view, onLineRangeComment } = mount();
     const { doc } = view.state;

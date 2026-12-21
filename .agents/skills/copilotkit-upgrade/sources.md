@@ -3,7 +3,7 @@
 Files and directories read from CopilotKit/CopilotKit to generate this skill's references.
 Generated: 2026-03-28
 
-## to-migration.md
+## v1-to-v2-migration.md
 
 - packages/v1/react-core/src/index.ts (v1 hook exports: useCopilotAction, useCopilotReadable, useCoAgent, useLangGraphInterrupt, useCopilotChat, useCopilotChatSuggestions, useCopilotAdditionalInstructions, useMakeCopilotDocumentReadable, CopilotKit provider)
 - packages/v1/react-ui/src/index.ts (v1 component exports: CopilotChat, CopilotPopup, CopilotSidebar)

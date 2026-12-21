@@ -1,5 +1,5 @@
 /**
- * T-1545: Single shared agent activity rule used by the left rail badge,
+ * Single shared agent activity rule used by the left rail badge,
  * pane tab dot (both active and inactive tabs), and lane header.
  *
  * Driven solely by Nexus's authoritative liveness/presence channel
@@ -44,7 +44,7 @@ export interface ResolvedAgentActivity {
   /** True when Nexus reports the agent is actively working (`presence === "busy"`). */
   working: boolean;
   /** Rail avatar badge tone: "busy" (pulsing harness), "on" (steady harness),
-   * "sign-in" (the Needs-you warning tone, T-198), "off" (muted harness or hollow ring). */
+   * "sign-in" (the Needs-you warning tone), "off" (muted harness or hollow ring). */
   presenceTone: "busy" | "on" | "sign-in" | "off";
   /** Shared tab / lane-header state (dot tone + accessible label). */
   laneState: AgentActivityLaneState;

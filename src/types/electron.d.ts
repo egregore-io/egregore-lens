@@ -10,7 +10,7 @@ export type LensInvokeEnvelope<T = unknown> =
       message: string;
     }
   | {
-      // T-969: the backend's typed pre-admission refusal for this request.
+      // the backend's typed pre-admission refusal for this request.
       __lensInvokeResult: false;
       code: "NOT_ADMITTED";
       label?: string;
@@ -33,7 +33,7 @@ export type TerminalShellPreparation =
   | { preparing: true };
 export type TerminalShellPreparationDecision = { endpointId: string; preparationId: string; accept: boolean };
 
-// T-1806: pop-outs are real OS windows; tabs move between them as plain data.
+// pop-outs are real OS windows; tabs move between them as plain data.
 export type LensWindowTabTransfer = {
   surfaceId: string;
   /** The tab's open input; `input.surfaceId` is the tab's own id. */
@@ -68,7 +68,7 @@ export type LensWindowInbox = {
   windowId: string | null;
   deliveries: LensWindowDelivery[];
   awaitingTabs?: boolean;
-  /** A pop-out's layout as Lens main last mirrored it (T-1724 pattern fallback). */
+  /** A pop-out's layout as Lens main last mirrored it (pattern fallback). */
   savedLayout?: string;
 };
 
@@ -162,26 +162,26 @@ declare global {
         width: number; height: number; image: string;
         targets: {page: number; x: number; y: number; width: number; height: number; key: string; quote?: string; color?: string; background?: string; fontFamily?:string; fontSize?:number; fontWeight?:string}[];
       }>;
-      /** T-332: Lens serves the mock-up itself; the url is internal to the pane and never shown. */
+      /** Lens serves the mock-up itself; the url is internal to the pane and never shown. */
       mockupOpen?(input: {filePath: string; html?: string; review?: {version: number; sourceHash: string}}): Promise<{
         token: string; url: string; partition: string; scripts: boolean;
       }>;
       mockupClose?(token: string): Promise<void>;
-      /** T-1726: align Electron window background with resolved Lens Appearance. */
+      /** align Electron window background with resolved Lens Appearance. */
       setWindowAppearance?(input: { theme: "light" | "dark"; backgroundColor: string }): Promise<void>;
-      /** T-332: arm a mock-up webview this window hosts: size reports always, element picks while picking. */
+      /** arm a mock-up webview this window hosts: size reports always, element picks while picking. */
       mockupPick?(input: {
         webContentsId: number; picking: boolean;
         targets?: readonly {key: string; quote?: string}[];
         focusKey?: string;
         /** C47 R: saved text edits a design run board shows (key → text). */
         texts?: readonly {key: string; text: string}[];
-        /** T-1773: Edit (an element) is on: the change set the page previews, and what to select. */
+        /** Edit (an element) is on: the change set the page previews, and what to select. */
         edit?: {
           on: true; ops: unknown[]; select: {serial: number; selector?: string; key?: string} | null;
           marks: {n: number; selector: string}[]; hot: string | null;
         };
-        /** T-1727: resolved Lens accent, contrast, and scale for the picker overlay only. */
+        /** resolved Lens accent, contrast, and scale for the picker overlay only. */
         theme?: { accent: string; onAccent: string; scale: number };
       }): Promise<boolean>;
       onMockupReport?(callback: (report:
@@ -277,12 +277,12 @@ declare global {
         identity: string;
         surfaceId: string;
       }): Promise<void>;
-      /** T-1895: bundled, version-locked Nexus runtime supervision status and control. */
+      /** bundled, version-locked Nexus runtime supervision status and control. */
       getNexusStatus?(): Promise<LensNexusSupervisorStatus>;
       checkNexusHealth?(): Promise<LensNexusSupervisorStatus>;
       restartNexus?(reason?: string): Promise<LensNexusSupervisorStatus>;
       onNexusStatus?(callback: (status: LensNexusSupervisorStatus) => void): () => void;
-      /** T-1909: Fires when the local Python Electron bridge exits unexpectedly so desktop renderers can resubscribe. */
+      /** Fires when the local Python Electron bridge exits unexpectedly so desktop renderers can resubscribe. */
       onBridgeRestarted?(
         callback: (info: {
           epoch?: number;
@@ -301,7 +301,7 @@ declare global {
       loadURL?: (url: string) => Promise<void>;
       reload?: () => void;
     }>;
-    /** T-1726: Android WebView WebMessageListener bridge for shell bar appearance sync. */
+    /** Android WebView WebMessageListener bridge for shell bar appearance sync. */
     lensAppearance?: {
       postMessage(message: string): void;
     };

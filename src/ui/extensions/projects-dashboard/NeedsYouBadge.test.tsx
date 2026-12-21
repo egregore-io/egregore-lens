@@ -51,8 +51,8 @@ function item(id: string, type: NeedsYouItem["type"], extra: Partial<NeedsYouIte
     status: "open",
     project_id: "lens",
     project_name: "Lens",
-    agent_id: "a_prism",
-    agent_name: "prism",
+    agent_id: "a_peer",
+    agent_name: "peer",
     reason: `Reason ${id}`,
     detail: "",
     link: "",
@@ -74,7 +74,7 @@ function item(id: string, type: NeedsYouItem["type"], extra: Partial<NeedsYouIte
 }
 
 const decision = item("ny_dec", "decision", {
-  agent_name: "nimbus",
+  agent_name: "navigator",
   reason: "Sync default for new projects?",
   created_at: T0 - 2 * 3_600_000,
   decision: {
@@ -83,24 +83,24 @@ const decision = item("ny_dec", "decision", {
   },
 });
 const conversation = item("ny_chat", "conversation", {
-  agent_id: "a_timber",
-  agent_name: "Timber",
+  agent_id: "a_tech",
+  agent_name: "Tech",
   reason: "Relay reconnect",
   detail: "Drop the queued frames on reconnect, or replay them?",
   created_at: T0 - 40 * 60_000,
   conversation: {
-    agent_id: "a_timber", agent_name: "Timber", session_id: "s_timber", message_id: "m_0123456789abcdef0123456789abcdef", link: "",
+    agent_id: "a_tech", agent_name: "Tech", session_id: "s_tech", message_id: "m_0123456789abcdef0123456789abcdef", link: "",
     gateway_url: null, ask_user: null, ask_user_set_id: null,
   },
 });
 const GATEWAY = "http://127.0.0.1:4300";
 const asking = item("ny_ask", "conversation", {
-  agent_id: "a_timber",
-  agent_name: "Timber",
+  agent_id: "a_tech",
+  agent_name: "Tech",
   reason: "Relay reconnect",
   created_at: T0 - 40 * 60_000,
   conversation: {
-    agent_id: "a_timber", agent_name: "Timber", session_id: "s_timber", message_id: "m_ask", link: "",
+    agent_id: "a_tech", agent_name: "Tech", session_id: "s_tech", message_id: "m_ask", link: "",
     gateway_url: GATEWAY,
     ask_user_set_id: "Q-7",
     ask_user: {
@@ -121,11 +121,11 @@ const asking = item("ny_ask", "conversation", {
   },
 });
 const architectOnGateway = {
-  linkId: "timber",
-  recipient: { projectId: null, kind: "nexus.agent", source: GATEWAY, targetId: "a_timber" },
-  direct: { providerId: "lens.nexus", gatewayUrl: `${GATEWAY}/`, agentId: "a_timber", node: null },
+  linkId: "tech",
+  recipient: { projectId: null, kind: "nexus.agent", source: GATEWAY, targetId: "a_tech" },
+  direct: { providerId: "lens.nexus", gatewayUrl: `${GATEWAY}/`, agentId: "a_tech", node: null },
   unlinked: true,
-  label: "Timber",
+  label: "Tech",
   state: "online",
 };
 const command = item("ny_cmd", "action", {
@@ -149,15 +149,15 @@ function permission(key: string, openedAtMs: number): WaitingAgentRequest {
     key,
     kind: "command",
     title: "git push origin main",
-    agent: { name: "Bravo", harnessLabel: "Claude" },
+    agent: { name: "Bot", harnessLabel: "Claude" },
     projectId: "lens",
     openedAtMs,
     control: {
-      id: key, key, purpose: "tool_permission", targetId: "bravo", sessionId: "s_bravo", audience: "user",
+      id: key, key, purpose: "tool_permission", targetId: "bot", sessionId: "s_bot", audience: "user",
       instructions: "git push origin main", allowedActions: ["allow", "reject"], metadata: {}, placement: "dock",
       resolution: null,
       presentation: {
-        kind: "permission", kicker: "Bravo · claude", title: "Bash",
+        kind: "permission", kicker: "Bot · claude", title: "Bash",
         details: { command: "git push origin main", previewLine: "git push origin main" },
         actionLabels: { allow: "Allow", reject: "Reject" },
         actionTones: { allow: "primary", reject: "danger" },
@@ -224,12 +224,12 @@ describe("NeedsYouBadge", () => {
   it("counts backend items and live agent prompts together, and names a single item", async () => {
     open = [command];
     const { rerender } = render(wrap(<NeedsYouBadge requests={[]} />));
-    expect(await screen.findByRole("button", { name: "Needs you: prism · Needs a command run" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Needs you: peer · Needs a command run" })).toBeTruthy();
     open = [decision, conversation, command];
     act(() => void window.dispatchEvent(new CustomEvent(LENS_NEEDS_YOU_REFRESH_EVENT, { detail: {} })));
     rerender(wrap(<NeedsYouBadge requests={[permission("perm", T0)]} />));
     // A live prompt arriving shows on the pill first (it was the toast), then the count.
-    await waitFor(() => expect(pill().getAttribute("aria-label")).toBe("Needs you: Bravo · git push origin main"));
+    await waitFor(() => expect(pill().getAttribute("aria-label")).toBe("Needs you: Bot · git push origin main"));
     act(() => void vi.advanceTimersByTime(NEEDS_YOU_CUE_MS + 10));
     await waitFor(() => expect(pill().getAttribute("aria-label")).toBe("Needs you: 4 items"));
     expect(within(pill()).getByText("4")).toBeTruthy();
@@ -316,7 +316,7 @@ describe("NeedsYouBadge", () => {
         extensionId: "lens.nexus",
         surfaceId: "nexus-conversation",
         params: {
-          mode: "session", target: "Timber", agentId: "a_timber", sessionId: "s_timber",
+          mode: "session", target: "Tech", agentId: "a_tech", sessionId: "s_tech",
           focusMessage: "m_0123456789abcdef0123456789abcdef",
         },
       });
@@ -338,7 +338,7 @@ describe("NeedsYouBadge", () => {
     // Oldest first: the command (12m) before the prompt (1m).
     expect(within(panel).getByText("1/2")).toBeTruthy();
     fireEvent.click(within(panel).getByRole("button", { name: "Next" }));
-    expect(within(panel).getByText("Bravo · claude")).toBeTruthy();
+    expect(within(panel).getByText("Bot · claude")).toBeTruthy();
     // The composer's own layout: the one-line command preview, its labels and icons.
     expect(within(panel).getByRole("button", { name: "git push origin main" }).className).toContain("lens-composer-auxbar-perm-oneline");
     const allow = within(panel).getByRole("button", { name: "Allow" });
@@ -367,7 +367,7 @@ describe("NeedsYouBadge", () => {
       const frame = within(panel).getByTestId("interactive-element-frame");
       expect(frame.getAttribute("data-placement")).toBe("dock");
       expect(within(frame).getByTestId("ask-user-element")).toBeTruthy();
-      expect(within(frame).getByRole("button", { name: "1 question from Timber" })).toBeTruthy();
+      expect(within(frame).getByRole("button", { name: "1 question from Tech" })).toBeTruthy();
       expect(within(frame).getByText("Drop the queued frames on reconnect, or replay them?")).toBeTruthy();
       expect(within(frame).getByRole("radio", { name: /Replay them\s*Recommended/ })).toBeTruthy();
       expect(within(frame).getByRole("button", { name: "Interactive" })).toBeTruthy();
@@ -412,11 +412,11 @@ describe("NeedsYouBadge", () => {
 
     it("keeps the quoted fallback when the item has only a set id", async () => {
       open = [item("ny_ref", "conversation", {
-        agent_name: "Timber",
+        agent_name: "Tech",
         reason: "Relay reconnect",
         detail: "Drop the queued frames on reconnect, or replay them?",
         conversation: {
-          agent_id: "a_timber", agent_name: "Timber", session_id: "s_timber", message_id: "m_ref", link: "",
+          agent_id: "a_tech", agent_name: "Tech", session_id: "s_tech", message_id: "m_ref", link: "",
           gateway_url: GATEWAY, ask_user: null, ask_user_set_id: "Q-7",
         },
       })];
@@ -437,7 +437,7 @@ describe("NeedsYouBadge", () => {
         fireEvent.click(within(screen.getByRole("dialog", { name: "Needs you" })).getByRole("button", { name: "Jump to message" }));
         await waitFor(() => expect(opened).toHaveBeenCalledOnce());
         expect((opened.mock.calls[0]![0] as CustomEvent).detail.params).toMatchObject({
-          mode: "session", target: "Timber", agentId: "a_timber", sessionId: "s_timber", gatewayUrl: GATEWAY, focusMessage: "m_ask",
+          mode: "session", target: "Tech", agentId: "a_tech", sessionId: "s_tech", gatewayUrl: GATEWAY, focusMessage: "m_ask",
         });
         fireEvent.click(await screen.findByRole("button", { name: /^Needs you/ }));
         fireEvent.click(within(screen.getByRole("dialog", { name: "Needs you" })).getByRole("button", { name: "Open chat at this question" }));
@@ -529,7 +529,7 @@ describe("phone Needs you strip", () => {
   it("opens on the blocking agent without reordering the sheet or replaying the sweep", async () => {
     open = [command];
     render(wrap(<NeedsYouBadge requests={[permission("perm", T0 - 60_000)]} />));
-    const strip = await screen.findByRole("button", { name: "Needs you: 2 · Bravo · git push origin main · 1m" });
+    const strip = await screen.findByRole("button", { name: "Needs you: 2 · Bot · git push origin main · 1m" });
     expect(document.querySelector(".lens-needs-you-pill")).toBeNull();
     const sweep = strip.querySelector(".lens-request-sweep");
     expect(sweep).toBeTruthy();
@@ -546,7 +546,7 @@ describe("phone Needs you strip", () => {
       ask_user: { ...asking.conversation!.ask_user!, expires_at: T0 + 90_000 } } };
     open = [decision, expiring];
     render(wrap(<NeedsYouBadge requests={[]} />));
-    const strip = await screen.findByRole("button", { name: /Needs you: 2 · Theo/ });
+    const strip = await screen.findByRole("button", { name: /Needs you: 2 · Tech/ });
     const refresh = () => act(() => void window.dispatchEvent(new CustomEvent(LENS_NEEDS_YOU_REFRESH_EVENT, { detail: {} })));
     open = [decision];
     refresh();

@@ -1,13 +1,14 @@
 import { Mic, Square, X } from "lucide-react";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { IconButton } from "@/ui/design/primitives/controls";
-import { PhoneDraftActionActive, PhoneDraftActionFallback, type CaptureDraftSelection } from "@/ui/features/chat/composer/ComposerInput";
+import { PhoneDraftActionActive, PhoneDraftActionFallback, type CaptureDraftSelection, type DraftSpanEdit } from "@/ui/features/chat/composer/ComposerInput";
 import type { PluginContext } from "../plugin-api";
 import { dictate } from "../modelHub";
 import { subscribeRegistry } from "../modelRegistry";
 import { voiceReady } from "../voiceReady";
 import { recognizePhone } from "../phoneSpeech";
 import { useDictationSource } from "../phoneDictation";
+import { cleanupDictation, dictationCleanupEnabled } from "../dictationCleanup";
 import "./voiceInput.css";
 
 type Props = {
@@ -49,6 +50,8 @@ export function VoiceInput({ capture, backend, recent }: Props) {
     });
   }, [phone, phoneSpeech, backend]);
   const operation = useRef<AbortController | null>(null);
+  // Post-dictation cleanup never owns the composer: Send and typing stay live.
+  const cleaning = useRef<AbortController | null>(null);
   const [finish, setFinish] = useState<(() => void) | null>(null);
   const [status, setStatus] = useState("");
   const busy = !!operation.current;
@@ -63,6 +66,8 @@ export function VoiceInput({ capture, backend, recent }: Props) {
   useLayoutEffect(() => () => {
     operation.current?.abort();
     operation.current = null;
+    cleaning.current?.abort();
+    cleaning.current = null;
     setPhoneActiveRef.current?.(false);
   }, []);
   useEffect(() => {
@@ -91,8 +96,35 @@ export function VoiceInput({ capture, backend, recent }: Props) {
     };
   }, [busy, status]);
 
+  /** Swap the dictated span for the Gateway's cleaned text unless Operator has moved on. */
+  async function tidy(span: DraftSpanEdit, transcript: string, pad: [string, string],
+    context: { before: string; selection: string; after: string }, trace: (stage: string) => void) {
+    const controller = new AbortController();
+    cleaning.current = controller;
+    const stop = () => controller.abort();
+    const unwatch = span.watchText(stop);
+    setStatus("Cleaning up…");
+    trace("cleanup.start");
+    try {
+      const text = await cleanupDictation(backend, transcript, { ...context, cue: "sorry" }, controller.signal);
+      if (controller.signal.aborted || !span.current()) return trace("cleanup.discarded");
+      // A skip, error or timeout keeps the raw transcript (and its voice context).
+      if (text === null) return trace("cleanup.kept");
+      // The cleaned span is no longer the exact dictation, so it carries no voice context.
+      if (text !== transcript) span.replace(pad[0] + text + pad[1]);
+      trace("cleanup.applied");
+    } finally {
+      unwatch();
+      if (cleaning.current === controller) {
+        cleaning.current = null;
+        setStatus(current => current === "Cleaning up…" ? "" : current);
+      }
+    }
+  }
+
   async function start() {
     if (operation.current) return;
+    cleaning.current?.abort();
     const edit = capture();
     if (!edit) return setStatus("Draft unavailable · Tap mic to retry");
     const controller = new AbortController();
@@ -171,9 +203,12 @@ export function VoiceInput({ capture, backend, recent }: Props) {
       const left = collapsed && /[\w.!?,;:]$/.test(before) && !/^\S/.test(after) && /^\w/.test(text);
       const right = collapsed && /^\w/.test(after) && !/\S$/.test(before) && /\w$/.test(text);
       unwatchText?.();
-      const inserted = edit.replace((left ? " " : "") + text + (right ? " " : ""), {...context, cue:"sorry"});
+      const pad: [string, string] = [left ? " " : "", right ? " " : ""];
+      const inserted = edit.replace(pad[0] + text + pad[1], {...context, cue:"sorry"});
       trace(inserted ? "inserted" : "changed");
       setStatus(!inserted ? "Draft changed" : interrupted ? "Interrupted · Kept confirmed words" : "");
+      const span = inserted && !interrupted && dictationCleanupEnabled() ? edit.inserted?.() : null;
+      if (span) void tidy(span, text, pad, context, trace);
     } catch (error) {
       if (!controller.signal.aborted) trace("error");
       if (!controller.signal.aborted) {

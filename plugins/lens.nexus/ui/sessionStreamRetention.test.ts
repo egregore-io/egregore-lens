@@ -33,13 +33,13 @@ const meta: NexusTranscriptPageMeta = {
   headRevision: 1,
 };
 const received = {
-  session: "Bravo",
+  session: "Checker",
   op: "upsert" as const,
   row: final,
   sourceEventId: "boot:10",
 };
 const settled = {
-  session: "Bravo",
+  session: "Checker",
   op: "settle" as const,
   rowId: "final",
   sourceEventId: "boot:11",
@@ -49,14 +49,14 @@ describe("Nexus settled live retention", () => {
   it("requires the same channel before saved content confirms a live row", () => {
     const store = new NexusSessionStreamStore();
     const thought = { ...final, channel: "reasoning" as const };
-    store.seed("Bravo", [final], false, 0, { ...meta, canonicalRowIds: ["final"] }, true);
+    store.seed("Checker", [final], false, 0, { ...meta, canonicalRowIds: ["final"] }, true);
     store.apply({ ...received, row: thought });
     store.apply(settled);
-    store.seed("Bravo", [old], false, store.getSnapshot("Bravo").revision, meta, true);
-    expect(store.getSnapshot("Bravo").rows.get("final")?.channel).toBe("reasoning");
-    store.appendPage("Bravo", [thought], { ...meta, canonicalRowIds: ["final"] });
-    store.seed("Bravo", [old], false, store.getSnapshot("Bravo").revision, meta, true);
-    expect(store.getSnapshot("Bravo").rows.has("final")).toBe(false);
+    store.seed("Checker", [old], false, store.getSnapshot("Checker").revision, meta, true);
+    expect(store.getSnapshot("Checker").rows.get("final")?.channel).toBe("reasoning");
+    store.appendPage("Checker", [thought], { ...meta, canonicalRowIds: ["final"] });
+    store.seed("Checker", [old], false, store.getSnapshot("Checker").revision, meta, true);
+    expect(store.getSnapshot("Checker").rows.has("final")).toBe(false);
   });
   it("requires saved tool result content, not just the tool's canonical slot", () => {
     const store = new NexusSessionStreamStore();
@@ -77,7 +77,7 @@ describe("Nexus settled live retention", () => {
       tool: { ...running.tool!, status: "done", result: "full result" },
     };
     store.seed(
-      "Bravo",
+      "Checker",
       [running],
       false,
       0,
@@ -87,29 +87,29 @@ describe("Nexus settled live retention", () => {
     store.apply({ ...received, row: complete });
     store.apply(settled);
     store.seed(
-      "Bravo",
+      "Checker",
       [old],
       false,
-      store.getSnapshot("Bravo").revision,
+      store.getSnapshot("Checker").revision,
       meta,
       true,
     );
-    expect(store.getSnapshot("Bravo").rows.get("final")?.tool).toEqual(
+    expect(store.getSnapshot("Checker").rows.get("final")?.tool).toEqual(
       complete.tool,
     );
-    store.appendPage("Bravo", [complete], {
+    store.appendPage("Checker", [complete], {
       ...meta,
       canonicalRowIds: ["final"],
     });
     store.seed(
-      "Bravo",
+      "Checker",
       [old],
       false,
-      store.getSnapshot("Bravo").revision,
+      store.getSnapshot("Checker").revision,
       meta,
       true,
     );
-    expect(store.getSnapshot("Bravo").rows.has("final")).toBe(false);
+    expect(store.getSnapshot("Checker").rows.has("final")).toBe(false);
   });
 
   it.each(["discard", "remove"])(
@@ -117,27 +117,27 @@ describe("Nexus settled live retention", () => {
     (operation) => {
       const store = new NexusSessionStreamStore();
       store.seed(
-        "Bravo",
+        "Checker",
         [final],
         false,
         0,
         { ...meta, canonicalRowIds: ["final"] },
         true,
       );
-      if (operation === "discard") store.discard("Bravo");
-      else store.apply({ session: "Bravo", op: "remove", rowId: "final" });
-      expect(store.getSnapshot("Bravo").rows.has("final")).toBe(false);
+      if (operation === "discard") store.discard("Checker");
+      else store.apply({ session: "Checker", op: "remove", rowId: "final" });
+      expect(store.getSnapshot("Checker").rows.has("final")).toBe(false);
       store.apply(received);
       store.apply(settled);
       store.seed(
-        "Bravo",
+        "Checker",
         [old],
         false,
-        store.getSnapshot("Bravo").revision,
+        store.getSnapshot("Checker").revision,
         meta,
         true,
       );
-      expect(store.getSnapshot("Bravo").rows.get("final")?.text).toBe(final.text);
+      expect(store.getSnapshot("Checker").rows.get("final")?.text).toBe(final.text);
     },
   );
 
@@ -152,27 +152,27 @@ describe("Nexus settled live retention", () => {
         when: 0,
       };
       const partialPage = { ...meta, canonicalRowIds: ["old", "final"] };
-      store.seed("Bravo", [old], false, 0, meta, true);
+      store.seed("Checker", [old], false, 0, meta, true);
       if (arrival === "before-live")
-        store.appendPage("Bravo", [partial], partialPage);
+        store.appendPage("Checker", [partial], partialPage);
       store.apply(received);
       store.apply(settled);
       if (arrival === "after-live")
-        store.appendPage("Bravo", [partial], partialPage);
-      expect([...store.getSnapshot("Bravo").rows.keys()]).toEqual([
+        store.appendPage("Checker", [partial], partialPage);
+      expect([...store.getSnapshot("Checker").rows.keys()]).toEqual([
         "old",
         "final",
       ]);
-      expect(store.getSnapshot("Bravo").rows.get("final")?.text).toBe(final.text);
+      expect(store.getSnapshot("Checker").rows.get("final")?.text).toBe(final.text);
       store.seed(
-        "Bravo",
+        "Checker",
         [old],
         false,
-        store.getSnapshot("Bravo").revision,
+        store.getSnapshot("Checker").revision,
         meta,
         true,
       );
-      expect(store.getSnapshot("Bravo").rows.get("final")?.text).toBe(final.text);
+      expect(store.getSnapshot("Checker").rows.get("final")?.text).toBe(final.text);
     },
   );
 
@@ -180,19 +180,19 @@ describe("Nexus settled live retention", () => {
     "keeps a settled live reply when a latest page lags (initial page=%s)",
     (hasPage) => {
       const store = new NexusSessionStreamStore();
-      if (hasPage) store.seed("Bravo", [old], false, 0, meta, true);
+      if (hasPage) store.seed("Checker", [old], false, 0, meta, true);
       store.apply(received);
       store.apply(settled);
-      const startRevision = store.getSnapshot("Bravo").revision;
-      expect(store.getSnapshot("Bravo").rows.get("final")?.text).toBe(final.text);
-      expect(store.getSnapshot("Bravo").openRowIds.size).toBe(0);
-      store.seed("Bravo", [old], false, startRevision, meta, true);
-      expect(store.getSnapshot("Bravo").rows.get("final")?.text).toBe(final.text);
+      const startRevision = store.getSnapshot("Checker").revision;
+      expect(store.getSnapshot("Checker").rows.get("final")?.text).toBe(final.text);
+      expect(store.getSnapshot("Checker").openRowIds.size).toBe(0);
+      store.seed("Checker", [old], false, startRevision, meta, true);
+      expect(store.getSnapshot("Checker").rows.get("final")?.text).toBe(final.text);
       // Exact replay is already deduped, so refresh must not rely on it to
       // resurrect a row it unnecessarily removed.
       store.apply(received);
       store.apply(settled);
-      expect([...store.getSnapshot("Bravo").rows.keys()]).toEqual([
+      expect([...store.getSnapshot("Checker").rows.keys()]).toEqual([
         "old",
         "final",
       ]);
@@ -201,7 +201,7 @@ describe("Nexus settled live retention", () => {
 
   it("retains a settled observed tool while replacing previously canonical window rows", () => {
     const store = new NexusSessionStreamStore();
-    store.seed("Bravo", [old], false, 0, meta, true);
+    store.seed("Checker", [old], false, 0, meta, true);
     const tool: NexusStreamRow = {
       ...final,
       role: "tool",
@@ -217,70 +217,70 @@ describe("Nexus settled live retention", () => {
     store.apply({ ...received, row: tool });
     store.apply(settled);
     store.seed(
-      "Bravo",
+      "Checker",
       [],
       false,
-      store.getSnapshot("Bravo").revision,
+      store.getSnapshot("Checker").revision,
       { ...meta, canonicalRowIds: [], beforeCursor: null, afterCursor: null },
       true,
     );
-    expect([...store.getSnapshot("Bravo").rows.keys()]).toEqual(["final"]);
-    expect(store.getSnapshot("Bravo").rows.get("final")?.tool?.result).toBe(
+    expect([...store.getSnapshot("Checker").rows.keys()]).toEqual(["final"]);
+    expect(store.getSnapshot("Checker").rows.get("final")?.tool?.result).toBe(
       "result",
     );
   });
 
   it("reconciles the retained reply once PACT confirms its occurrence", () => {
     const store = new NexusSessionStreamStore();
-    store.seed("Bravo", [old], false, 0, meta, true);
+    store.seed("Checker", [old], false, 0, meta, true);
     store.apply(received);
     store.apply(settled);
     store.seed(
-      "Bravo",
+      "Checker",
       [old],
       false,
-      store.getSnapshot("Bravo").revision,
+      store.getSnapshot("Checker").revision,
       meta,
       true,
     );
     const committed = { ...final, when: 0, sourceSeq: 11 };
-    store.appendPage("Bravo", [committed], {
+    store.appendPage("Checker", [committed], {
       ...meta,
       canonicalRowIds: ["final"],
       afterCursor: { rowId: "final" },
       headRevision: 2,
     });
-    expect([...store.getSnapshot("Bravo").rows.values()]).toEqual([
+    expect([...store.getSnapshot("Checker").rows.values()]).toEqual([
       old,
       committed,
     ]);
     // Only now is a successful latest page allowed to evict it as part of
     // replacing the bounded canonical window.
     store.seed(
-      "Bravo",
+      "Checker",
       [old],
       false,
-      store.getSnapshot("Bravo").revision,
+      store.getSnapshot("Checker").revision,
       meta,
       true,
     );
-    expect([...store.getSnapshot("Bravo").rows.keys()]).toEqual(["old"]);
+    expect([...store.getSnapshot("Checker").rows.keys()]).toEqual(["old"]);
   });
 
   it("does not carry settled live rows to a replaced root or another lane", () => {
     const store = new NexusSessionStreamStore();
-    store.seed("Bravo", [old], false, 0, meta, true);
+    store.seed("Checker", [old], false, 0, meta, true);
     store.apply(received);
     store.apply(settled);
     store.seed(
-      "Bravo",
+      "Checker",
       [old],
       false,
-      store.getSnapshot("Bravo").revision,
+      store.getSnapshot("Checker").revision,
       { ...meta, headRootId: "new-root" },
       true,
     );
-    expect([...store.getSnapshot("Bravo").rows.keys()]).toEqual(["old"]);
-    expect(store.getSnapshot("Prism").rows.size).toBe(0);
+    expect([...store.getSnapshot("Checker").rows.keys()]).toEqual(["old"]);
+    expect(store.getSnapshot("Auditor").rows.size).toBe(0);
   });
 });

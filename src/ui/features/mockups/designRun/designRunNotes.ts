@@ -1,4 +1,4 @@
-// T-1561 5.1: a run's notes, read from the review store (C39) per board file. There is no
+// 5.1: a run's notes, read from the review store (C39) per board file. There is no
 // second note store: every note is an ordinary review mark on one board's file, so it stays
 // bound to that exact revision, screen, state and review version.
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -14,13 +14,13 @@ export type RunNote = {
   /** Every board that shows this file (desktop and phone can share one). */
   boards: DesignRunSelection[];
   author: string;
-  /** T-1765: the first entry is a person's (the dock's "Mine"); replies carry their author kind. */
+  /** the first entry is a person's (the dock's "Mine"); replies carry their author kind. */
   authorType: "user" | "agent";
   body: string;
   replies: { author: string; authorType: "user" | "agent"; body: string }[];
-  /** T-1765: the marked element's own text (the off-screen cue names it). */
+  /** the marked element's own text (the off-screen cue names it). */
   quote: string;
-  /** T-1773: the marked element's review key (Edit element selects it). */
+  /** the marked element's review key (Edit element selects it). */
   key?: string | null;
   resolved: boolean;
   sent: boolean;
@@ -69,7 +69,7 @@ export function runNotes(run: DesignRunManifest, root: string, files: Record<str
   return notes;
 }
 
-/** "C3 / Accounts · Empty" (V2's locate link). */
+/** "C3 / Accounts · Empty" ('s locate link). */
 export function noteLocation(run: DesignRunManifest, note: RunNote, prefer: DesignRunSelection): string {
   const board = note.boards.find((b) => b.viewport === prefer.viewport) ?? note.boards[0]!;
   const rev = runRevision(run, board.revision);
@@ -92,7 +92,7 @@ export function boardTreeDepth(entries: string[]): number {
 }
 
 /**
- * T-1764: the run's board files that have a `.review.json` sidecar beside them (the review store
+ * the run's board files that have a `.review.json` sidecar beside them (the review store
  * publishes one per noted file, next to it). Matches by path under the run's root, so it covers a
  * published run's `revisions/` boards and a plain folder's own pages alike, and returns the same
  * `${root}/${entry}` paths the notes are keyed by.
@@ -120,7 +120,7 @@ export function useRunNotes(run: DesignRunManifest, root: string) {
   const readTree = runtime?.workspace?.readTree;
   const [files, setFiles] = useState<Record<string, ReviewFile>>({});
   const generation = useRef(0);
-  // T-1764: notes live beside each board's own file. One read of the run's root (always there),
+  // notes live beside each board's own file. One read of the run's root (always there),
   // deep enough for its board folders; never a `revisions/` folder a plain folder does not have.
   const entries = boardEntries(run).join("\n");
   const refresh = useCallback(async () => {
@@ -148,9 +148,9 @@ export function useRunNotes(run: DesignRunManifest, root: string) {
   const accept = useCallback((path: string, file: ReviewFile) => {
     setFiles((prev) => (prev[path] === file ? prev : { ...prev, [path]: file }));
   }, []);
-  // A board with more than one review version carries text edits (V2's ✎ on its label).
+  // A board with more than one review version carries text edits ('s ✎ on its label).
   const edited = new Set(Object.entries(files).filter(([, f]) => f.versions.length > 1).map(([path]) => path));
-  // T-1576: the newest review version of each board file with saved text edits, for its picture.
+  // the newest review version of each board file with saved text edits, for its picture.
   const shownVersion = useCallback((path: string) => {
     const file = files[path];
     const latest = file && file.versions.length > 1 ? file.versions.at(-1) : undefined;

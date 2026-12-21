@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-// T-1806: each OS window saves its own layout and surface state under its own keys; a
-// window's layout written this session survives a storage failure (the T-1724 pattern),
+// each OS window saves its own layout and surface state under its own keys; a
+// window's layout written this session survives a storage failure (the pattern),
 // and a Files tab's unsaved edits travel with it to another window as kept drafts.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {

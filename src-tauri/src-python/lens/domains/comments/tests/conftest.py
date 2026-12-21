@@ -12,7 +12,7 @@ BOARD_LANE = "lens.action-board/items"
 
 
 def start_board_lane(db_path: Path) -> Any:
-    """T-1170 B3: a fresh sync bus with ``lens.action-board/items``
+    """B3: a fresh sync bus with ``lens.action-board/items``
     registered from its manifest and bound to ``db_path`` (the test's
     ui-cache store). Ticket and decision discussion changes are queued on it
     as ``thread.changed``. Undo with ``stop_board_lane``."""

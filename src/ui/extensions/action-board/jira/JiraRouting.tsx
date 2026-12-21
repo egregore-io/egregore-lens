@@ -12,7 +12,7 @@ import { openJiraConnections, ROUTING_ROWS } from "../settings/actionBoardSettin
 import "./jira.css";
 
 /**
- * T-1768 (v9): a project's Jira routing. Pick a connection, then a Jira
+ * a project's Jira routing. Pick a connection, then a Jira
  * project, save; then map each Lens stage to a Jira status ("Auto" clears).
  * Statuses can only be listed for a saved route (board.jira_list_statuses
  * reads the project's link), so the mapping appears once the route is saved.

@@ -67,7 +67,7 @@ def _create_sample_logs_db(path: Path) -> None:
             "fail",
             "tr_e2e_1",
             "node-a",
-            "vector",
+            "validator",
             "s_1",
             "cm_1",
             42,
@@ -95,7 +95,7 @@ def _create_sample_logs_db(path: Path) -> None:
             "ok",
             "tr_e2e_2",
             "node-a",
-            "triage",
+            "triager",
             "s_2",
             None,
             12,
@@ -147,7 +147,7 @@ class NexusLogsSourceTest(unittest.TestCase):
             res = query_nexus_logs_db(
                 scope="all",
                 filters=LogColumnFilters(
-                    agents=["vector"],
+                    agents=["validator"],
                     events=["recording.*"],
                     levels=["ERROR"],
                     trace_id="tr_e2e_1",
@@ -162,11 +162,11 @@ class NexusLogsSourceTest(unittest.TestCase):
             self.assertEqual(line.event, "recording.child.exit")
             self.assertEqual(line.trace_id, "tr_e2e_1")
             self.assertEqual(line.outcome, "fail")
-            self.assertEqual(line.agent_id, "vector")
+            self.assertEqual(line.agent_id, "validator")
             self.assertIn("exit=1", line.message)
 
             facets = facets_nexus_logs_db(scope="all", db_path=db_path)
-            self.assertIn("vector", facets.agents)
+            self.assertIn("validator", facets.agents)
             self.assertIn("recording.child.exit", facets.events)
             self.assertIn("ERROR", facets.levels)
             self.assertIn("fail", facets.outcomes)

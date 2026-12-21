@@ -10,7 +10,7 @@ import {
 } from "./runtimeSnapshotState";
 
 /**
- * T-910 story 2 r2: ONE runtime watch per agent lane, shared by every consumer
+ * story 2 r2: ONE runtime watch per agent lane, shared by every consumer
  * (the conversation, its lane header, the agent Brief, a details peek) and
  * every tab that shows that agent. Before this each consumer opened its own
  * `runtime_watch` on mount and sent `runtime_unwatch` on unmount, so a chat
@@ -22,12 +22,12 @@ import {
  * A consumer that joins later catches up without a second watch: the hub
  * folds every event of the current watch through the SAME reducer
  * (reduceRuntimeSnapshotState) for each runtime it has seen, and hands the
- * joiner that state (T-910 r2.2, Timber: no second acceptance model, no
+ * joiner that state (Sender: no second acceptance model, no
  * replay that a long stream can truncate). Across a closed reader and a new
  * watch the folded states take the same restart as a mounted consumer
  * (restartRuntimeSnapshotState: the report high-water is kept), and the bound
  * on tracked runtimes never evicts a subscribed runtime nor turns lost
- * history into a never-seen seed (T-910 r2.3). The hub keeps the watch for a
+ * history into a never-seen seed. The hub keeps the watch for a
  * short linger after the last consumer leaves, so a tab switch or a restore
  * never unwatches and rewatches the same agent.
  */
@@ -83,7 +83,7 @@ export const MAX_EVICTED_RUNTIMES = 1024;
 const UNSEEN_RUNTIME = "\u0000unseen";
 
 const hubs = new WeakMap<object, Map<string, Entry>>();
-/** T-910 r2.3: runtime_unwatch calls each host still owes the backend (they
+/** runtime_unwatch calls each host still owes the backend (they
  *  stay owed in the plugin invoke seam until sent). A new watch starts only
  *  after them, so released readers never crowd the backend's 64-watch
  *  registry ahead of a new one. */
@@ -260,12 +260,12 @@ function track(entry: Entry, runtimeId: string, state: RuntimeSnapshotState): vo
 }
 
 /**
- * T-910 r2.2: fold one event through the existing reducer for every runtime
+ * fold one event through the existing reducer for every runtime
  * the watch has seen (a runtime first named by this frame starts from the
  * unseen history), so a late joiner gets exactly the always-on state:
  * invalid high-water marks, same-revision conflicts, dropped reports and
  * reconnects all follow runtimeSnapshotState/runtimeReportState's own rules.
- * T-910 r2.3: evicted runtimes are folded too, without their roster.
+ * evicted runtimes are folded too, without their roster.
  */
 function foldIntoStates(entry: Entry, event: unknown): void {
   const frame = (event as { frame?: { runtimes?: unknown } }).frame;
@@ -286,7 +286,7 @@ function foldIntoStates(entry: Entry, event: unknown): void {
   }
 }
 
-/** T-910 r2.3: a closed reader replaced by a new watch restarts every folded
+/** a closed reader replaced by a new watch restarts every folded
  *  state exactly as a mounted consumer's onRestart does. */
 function restartStates(entry: Entry): void {
   for (const [runtimeId, state] of entry.states) entry.states.set(runtimeId, restartRuntimeSnapshotState(state));
@@ -309,7 +309,7 @@ function startWatch(entry: Entry): boolean {
   const watchId = crypto.randomUUID();
   let cancelled = false, started = false, settled = false, failed = false;
   let listener: Unsubscribe;
-  // T-910 r2.3: the unwatch is an obligation the invoke seam keeps until it
+  // the unwatch is an obligation the invoke seam keeps until it
   // is sent (retried, never refused for waiting), keyed by this watch.
   const unwatch = () => {
     const owed = owedFor(ctx);

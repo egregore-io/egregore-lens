@@ -97,12 +97,12 @@ describe("mounted Nexus terminalProvider resize retry & size authority", () => {
 
     const invoke = vi.fn(async (verb: string, args?: Record<string, unknown>) => {
       if (verb === "terminal_attach") {
-        return { attachId: "att-t961" };
+        return { attachId: "att-resize" };
       }
       if (verb === "terminal_start") {
-        emitEvent?.({ attachId: "att-t961", seq: 1, kind: "resize", cols: 80, rows: 24 });
+        emitEvent?.({ attachId: "att-resize", seq: 1, kind: "resize", cols: 80, rows: 24 });
         emitEvent?.({
-          attachId: "att-t961",
+          attachId: "att-resize",
           seq: 2,
           kind: "output",
           chunk: btoa("INIT-80x24\r\n"),
@@ -140,7 +140,7 @@ describe("mounted Nexus terminalProvider resize retry & size authority", () => {
     registerTerminalProvider(providerId, provider);
 
     const pane: WorkbenchPane = {
-      id: "pane-t961",
+      id: "pane-resize",
       slot: "main",
       chrome: "main",
       kind: "terminal",
@@ -149,7 +149,7 @@ describe("mounted Nexus terminalProvider resize retry & size authority", () => {
       terminalBinding: {
         endpoint: {
           providerId,
-          endpointId: "agent:harbor",
+          endpointId: "agent:integrator",
           resizePty: true,
         },
       },
@@ -199,7 +199,7 @@ describe("mounted Nexus terminalProvider resize retry & size authority", () => {
     expect(adapterState.currentSize).toEqual([80, 24]);
     act(() => {
       emitEvent?.({
-        attachId: "att-t961",
+        attachId: "att-resize",
         seq: 3,
         kind: "output",
         chunk: btoa("PRE-ECHO-80x24\r\n"),
@@ -212,7 +212,7 @@ describe("mounted Nexus terminalProvider resize retry & size authority", () => {
 
     // 3. Only the ordered daemon resize event transitions the grid to 120x32 (and keeps active).
     act(() => {
-      emitEvent?.({ attachId: "att-t961", seq: 4, kind: "resize", cols: 120, rows: 32 });
+      emitEvent?.({ attachId: "att-resize", seq: 4, kind: "resize", cols: 120, rows: 32 });
     });
     expect(adapterState.currentSize).toEqual([120, 32]);
     expect(host.dataset.viewerState).toBe("active");

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-969: every agent that reports context usage shows the composer context ring
+// every agent that reports context usage shows the composer context ring
 // (including via exact fleet runtime / remote Owner links / any harness), and
 // every headed agent shows the terminal button even when opened inside NexusContextPane.
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
@@ -18,8 +18,8 @@ vi.mock("@/stores/ai/providers", () => ({
 
 const GW = "http://127.0.0.1:4100";
 const CONTEXT_AGENT_IDS = {
-  agentId: "a_s_t969_orbit",
-  sessionId: "s_t969_orbit",
+  agentId: "a_s_crafter",
+  sessionId: "s_crafter",
 };
 const CONTEXT_AGENT_AUTHORITY = {
   ...CONTEXT_AGENT_IDS,
@@ -31,9 +31,9 @@ const STATUS_CONNECTED = {
   writeAuthenticated: true,
   gatewayUrl: GW,
   recordingMode: "gateway" as const,
-  localOperatorName: "Owner",
+  localOperatorName: "Supervisor",
   localOperatorProject: "egregore",
-  sourceGeneration: "gen-t969-ring",
+  sourceGeneration: "gen-ring",
 };
 
 const instances: NexusUi[] = [];
@@ -63,7 +63,7 @@ function makeRuntime(overrides: Partial<NexusRuntime> = {}): NexusRuntime {
   return {
     agentId: CONTEXT_AGENT_IDS.agentId,
     runtimeId: CONTEXT_AGENT_IDS.sessionId,
-    name: "Orbit",
+    name: "Crafter",
     harness: "codex",
     presence: "online",
     active: true,
@@ -93,7 +93,7 @@ function makeUi(options: {
   memberOverrides?: Record<string, unknown>;
 }) {
   const member = {
-    name: "Orbit",
+    name: "Crafter",
     ...CONTEXT_AGENT_IDS,
     agent: "codex",
     role: "agent",
@@ -181,7 +181,7 @@ describe("composer context ring and terminal button across harnesses and panes",
     const Conversation = makeConversation(ui);
     render(
       <Conversation
-        params={{ mode: "session", target: "Orbit", ...CONTEXT_AGENT_AUTHORITY }}
+        params={{ mode: "session", target: "Crafter", ...CONTEXT_AGENT_AUTHORITY }}
         active
         close={() => {}}
         updateParams={() => {}}
@@ -201,7 +201,7 @@ describe("composer context ring and terminal button across harnesses and panes",
     const Pane = makeNexusContextPane(ui);
     render(
       <Pane
-        params={{ mode: "session", target: "Orbit", ...CONTEXT_AGENT_AUTHORITY }}
+        params={{ mode: "session", target: "Crafter", ...CONTEXT_AGENT_AUTHORITY }}
         active
         close={() => {}}
         updateParams={() => {}}
@@ -209,7 +209,7 @@ describe("composer context ring and terminal button across harnesses and panes",
     );
 
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: /Open Orin's terminal/i })).toBeTruthy();
+      expect(screen.getByRole("button", { name: /Open Crafter's terminal/i })).toBeTruthy();
     });
   });
 
@@ -226,7 +226,7 @@ describe("composer context ring and terminal button across harnesses and panes",
     const Pane = makeNexusContextPane(ui);
     render(
       <Pane
-        params={{ mode: "session", target: "Orbit", ...CONTEXT_AGENT_AUTHORITY }}
+        params={{ mode: "session", target: "Crafter", ...CONTEXT_AGENT_AUTHORITY }}
         active
         close={() => {}}
         updateParams={() => {}}
@@ -236,6 +236,6 @@ describe("composer context ring and terminal button across harnesses and panes",
     await waitFor(() => {
       expect(screen.getByRole("button", { name: /Context remaining/i })).toBeTruthy();
     });
-    expect(screen.queryByRole("button", { name: /Open Orin's terminal/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Open Crafter's terminal/i })).toBeNull();
   });
 });

@@ -10,7 +10,7 @@ import type { SurfaceContract } from "@/ui/workbench/contracts";
 // ---------------------------------------------------------------------------
 // Surface registry contract. Features contribute surfaces; the generic renderer
 // never imports them directly. The resolver looks up a contribution by kind and
-// renders it. See docs/plans/surface-tiling-multiplexer/04-renderer-and-surfaces.md.
+// renders it. See the design notes.
 // ---------------------------------------------------------------------------
 
 export type SurfaceRenderInput = {

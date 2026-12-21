@@ -1,4 +1,4 @@
-// Nerve Center page refusals and read state (iteration 6, T-808): pure helpers
+// Nerve Center page refusals and read state (iteration 6): pure helpers
 // the runtime and the UI share. The Python side refuses a page operation with
 // `[lens:<code> key=value…] message`; projectPageRefusalOf reads it back.
 

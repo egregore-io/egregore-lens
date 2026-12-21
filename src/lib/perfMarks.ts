@@ -7,7 +7,7 @@ import type {
   RuntimePerfMarkKind,
 } from "@/runtime/types/logs";
 
-/** T-586 / T-1692 / T-1824 / T-1875 / T-1888 launch-bar and responsiveness p95 targets (milliseconds). */
+/** launch-bar and responsiveness p95 targets (milliseconds). */
 export const LENS_PERF_TARGETS_MS: Readonly<Record<RuntimePerfMarkKind, number>> = {
   cold_open: 1000,
   chat_switch: 150,
@@ -138,7 +138,7 @@ export interface PerfMarkOptions {
   details?: Record<string, unknown>;
 }
 
-/** Record one T-1692 / T-586 / T-1888 client perf mark (browser timeline + 0600 JSONL + logs.db). */
+/** Record one client perf mark (browser timeline + 0600 JSONL + logs.db). */
 export function recordLensPerfMark(
   kind: RuntimePerfMarkKind,
   durationMs: number,

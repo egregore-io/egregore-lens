@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-1619: a chat image thumbnail opens the conversation's image gallery in the
+// a chat image thumbnail opens the conversation's image gallery in the
 // shared OverlayHost instead of the file editor.
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

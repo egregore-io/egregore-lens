@@ -1,6 +1,6 @@
 /**
  * Pure type-only wire protocol shared between `chatPipelineClient.ts` (main
- * thread) and `chatPipeline.worker.ts` (dedicated Web Worker) for T-1909.
+ * thread) and `chatPipeline.worker.ts` (dedicated Web Worker).
  *
  * Keeping protocol types separate guarantees the main-thread client never
  * statically imports the worker implementation.

@@ -1,5 +1,5 @@
 /**
- * T-1839: Per-harness wedge checks in the Lens Nexus plugin (NOT Nexus core).
+ * Per-harness wedge checks in the Lens Nexus plugin (NOT Nexus core).
  *
  * Architecture:
  * - Shared `BaseHarnessWedgeChecker` implements the strict evidence-only 3-state
@@ -17,6 +17,7 @@ import type { AttachedTerminalScreenSnapshot } from "./terminalProvider";
 
 export type WedgeHarnessKind =
   | "agy"
+  | "agy_acp"
   | "claude"
   | "codex_tui"
   | "codex_acp"
@@ -38,6 +39,42 @@ export type WedgeOfferedAction = {
   readonly description: string;
   readonly tone?: "default" | "warn";
 };
+
+export type AgentDoctorSnapshot = {
+  readonly sessionId: string;
+  readonly agentId?: string | null;
+  readonly name?: string | null;
+  readonly harness?: string | null;
+  readonly transport?: string | null;
+  readonly healthy: boolean;
+  readonly registryActive: boolean;
+  readonly registryPresence: string;
+  readonly registrySessionPresence?: string | null;
+  readonly observedPidAlive?: boolean | null;
+  readonly backendBound?: boolean;
+  readonly acpLive?: boolean | null;
+  readonly acpPhase?: string | null;
+  readonly activeTurn?: boolean;
+  readonly inputHealth: string;
+  readonly promptReadiness: string;
+  readonly promptReady: boolean;
+  readonly quotaExhausted?: boolean;
+  readonly quotaResetAt?: string | null;
+  readonly pendingDeliveries: number;
+  readonly injectingDeliveries: number;
+  readonly oldestPendingAgeMs?: number | null;
+  readonly deliveryStalled: boolean;
+  readonly discrepancies: readonly string[];
+  readonly checkedAtMs?: number | null;
+};
+
+export function liveDeliveryState(doctor: AgentDoctorSnapshot) {
+  const livePending = Math.max(0, (doctor.pendingDeliveries ?? 0) + (doctor.injectingDeliveries ?? 0));
+  // Doctor retains the raw stall flag for 30 minutes, including after recovery.
+  const stalled = doctor.discrepancies?.includes("delivery_stalled") ||
+    (doctor.deliveryStalled && livePending > 0);
+  return { livePending, stalled };
+}
 
 export type WedgeEvidence = {
   readonly harness: string | null | undefined;
@@ -63,6 +100,8 @@ export type WedgeEvidence = {
   readonly pendingHitlCount: number;
   /** Strictly read-only snapshot from an ALREADY-attached terminal (never auto-attached). */
   readonly terminal: AttachedTerminalScreenSnapshot;
+  /** Live `nexus agents doctor` snapshot when available for this local session. */
+  readonly doctor?: AgentDoctorSnapshot | null;
 };
 
 export type WedgeCheckVerdict =
@@ -72,6 +111,8 @@ export type WedgeCheckVerdict =
       readonly harnessKind: WedgeHarnessKind;
       readonly elapsedSecs: number;
       readonly headline: string;
+      /** "info" is a note, not a health alarm (e.g. an old mux host after an upgrade). */
+      readonly tone?: "info";
       readonly facts: readonly string[];
       readonly actions: readonly WedgeOfferedAction[];
     }
@@ -91,12 +132,22 @@ export type HarnessFaultConfirmation = {
   readonly extraFacts?: readonly string[];
 };
 
+export const MUX_HOST_BUILD_MISMATCH = "mux_host_build_mismatch";
+export const PREVIOUS_BUILD_NOTE = "Running on the previous Nexus build. Restart the session to update.";
+
 export const DEFAULT_BUSY_SILENCE_THRESHOLD_SECS = 300;
 export const DEFAULT_IDLE_PENDING_THRESHOLD_SECS = 60;
 
 const BLOCKING_TUI_DIALOG_RE =
-  /do you trust|trust this folder|allow once|allow always|press enter to continue|sign in to|authenticate|select login method|enter api key/i;
+  /do you trust|trust this folder|do you want to proceed\?|do you want to make this edit|do you want to create this file|allow claude to|allow once|allow always|press enter to continue|enter to select|enter to confirm|sign in to continue|please sign in|select login method|enter api key/i;
+const STREAMING_CODE_OR_DIFF_RE =
+  /(^|\n)(diff --git |@@ -|\+\+\+ b\/|--- a\/)/;
 const DELIVERY_STUCK_SCREEN_RE = /delivery stuck|composer unreadable|bus message waiting:/i;
+
+function hasBlockingTuiDialogOnScreen(tail: string): boolean {
+  if (!tail || STREAMING_CODE_OR_DIFF_RE.test(tail)) return false;
+  return BLOCKING_TUI_DIALOG_RE.test(tail);
+}
 const AGY_UNSUBMITTED_OR_QUEUE_RE = /press enter to send|queued\s*\(\d+\)|queue a follow-up|↑.*edit/i;
 const CODEX_SETUP_SCREEN_RE =
   /please sign in|sign in with|sign in to|sign in required|select a sign-in method|provide your own api key|welcome to codex/i;
@@ -107,7 +158,9 @@ export function resolveWedgeHarnessKind(
 ): WedgeHarnessKind {
   const cleanHarness = (harness ?? "").trim().toLowerCase();
   const cleanTransport = (transport ?? "").trim().toLowerCase();
-  if (cleanHarness === "agy" || cleanHarness === "antigravity") return "agy";
+  if (cleanHarness === "agy" || cleanHarness === "antigravity") {
+    return cleanTransport === "acp" ? "agy_acp" : "agy";
+  }
   if (cleanHarness === "claude") return "claude";
   if (cleanHarness === "codex") {
     return cleanTransport === "acp" ? "codex_acp" : "codex_tui";
@@ -181,6 +234,13 @@ export abstract class BaseHarnessWedgeChecker {
       return { kind: "active" };
     }
 
+    // When live `nexus agents doctor` state is present for this session,
+    // treat it as the authoritative source of truth so healthy agents never show
+    // stale client-side silence or queue banners.
+    if (evidence.doctor) {
+      return this.evaluateWithDoctor(evidence, evidence.doctor);
+    }
+
     // Active observable work always keeps the session active (never false-alarm).
     const proxyProgressing =
       evidence.proxyInFlight === true &&
@@ -248,6 +308,251 @@ export abstract class BaseHarnessWedgeChecker {
       facts,
       actions,
     };
+  }
+
+  protected evaluateWithDoctor(
+    evidence: WedgeEvidence,
+    doctor: AgentDoctorSnapshot,
+  ): WedgeCheckVerdict {
+    const doctorPresence = normalizedPresence(doctor.registryPresence);
+    const { livePending, stalled } = liveDeliveryState(doctor);
+    const hasLiveWork =
+      evidence.activeToolRunning === true ||
+      evidence.backgroundTaskRunning === true ||
+      evidence.subagentRunning === true;
+    const claudeHealthyInput =
+      this.harnessKind === "claude" &&
+      doctor.observedPidAlive !== false &&
+      doctor.inputHealth === "healthy" &&
+      !stalled &&
+      livePending === 0;
+    const suppressClaudeNoPromptAnchor =
+      claudeHealthyInput &&
+      (doctor.activeTurn === true || doctorPresence === "busy" || hasLiveWork);
+    const suppressClaudeBusyWithoutTurn = claudeHealthyInput && hasLiveWork;
+
+    const allDiscrepancies = doctor.discrepancies ?? [];
+    // After a Nexus upgrade a running session keeps its old mux host until it
+    // restarts. That is worth a note, not a health alarm.
+    const previousBuild = allDiscrepancies.includes(MUX_HOST_BUILD_MISMATCH);
+    const filteredAllDiscrepancies = allDiscrepancies.filter((d) => {
+      if (suppressClaudeNoPromptAnchor && d === "prompt_not_ready:no_prompt_anchor") return false;
+      if (suppressClaudeBusyWithoutTurn && d === "busy_without_active_turn") return false;
+      return true;
+    });
+    const discrepancies = filteredAllDiscrepancies.filter((d) => d !== MUX_HOST_BUILD_MISMATCH);
+    const effectiveDoctor: AgentDoctorSnapshot =
+      suppressClaudeNoPromptAnchor && doctor.promptReadiness === "not_ready:no_prompt_anchor"
+        ? { ...doctor, promptReadiness: "busy_active_turn", discrepancies: filteredAllDiscrepancies }
+        : { ...doctor, discrepancies: filteredAllDiscrepancies };
+    const onlyPreviousBuild = previousBuild && discrepancies.length === 0;
+    if (doctorPresence === "offline" && discrepancies.length === 0) {
+      return { kind: "active" };
+    }
+    if (
+      !stalled && discrepancies.length === 0 &&
+      (doctor.healthy || onlyPreviousBuild || suppressClaudeNoPromptAnchor || suppressClaudeBusyWithoutTurn)
+    ) {
+      return onlyPreviousBuild
+        ? {
+            kind: "plain_fact",
+            tone: "info",
+            harnessKind: this.harnessKind,
+            elapsedSecs: 0,
+            headline: PREVIOUS_BUILD_NOTE,
+            facts: [],
+            actions: [],
+          }
+        : { kind: "active" };
+    }
+
+    const oldestPendingSecs =
+      typeof doctor.oldestPendingAgeMs === "number" && Number.isFinite(doctor.oldestPendingAgeMs)
+        ? Math.max(0, Math.floor(doctor.oldestPendingAgeMs / 1000))
+        : null;
+    const liveActive =
+      doctor.observedPidAlive === false || doctor.acpLive === false || doctor.inputHealth === "dead"
+        ? false
+        : doctor.registryActive;
+    const effectiveEvidence: WedgeEvidence = {
+      ...evidence,
+      presence: doctor.registryPresence,
+      runtimeActive: liveActive,
+      pendingQueueCount: livePending,
+      oldestPendingQueueAgeSecs: oldestPendingSecs,
+    };
+
+    const fault = this.confirmDoctorFault(effectiveDoctor, livePending);
+    const facts = this.collectDoctorFacts(effectiveEvidence, effectiveDoctor, doctorPresence, livePending, oldestPendingSecs, fault);
+    const actions = this.buildActions(effectiveEvidence, fault);
+    const elapsedSecs = oldestPendingSecs ?? 0;
+
+    if (fault) {
+      return {
+        kind: "confirmed_wedged",
+        harnessKind: this.harnessKind,
+        elapsedSecs,
+        headline: `Wedged — ${fault.reason}`,
+        reason: fault.reason,
+        facts,
+        actions,
+      };
+    }
+
+    const headline =
+      discrepancies.length > 0
+        ? `Health check: ${discrepancies[0]!.replace(/_/g, " ")}`
+        : livePending > 0 && oldestPendingSecs != null
+          ? `${livePending} pending message${livePending === 1 ? "" : "s"} waiting for ${formatSilenceDuration(oldestPendingSecs)}`
+          : `Agent health check flagged (${doctorPresence || "unknown"})`;
+
+    return {
+      kind: "plain_fact",
+      harnessKind: this.harnessKind,
+      elapsedSecs,
+      headline,
+      facts,
+      actions,
+    };
+  }
+
+  protected confirmDoctorFault(
+    doctor: AgentDoctorSnapshot,
+    livePending: number,
+  ): HarnessFaultConfirmation | null {
+    const discrepancies = doctor.discrepancies ?? [];
+    const harnessLabel = (doctor.harness || this.harnessKind).trim();
+
+    if (
+      doctor.observedPidAlive === false ||
+      doctor.acpLive === false ||
+      doctor.inputHealth === "dead" ||
+      discrepancies.includes("active_with_dead_pid") ||
+      discrepancies.includes("active_with_dead_backend")
+    ) {
+      return {
+        code: "process_dead",
+        reason: `${harnessLabel} process or backend is not alive`,
+      };
+    }
+    const quotaDiscrepancy = discrepancies.find((d) => d.startsWith("quota_exhausted"));
+    if (doctor.quotaExhausted || quotaDiscrepancy) {
+      const reset =
+        doctor.quotaResetAt ||
+        (quotaDiscrepancy?.startsWith("quota_exhausted:resets=")
+          ? quotaDiscrepancy.slice("quota_exhausted:resets=".length)
+          : null);
+      return {
+        code: "quota_exhausted",
+        reason: reset ? `${harnessLabel} quota exhausted (resets ${reset})` : `${harnessLabel} quota exhausted`,
+      };
+    }
+    const heldDiscrepancy = discrepancies.find((d) => d.startsWith("conversation_held_by_pid_"));
+    if (heldDiscrepancy) {
+      const pid = heldDiscrepancy.slice("conversation_held_by_pid_".length);
+      return {
+        code: "external_holder",
+        reason: `Conversation is held by external process PID ${pid}`,
+      };
+    }
+    if (liveDeliveryState(doctor).stalled) {
+      return {
+        code: "delivery_stalled",
+        reason:
+          livePending > 0
+            ? `Message delivery stalled (${livePending} queued)`
+            : "Message delivery stalled",
+      };
+    }
+    const inputUnresponsive = discrepancies.find((d) => d.startsWith("input_unresponsive:"));
+    if (doctor.inputHealth.startsWith("unresponsive:") || inputUnresponsive) {
+      const detail = doctor.inputHealth.startsWith("unresponsive:")
+        ? doctor.inputHealth.slice("unresponsive:".length)
+        : inputUnresponsive!.slice("input_unresponsive:".length);
+      return {
+        code: "not_responding",
+        reason: `${harnessLabel} input is unresponsive (${detail.replace(/_/g, " ")})`,
+      };
+    }
+    const promptNotReady = discrepancies.find((d) => d.startsWith("prompt_not_ready:"));
+    if (doctor.promptReadiness.startsWith("not_ready:") || promptNotReady) {
+      const detail = doctor.promptReadiness.startsWith("not_ready:")
+        ? doctor.promptReadiness.slice("not_ready:".length)
+        : promptNotReady!.slice("prompt_not_ready:".length);
+      // Absence of a composer prompt anchor (e.g. during Claude streaming, compaction,
+      // redraw, or a tall status footer with zero blocking dialog) is never affirmative
+      // evidence of a wedge.
+      if (detail === "no_prompt_anchor") {
+        return null;
+      }
+      return {
+        code: detail.includes("setup") || detail.includes("sign") ? "needs_setup" : "blocking_dialog",
+        reason: `${harnessLabel} prompt is not ready (${detail.replace(/_/g, " ")})`,
+      };
+    }
+    if (discrepancies.includes("busy_without_active_turn")) {
+      return {
+        code: "stale_native_busy",
+        reason: `${harnessLabel} is marked busy with no active turn`,
+      };
+    }
+    return null;
+  }
+
+  protected collectDoctorFacts(
+    evidence: WedgeEvidence,
+    doctor: AgentDoctorSnapshot,
+    presence: string,
+    livePending: number,
+    oldestPendingSecs: number | null,
+    fault: HarnessFaultConfirmation | null,
+  ): string[] {
+    const facts: string[] = [];
+    if (doctor.observedPidAlive === false || evidence.runtimeActive === false) {
+      facts.push("process not active");
+    } else if (doctor.observedPidAlive === true || evidence.runtimeActive === true) {
+      facts.push("process alive");
+    }
+    if (presence) {
+      facts.push(`status: ${presence.replace(/_/g, " ")}`);
+    }
+    if (doctor.inputHealth) {
+      facts.push(`input: ${doctor.inputHealth.replace(/_/g, " ")}`);
+    }
+    if (doctor.promptReadiness && doctor.promptReadiness !== "ready") {
+      facts.push(`prompt: ${doctor.promptReadiness.replace(/_/g, " ")}`);
+    }
+    if (doctor.acpPhase) {
+      facts.push(`acp: ${doctor.acpPhase}`);
+    }
+    if (livePending > 0) {
+      const age = oldestPendingSecs != null ? ` (oldest ${formatSilenceDuration(oldestPendingSecs)})` : "";
+      facts.push(`queued: ${livePending}${age}`);
+    }
+    if (this.usesTerminal) {
+      if (!evidence.terminal.attached) {
+        facts.push("terminal: not attached");
+      } else if (evidence.terminal.exited) {
+        facts.push("terminal: exited");
+      } else if (evidence.terminal.deliveryHeld) {
+        facts.push("terminal: delivery held");
+      } else {
+        facts.push("terminal: attached");
+      }
+    }
+    for (const extra of this.extraPlainFacts(evidence)) {
+      if (!facts.includes(extra)) facts.push(extra);
+    }
+    for (const d of doctor.discrepancies ?? []) {
+      const label = d === MUX_HOST_BUILD_MISMATCH ? "previous Nexus build (restart to update)" : `doctor: ${d}`;
+      if (!facts.includes(label)) facts.push(label);
+    }
+    if (fault?.extraFacts) {
+      for (const extra of fault.extraFacts) {
+        if (!facts.includes(extra)) facts.push(extra);
+      }
+    }
+    return facts;
   }
 
   protected collectFacts(
@@ -329,7 +634,7 @@ export abstract class BaseHarnessWedgeChecker {
 
 /**
  * 1. Headed `agy` TUI (PTY + mux-host + native forwarder).
- * Explicitly covers the rover RCA idle composer-focus / missed-wake case.
+ * Explicitly covers the reviewer RCA idle composer-focus / missed-wake case.
  */
 class AgyTuiWedgeChecker extends BaseHarnessWedgeChecker {
   readonly harnessKind = "agy" as const;
@@ -368,7 +673,7 @@ class AgyTuiWedgeChecker extends BaseHarnessWedgeChecker {
           extraFacts: ["screen: dialog detected"],
         };
       }
-      // Rover RCA case: idle (`online`), pending queue aged >= 60s, no output,
+      // Reviewer RCA case: idle (`online`), pending queue aged >= 60s, no output,
       // and attached terminal has observed screen output confirming an unsubmitted
       // composer or stale queue tray. Never confirm on an empty/unread screen right after attach.
       if (
@@ -466,7 +771,7 @@ class ClaudeTuiWedgeChecker extends BaseHarnessWedgeChecker {
           extraFacts: ["screen: delivery held / composer unreadable"],
         };
       }
-      if (BLOCKING_TUI_DIALOG_RE.test(tail)) {
+      if (hasBlockingTuiDialogOnScreen(tail)) {
         return {
           code: "blocking_dialog",
           reason: "Claude terminal is blocked on an interactive dialog",
@@ -825,8 +1130,70 @@ class PiTuiWedgeChecker extends BaseHarnessWedgeChecker {
   }
 }
 
+/**
+ * 1b. Headless `agy` ACP (no PTY terminal, direct JSON-RPC ACP transport).
+ */
+class AgyAcpWedgeChecker extends BaseHarnessWedgeChecker {
+  readonly harnessKind = "agy_acp" as const;
+  readonly usesTerminal = false;
+
+  protected extraPlainFacts(): readonly string[] {
+    return ["transport: headless ACP"];
+  }
+
+  protected confirmHarnessFault(
+    evidence: WedgeEvidence,
+    ctx: {
+      daemonNotResponding: boolean;
+      daemonNeedsSetup: boolean;
+    },
+  ): HarnessFaultConfirmation | null {
+    if (evidence.runtimeActive === false) {
+      return { code: "acp_exited", reason: "agy ACP child process is not active" };
+    }
+    if (ctx.daemonNeedsSetup) {
+      return { code: "needs_setup", reason: "agy ACP requires sign-in or setup" };
+    }
+    if (ctx.daemonNotResponding) {
+      return { code: "acp_unresponsive", reason: "agy ACP transport is not responding" };
+    }
+    return null;
+  }
+
+  protected buildActions(
+    evidence: WedgeEvidence,
+    fault: HarnessFaultConfirmation | null,
+  ): WedgeOfferedAction[] {
+    const actions: WedgeOfferedAction[] = [];
+    if (evidence.pendingQueueCount > 0 && evidence.runtimeActive !== false) {
+      actions.push({
+        id: "reconcile_queue",
+        label: "Refresh queue",
+        description: "Refresh queued deliveries waiting on the agy ACP session.",
+      });
+    }
+    if (normalizedPresence(evidence.presence) === "busy" && evidence.runtimeActive !== false) {
+      actions.push({
+        id: "interrupt",
+        label: "Interrupt",
+        description: "Cancel the current headless agy ACP turn.",
+      });
+    }
+    if (fault !== null || evidence.runtimeActive === false) {
+      actions.push({
+        id: "resume",
+        label: "Resume",
+        description: "Restart and resume the headless agy ACP session.",
+        tone: "warn",
+      });
+    }
+    return actions;
+  }
+}
+
 export const HARNESS_WEDGE_CHECKERS: Readonly<Record<WedgeHarnessKind, BaseHarnessWedgeChecker>> = {
   agy: new AgyTuiWedgeChecker(),
+  agy_acp: new AgyAcpWedgeChecker(),
   claude: new ClaudeTuiWedgeChecker(),
   codex_tui: new CodexTuiWedgeChecker(),
   codex_acp: new CodexAcpWedgeChecker(),

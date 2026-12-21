@@ -143,7 +143,7 @@ export function LoopEditor({ row, backend, projectId, projectName, targets, targ
     reach={[`${draft.delivery === "wake" ? "Wake" : "Quiet"}${targetDisplay ? " " + targetDisplay : ""}`, previewProject].join(" · ")}
     change={(schedule, choice) => {
       setCustom(true);
-      // Send explicit clears (T-1621): daily drops the days; every hour and custom text drop both.
+      // Send explicit clears: daily drops the days; every hour and custom text drop both.
       setDraft(old => ({ ...old, schedule, timeZone: choice.timeZone ?? null, weekdays: choice.weekdays ?? null }));
     }} />;
   const scheduleValue = draft.schedule === null ? "always" : custom ? "custom" : draft.schedule;
@@ -172,7 +172,7 @@ export function LoopEditor({ row, backend, projectId, projectName, targets, targ
               if (value === "pick") { setPicking(true); return; }
               if (value === "custom") return;
               setCustom(false);
-              // A preset carries no chosen zone or days: clear the saved ones explicitly (T-1621).
+              // A preset carries no chosen zone or days: clear the saved ones explicitly.
               setDraft(old => ({ ...old, schedule: value === "always" ? null : value, timeZone: null, weekdays: null }));
             }}>
             {draft.kind === "watcher" && <option value="always">Always on</option>}

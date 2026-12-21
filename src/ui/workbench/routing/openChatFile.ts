@@ -10,7 +10,7 @@ import { openFileInOtherWindow } from "@/stores/workbench/windows/osWindows";
 export const ChatFileOpenContext = createContext(false);
 
 /**
- * The agent whose chat message holds a link (T-1172), set per agent row by the
+ * The agent whose chat message holds a link, set per agent row by the
  * transcript. A mock-up opened from it defaults its owner to this agent.
  */
 export const ChatFileSourceAgentContext = createContext<string | null>(null);
@@ -27,15 +27,15 @@ export function chatRowSourceAgent(role: string, metadata: Record<string, unknow
   return typeof lane === "string" && lane.trim() ? lane.trim() : null;
 }
 
-/** Open a file in the window's one Files tab (T-1019's shared Editor): focused
+/** Open a file in the window's one Files tab ('s shared Editor): focused
  * where it already is (where the user put it), else opened in the right rail
- * (T-910 railfix, Owner 2026-12-10). The open addresses that exact Editor surface. */
+ * (railfix). The open addresses that exact Editor surface. */
 export function openChatFileInRail(
   path: string,
   options?: { commentThreadRef?: string; sourceAgent?: string | null; line?: number },
 ): boolean {
   return routeFileOpen(path, () => {
-    // T-1806 (T-910 story 4): open only in another window's Files tab: that window comes forward.
+    // (story 4): open only in another window's Files tab: that window comes forward.
     if (!options?.commentThreadRef && openFileInOtherWindow(path)) return true;
     const targetSurfaceId = requestPaneActivation(FILES_SURFACE_ID, { reveal: true, filesMode: "edit" });
     if (!targetSurfaceId) {

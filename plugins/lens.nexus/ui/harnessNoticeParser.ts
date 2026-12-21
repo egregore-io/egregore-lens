@@ -10,7 +10,7 @@
 //   agent    := LEAD-A ws ENVELOPE ws PARAGRAPH         (standalone turn)
 //   queued   := ENVELOPE                                (the whole row; a peer
 //               message the harness queued for the next turn arrives in the
-//               user turn as the bare envelope, observed 2026-11-25)
+// user turn as the bare envelope, observed)
 //   reminder agent := <system-reminder attrs?> ws LEAD-B ws ENVELOPE ws
 //               PARAGRAPH ws AFTER ws rclose               (mid-turn)
 //   ENVELOPE := <agent-message attrs> opaque </agent-message>, exactly one
@@ -32,7 +32,7 @@
 // read). The grammar is single-pass, so a valid notice costs a few steps
 // per character; exceeding either budget yields null (ordinary row).
 //
-// T-974 (2026-12-17): Claude's slash-command echo turns (<command-name>,
+// Claude's slash-command echo turns (<command-name>,
 // <command-message>, <command-args>, <local-command-stdout>) exist only in
 // Claude's JSONL transcript. Nexus records Claude user input from the
 // UserPromptSubmit hook alone (nexus harness/claude native/transcript.rs),
@@ -246,7 +246,7 @@ function readTask(reader: Reader, pos: number): { task: HarnessTask; end: number
     }
     const child = reader.open(cursor);
     if (!child) {
-      // T-1227: allow bare free text between child tags inside <task-notification>
+      // allow bare free text between child tags inside <task-notification>
       // (e.g. Claude Code's caveat line after <artifact-content-authored-by-others/>),
       // keeping it as a note child instead of dropping it. Stray/unmatched tags at
       // cursor still fail so malformed notices stay ordinary rows.

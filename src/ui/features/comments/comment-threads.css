@@ -611,7 +611,7 @@
 
   /* A narrow card wraps the row rather than squeezing it: the Send button
      keeps its label on one line and the recipient control moves to the next
-     line (live check 2026-11-24: "Send to pm-agent" took three lines and the
+     line (live check "Send to pm-agent" took three lines and the
      recipient shrank to "p."). */
   .lens-comments-composer-row {
     display: flex;
@@ -652,7 +652,7 @@
   }
 
   /* Sending to an agent (C40): each comment's delivery line with its send, retry and
-     retarget actions (T-981 retired the recipient picker beside Send). */
+     retarget actions (retired the recipient picker beside Send). */
   .lens-comments-target-list {
     display: grid;
     gap: var(--lens-space-1);
@@ -1032,7 +1032,7 @@
     gap: var(--lens-space-2);
   }
 
-  /* T-981: the field sits in its mention holder; the holder is the row's flex item. */
+  /* the field sits in its mention holder; the holder is the row's flex item. */
   .lens-comments-reply-row > .lens-comments-mention-field {
     flex: 1 1 8rem;
     min-width: 0;
@@ -1098,7 +1098,7 @@
     flex-wrap: wrap;
   }
 
-  /* @mentions (v27 comment dock; T-981): every mention is the agent chip INSIDE the field,
+  /* @mentions (comment dock): every mention is the agent chip INSIDE the field,
      drawn by a mirror layer over it; the list opens above. */
   .lens-comments-mention-field {
     position: relative;
@@ -1123,14 +1123,14 @@
     position: relative;
   }
 
-  /* Owner 12-10: the owner's chip leads the field, in the room the field's first-line indent keeps. */
+  /*: the owner's chip leads the field, in the room the field's first-line indent keeps. */
   .lens-comments-mention-lead {
     position: absolute;
     inset-block-start: 0;
     inset-inline-start: 0;
     margin-inline-end: var(--lens-space-1);
     white-space: nowrap;
-    /* T-981 r3 (real-app A): the mirror copies the field's first-line indent, which is this
+    /* (real-app A): the mirror copies the field's first-line indent, which is this
        chip's own width; the chip must not inherit it, or it measures wider on every input
        and the indent runs away (and the chip draws over the text). */
     text-indent: 0;
@@ -1176,7 +1176,7 @@
     margin-inline-end: var(--lens-space-1);
   }
 
-  /* T-981: the same inline chip in a field's mirror is exactly the width of the "@name" it
+  /* the same inline chip in a field's mirror is exactly the width of the "@name" it
      covers, so every later character stays over the field's caret: no padding or border
      (the shadow is the chip's edge), and the avatar sits on the "@" instead of before it. */
   .lens-comments-mention-chip[data-ink="true"] {

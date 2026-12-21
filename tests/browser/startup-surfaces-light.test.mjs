@@ -1,4 +1,4 @@
-// T-1726: verify PWA independent boot recovery surface follows system light &
+// verify PWA independent boot recovery surface follows system light &
 // dark appearance (without requiring the JS module graph) and Android DayNight
 // resources align with light & dark startup surfaces.
 import test from 'node:test';

@@ -24,13 +24,13 @@ function makeUi(invoke: (cmd: string, data?: unknown) => Promise<unknown>, conne
 
 it("names the local machine, tests without saving and reports latency", async () => {
   const { ui } = makeUi(async (cmd) => {
-    if (cmd === "links_list") return { node: "pop-os", links: [] };
+    if (cmd === "links_list") return { node: "workstation", links: [] };
     if (cmd === "gateway_probe") return { reachable: true, latencyMs: 24 };
     throw new Error(`unexpected ${cmd}`);
   });
   const onSetGateway = vi.fn().mockResolvedValue(undefined);
   render(<GatewaySettings ui={ui} onSetGateway={onSetGateway} onDevices={vi.fn()} />);
-  expect(await screen.findByText("Connected to pop-os")).toBeTruthy();
+  expect(await screen.findByText("Connected to workstation")).toBeTruthy();
   expect(screen.getByText("Local gateway")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Test connection" }));
   expect(await screen.findByText("Gateway reachable")).toBeTruthy();

@@ -1,4 +1,4 @@
-/* T-332 (C47): the Mock-ups pane, a canvas with the mock-up as an artboard. Tokens only. */
+/* (C47): the Mock-ups pane, a canvas with the mock-up as an artboard. Tokens only. */
 
 .mockups-surface {
   position: relative;
@@ -17,7 +17,7 @@
 .mockups-surface:has(> [data-phone-drawer-header]) {
   grid-template-rows: auto minmax(0, 1fr);
   grid-template-columns: minmax(0, 1fr);
-  /* A design run's boards keep V2's frame, label and scale on the phone (designRun.css). */
+  /* A design run's boards keep 's frame, label and scale on the phone (designRun.css). */
   & .mockups-canvas:not(.dr-stage *) { padding: 0; overflow: hidden; }
   & .mockups-artboard:not([data-board]):has(iframe.mockups-webview) {
     /* The phone guest owns scrolling, not the desktop zoom canvas. */
@@ -831,7 +831,7 @@
   color: var(--lens-warning);
 }
 
-/* T-1172: the owner chip, when the pane has no frame header to hold it. */
+/* the owner chip, when the pane has no frame header to hold it. */
 .mockups-owner-row {
   display: flex;
   justify-content: flex-end;
@@ -857,7 +857,7 @@
   }
 }
 
-/* C47 R: a design run board keeps V2's frame. The page scrolls inside the clip; the label sits above. */
+/* C47 R: a design run board keeps 's frame. The page scrolls inside the clip; the label sits above. */
 .mockups-board-clip {
   position: absolute;
   inset: 0;

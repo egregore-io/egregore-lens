@@ -94,10 +94,10 @@ export type ReferenceScope = Readonly<{
   /** Lookup-only seat for peer agent references in a stored project's comment body. */
   allowPeerAgentLookup?: boolean;
   /**
-   * Lookup only (T-968): the agent links a surface that owns no project (a
+   * Lookup only: the agent links a surface that owns no project (a
    * projectless comment thread) may resolve @mentions against, with the
    * project they are stored in. Never project authority: it sets no
-   * `projectId`, so file chips stay metadata-only (T-312) and tickets,
+   * `projectId`, so file chips stay metadata-only and tickets,
    * channels and messages do not resolve through it.
    */
   agentLinks?: Readonly<{ projectId: string; links: readonly ReferenceScopeLink[] }>;
@@ -171,7 +171,7 @@ export type ScopedReferenceProvider = {
     scope: ReferenceScope,
   ): ChannelPeekSession | null;
   /**
-   * Shared peek protocol provider (T-1739): when present alongside a manifest
+   * Shared peek protocol provider: when present alongside a manifest
    * `contributes.peeks` entry, the host dispatches once through this provider
    * instead of falling back to legacy `peek()`.
    */
@@ -286,7 +286,7 @@ export type ReferencePeekMessage = Readonly<{
   decoded?: boolean;
 }>;
 
-/** What a plugin kind's peek shows (C-references peek, Owner 2026-11-25): plain data, never markup. */
+/** What a plugin kind's peek shows (C-references peek): plain data, never markup. */
 export type ReferencePeekData =
   | Readonly<{
       type: "agent";
@@ -322,8 +322,8 @@ function aliasSpans(text: string, pattern: RegExp, limit: number, reference: (va
 
 /**
  * A store-wide alias (`T-24`, `D-8`): the alias is the identity the store
- * looks up on click. Written with or without the `!` prefix (Owner
- * 2026-11-25: "for now we parse all"): `!T-24` names T-24; the text keeps
+ * looks up on click. Written with or without the `!` prefix (Operator
+ * "for now we parse all"): `!T-24` names T-24; the text keeps
  * the prefix (copying a chip gives what was written), the value never has it.
  */
 function aliasKind(id: string, pattern: string): ReferenceKind {
@@ -714,7 +714,7 @@ function grammarPatterns(grammar: ReferenceGrammar): { exact: RegExp; inText: Re
         inText: new RegExp(`(?<!${SIGIL_PREFIX})@(${NAME}(?:@${PROSE_NODE}(?!${NODE_CONTINUATION}))?)(?![\\w@-])`, "g"),
       };
     }
-    // A channel is written `#name` now and `&name` in earlier messages (Owner:
+    // A channel is written `#name` now and `&name` in earlier messages (Operator:
     // "for now we parse all"): the `#` grammar reads both.
     // An HTML entity (`&amp;`, `&lt;`) is never a channel.
     const sigil = "(?:#|&(?![A-Za-z0-9]+;))";
@@ -1245,7 +1245,7 @@ export type ReferenceMarkdownOptions = {
   /**
    * A bare absolute local path left in prose text (inside bold, em, a list
    * item or a table cell, where the source-level pass cannot see its edge)
-   * becomes the same file link a plain paragraph gets (T-968).
+   * becomes the same file link a plain paragraph gets.
    */
   barePaths?: boolean;
 };
@@ -1370,7 +1370,7 @@ export function codeSpanReferences(value: string, limit = REFERENCE_LINK_LIMIT, 
 
 /**
  * Marks an inline code span the streaming repair closed: the span is still
- * being written, so nothing in it links yet (`T-24` may become `T-242`). The
+ * being written, so nothing in it links yet (`T-24` may become ``). The
  * renderer's repair step writes it just before the closing backtick it adds
  * (a zero-width no-break space: whitespace to the repair's own tests); this
  * plugin removes it. Never shown.
@@ -1466,7 +1466,7 @@ function pushScannedSegment(
 
 /**
  * Source-order facts about the parsed tree that one parent's children cannot
- * see (Bravo's hold on 0c997e04):
+ * see (Reviewer's hold on 0c997e04):
  * - `opaque`: every node inside a raw HTML link or code region (`<a>`,
  *   `<code>`, `<pre>`, ...), by the source pass's own HTML5 open/close rules,
  *   carried across the whole walk, so an open tag inside bold text and its
@@ -1752,7 +1752,7 @@ function linkChildren(parent: MdNode, budget: LinkBudget, options: ReferenceMark
         next.push(child);
         continue;
       }
-      // An inline code span links what prose would (Owner: agents backtick
+      // An inline code span links what prose would (Operator: agents backtick
       // ticket numbers and paths): a span that is exactly one reference is
       // that link around the code; a longer span links only its references,
       // inside the code. A span still being streamed links nothing yet.

@@ -1,4 +1,4 @@
-import type { CSSProperties } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import type { LensChatViewModel } from "../adapters/chatContractAdapter";
 import type { AssistantMarkdownComponents } from "@/ui/features/chat/rendering/xmlRenderers";
 import { LensMessageView } from "./LensMessageView";
@@ -10,6 +10,8 @@ export type LensChatViewProps = {
   bottomOcclusionPx?: number;
   className?: string;
   topOcclusionPx?: number;
+  revealFromSkeleton?: boolean;
+  exitingFallback?: ReactNode;
   assistantMarkdownComponents?: AssistantMarkdownComponents;
   assistantMarkdownTransform?: (content: string) => string;
 };
@@ -19,6 +21,8 @@ export function LensChatView({
   assistantMarkdownTransform,
   bottomOcclusionPx = 0,
   className,
+  exitingFallback,
+  revealFromSkeleton = false,
   topOcclusionPx = 0,
   viewModel,
 }: LensChatViewProps) {
@@ -31,6 +35,7 @@ export function LensChatView({
       className={["lens-copilot", className].filter(Boolean).join(" ")}
       data-lens-copilot
       data-chat-id={viewModel.chatId}
+      data-transcript-reveal={revealFromSkeleton ? "true" : undefined}
       style={style}
     >
       <LensMessageView
@@ -40,6 +45,7 @@ export function LensChatView({
         topOcclusionPx={topOcclusionPx}
         viewModel={viewModel}
       />
+      {exitingFallback ?? null}
       <LensSuggestionView viewModel={viewModel} />
     </section>
   );

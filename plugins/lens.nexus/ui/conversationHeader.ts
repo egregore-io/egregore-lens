@@ -114,7 +114,7 @@ function conversationHeaderDescriptor(
     // The mark carries presence (label, tooltip, emphasis), so the separate
     // status word is omitted; without a mark the status stays.
     ...(mark ? { subtitleMark: mark } : { status: presenceStatus(member.presence) }),
-    // T-1545: live tab-strip activity indicator shared with rail & lane header,
+    // live tab-strip activity indicator shared with rail & lane header,
     // driven directly from Nexus presence even when this tab is inactive/unmounted.
     tabStatus: {
       tone: activity.laneState.tone,

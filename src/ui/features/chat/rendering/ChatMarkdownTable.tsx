@@ -8,7 +8,7 @@ import { toast } from "@/stores/toasts";
 
 type ChatMarkdownTableProps = ComponentProps<"table"> & { node?: unknown };
 
-/* Markdown tables in the transcript are copyable (Owner) — the hover chip
+/* Markdown tables in the transcript are copyable (Operator) — the hover chip
  * serializes the RENDERED table back to a pipe-delimited markdown table,
  * so it pastes cleanly into docs, issues, and other chats. */
 export function ChatMarkdownTable(props: ChatMarkdownTableProps) {

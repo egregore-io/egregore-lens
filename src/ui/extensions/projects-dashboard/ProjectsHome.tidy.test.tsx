@@ -208,15 +208,15 @@ describe("loading and the cards heading (C-126, C-130)", () => {
   });
 });
 
-// Gate 3 ruling (A-chat.md, T-480): no separate Agent health group; health
+// Gate 3 ruling (A-chat.md): no separate Agent health group; health
 // alerts sit in the one Needs you card after approvals and questions, oldest first.
 describe("agent health in Needs you", () => {
   it("lists health alerts inside the Needs you card, oldest first, with no Agent health group", () => {
     const open = vi.fn();
-    const agent = { name: "nimbus", harnessLabel: "agy" };
+    const agent = { name: "navigator", harnessLabel: "agy" };
     const alerts: AgentHealthAlert[] = [
-      { key: "h2", kind: "unreachable", title: "quartz is not taking input", agent: { ...agent, name: "quartz" }, sinceMs: 2_000 },
-      { key: "h1", kind: "setup", title: "nimbus needs setup in its terminal", agent, sinceMs: 1_000, open },
+      { key: "h2", kind: "unreachable", title: "scribe is not taking input", agent: { ...agent, name: "scribe" }, sinceMs: 2_000 },
+      { key: "h1", kind: "setup", title: "navigator needs setup in its terminal", agent, sinceMs: 1_000, open },
     ];
     const off = registerAgentHealthSource({ getSnapshot: () => alerts, subscribe: () => () => {} });
     try {
@@ -226,7 +226,7 @@ describe("agent health in Needs you", () => {
       const rows = screen.getByTestId("needs-you-health");
       expect(rows.closest(".ph-needs")).toBeTruthy();
       expect(screen.queryByRole("heading", { name: /Agents waiting/ })).toBeNull();
-      expect([...rows.querySelectorAll(".ph-manager")].map((chip) => chip.textContent)).toEqual(["nimbus", "quartz"]);
+      expect([...rows.querySelectorAll(".ph-manager")].map((chip) => chip.textContent)).toEqual(["navigator", "scribe"]);
       expect(rows.querySelectorAll(".ph-manager svg")).toHaveLength(2);
       expect([...rows.querySelectorAll(".ph-health-status")].map((row) => row.textContent)).toEqual([
         "Needs setup or sign-in", "Not accepting input",
@@ -234,12 +234,12 @@ describe("agent health in Needs you", () => {
       const disclosure = screen.getByRole("button", { name: /Needs you/ });
       fireEvent.click(disclosure);
       expect(disclosure.getAttribute("aria-expanded")).toBe("false");
-      expect(screen.queryByRole("button", { name: "Open nimbus’s lane" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Open navigator’s lane" })).toBeNull();
       fireEvent.click(disclosure);
       expect(disclosure.getAttribute("aria-expanded")).toBe("true");
       const reopened = screen.getByTestId("needs-you-health");
       expect(within(reopened).getAllByRole("button")).toHaveLength(1);
-      fireEvent.click(within(reopened).getByRole("button", { name: "Open nimbus’s lane" }));
+      fireEvent.click(within(reopened).getByRole("button", { name: "Open navigator’s lane" }));
       expect(open).toHaveBeenCalledTimes(1);
     } finally {
       off();

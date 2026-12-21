@@ -1,6 +1,6 @@
-"""T-1857 freeze-stopper regression tests.
+"""freeze-stopper regression tests.
 
-Verifies the minimal T-1857 invariants that stay valid under T-1895:
+Verifies the minimal invariants that stay valid under
 - All emitted action-board event types (including the 7 previously undeclared
   link/inbox/reattribution/planning/todo types) are declared in
   plugins/lens.action-board/lens-plugin.json.

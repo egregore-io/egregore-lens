@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
-// The vim parity checklist (contract v6 §8), through the real Lens editor and
+// The vim parity checklist (contract §8), through the real Lens editor and
 // the real vim library, for every item jsdom can run. Items that need layout
 // (H M L, scrolling), a desktop (IME), or a host change are recorded as open
-// in .superpowers/sdd/2026-11-21-editor-step1-plan/a3-wiring-evidence-2.md.
+// in.superpowers/sdd/editor-step1-plan/a3-wiring-evidence-2.md.
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { EditorSelection, Transaction, type SelectionRange } from "@codemirror/state";

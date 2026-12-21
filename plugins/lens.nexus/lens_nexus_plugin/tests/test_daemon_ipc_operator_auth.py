@@ -1,4 +1,4 @@
-"""T-1108 Part B Wave 3 RED tests for Lens daemon-IPC operator auth and owner signup/relay bridge."""
+"""Part B Wave 3 RED tests for Lens daemon-IPC operator auth and owner signup/relay bridge."""
 
 from __future__ import annotations
 
@@ -74,7 +74,7 @@ async def test_daemon_ipc_fetch_operator_token_protocol_cache_and_errors(monkeyp
                     "result": {
                         "token": boot_state["token"],
                         "daemonBootId": boot_state["boot"],
-                        "name": "Operator",
+                        "name": "Overseer One",
                         "project": "default",
                     },
                 }
@@ -89,7 +89,7 @@ async def test_daemon_ipc_fetch_operator_token_protocol_cache_and_errors(monkeyp
         first = await daemon_ipc.fetch_operator_token()
         assert first.token == "nx_op_secret_1"
         assert first.daemon_boot_id == "boot-1"
-        assert first.name == "Operator"
+        assert first.name == "Overseer One"
         assert first.project == "default"
         assert "nx_op_secret_1" not in repr(first)
         assert boot_state["calls"] == 1
@@ -133,8 +133,8 @@ async def test_scoped_auth_uses_daemon_ipc_and_posts_auth_tokens_with_refresh_on
     gateway = "http://127.0.0.1:19999"
     tokens = iter(
         [
-            daemon_ipc.DaemonOperatorToken(token="nx_op_stale", daemon_boot_id="b1", name="Operator", project="default"),
-            daemon_ipc.DaemonOperatorToken(token="nx_op_fresh", daemon_boot_id="b2", name="Operator", project="default"),
+            daemon_ipc.DaemonOperatorToken(token="nx_op_stale", daemon_boot_id="b1", name="Overseer One", project="default"),
+            daemon_ipc.DaemonOperatorToken(token="nx_op_fresh", daemon_boot_id="b2", name="Overseer One", project="default"),
         ]
     )
     fetch_calls: list[bool] = []
@@ -187,7 +187,7 @@ async def test_scoped_auth_uses_daemon_ipc_and_posts_auth_tokens_with_refresh_on
 
     rec_cred = await rec_auth.acquire(scope, current)
     assert rec_cred.access_token == f"acc_{READ_SCOPES[-1]}"
-    assert rec_cred.local_identity == ("Operator", "default")
+    assert rec_cred.local_identity == ("Overseer One", "default")
     assert fetch_calls == [False, True]
 
     # Separate scope isolation for LocalOperatorAuth and LinkAdminAuth.
@@ -196,7 +196,7 @@ async def test_scoped_auth_uses_daemon_ipc_and_posts_auth_tokens_with_refresh_on
         "fetch_operator_token",
         AsyncMock(
             return_value=daemon_ipc.DaemonOperatorToken(
-                token="nx_op_fresh", daemon_boot_id="b2", name="Operator", project="default"
+                token="nx_op_fresh", daemon_boot_id="b2", name="Overseer One", project="default"
             )
         ),
     )
@@ -276,10 +276,10 @@ async def test_owner_auth_signup_revoke_and_relay_consent_bridge_commands():
             return httpx.Response(
                 200,
                 json={
-                    "name": "Operator",
+                    "name": "Overseer One",
                     "project": "default",
                     "ownerEnrolled": False,
-                    "ownerName": "Operator",
+                    "ownerName": "Overseer One",
                     "directLoopback": True,
                     "principalType": "human",
                 },
@@ -301,7 +301,7 @@ async def test_owner_auth_signup_revoke_and_relay_consent_bridge_commands():
                 json={
                     "ok": True,
                     "ownerEnrolled": True,
-                    "ownerName": "Operator",
+                    "ownerName": "Overseer One",
                     "device": {
                         "deviceId": "dev_owner_1",
                         "label": "Security key",
@@ -312,7 +312,7 @@ async def test_owner_auth_signup_revoke_and_relay_consent_bridge_commands():
                         "credentialId": "cred_owner",
                         "keyEpoch": 2,
                         "role": "owner",
-                        "ownerName": "Operator",
+                        "ownerName": "Overseer One",
                         "status": "active",
                         "scopes": ["read", "message", "operate"],
                         "createdAt": 1000,
@@ -359,7 +359,7 @@ async def test_owner_auth_signup_revoke_and_relay_consent_bridge_commands():
                         "credentialId": "cred_phone",
                         "keyEpoch": 2,
                         "role": "owner",
-                        "ownerName": "Operator",
+                        "ownerName": "Overseer One",
                         "status": "active",
                         "scopes": ["read", "message", "operate"],
                         "createdAt": 1000,
@@ -399,11 +399,11 @@ async def test_owner_auth_signup_revoke_and_relay_consent_bridge_commands():
 
     auth_state = await backend.owner_auth_state(bm.NexusOwnerAuthStateArgs(expectedGatewayUrl=gateway), handle)
     assert auth_state.owner_enrolled is False
-    assert auth_state.owner_name == "Operator"
+    assert auth_state.owner_name == "Overseer One"
     assert auth_state.direct_loopback is True
 
     ch = await backend.owner_signup_challenge(
-        bm.NexusOwnerSignupChallengeArgs(expectedGatewayUrl=gateway, ownerName="Operator"), handle
+        bm.NexusOwnerSignupChallengeArgs(expectedGatewayUrl=gateway, ownerName="Overseer One"), handle
     )
     assert ch.challenge_id == "och_1"
 
@@ -411,7 +411,7 @@ async def test_owner_auth_signup_revoke_and_relay_consent_bridge_commands():
         bm.NexusOwnerSignupRegisterArgs(
             expectedGatewayUrl=gateway,
             challengeId="och_1",
-            ownerName="Operator",
+            ownerName="Overseer One",
             label="Security key",
             deviceKind="browser",
             authKind="webauthn_es256",
@@ -432,7 +432,7 @@ async def test_owner_auth_signup_revoke_and_relay_consent_bridge_commands():
     assert (reg_method, reg_path) == ("POST", "/api/v1/devices/owner/register")
     assert reg_body == {
         "challengeId": "och_1",
-        "ownerName": "Operator",
+        "ownerName": "Overseer One",
         "label": "Security key",
         "deviceKind": "browser",
         "authKind": "webauthn_es256",
@@ -479,14 +479,14 @@ async def test_owner_auth_signup_revoke_and_relay_consent_bridge_commands():
             enrollmentId="denr_1",
             confirmationCode="482 913",
             role="owner",
-            ownerName="Operator",
+            ownerName="Overseer One",
         ),
         handle,
     )
     assert seen[-1] == (
         "POST",
         "/api/v1/devices/enrollments/denr_1/approve",
-        {"confirmationCode": "482 913", "role": "owner", "ownerName": "Operator"},
+        {"confirmationCode": "482 913", "role": "owner", "ownerName": "Overseer One"},
     )
 
     ra = await backend.remote_access_update(

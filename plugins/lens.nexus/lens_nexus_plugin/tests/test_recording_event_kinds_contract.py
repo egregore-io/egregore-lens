@@ -1,4 +1,4 @@
-"""T-1657 shared recording event-kind contract tests for Lens gateway_recording."""
+"""shared recording event-kind contract tests for Lens gateway_recording."""
 
 from __future__ import annotations
 
@@ -79,7 +79,7 @@ def test_every_contract_event_kind_projects_across_hook_processing_and_evidence_
 
 
 def test_delivery_status_is_accepted_across_all_three_recording_schemas() -> None:
-    """Regression guard for T-1653/T-1657: Lens must not reject saved delivery_status rows."""
+    """Regression guard: Lens must not reject saved delivery_status rows."""
     doc = {"kind": "delivery_status", "data": {"state": "in_context", "reason": "pact_recorded"}}
     assert project_history(hook_page(copy.deepcopy(doc)), HOOK_BINDING)["events"][0]["evidence"]["kind"] == "delivery_status"
     assert project_history(processing_page(document=copy.deepcopy(doc)), BINDING)["events"][0]["evidence"]["kind"] == "delivery_status"
@@ -97,7 +97,7 @@ def test_unknown_event_kind_is_rejected_across_all_three_recording_schemas() -> 
 
 
 def test_validation_errors_report_specific_failure_reasons_instead_of_generic_binding() -> None:
-    """Regression guard for T-1679: each _require failure reports its real cause."""
+    """Regression guard: each _require failure reports its real cause."""
     # 1. Actual binding mismatch reports binding mismatch.
     wrong_binding = {**HOOK_BINDING, "sessionId": "s_other_session"}
     with pytest.raises(ValueError, match="binding mismatch"):

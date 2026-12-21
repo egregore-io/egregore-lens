@@ -44,18 +44,18 @@ describe("NexusUsageStrip visible per-account meters", () => {
     expect(
       accountMeterLabel({
         harness: "claude",
-        label: "claude (developer@example.com)",
-        expectedHandle: "developer@example.com",
+        label: "claude (supervisor.work@example.com)",
+        expectedHandle: "supervisor.work@example.com",
       }),
-    ).toBe("developer@example.com");
+    ).toBe("supervisor.work@example.com");
 
     expect(
       accountMeterLabel({
         harness: "antigravity",
-        label: "antigravity (developer@example.com)",
-        expectedHandle: "developer@example.com",
+        label: "antigravity (supervisor.personal@example.com)",
+        expectedHandle: "supervisor.personal@example.com",
       }),
-    ).toBe("developer@example.com");
+    ).toBe("supervisor.personal@example.com");
 
     expect(
       accountMeterLabel({
@@ -69,9 +69,9 @@ describe("NexusUsageStrip visible per-account meters", () => {
       accountMeterLabel({
         harness: "codex",
         label: "codex default",
-        expectedHandle: "owner@openai.com",
+        expectedHandle: "supervisor@openai.com",
       }),
-    ).toBe("owner@openai.com");
+    ).toBe("supervisor@openai.com");
 
     expect(
       accountMeterLabel(
@@ -92,8 +92,8 @@ describe("NexusUsageStrip visible per-account meters", () => {
     const claudeWork = makeAccount({
       id: "acc_01CLAUDE_WORK",
       harness: "claude",
-      label: "claude (owner@work.com)",
-      expectedHandle: "owner@work.com",
+      label: "claude (supervisor@work.com)",
+      expectedHandle: "supervisor@work.com",
       usage: {
         windows: [
           { label: "Weekly", weekly: true, percentLeft: 91, resetsAt: resetB },
@@ -106,8 +106,8 @@ describe("NexusUsageStrip visible per-account meters", () => {
     const claudePersonal = makeAccount({
       id: "acc_01CLAUDE_PERSONAL",
       harness: "claude",
-      label: "claude (owner@personal.com)",
-      expectedHandle: "owner@personal.com",
+      label: "claude (supervisor@personal.com)",
+      expectedHandle: "supervisor@personal.com",
       usage: {
         windows: [{ label: "Weekly", weekly: true, percentLeft: 18, resetsAt: resetB }],
         observedAt: new Date().toISOString(),
@@ -141,7 +141,7 @@ describe("NexusUsageStrip visible per-account meters", () => {
     render(<Strip />);
     const trigger = await screen.findByRole("button", { name: "Open usage quick view" });
     const meters = () => [...trigger.querySelectorAll(".lens-rl-meter")];
-    // No account text or number on the strip (Owner): accounts are told apart by order and pins.
+    // No account text or number on the strip (Operator): accounts are told apart by order and pins.
     const identifiers = () => meters().map((el) => el.querySelector(".lens-rl-meter-mark small")?.textContent ?? null);
     const verifyCompact = () => {
       for (const meter of meters()) {
@@ -159,8 +159,8 @@ describe("NexusUsageStrip visible per-account meters", () => {
     verifyCompact();
     expect(identifiers()).toEqual([null, null, null]);
     // The full email stays in the tooltip/accessible name.
-    expect(meters()[0]!.getAttribute("aria-label")).toContain("owner@work.com");
-    expect(meters()[1]!.getAttribute("aria-label")).toContain("owner@personal.com");
+    expect(meters()[0]!.getAttribute("aria-label")).toContain("supervisor@work.com");
+    expect(meters()[1]!.getAttribute("aria-label")).toContain("supervisor@personal.com");
     expect([...meters()[0]!.querySelectorAll(".usage-allowance-layer")].map(el => el.getAttribute("data-window")))
       .toEqual(["week", "five-hours"]);
     expect(meters()[1]!.getAttribute("data-tone")).toBe("warn");
@@ -171,16 +171,16 @@ describe("NexusUsageStrip visible per-account meters", () => {
     const claudeList = within(dialog).getByRole("list", { name: "Claude Code" });
     const claudeItems = within(claudeList).getAllByRole("listitem");
     expect(claudeItems).toHaveLength(2);
-    expect(claudeItems[0]!.textContent).toContain("owner@work.com");
+    expect(claudeItems[0]!.textContent).toContain("supervisor@work.com");
     expect(claudeItems[0]!.textContent).toContain("91% left");
-    expect(claudeItems[1]!.textContent).toContain("owner@personal.com");
+    expect(claudeItems[1]!.textContent).toContain("supervisor@personal.com");
     expect(claudeItems[1]!.textContent).toContain("18% left");
 
     // Edit strip: reorder and remove individual account_refs.
     fireEvent.click(within(dialog).getByRole("button", { name: "Edit strip" }));
     fireEvent.click(
       within(dialog).getByRole("button", {
-        name: "Move Claude Code 1 · claude (owner@personal.com) earlier",
+        name: "Move Claude Code 1 · claude (supervisor@personal.com) earlier",
       }),
     );
     expect(meters().map((el) => el.getAttribute("data-account-ref"))).toEqual([

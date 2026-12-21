@@ -68,7 +68,7 @@ afterEach(() => {
 });
 
 describe("Action Board decision discussion messages", () => {
-  // T-1732: in a DM lane the comment is the Action Board's relay card.
+  // in a DM lane the comment is the Action Board's relay card.
   it.each([
     [envelope, true], [JSON.stringify(instructed), true], [header + "\nPostgres or **SQLite**?", false],
   ] as const)("draws a DM's decision comment as the Action Board card (%#)", async (body, mine) => {

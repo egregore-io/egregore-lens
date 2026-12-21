@@ -1,15 +1,15 @@
-"""Generate ``comment_threads_v1_populated.sqlite3`` from the v1 comment code.
+"""Generate ``comment_threads_legacy_populated.sqlite3`` from the revision 1 comment code.
 
-Run ONLY against a tree whose comment store is still C39 v1 (main at
+Run ONLY against a tree whose comment store is still C39 revision 1 (main at
 37891824), in an isolated process whose Lens data home is a throwaway
 directory. It never reads or writes a real data home: it refuses to run unless
 ``LENS_DATA_HOME`` is set and is not under ``~/.local``.
 
     python lens/stores/tests/fixtures/make_comment_threads_legacy_fixture.py OUT.sqlite3
 
-The rows go through the real v1 verbs (projects, tasks, threads, comments,
+The rows go through the real revision 1 verbs (projects, tasks, threads, comments,
 recipients, admission and receipts), plus one relay reply inserted directly,
-which v1 allows but no v1 verb writes. The file is a page-level copy (rowids
+which revision 1 allows but no revision 1 verb writes. The file is a page-level copy (rowids
 kept) in rollback-journal mode, so it is one self-contained file; the project
 home path is replaced with a neutral ``/fixture/...`` path.
 """
@@ -83,7 +83,7 @@ def main(out: Path) -> None:
     on_task = _run(threads.comment_thread_open_impl(CommentThreadOpenArgs(
         subject={"kind": "task", "v": 1, "taskId": task.id},
         title="Release checklist",
-        recipients=[ident("prism"), ident("bravo")],
+        recipients=[ident("planner"), ident("builder")],
     ), handle))
     on_file = _run(threads.comment_thread_open_impl(CommentThreadOpenArgs(
         subject={
@@ -109,11 +109,11 @@ def main(out: Path) -> None:
     recipients = {r.recipient.target_id: r for r in _run(threads.comment_recipients_list_impl(
         threads.CommentRecipientsListArgs(thread_id=on_task.id), handle)).recipients}
     _run(threads.comment_recipient_remove_impl(CommentRecipientRemoveArgs(
-        thread_id=on_task.id, recipient_id=recipients["bravo"].id), handle))
+        thread_id=on_task.id, recipient_id=recipients["builder"].id), handle))
     carol = _run(threads.comment_recipient_add_impl(CommentRecipientAddArgs(
         thread_id=on_task.id, recipient=ident("carol")), handle))
     snapshot = _run(threads.admit_comment_for_delivery(CommentAdmissionArgs(entry_id=ask.id, recipients=[
-        {"thread_recipient_id": recipients["prism"].id, "agent_id": "agent-prism", "session_id": "s-1"},
+        {"thread_recipient_id": recipients["planner"].id, "agent_id": "agent-planner", "session_id": "s-1"},
         {"thread_recipient_id": carol.id},
     ]), handle))
     by_target = {s.recipient.target_id: s for s in snapshot}
@@ -122,7 +122,7 @@ def main(out: Path) -> None:
         ("accepted_by_bus", {"provider_id": "lens.nexus", "message_id": "m-1"}),
     ):
         _run(threads.record_comment_receipt(CommentReceiptArgs(
-            entry_recipient_id=by_target["prism"].id, state=state, **kwargs), handle))
+            entry_recipient_id=by_target["planner"].id, state=state, **kwargs), handle))
     _run(threads.record_comment_receipt(CommentReceiptArgs(
         entry_recipient_id=by_target["carol"].id, state="failed", detail="unreachable"), handle))
 
@@ -132,7 +132,7 @@ def main(out: Path) -> None:
             """
             INSERT INTO comment_entries (id, thread_id, number, kind, author_type, author_id,
                 author_label, source, relay_provider_id, relay_message_id, body, created_at)
-            VALUES ('relay-fixture-1', ?, 2, 'reply', 'agent', 'prism', 'Prism', 'relay',
+            VALUES ('relay-fixture-1', ?, 2, 'reply', 'agent', 'planner', 'Planner', 'relay',
                 'lens.nexus', 'm-relay-1', 'Done.', ?)
             """,
             (on_file.id, time.time()),

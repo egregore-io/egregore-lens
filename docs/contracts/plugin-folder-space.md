@@ -1,6 +1,6 @@
 # Plugin Folder Space (C23)
 
-**Status:** 🟠 IN BUILD · **Spec:** enzo (Owner directive 2026-07-11) · **Build:** enzo
+**Status:** 🟠 IN BUILD · **Spec:** designer (Operator directive 2026-07-11) · **Build:** designer
 
 A plugin that needs on-disk folder space beyond its key-value storage declares
 the intent in its manifest as **named data spaces**. The KERNEL provisions and
@@ -52,6 +52,6 @@ The plugin backend currently imports kernel Python modules (the PACT
 projection helpers) to serve its artifact reads. There is **no Python
 backend API contract yet** — the `LensRuntimeContract` equivalent for
 `BackendHost` consumers does not exist. That contract is tracked as its own
-upcoming definition (Owner 2026-07-11: "a proper contract for python in lens
+upcoming definition (Operator 2026-07-11: "a proper contract for python in lens
 next time"); until it lands, kernel-module imports inside plugin backends are
 tolerated debt, listed here so they are hunted later, not discovered.

@@ -71,7 +71,7 @@ function renderChat() {
   return render(<ChatPanel contract={contract} />);
 }
 
-// T-910 (main-v3; replaces the forced right-rail slot): a chat file click asks for the
+// (main design; replaces the forced right-rail slot): a chat file click asks for the
 // one shared Editor without forcing the rail. The Editor is focused where it already is,
 // else opened as a tab in the top pane; the open still addresses that exact Editor.
 function expectRailOpen(path: string) {

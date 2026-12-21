@@ -1,6 +1,6 @@
 import { defineConfig } from "@playwright/test";
 
-// LIVE verification suite (Owner ruling, 2026-07-11): the app boots NORMALLY
+// LIVE verification suite (Operator ruling): the app boots NORMALLY
 // (real Electron entry, normal gateway discovery to the live daemon), and every
 // interaction happens the way a user does it — visible labels, real keystrokes,
 // clicks. No test stacks, no env overrides, no synthetic events, no raw sockets.

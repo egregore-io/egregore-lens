@@ -20,7 +20,7 @@ export type PluginBackendInvokeInput = {
 };
 
 /**
- * T-910 story 2 r2 / r2.1 / r2.2 / r2.3: how one plugin shares the Electron
+ * story 2 r2 / r2.1 / r2.2 / r2.3: how one plugin shares the Electron
  * bridge, which holds 96 pending invokes for ALL of Lens. Two bounded lanes,
  * one mechanism:
  * - READS (marked `read`): at most PLUGIN_BACKEND_MAX_IN_FLIGHT in flight;

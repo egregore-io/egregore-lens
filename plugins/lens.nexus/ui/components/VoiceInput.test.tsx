@@ -88,6 +88,8 @@ const start = async () => {
 };
 
 beforeEach(() => {
+  // Composer cleanup after dictation has its own suite (VoiceInput.cleanup.test.tsx).
+  localStorage.setItem("lens.nexus.dictationCleanup", "off");
   Recorder.clip = new Blob(["clip"]);
   vi.clearAllMocks();
   vi.stubGlobal("MediaRecorder", Recorder);
@@ -96,6 +98,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   localStorage.removeItem("lens.phone.dictation");
+  localStorage.removeItem("lens.nexus.dictationCleanup");
   document.documentElement.removeAttribute("data-lens-mobile");
   Reflect.deleteProperty(navigator, "mediaDevices");
   vi.unstubAllGlobals();
@@ -108,7 +111,7 @@ function phone() {
   vi.stubGlobal("matchMedia", () => ({ matches: true }));
 }
 
-it.each([false, true])("defers voice cleanup to Send and drops provenance on replacement (typed %s)", async typed => {
+it.each([false, true])("with composer cleanup off, keeps voice provenance for Send and drops it on replacement (typed %s)", async typed => {
   phone();
   localStorage.removeItem("lens.phone.dictation");
   const { input } = mount({empty:true});

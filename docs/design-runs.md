@@ -1,7 +1,7 @@
 # Publishing a design run
 
 A design run keeps one design effort behind one link. Directions (A, B, C) and their revisions (C1, C2, C3) live in one folder.
-Owner reviews the run in Mock-ups, compares and branches it there, and approves an exact revision.
+Operator reviews the run in Mock-ups, compares and branches it there, and approves an exact revision.
 The contract is C47 R in `docs/contracts/mockups-pane.md`. This guide covers what an author does.
 
 ## 1. Lay out your sources
@@ -96,7 +96,7 @@ Read the current `generation` from `check` and publish only what is new. Fields 
 
 - `parent` is the one revision this one continues from. `references` names revisions you borrowed from, such as A's navigation, and creates no ancestry.
 - For a new direction, add it to `directions` in the same request (`{ "id": "quiet", "letter": "D", "name": "Quiet rail" }`) and give its first revision a `parent`.
-- Owner can also branch from inside Mock-ups (Branch from C2). That creates the direction for you.
+- Operator can also branch from inside Mock-ups (Branch from C2). That creates the direction for you.
 
 ## 4. When publish refuses
 
@@ -113,7 +113,7 @@ Publishing the same request twice is harmless, because the second publish report
 
 The run's link is its manifest: `<run>/design-run.json`. Post that path (or the folder) in chat or on the ticket, and Mock-ups opens the run.
 Exact links add a fragment: `design-run.json#rev=c2&screen=home&state=default&viewport=phone`.
-The link never changes as revisions arrive, and Owner sees "C3 published" without being moved off the board he is reviewing.
+The link never changes as revisions arrive, and Operator sees "C3 published" without being moved off the board he is reviewing.
 
 Notes, text edits and the approval belong to Lens. Don't write them into the run folder.
 

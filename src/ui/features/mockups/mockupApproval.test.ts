@@ -180,7 +180,7 @@ describe("ticketsAttachingMockup", () => {
   function attached(itemId: string, target: string, kind: ActionItemDocument["kind"] = "file"): ActionItemDocument {
     return {
       id: `doc-${itemId}-${target}`, item_id: itemId, kind, target, label: "", file_name: target.split("/").pop() ?? "",
-      location: "", exists: true, is_image: false, created_at: 1, created_by: "operator",
+      location: "", exists: true, is_image: false, created_at: 1, created_by: "director",
     };
   }
   const primaryTicket = ticket({ id: "uuid-1108", ref: "T-1108", title: "Gateway signup" });

@@ -19,7 +19,7 @@ export type RecordingEvidence = {
 };
 
 /** Legacy renderer keys remain registered so cached rows cannot fall back to
- * raw text. T-456 excludes new evidence rows at the chat projection boundary.
+ * raw text. excludes new evidence rows at the chat projection boundary.
  */
 export function RecordingEvidenceTurn(_props: SpecialChatRowRendererProps) {
   return null;

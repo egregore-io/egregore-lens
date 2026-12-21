@@ -1,4 +1,4 @@
-"""T-1561 4.1: branch from a historical revision (C47 R4)."""
+"""4.1: branch from a historical revision (C47 R4)."""
 
 import json
 
@@ -23,7 +23,7 @@ def test_fork_c2_after_c3_keeps_originals_feedback_and_current_text(store):  # n
     call("open", path=agents)
     edit = {"key": "html:0.0", "page": 1, "before": "Agents", "after": "Your agents",
             "anchor": {"x": 0.1, "y": 0.1, "width": 0.5, "height": 0.1, "page": 1}}
-    call("edit", path=agents, version=1, edits=[edit], author={"id": "user", "label": "Owner"})
+    call("edit", path=agents, version=1, edits=[edit], author={"id": "user", "label": "Director"})
     note(agents, body="Keep the agent name prominent")
     before_c2, before_c3 = _hashes(root, "c2"), _hashes(root, "c3")
 
@@ -34,7 +34,7 @@ def test_fork_c2_after_c3_keeps_originals_feedback_and_current_text(store):  # n
     m = runs.read(root)
     d1 = next(r for r in m["revisions"] if r["id"] == out.created)
     direction = next(d for d in m["directions"] if d["id"] == d1["direction"])
-    # Ancestry: a fresh direction D whose first revision's parent is exactly C2, at review v2.
+    # Ancestry: a fresh direction D whose first revision's parent is exactly C2, at review revision 2.
     assert (d1["label"], d1["parent"], d1["title"], direction["letter"]) == ("D1", "c2", "From C2", "D")
     assert direction["from"] == {"revision": "c2", "reviewVersions": {"revisions/c2/agents.html": 2}}
     # Originals unchanged; same bytes copied, review sidecars never copied.

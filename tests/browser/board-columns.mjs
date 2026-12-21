@@ -3,7 +3,7 @@
 // app's shipped CSS (fixtures/board-columns). No application, backend or
 // network: the bundle is served from memory.
 //
-// At about 650 px and wide (board successor 7, the live check of 2026-11-24):
+// At about 650 px and wide (board successor 7, the live check in the earlier design):
 // - the Add column control is fully inside the board's visible area, and a
 //   real click on it opens the form;
 // - the open form, its name field, its kinds and its Add button are fully

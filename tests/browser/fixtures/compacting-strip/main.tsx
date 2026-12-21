@@ -45,9 +45,9 @@ const activeCompaction: NexusLaneCompactionState = {
 const rows: NexusConversationRow[] = [
   {
     key: "r-agent-1",
-    author: "prism",
+    author: "proctor",
     authorKind: "claude",
-    sessionId: "s_prism",
+    sessionId: "s_proctor",
     mine: false,
     when: T0 - 120_000,
     body: "Read the three forwarder modules and the hook parser. Starting on the delivery path next.",
@@ -55,9 +55,9 @@ const rows: NexusConversationRow[] = [
   },
   {
     key: "r-compact-done",
-    author: "prism",
+    author: "proctor",
     authorKind: "claude",
-    sessionId: "s_prism",
+    sessionId: "s_proctor",
     mine: false,
     when: T0 - 60_000,
     body: "",
@@ -74,9 +74,9 @@ const rows: NexusConversationRow[] = [
   },
   {
     key: "r-compact-live",
-    author: "prism",
+    author: "proctor",
     authorKind: "claude",
-    sessionId: "s_prism",
+    sessionId: "s_proctor",
     mine: false,
     when: T0 - 15_000,
     body: "",
@@ -90,17 +90,17 @@ function Fixture() {
     () =>
       buildLaneHeader({
         member: {
-          agentId: "a_prism",
-          name: "prism",
-          sessionId: "s_prism",
+          agentId: "a_proctor",
+          name: "proctor",
+          sessionId: "s_proctor",
           agent: "claude",
           role: null,
           presence: "busy",
           currentWork: null,
         },
         runtime: {
-          agentId: "a_prism",
-          runtimeId: "s_prism",
+          agentId: "a_proctor",
+          runtimeId: "s_proctor",
           presence: "online",
           harness: "claude",
           transport: "pty",
@@ -113,26 +113,26 @@ function Fixture() {
         face: "chat",
         setFace: () => {},
         onInterrupt: () => {},
-        avatarSeed: "prism",
+        avatarSeed: "proctor",
       }),
     [],
   );
 
-  const rayDecl = useMemo(
+  const relayerDecl = useMemo(
     () =>
       buildLaneHeader({
         member: {
-          agentId: "a_ray",
-          name: "ray",
-          sessionId: "s_ray",
+          agentId: "a_relayer",
+          name: "relayer",
+          sessionId: "s_relayer",
           agent: "opencode",
           role: null,
           presence: "busy",
           currentWork: null,
         },
         runtime: {
-          agentId: "a_ray",
-          runtimeId: "s_ray",
+          agentId: "a_relayer",
+          runtimeId: "s_relayer",
           presence: "online",
           harness: "opencode",
           transport: "acp",
@@ -145,7 +145,7 @@ function Fixture() {
         face: "chat",
         setFace: () => {},
         onInterrupt: () => {},
-        avatarSeed: "ray",
+        avatarSeed: "relayer",
       }),
     [],
   );
@@ -155,8 +155,8 @@ function Fixture() {
       buildNexusChatContract({
         chatPlane: createChatPlaneContract(),
         mode: "session",
-        target: "prism",
-        operatorName: "Operator",
+        target: "proctor",
+        operatorName: "Operator One",
         rows,
         inFlight: true,
         onSubmit: async () => {},
@@ -166,17 +166,17 @@ function Fixture() {
 
   const Rail = useMemo(() => {
     const stream = new NexusSessionStreamStore();
-    stream.bindRuntimeSession("exact:prism", "s_prism");
+    stream.bindRuntimeSession("exact:proctor", "s_proctor");
     stream.apply({
-      session: "exact:prism",
-      runtimeSessionId: "s_prism",
+      session: "exact:proctor",
+      runtimeSessionId: "s_proctor",
       op: "compaction_state",
       state: "active",
       compaction: activeCompaction.active,
     });
     stream.apply({
-      session: "exact:prism",
-      runtimeSessionId: "s_prism",
+      session: "exact:proctor",
+      runtimeSessionId: "s_proctor",
       op: "queue_snapshot",
       queueRevision: 2,
       queueSequence: 2,
@@ -189,8 +189,8 @@ function Fixture() {
       status: { configured: true, connected: true, gatewayUrl: "http://127.0.0.1:4100" },
       threads: [],
       members: [
-        { agentId: "a_prism", name: "prism", sessionId: "s_prism", agent: "claude", role: null, presence: "busy", currentWork: null },
-        { agentId: "a_ray", name: "ray", sessionId: "s_ray", agent: "opencode", role: null, presence: "online", currentWork: null },
+        { agentId: "a_proctor", name: "proctor", sessionId: "s_proctor", agent: "claude", role: null, presence: "busy", currentWork: null },
+        { agentId: "a_relayer", name: "relayer", sessionId: "s_relayer", agent: "opencode", role: null, presence: "online", currentWork: null },
       ],
       runtimes: [],
       avatars: new Map(),
@@ -240,7 +240,7 @@ function Fixture() {
         style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 12 }}
       >
         <div
-          data-testid="fixture-prism-lane"
+          data-testid="fixture-proctor-lane"
           style={{
             width: laneWidth,
             position: "relative",
@@ -252,10 +252,10 @@ function Fixture() {
             overflow: "hidden",
           }}
         >
-          <div data-testid="fixture-prism-header">
+          <div data-testid="fixture-proctor-header">
             <SurfaceFrameRow
-              surfaceId="fixture-prism"
-              title="prism"
+              surfaceId="fixture-proctor"
+              title="proctor"
               decl={researcherDecl}
               placement="main"
               actions={[]}
@@ -282,9 +282,9 @@ function Fixture() {
           }}
         >
           <SurfaceFrameRow
-            surfaceId="fixture-ray"
-            title="ray"
-            decl={rayDecl}
+            surfaceId="fixture-relayer"
+            title="relayer"
+            decl={relayerDecl}
             placement="main"
             actions={[]}
             menuActions={[]}

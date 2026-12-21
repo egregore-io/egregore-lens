@@ -241,7 +241,7 @@ export function ActionStatusChip({ status, scope = "", target = "", cardTitle, d
 
 /**
  * A status as a read-only chip: the status menu's face (ring, colour and the
- * column's name) without its menu. Activity draws a status change as two (T-1665).
+ * column's name) without its menu. Activity draws a status change as two.
  */
 export function StatusBadge({ status, scope = "" }: { status: ActionStatus; scope?: string }) {
   useActionColumnsRevision();

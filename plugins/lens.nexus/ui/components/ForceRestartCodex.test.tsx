@@ -16,8 +16,8 @@ afterEach(cleanup);
 const GATEWAY = "http://127.0.0.1:4100";
 const CODEX_TARGET: AgentLifecycleTarget = {
   gatewayUrl: GATEWAY,
-  agentId: "a_bravo",
-  sessionId: "s_bravo",
+  agentId: "a_implementer",
+  sessionId: "s_implementer",
 };
 
 function failedRestartOp(
@@ -25,18 +25,18 @@ function failedRestartOp(
 ): AgentLifecycleOperation {
   return {
     gatewayUrl: GATEWAY,
-    agentId: "a_bravo",
-    sessionId: "s_bravo",
+    agentId: "a_implementer",
+    sessionId: "s_implementer",
     action: "restart",
-    idempotencyKey: "idem_bravo_1",
-    commandId: "cmd_bravo_1",
+    idempotencyKey: "idem_implementer_1",
+    commandId: "cmd_implementer_1",
     receiptStatus: "done",
     phase: "failed",
     reason: "busy",
     memory: null,
     revision: 1,
     submitting: false,
-    error: "cannot switch mode for s_bravo: active native turn in progress",
+    error: "cannot switch mode for s_implementer: active native turn in progress",
     updatedAt: 2,
     ...overrides,
   };
@@ -89,8 +89,8 @@ describe("Codex wedged mid-turn 'Restart now?' force path", () => {
     render(
       <ForceRestartConfirmDialog
         open
-        agentName="Bravo"
-        sessionId="s_bravo"
+        agentName="Implementer"
+        sessionId="s_implementer"
         reasonDetail="active turn in progress"
         busy={false}
         error={null}
@@ -99,21 +99,21 @@ describe("Codex wedged mid-turn 'Restart now?' force path", () => {
           await forceRestartAgentSession({
             killAgent,
             runAgentLifecycleAction,
-            source: "a_bravo",
+            source: "a_implementer",
             target: CODEX_TARGET,
-            agentName: "Bravo",
+            agentName: "Implementer",
           });
           onClose();
         }}
       />,
     );
 
-    expect(screen.getByRole("heading", { name: "Restart Bravo now?" })).toBeTruthy();
-    expect(screen.getByText(/s_bob/)).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Restart Implementer now?" })).toBeTruthy();
+    expect(screen.getByText(/s_implementer/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Restart now" }));
 
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
-    expect(order).toEqual(["kill:a_bravo", "resume:a_bravo:s_bravo"]);
+    expect(order).toEqual(["kill:a_implementer", "resume:a_implementer:s_implementer"]);
   });
 
   it("does not resume if kill fails during force-restart", async () => {
@@ -126,9 +126,9 @@ describe("Codex wedged mid-turn 'Restart now?' force path", () => {
       forceRestartAgentSession({
         killAgent,
         runAgentLifecycleAction,
-        source: "a_bravo",
+        source: "a_implementer",
         target: CODEX_TARGET,
-        agentName: "Bravo",
+        agentName: "Implementer",
       }),
     ).rejects.toThrow("gateway rejected kill");
     expect(runAgentLifecycleAction).not.toHaveBeenCalled();

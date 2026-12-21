@@ -82,7 +82,7 @@ describe("ChannelPeekCard (reply in place)", () => {
       name: "Nexus",
       members: 2,
       messages: [
-        { from: "Operator", when: 1_700_000_000_000, text: "there should be no detach key though" },
+        { from: "Operator One", when: 1_700_000_000_000, text: "there should be no detach key though" },
         { from: "triage", when: 1_700_000_060_000, text: "Noted: no detach key." },
       ],
       canSend: true,

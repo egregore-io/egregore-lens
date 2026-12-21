@@ -86,13 +86,13 @@ def test_link_reorder_and_retry(events, tmp_path, capsys):
     ("duplicate label", "agent-2"),
     ("duplicate target", "agent-2"),
     ("stale recipient", "agent-2"),
-    ("no link", "Timber"),
+    ("no link", "Tester"),
 ])
 def test_new_decisions_bind_to_the_linked_file_owner_or_requester(events, tmp_path, case, expected):
     p = _project()
     target = {"project_id": p.id, "kind": "plans", "slug": "pilot"}
     saved = _dispatch("projects.project_doc_write", {
-        **target, "content": "---\nowner: vector\n---\n" + SOURCE, "create_only": True,
+        **target, "content": "---\nowner: validator\n---\n" + SOURCE, "create_only": True,
     })
     client = Client()
 
@@ -102,11 +102,11 @@ def test_new_decisions_bind_to_the_linked_file_owner_or_requester(events, tmp_pa
         return identity
 
     if case != "no link":
-        link("agent-1", "vector")
-        link("agent-2", "timber")
-        link("channel-1", "vector", kind="nexus-thread")
+        link("agent-1", "validator")
+        link("agent-2", "tester")
+        link("channel-1", "validator", kind="nexus-thread")
     if case == "duplicate label":
-        link("agent-3", "VECTOR")
+        link("agent-3", "VALIDATOR")
     if case == "duplicate target":
         link("agent-1", "different", "other")
     if case in ("explicit", "stale recipient", "cleared"):
@@ -117,7 +117,7 @@ def test_new_decisions_bind_to_the_linked_file_owner_or_requester(events, tmp_pa
         _dispatch("comments.file_owner_set", {"path": saved.path, "owner": None if case == "cleared" else owner})
 
     _run(link_decisions(client, home=tmp_path, project=p.id, slug="pilot",
-                        who="Timber", expected_sha256=saved.sha256))
+                        who="Tester", expected_sha256=saved.sha256))
     decisions = _list().decisions
     assert len(decisions) == 6
     assert {d.asker.id for d in decisions} == {expected}

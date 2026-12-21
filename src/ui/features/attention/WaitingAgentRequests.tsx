@@ -185,7 +185,7 @@ const HEALTH_MARKS = {
   unreachable: { icon: Unplug, label: "Not taking input" },
 };
 
-/** Agents that cannot go on until the person fixes their state (T-480 item 4). Nothing
+/** Agents that cannot go on until the person fixes their state (item 4). Nothing
  * is answered from here: the row opens the agent's own session lane. */
 export function AgentHealthGroup({ alerts }: { alerts: readonly AgentHealthAlert[] }) {
   const now = useWaitClock(alerts.length > 0);

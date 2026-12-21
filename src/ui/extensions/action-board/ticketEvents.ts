@@ -82,7 +82,7 @@ function statusIdOf(raw: string, scope: string): ActionStatus | null {
 }
 
 /**
- * A status change's two statuses (T-1665: drawn as the header's status chips),
+ * A status change's two statuses (drawn as the header's status chips),
  * read from its summary ("Todo → In Progress", "Status: todo -> in_review",
  * "Moved to Done"); null when either side is not a known status.
  */

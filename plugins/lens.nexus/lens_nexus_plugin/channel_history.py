@@ -1,4 +1,4 @@
-"""Persisted channel history cache for the Lens Nexus plugin (T-200).
+"""Persisted channel history cache for the Lens Nexus plugin.
 
 Lens keeps a bounded local copy of each channel's newest messages in its own
 plugin storage (`channel-history.sqlite3`), keyed by (Gateway URL, proved local
@@ -41,7 +41,7 @@ def channel_viewer(gateway: str, name: str, project: str) -> str:
     Never exposed to the renderer."""
     encoded = json.dumps(
         [
-            "nexus-channel-history-viewer-v1",
+            "nexus-channel-history-viewer",
             normalize_gateway_url(gateway),
             ["local-operator", name, project],
         ],

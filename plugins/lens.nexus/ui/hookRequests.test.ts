@@ -700,7 +700,7 @@ describe("hook request ownership", () => {
           agentId: claudeLane.agentId,
           sessionId: claudeLane.sessionId,
           agent: "claude",
-          name: "nimbus",
+          name: "maintainer",
           role: null,
           currentWork: null,
           presence: "online",
@@ -716,7 +716,7 @@ describe("hook request ownership", () => {
         },
       ],
     };
-    const attention = renderHook(() => useLaneAttention(agentTerminalEndpoint("nimbus", claudeLane).endpointId));
+    const attention = renderHook(() => useLaneAttention(agentTerminalEndpoint("maintainer", claudeLane).endpointId));
     try {
       await f.start();
       f.store.reconcile(roster);

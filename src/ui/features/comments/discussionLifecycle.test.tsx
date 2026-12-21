@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// The discussion lifecycle as the panels show it (Owner 2026-11-25): a done
+// The discussion lifecycle as the panels show it: a done
 // ticket's discussions are closed with no reply box, no new discussion
 // starts on it (the control says why on hover), reopening the ticket revives
 // nothing and lets a new one start. Through the REAL comments port and

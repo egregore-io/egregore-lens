@@ -81,15 +81,15 @@ def test_only_an_existing_projects_own_folder_names_a_project(store):
 
 def test_a_saved_legacy_entry_is_sent_to_an_exact_recipient_of_the_files_project_on_one_row(store):
     memory = project("Memory")
-    link(memory.id, "a_triage")
+    link(memory.id, "a_triager")
     path = nerve_center_doc(store["home"], memory.id)
     thread, entry = legacy_thread(store["db"], path)
     assert project_of(path, thread.id) is None
-    recipient = add_recipient(thread.id, identity(memory.id, "a_triage"))
+    recipient = add_recipient(thread.id, identity(memory.id, "a_triager"))
     assert project_of(path, thread.id) == memory.id
     first = send_to(entry.id, recipient)
     assert len(first.recipients) == 1
-    # Sending again goes to the same agent's row (T-981: no replay, no second row).
+    # Sending again goes to the same agent's row (no replay, no second row).
     again = send_to(entry.id, recipient)
     assert [row.snapshot_id for row in again.recipients] == [row.snapshot_id for row in first.recipients]
     # No new comment was needed.
@@ -99,7 +99,7 @@ def test_a_saved_legacy_entry_is_sent_to_an_exact_recipient_of_the_files_project
 def test_a_legacy_entrys_first_recipient_from_another_project_is_refused_before_any_write(store):
     memory = project("Memory")
     other = project("Other")
-    link(memory.id, "a_triage")
+    link(memory.id, "a_triager")
     link(other.id, "a_other")
     path = nerve_center_doc(store["home"], memory.id)
     thread, entry = legacy_thread(store["db"], path)
@@ -110,6 +110,6 @@ def test_a_legacy_entrys_first_recipient_from_another_project_is_refused_before_
     assert project_of(path, thread.id) is None
     assert db_rows(store["db"], "comment_entry_recipients") == []
     # The file's own project is still accepted afterwards.
-    recipient = add_recipient(thread.id, identity(memory.id, "a_triage"))
+    recipient = add_recipient(thread.id, identity(memory.id, "a_triager"))
     assert project_of(path, thread.id) == memory.id
     assert len(send_to(entry.id, recipient).recipients) == 1

@@ -159,7 +159,7 @@ class LoopCommands:
     ):
         self.local_gateway = local_gateway
         self.service = service or PlatformLoops()
-        # T-1170 B1: loop changes go to lens.nexus/agents through the bus.
+        # B1: loop changes go to lens.nexus/agents through the bus.
         self._on_changed = on_changed
         self._known_agent_ids = known_agent_ids
         self._seed_lock = threading.Lock()

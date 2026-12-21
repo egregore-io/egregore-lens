@@ -8,8 +8,8 @@ import type { NexusConversationRow } from "./chatContract";
 const GW = "http://127.0.0.1:4100";
 const AUTHORITY: NexusSessionLaneAuthority = {
   gatewayUrl: GW,
-  agentId: "a_triage",
-  sessionId: "s_triage",
+  agentId: "a_planner",
+  sessionId: "s_planner",
 };
 
 async function makeRuntime(
@@ -23,16 +23,16 @@ async function makeRuntime(
         gatewayUrl: GW,
         writeAuthenticated: true,
         recordingMode: "gateway",
-        sourceGeneration: "gen-t1840",
+        sourceGeneration: "gen-phone-send",
       };
     }
     if (verb === "members") {
       return {
         members: [
           {
-            name: "triage",
-            agentId: "a_triage",
-            sessionId: "s_triage",
+            name: "planner",
+            agentId: "a_planner",
+            sessionId: "s_planner",
             presence: "online",
             kind: "agent",
           },
@@ -93,7 +93,7 @@ describe("independent phone send and idempotent pre-retry delivery guard", () =>
   it("sends from phone independently while desktop is on another page, minimized, or locked", async () => {
     const promptCalls: Array<Record<string, unknown>> = [];
     // Simulate a desktop host whose document is hidden/minimized/locked and on another page
-    // (zero desktop sessionObserverRefs for triage).
+    // (zero desktop sessionObserverRefs for planner).
     const hiddenSpy = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
     try {
       const desktop = await makeRuntime((verb) => {
@@ -105,12 +105,12 @@ describe("independent phone send and idempotent pre-retry delivery guard", () =>
           promptCalls.push(args ?? {});
           return {
             disposition: "acknowledged",
-            sessionId: "s_triage",
+            sessionId: "s_planner",
             clientMessageId: args?.clientMessageId,
             receipt: {
               commandId: "cmd-phone-1",
               clientMessageId: args?.clientMessageId,
-              sessionId: "s_triage",
+              sessionId: "s_planner",
               state: "queued",
               revision: 1,
               seq: 1,
@@ -120,14 +120,14 @@ describe("independent phone send and idempotent pre-retry delivery guard", () =>
         return {};
       });
 
-      // Desktop mounts then leaves triage (switching to Nexus plugin page), firing observe_park.
-      const desktopRelease = desktop.ui.retainSessionObserver("triage", "s_triage", AUTHORITY);
+      // Desktop mounts then leaves planner (switching to Nexus plugin page), firing observe_park.
+      const desktopRelease = desktop.ui.retainSessionObserver("planner", "s_planner", AUTHORITY);
       desktopRelease();
       await Promise.resolve();
 
-      // Phone sends while desktop is hidden and NOT viewing triage.
-      const cid = "lens:nexus:triage:phone-indep-1";
-      await phone.ui.send("session", "triage", "hello while desktop is minimized", {
+      // Phone sends while desktop is hidden and NOT viewing planner.
+      const cid = "lens:nexus:planner:phone-indep-1";
+      await phone.ui.send("session", "planner", "hello while desktop is minimized", {
         clientMessageId: cid,
         sessionAuthority: AUTHORITY,
       });
@@ -136,19 +136,19 @@ describe("independent phone send and idempotent pre-retry delivery guard", () =>
       expect(promptCalls[0]?.clientMessageId).toBe(cid);
       expect(promptCalls[0]?.message).toBe("hello while desktop is minimized");
 
-      // Live delivery confirmation and assistant reply arrive on phone without desktop opening triage.
-      const laneKey = phone.ui.sessionLaneKey("triage", AUTHORITY);
+      // Live delivery confirmation and assistant reply arrive on phone without desktop opening planner.
+      const laneKey = phone.ui.sessionLaneKey("planner", AUTHORITY);
       phone.ui.sessionStream.apply({
-        session: "triage",
+        session: "planner",
         laneKey,
-        runtimeSessionId: "s_triage",
+        runtimeSessionId: "s_planner",
         op: "delivery_status",
         delivery: {
           kind: "input_seen",
           tier: "proxy",
           ts: 1_700_000_010_000,
           clientMessageId: cid,
-          sessionId: "s_triage",
+          sessionId: "s_planner",
           state: "sent",
           confirmed: true,
           confirmedBy: "proxy",
@@ -157,9 +157,9 @@ describe("independent phone send and idempotent pre-retry delivery guard", () =>
         },
       });
       phone.ui.sessionStream.apply({
-        session: "triage",
+        session: "planner",
         laneKey,
-        runtimeSessionId: "s_triage",
+        runtimeSessionId: "s_planner",
         op: "upsert",
         row: {
           id: "reply-1",
@@ -173,8 +173,8 @@ describe("independent phone send and idempotent pre-retry delivery guard", () =>
 
       const rows = phone.ui.sessionOutgoing.project(
         laneKey,
-        phone.ui.sessionConversationRows("triage", "Owner", AUTHORITY),
-        "Owner",
+        phone.ui.sessionConversationRows("planner", "Supervisor", AUTHORITY),
+        "Supervisor",
       );
       const sentRow = rows.find((r) => r.clientMessageId === cid);
       const replyRow = rows.find((r) => r.body === "Received immediately on desktop-hidden host");
@@ -190,12 +190,12 @@ describe("independent phone send and idempotent pre-retry delivery guard", () =>
   });
 
   it("retry guard repairs a delivered-in-PACT message shown as failed without resending", async () => {
-    const cid = "lens:nexus:triage:mxsel1fq:already-in-pact";
+    const cid = "lens:nexus:planner:mxsel1fq:already-in-pact";
     const promptCalls: Array<Record<string, unknown>> = [];
     const { ui } = await makeRuntime((verb, args) => {
       if (verb === "prompt") {
         promptCalls.push(args ?? {});
-        return { disposition: "acknowledged", sessionId: "s_triage", clientMessageId: args?.clientMessageId };
+        return { disposition: "acknowledged", sessionId: "s_planner", clientMessageId: args?.clientMessageId };
       }
       if (verb === "queue_snapshot") return { commands: [] };
       if (verb === "observe_tail") return { events: [], deliveryEvents: [] };
@@ -211,8 +211,8 @@ describe("independent phone send and idempotent pre-retry delivery guard", () =>
               source: "pact",
               settled: true,
               evidence: {
-                binding: { sessionId: "s_triage" },
-                nativeVersion: { fileIdentity: "pact:s_triage", revision: 42 },
+                binding: { sessionId: "s_planner" },
+                nativeVersion: { fileIdentity: "pact:s_planner", revision: 42 },
                 entry: {
                   revision: 42,
                   ordinal: 0,
@@ -240,15 +240,15 @@ describe("independent phone send and idempotent pre-retry delivery guard", () =>
       return {};
     });
 
-    const laneKey = ui.sessionLaneKey("triage", AUTHORITY);
-    ui.beginSessionOutgoing("triage", "delivered earlier while observer was dead", cid, AUTHORITY);
+    const laneKey = ui.sessionLaneKey("planner", AUTHORITY);
+    ui.beginSessionOutgoing("planner", "delivered earlier while observer was dead", cid, AUTHORITY);
     // Simulate the 30s settle timeout marking an already-delivered message as failed/unsent.
     ui.sessionOutgoing.refuse(laneKey, cid, "Not recorded in agent context after 30s", true);
 
     const beforeRows = ui.sessionOutgoing.project(
       laneKey,
-      ui.sessionConversationRows("triage", "Owner", AUTHORITY),
-      "Owner",
+      ui.sessionConversationRows("planner", "Supervisor", AUTHORITY),
+      "Supervisor",
     );
     const failedRow = beforeRows.find((r) => r.clientMessageId === cid);
     expect(failedRow?.outgoingStatus).toBe("failed");
@@ -256,13 +256,13 @@ describe("independent phone send and idempotent pre-retry delivery guard", () =>
 
     // User taps Retry -> pre-retry guard sees the message in PACT, performs ZERO resends,
     // and repairs the display status to in_context.
-    await ui.retrySessionOutgoing("triage", failedRow!.key, AUTHORITY);
+    await ui.retrySessionOutgoing("planner", failedRow!.key, AUTHORITY);
 
     expect(promptCalls).toHaveLength(0);
     const afterRows = ui.sessionOutgoing.project(
       laneKey,
-      ui.sessionConversationRows("triage", "Owner", AUTHORITY),
-      "Owner",
+      ui.sessionConversationRows("planner", "Supervisor", AUTHORITY),
+      "Supervisor",
     );
     const repaired = afterRows.find((r) => r.clientMessageId === cid);
     expect(repaired?.outgoingStatus).toBe("in_context");
@@ -273,12 +273,12 @@ describe("independent phone send and idempotent pre-retry delivery guard", () =>
   });
 
   it("retry guard repairs a message confirmed in Nexus delivery status without resending and preserves orderKey", async () => {
-    const cid = "lens:nexus:triage:already-confirmed-proxy";
+    const cid = "lens:nexus:planner:already-confirmed-proxy";
     const promptCalls: Array<Record<string, unknown>> = [];
     const { ui } = await makeRuntime((verb, args) => {
       if (verb === "prompt") {
         promptCalls.push(args ?? {});
-        return { disposition: "acknowledged", sessionId: "s_triage", clientMessageId: args?.clientMessageId };
+        return { disposition: "acknowledged", sessionId: "s_planner", clientMessageId: args?.clientMessageId };
       }
       if (verb === "queue_snapshot") return { commands: [] };
       if (verb === "observe_tail") {
@@ -287,7 +287,7 @@ describe("independent phone send and idempotent pre-retry delivery guard", () =>
           deliveryEvents: [
             {
               clientMessageId: cid,
-              sessionId: "s_triage",
+              sessionId: "s_planner",
               state: "sent",
               confirmed: true,
               confirmedBy: "proxy",
@@ -302,18 +302,18 @@ describe("independent phone send and idempotent pre-retry delivery guard", () =>
       return {};
     });
 
-    const laneKey = ui.sessionLaneKey("triage", AUTHORITY);
-    ui.beginSessionOutgoing("triage", "already reached model via proxy", cid, AUTHORITY);
+    const laneKey = ui.sessionLaneKey("planner", AUTHORITY);
+    ui.beginSessionOutgoing("planner", "already reached model via proxy", cid, AUTHORITY);
     ui.sessionOutgoing.refuse(laneKey, cid, "Not recorded in agent context after 30s", true);
 
     const rowKey = `outgoing:${cid}`;
-    await ui.retrySessionOutgoing("triage", rowKey, AUTHORITY);
+    await ui.retrySessionOutgoing("planner", rowKey, AUTHORITY);
 
     expect(promptCalls).toHaveLength(0);
     const rows = ui.sessionOutgoing.project(
       laneKey,
-      ui.sessionConversationRows("triage", "Owner", AUTHORITY),
-      "Owner",
+      ui.sessionConversationRows("planner", "Supervisor", AUTHORITY),
+      "Supervisor",
     );
     const repaired = rows.find((r) => r.clientMessageId === cid);
     expect(repaired?.outgoingStatus).toBe("sent");
@@ -324,7 +324,7 @@ describe("independent phone send and idempotent pre-retry delivery guard", () =>
   });
 
   it("retries a genuinely undelivered post-capture failure with a fresh clientMessageId so it never deadlocks against SubmissionJournal", async () => {
-    const cid = "lens:nexus:triage:genuinely-unsent-1";
+    const cid = "lens:nexus:planner:genuinely-unsent-1";
     const capturedIds = new Set<string>([cid]);
     const dispatchedIds: string[] = [];
     const { ui } = await makeRuntime((verb, args) => {
@@ -334,7 +334,7 @@ describe("independent phone send and idempotent pre-retry delivery guard", () =>
         if (capturedIds.has(incomingId)) {
           return {
             disposition: "ack_pending_uncertain",
-            sessionId: "s_triage",
+            sessionId: "s_planner",
             clientMessageId: incomingId,
           };
         }
@@ -342,12 +342,12 @@ describe("independent phone send and idempotent pre-retry delivery guard", () =>
         dispatchedIds.push(incomingId);
         return {
           disposition: "acknowledged",
-          sessionId: "s_triage",
+          sessionId: "s_planner",
           clientMessageId: incomingId,
           receipt: {
             commandId: "cmd-retry-1",
             clientMessageId: incomingId,
-            sessionId: "s_triage",
+            sessionId: "s_planner",
             state: "queued",
             revision: 1,
             seq: 1,
@@ -360,11 +360,11 @@ describe("independent phone send and idempotent pre-retry delivery guard", () =>
       return {};
     });
 
-    const laneKey = ui.sessionLaneKey("triage", AUTHORITY);
-    ui.beginSessionOutgoing("triage", "post-capture failure", cid, AUTHORITY);
+    const laneKey = ui.sessionLaneKey("planner", AUTHORITY);
+    ui.beginSessionOutgoing("planner", "post-capture failure", cid, AUTHORITY);
     ui.sessionOutgoing.refuse(laneKey, cid, "Upstream delivery failed", true);
 
-    await ui.retrySessionOutgoing("triage", `outgoing:${cid}`, AUTHORITY);
+    await ui.retrySessionOutgoing("planner", `outgoing:${cid}`, AUTHORITY);
 
     expect(dispatchedIds).toHaveLength(1);
     expect(dispatchedIds[0]).not.toBe(cid);
@@ -372,19 +372,19 @@ describe("independent phone send and idempotent pre-retry delivery guard", () =>
   });
 
   it("does not falsely mark an HTTP 429/500 failure as sent when queue state is completed; dispatches one genuine retry", async () => {
-    const cid = "lens:nexus:triage:proxy-429-fail";
+    const cid = "lens:nexus:planner:proxy-429-fail";
     const promptClientIds: string[] = [];
     const { ui } = await makeRuntime((verb, args) => {
       if (verb === "prompt") {
         promptClientIds.push(String(args?.clientMessageId ?? ""));
         return {
           disposition: "acknowledged",
-          sessionId: "s_triage",
+          sessionId: "s_planner",
           clientMessageId: args?.clientMessageId,
           receipt: {
             commandId: "cmd-retry-429",
             clientMessageId: args?.clientMessageId,
-            sessionId: "s_triage",
+            sessionId: "s_planner",
             state: "queued",
             revision: 2,
             seq: 2,
@@ -397,7 +397,7 @@ describe("independent phone send and idempotent pre-retry delivery guard", () =>
             {
               commandId: "cmd-orig-429",
               clientMessageId: cid,
-              sessionId: "s_triage",
+              sessionId: "s_planner",
               text: "hit rate limit",
               state: "completed",
             },
@@ -413,7 +413,7 @@ describe("independent phone send and idempotent pre-retry delivery guard", () =>
               tier: "proxy",
               ts: 1_700_000_050_000,
               clientMessageId: cid,
-              sessionId: "s_triage",
+              sessionId: "s_planner",
               state: "failed",
               status: 429,
               reason: "HTTP 429 Too Many Requests",
@@ -425,17 +425,17 @@ describe("independent phone send and idempotent pre-retry delivery guard", () =>
       return {};
     });
 
-    const laneKey = ui.sessionLaneKey("triage", AUTHORITY);
-    ui.beginSessionOutgoing("triage", "hit rate limit", cid, AUTHORITY);
+    const laneKey = ui.sessionLaneKey("planner", AUTHORITY);
+    ui.beginSessionOutgoing("planner", "hit rate limit", cid, AUTHORITY);
     ui.sessionStream.apply({
-      session: "triage",
+      session: "planner",
       laneKey,
-      runtimeSessionId: "s_triage",
+      runtimeSessionId: "s_planner",
       op: "command_receipt",
       command: {
         commandId: "cmd-orig-429",
         clientMessageId: cid,
-        sessionId: "s_triage",
+        sessionId: "s_planner",
         text: "hit rate limit",
         state: "completed",
         createdAt: 1_700_000_049_000,
@@ -443,16 +443,16 @@ describe("independent phone send and idempotent pre-retry delivery guard", () =>
       },
     });
     ui.sessionStream.apply({
-      session: "triage",
+      session: "planner",
       laneKey,
-      runtimeSessionId: "s_triage",
+      runtimeSessionId: "s_planner",
       op: "delivery_status",
       delivery: {
         kind: "proxy_error",
         tier: "proxy",
         ts: 1_700_000_050_000,
         clientMessageId: cid,
-        sessionId: "s_triage",
+        sessionId: "s_planner",
         state: "failed",
         status: 429,
         reason: "HTTP 429 Too Many Requests",
@@ -460,7 +460,7 @@ describe("independent phone send and idempotent pre-retry delivery guard", () =>
     });
     ui.sessionOutgoing.observe(ui.sessionStream);
 
-    await ui.retrySessionOutgoing("triage", `outgoing:${cid}`, AUTHORITY);
+    await ui.retrySessionOutgoing("planner", `outgoing:${cid}`, AUTHORITY);
 
     expect(promptClientIds).toHaveLength(1);
     expect(promptClientIds[0]).not.toBe(cid);
@@ -468,7 +468,7 @@ describe("independent phone send and idempotent pre-retry delivery guard", () =>
   });
 
   it("checks backend PACT on 30s settle timeout (never short-circuiting on stale hook/completed) and retries when absent", async () => {
-    const cid = "lens:nexus:triage:hook-timeout-absent";
+    const cid = "lens:nexus:planner:hook-timeout-absent";
     const promptClientIds: string[] = [];
     let pactChecked = 0;
     const { ui } = await makeRuntime((verb, args) => {
@@ -476,12 +476,12 @@ describe("independent phone send and idempotent pre-retry delivery guard", () =>
         promptClientIds.push(String(args?.clientMessageId ?? ""));
         return {
           disposition: "acknowledged",
-          sessionId: "s_triage",
+          sessionId: "s_planner",
           clientMessageId: args?.clientMessageId,
           receipt: {
             commandId: "cmd-retry-timeout",
             clientMessageId: args?.clientMessageId,
-            sessionId: "s_triage",
+            sessionId: "s_planner",
             state: "queued",
             revision: 3,
             seq: 3,
@@ -494,7 +494,7 @@ describe("independent phone send and idempotent pre-retry delivery guard", () =>
             {
               commandId: "cmd-hook-1",
               clientMessageId: cid,
-              sessionId: "s_triage",
+              sessionId: "s_planner",
               text: "dropped after hook",
               state: "completed",
             },
@@ -510,7 +510,7 @@ describe("independent phone send and idempotent pre-retry delivery guard", () =>
               tier: "hook",
               ts: 1_700_000_060_000,
               clientMessageId: cid,
-              sessionId: "s_triage",
+              sessionId: "s_planner",
               state: "sent",
               confirmed: false,
               confirmedBy: "hook",
@@ -525,17 +525,17 @@ describe("independent phone send and idempotent pre-retry delivery guard", () =>
       return {};
     });
 
-    const laneKey = ui.sessionLaneKey("triage", AUTHORITY);
-    ui.beginSessionOutgoing("triage", "dropped after hook", cid, AUTHORITY);
+    const laneKey = ui.sessionLaneKey("planner", AUTHORITY);
+    ui.beginSessionOutgoing("planner", "dropped after hook", cid, AUTHORITY);
     ui.sessionStream.apply({
-      session: "triage",
+      session: "planner",
       laneKey,
-      runtimeSessionId: "s_triage",
+      runtimeSessionId: "s_planner",
       op: "command_receipt",
       command: {
         commandId: "cmd-hook-1",
         clientMessageId: cid,
-        sessionId: "s_triage",
+        sessionId: "s_planner",
         text: "dropped after hook",
         state: "completed",
         createdAt: 1_700_000_059_000,
@@ -545,7 +545,7 @@ describe("independent phone send and idempotent pre-retry delivery guard", () =>
     ui.sessionOutgoing.confirmTier(laneKey, cid, "hook");
     ui.sessionOutgoing.refuse(laneKey, cid, "Not recorded in agent context after 30s", true);
 
-    await ui.retrySessionOutgoing("triage", `outgoing:${cid}`, AUTHORITY);
+    await ui.retrySessionOutgoing("planner", `outgoing:${cid}`, AUTHORITY);
 
     expect(pactChecked).toBe(1);
     expect(promptClientIds).toHaveLength(1);
@@ -561,8 +561,8 @@ describe("independent phone send and idempotent pre-retry delivery guard", () =>
       outgoing.begin("lane-1", {
         clientMessageId: "cm-rearm-1",
         gateway: GW,
-        agentId: "a_triage",
-        sessionId: "s_triage",
+        agentId: "a_planner",
+        sessionId: "s_planner",
         text: "needs pact settle",
         canonical: [],
         isCurrent: () => true,
@@ -577,42 +577,42 @@ describe("independent phone send and idempotent pre-retry delivery guard", () =>
 
       await outgoing.retry("lane-1", "outgoing:cm-rearm-1");
       expect(retryFn).not.toHaveBeenCalled();
-      expect(outgoing.project("lane-1", [], "Owner")[0]?.outgoingStatus).toBe("sent");
+      expect(outgoing.project("lane-1", [], "Supervisor")[0]?.outgoingStatus).toBe("sent");
 
       // Advance past settle timeout: because armSettleTimer was re-armed, the row does NOT stick in "sent" forever.
       await vi.advanceTimersByTimeAsync(5_100);
-      expect(outgoing.project("lane-1", [], "Owner")[0]?.outgoingStatus).toBe("failed");
-      expect(outgoing.project("lane-1", [], "Owner")[0]?.outgoingRetryable).toBe(true);
+      expect(outgoing.project("lane-1", [], "Supervisor")[0]?.outgoingStatus).toBe("failed");
+      expect(outgoing.project("lane-1", [], "Supervisor")[0]?.outgoingRetryable).toBe(true);
     } finally {
       vi.useRealTimers();
     }
   });
 
   it("blocks duplicate direct/automatic send() calls when clientMessageId is already delivered locally", async () => {
-    const cid = "lens:nexus:triage:auto-retry-dedup-1";
+    const cid = "lens:nexus:planner:auto-retry-dedup-1";
     const promptCalls: Array<Record<string, unknown>> = [];
     const { ui } = await makeRuntime((verb, args) => {
       if (verb === "prompt") {
         promptCalls.push(args ?? {});
-        return { disposition: "acknowledged", sessionId: "s_triage", clientMessageId: args?.clientMessageId };
+        return { disposition: "acknowledged", sessionId: "s_planner", clientMessageId: args?.clientMessageId };
       }
       return {};
     });
 
-    const laneKey = ui.sessionLaneKey("triage", AUTHORITY);
-    ui.beginSessionOutgoing("triage", "already delivered locally", cid, AUTHORITY);
+    const laneKey = ui.sessionLaneKey("planner", AUTHORITY);
+    ui.beginSessionOutgoing("planner", "already delivered locally", cid, AUTHORITY);
     ui.sessionOutgoing.refuse(laneKey, cid, "transient timeout", true);
     ui.sessionStream.apply({
-      session: "triage",
+      session: "planner",
       laneKey,
-      runtimeSessionId: "s_triage",
+      runtimeSessionId: "s_planner",
       op: "delivery_status",
       delivery: {
         kind: "transcript_seen",
         tier: "transcript",
         ts: 1_700_000_040_000,
         clientMessageId: cid,
-        sessionId: "s_triage",
+        sessionId: "s_planner",
         state: "sent",
         confirmed: true,
         confirmedBy: "transcript",
@@ -621,7 +621,7 @@ describe("independent phone send and idempotent pre-retry delivery guard", () =>
     });
 
     // Any automatic/direct send attempt carrying the same clientMessageId must NOT invoke prompt.
-    await ui.send("session", "triage", "already delivered locally", {
+    await ui.send("session", "planner", "already delivered locally", {
       clientMessageId: cid,
       sessionAuthority: AUTHORITY,
     });
@@ -629,8 +629,8 @@ describe("independent phone send and idempotent pre-retry delivery guard", () =>
     expect(promptCalls).toHaveLength(0);
     const rows = ui.sessionOutgoing.project(
       laneKey,
-      ui.sessionConversationRows("triage", "Owner", AUTHORITY),
-      "Owner",
+      ui.sessionConversationRows("planner", "Supervisor", AUTHORITY),
+      "Supervisor",
     );
     const repaired = rows.find((r) => r.clientMessageId === cid);
     expect(repaired?.outgoingStatus).toBe("sent");
@@ -644,8 +644,8 @@ describe("independent phone send and idempotent pre-retry delivery guard", () =>
     outgoing.begin("lane-1", {
       clientMessageId: "cm-order-1",
       gateway: GW,
-      agentId: "a_triage",
-      sessionId: "s_triage",
+      agentId: "a_planner",
+      sessionId: "s_planner",
       text: "earlier prompt",
       canonical: [],
       isCurrent: () => true,
@@ -668,16 +668,16 @@ describe("independent phone send and idempotent pre-retry delivery guard", () =>
     const canonical: NexusConversationRow[] = [
       {
         key: "r-after",
-        author: "triage",
+        author: "planner",
         authorKind: "agent",
-        sessionId: "s_triage",
+        sessionId: "s_planner",
         mine: false,
         body: "later reply",
         when: 1500,
         order: { kind: "proxy", index: 2, tsMs: 1500 },
       },
     ];
-    const projected = outgoing.project("lane-1", canonical, "Owner");
+    const projected = outgoing.project("lane-1", canonical, "Supervisor");
     expect(projected.map((r) => r.body)).toEqual(["earlier prompt", "later reply"]);
     expect(projected[0]?.outgoingStatus).toBe("sent");
     expect(projected[0]?.outgoingTier).toBe("proxy");

@@ -34,7 +34,7 @@ describe("LastChatCornerButton", () => {
     const onOpen = vi.fn();
     const { container } = render(
       <div style={{ width: 1000, height: 800 }}>
-        <LastChatCornerButton chatTitle="rover" onOpen={onOpen} />
+        <LastChatCornerButton chatTitle="scout" onOpen={onOpen} />
       </div>,
     );
 
@@ -61,7 +61,7 @@ describe("LastChatCornerButton", () => {
     // Approaching the bottom-right corner reveals it.
     fireEvent.pointerMove(window, { clientX: 950, clientY: 760 });
     expect(button.getAttribute("data-visible")).toBe("true");
-    expect(button.textContent).toContain("rover");
+    expect(button.textContent).toContain("scout");
 
     fireEvent.click(button);
     expect(onOpen).toHaveBeenCalledTimes(1);
@@ -74,7 +74,7 @@ describe("LastChatCornerButton", () => {
   it("stays hidden while the floating chat card is already open", () => {
     render(
       <div>
-        <LastChatCornerButton chatTitle="rover" hidden onOpen={vi.fn()} />
+        <LastChatCornerButton chatTitle="scout" hidden onOpen={vi.fn()} />
       </div>,
     );
 
@@ -86,7 +86,7 @@ describe("LastChatCornerButton", () => {
   it("caches container rect across pointermoves and pauses during active drags", () => {
     const { container } = render(
       <div style={{ width: 1000, height: 800 }}>
-        <LastChatCornerButton chatTitle="rover" onOpen={vi.fn()} />
+        <LastChatCornerButton chatTitle="scout" onOpen={vi.fn()} />
       </div>,
     );
     const wrapper = container.firstElementChild as HTMLElement;

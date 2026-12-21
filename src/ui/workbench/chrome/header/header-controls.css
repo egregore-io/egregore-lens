@@ -608,7 +608,7 @@
     color: var(--lens-text-primary);
   }
 
-  /* v23 rail header: the active rail pane's items and corner capsule, seated
+  /* rail header: the active rail pane's items and corner capsule, seated
      at the end of the tab strip. It may shrink; the row folds by its own
      width into ⋯ like any frame row. */
   .lens-header-rail-seat {

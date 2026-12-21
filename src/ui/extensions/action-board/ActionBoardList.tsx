@@ -214,7 +214,7 @@ export function ActionBoardList({
     if (grouping === "flat") return kept.length ? [{
       id: "flat", label: "Tickets", kind: "status", rows: [...kept], foldedByDefault: false,
     }] : [];
-    // T-981 r2.1: one group per stored id, labelled (and sorted) by the owner's name.
+    // one group per stored id, labelled (and sorted) by the owner's name.
     if (grouping === "assignee") return assigneeGroups(kept, (item) => ownerDisplay(item.egregoreProjectId, item.assignee.id).name);
     if (grouping === "priority") return priorityGroups(kept);
     if (grouping === "type") return typeGroups(kept);
@@ -301,28 +301,30 @@ export function ActionBoardList({
     | { kind: "add-subtask"; key: string; estimatePx: number; group: ListGroup; story: ActionItem }
     | { kind: "more"; key: string; estimatePx: number; group: ListGroup; remaining: number };
 
-  const virtualEntries: ListVirtualEntry[] = [];
-  for (const group of groups) {
-    const folded = grouping !== "flat" && folds.isFolded(group);
-    const capped = rowCap !== undefined && group.rows.length > rowCap;
-    const shown = capped && !expanded.has(group.id) ? group.rows.slice(0, rowCap) : group.rows;
-    if (grouping !== "flat") virtualEntries.push({ kind: "group-head", key: `head:${group.id}`, estimatePx: 34, group, folded });
-    if (!folded) {
-      if (onQuickCreate && group.status && adding?.target === group.status) {
-        virtualEntries.push({ kind: "quick-add", key: `quick-add:${group.id}`, estimatePx: 44, group });
-      }
-      for (const item of shown) {
-        virtualEntries.push({ kind: "row", key: `row:${group.id}:${item.id}`, estimatePx: library ? 64 : 40, group, item });
-      }
-      if (group.kind === "story" && group.story && onCreateSubtask) {
-        virtualEntries.push({ kind: "add-subtask", key: `subtask:${group.id}`, estimatePx: 34, group, story: group.story });
-      }
-      if (capped && !expanded.has(group.id)) {
-        virtualEntries.push({ kind: "more", key: `more:${group.id}`, estimatePx: 30, group, remaining: group.rows.length - rowCap! });
+  const virtualEntries = useMemo<ListVirtualEntry[]>(() => {
+    const next: ListVirtualEntry[] = [];
+    for (const group of groups) {
+      const folded = grouping !== "flat" && folds.isFolded(group);
+      const capped = rowCap !== undefined && group.rows.length > rowCap;
+      const shown = capped && !expanded.has(group.id) ? group.rows.slice(0, rowCap) : group.rows;
+      if (grouping !== "flat") next.push({ kind: "group-head", key: `head:${group.id}`, estimatePx: 34, group, folded });
+      if (!folded) {
+        if (onQuickCreate && group.status && adding?.target === group.status) {
+          next.push({ kind: "quick-add", key: `quick-add:${group.id}`, estimatePx: 44, group });
+        }
+        for (const item of shown) {
+          next.push({ kind: "row", key: `row:${group.id}:${item.id}`, estimatePx: library ? 64 : 40, group, item });
+        }
+        if (group.kind === "story" && group.story && onCreateSubtask) {
+          next.push({ kind: "add-subtask", key: `subtask:${group.id}`, estimatePx: 34, group, story: group.story });
+        }
+        if (capped && !expanded.has(group.id)) {
+          next.push({ kind: "more", key: `more:${group.id}`, estimatePx: 30, group, remaining: group.rows.length - rowCap! });
+        }
       }
     }
-  }
-  const { containerRef, pendingProbe, virtualize, virtualizer, scrollMargin } = useActionBoardVirtualList(virtualEntries);
+    return next;
+  }, [groups, grouping, folds, rowCap, expanded, onQuickCreate, adding, library, onCreateSubtask]);
 
   const renderGroupHeader = (group: ListGroup, folded: boolean) => (
     <GroupHeader group={group} folded={folded} scope={scope} onToggle={() => folds.toggle(group)} onOpen={openRow}
@@ -377,80 +379,162 @@ export function ActionBoardList({
       {rowClose.noticeBanner}
       {groups.length === 0 ? <p className="lens-abl-empty">{listFilterActive(filter) ? "No tickets match these filters." : "No tickets."}</p> : null}
       {library && groups.length > 0 && <LibraryColumns />}
-      <div ref={containerRef} className="lens-abl-groups">
-        {pendingProbe ? null : virtualize ? (
-          <div
-            className="lens-abl-virtual"
-            style={{
-              blockSize: virtualizer.getTotalSize(),
-              position: "relative",
-              inlineSize: "100%",
-            }}
-          >
-            {virtualizer.getVirtualItems().map((vRow) => {
-              const entry = virtualEntries[vRow.index];
-              if (!entry) return null;
-              return (
-                <div
-                  key={entry.key}
-                  data-index={vRow.index}
-                  ref={virtualizer.measureElement}
-                  className="lens-abl-group"
-                  data-group={entry.group.id}
-                  data-kind={entry.group.kind}
-                  data-folded={entry.kind === "group-head" && entry.folded ? true : undefined}
-                  style={{
-                    position: "absolute",
-                    insetBlockStart: 0,
-                    insetInlineStart: 0,
-                    inlineSize: "100%",
-                    transform: `translateY(${vRow.start - scrollMargin}px)`,
-                  }}
-                >
-                  {entry.kind === "group-head" ? renderGroupHeader(entry.group, entry.folded)
-                    : entry.kind === "quick-add" && onQuickCreate && adding ? (
-                      <QuickAddForm key={entry.group.id} intent={adding} create={onQuickCreate} onClose={() => setAdding(null)} />
-                    )
-                    : entry.kind === "row" ? <div className="lens-abl-body">{renderListRow(entry.group, entry.item)}</div>
-                    : entry.kind === "add-subtask" ? <div className="lens-abl-body">{renderAddSubtask(entry.story)}</div>
-                    : entry.kind === "more" ? (
-                      <div className="lens-abl-body">
-                        <MoreLine label={`${entry.remaining} more`} onClick={() => setExpanded(current => toggled(current, entry.group.id))} />
-                      </div>
-                    )
-                    : null}
-                </div>
-              );
-            })}
-          </div>
-        ) : groups.map((group) => {
-          const folded = grouping !== "flat" && folds.isFolded(group);
-          const capped = rowCap !== undefined && group.rows.length > rowCap;
-          const shown = capped && !expanded.has(group.id) ? group.rows.slice(0, rowCap) : group.rows;
-          return (
-            <section key={group.id} className="lens-abl-group" data-group={group.id} data-kind={group.kind} data-folded={folded || undefined}>
-              {grouping !== "flat" && renderGroupHeader(group, folded)}
-              {!folded && onQuickCreate && group.status && adding?.target === group.status && (
-                <QuickAddForm key={group.id} intent={adding} create={onQuickCreate} onClose={() => setAdding(null)} />
-              )}
-              {folded ? null : (
-                <div className="lens-abl-body">
-                  {shown.map(item => renderListRow(group, item))}
-                  {group.kind === "story" && group.story && onCreateSubtask ? renderAddSubtask(group.story) : null}
-                  {capped && !expanded.has(group.id) ? (
-                    <MoreLine label={`${group.rows.length - rowCap!} more`} onClick={() => setExpanded(current => toggled(current, group.id))} />
-                  ) : null}
-                </div>
-              )}
-            </section>
-          );
-        })}
-      </div>
+      <VirtualizedActionListGroups
+        virtualEntries={virtualEntries}
+        groups={groups}
+        grouping={grouping}
+        folds={folds}
+        rowCap={rowCap}
+        expanded={expanded}
+        adding={adding}
+        onQuickCreate={onQuickCreate}
+        onCloseAdding={() => setAdding(null)}
+        onCreateSubtask={onCreateSubtask}
+        onExpandGroup={(groupId) => setExpanded(current => toggled(current, groupId))}
+        renderGroupHeader={renderGroupHeader}
+        renderListRow={renderListRow}
+        renderAddSubtask={renderAddSubtask}
+      />
       {rowClose.dialog}
     </div>
   );
   return <ProjectReferenceScope inActionBoard ticketTarget="rail" projectId={scope}>{list}</ProjectReferenceScope>;
 }
+
+const VirtualizedActionListGroups = memo(function VirtualizedActionListGroups<
+  TEntry extends
+    | { kind: "group-head"; key: string; estimatePx: number; group: ListGroup; folded: boolean }
+    | { kind: "quick-add"; key: string; estimatePx: number; group: ListGroup }
+    | { kind: "row"; key: string; estimatePx: number; group: ListGroup; item: ActionItem }
+    | { kind: "add-subtask"; key: string; estimatePx: number; group: ListGroup; story: ActionItem }
+    | { kind: "more"; key: string; estimatePx: number; group: ListGroup; remaining: number },
+>({
+  virtualEntries,
+  groups,
+  grouping,
+  folds,
+  rowCap,
+  expanded,
+  adding,
+  onQuickCreate,
+  onCloseAdding,
+  onCreateSubtask,
+  onExpandGroup,
+  renderGroupHeader,
+  renderListRow,
+  renderAddSubtask,
+}: {
+  virtualEntries: readonly TEntry[];
+  groups: readonly ListGroup[];
+  grouping: ListGrouping;
+  folds: ReturnType<typeof useFolds>;
+  rowCap?: number;
+  expanded: ReadonlySet<string>;
+  adding: BoardIntent | null;
+  onQuickCreate?: QuickCreate;
+  onCloseAdding: () => void;
+  onCreateSubtask?: (story: ActionItem, title: string, intent: BoardIntent) => void | Promise<void>;
+  onExpandGroup: (groupId: string) => void;
+  renderGroupHeader: (group: ListGroup, folded: boolean) => ReactNode;
+  renderListRow: (group: ListGroup, item: ActionItem) => ReactNode;
+  renderAddSubtask: (story: ActionItem) => ReactNode;
+}) {
+  const { containerRef, pendingProbe, virtualize, virtualizer, scrollMargin } =
+    useActionBoardVirtualList(virtualEntries);
+  return (
+    <div ref={containerRef} className="lens-abl-groups">
+      {pendingProbe ? null : virtualize ? (
+        <div
+          className="lens-abl-virtual"
+          style={{
+            blockSize: virtualizer.getTotalSize(),
+            position: "relative",
+            inlineSize: "100%",
+          }}
+        >
+          {virtualizer.getVirtualItems().map((vRow) => {
+            const entry = virtualEntries[vRow.index];
+            if (!entry) return null;
+            return (
+              <div
+                key={entry.key}
+                data-index={vRow.index}
+                ref={virtualizer.measureElement}
+                className="lens-abl-group"
+                data-group={entry.group.id}
+                data-kind={entry.group.kind}
+                data-folded={entry.kind === "group-head" && entry.folded ? true : undefined}
+                style={{
+                  position: "absolute",
+                  insetBlockStart: 0,
+                  insetInlineStart: 0,
+                  inlineSize: "100%",
+                  transform: `translateY(${vRow.start - scrollMargin}px)`,
+                }}
+              >
+                {entry.kind === "group-head" ? renderGroupHeader(entry.group, entry.folded)
+                  : entry.kind === "quick-add" && onQuickCreate && adding ? (
+                    <QuickAddForm key={entry.group.id} intent={adding} create={onQuickCreate} onClose={onCloseAdding} />
+                  )
+                  : entry.kind === "row" ? <div className="lens-abl-body">{renderListRow(entry.group, entry.item)}</div>
+                  : entry.kind === "add-subtask" ? <div className="lens-abl-body">{renderAddSubtask(entry.story)}</div>
+                  : entry.kind === "more" ? (
+                    <div className="lens-abl-body">
+                      <MoreLine label={`${entry.remaining} more`} onClick={() => onExpandGroup(entry.group.id)} />
+                    </div>
+                  )
+                  : null}
+              </div>
+            );
+          })}
+        </div>
+      ) : groups.map((group) => {
+        const folded = grouping !== "flat" && folds.isFolded(group);
+        const capped = rowCap !== undefined && group.rows.length > rowCap;
+        const shown = capped && !expanded.has(group.id) ? group.rows.slice(0, rowCap) : group.rows;
+        return (
+          <section key={group.id} className="lens-abl-group" data-group={group.id} data-kind={group.kind} data-folded={folded || undefined}>
+            {grouping !== "flat" && renderGroupHeader(group, folded)}
+            {!folded && onQuickCreate && group.status && adding?.target === group.status && (
+              <QuickAddForm key={group.id} intent={adding} create={onQuickCreate} onClose={onCloseAdding} />
+            )}
+            {folded ? null : (
+              <div className="lens-abl-body">
+                {shown.map(item => renderListRow(group, item))}
+                {group.kind === "story" && group.story && onCreateSubtask ? renderAddSubtask(group.story) : null}
+                {capped && !expanded.has(group.id) ? (
+                  <MoreLine label={`${group.rows.length - rowCap!} more`} onClick={() => onExpandGroup(group.id)} />
+                ) : null}
+              </div>
+            )}
+          </section>
+        );
+      })}
+    </div>
+  );
+}) as <
+  TEntry extends
+    | { kind: "group-head"; key: string; estimatePx: number; group: ListGroup; folded: boolean }
+    | { kind: "quick-add"; key: string; estimatePx: number; group: ListGroup }
+    | { kind: "row"; key: string; estimatePx: number; group: ListGroup; item: ActionItem }
+    | { kind: "add-subtask"; key: string; estimatePx: number; group: ListGroup; story: ActionItem }
+    | { kind: "more"; key: string; estimatePx: number; group: ListGroup; remaining: number },
+>(props: {
+  virtualEntries: readonly TEntry[];
+  groups: readonly ListGroup[];
+  grouping: ListGrouping;
+  folds: ReturnType<typeof useFolds>;
+  rowCap?: number;
+  expanded: ReadonlySet<string>;
+  adding: BoardIntent | null;
+  onQuickCreate?: QuickCreate;
+  onCloseAdding: () => void;
+  onCreateSubtask?: (story: ActionItem, title: string, intent: BoardIntent) => void | Promise<void>;
+  onExpandGroup: (groupId: string) => void;
+  renderGroupHeader: (group: ListGroup, folded: boolean) => ReactNode;
+  renderListRow: (group: ListGroup, item: ActionItem) => ReactNode;
+  renderAddSubtask: (story: ActionItem) => ReactNode;
+}) => ReactNode;
 
 function toggled(set: ReadonlySet<string>, key: string): ReadonlySet<string> {
   const next = new Set(set);
@@ -476,7 +560,7 @@ function GroupHeader({ group, folded, scope, onToggle, onOpen, quickAdd, groupin
     : group.priority ? <PriorityGlyph priority={group.priority} />
     : group.assignee ? <Identicon seed={isPersonAssignee(group.assignee) ? "You" : group.assignee} className="lens-abl-av" />
     : <span className="lens-abl-av lens-abl-av-none" aria-hidden="true" />;
-  // T-981 r2.1: an owner group reads by name; an unknown agent shows its id only on hover.
+  // an owner group reads by name; an unknown agent shows its id only on hover.
   const owner = group.kind === "assignee" && group.assignee && !isPersonAssignee(group.assignee)
     ? ownerDisplay(group.rows[0]?.egregoreProjectId ?? scope, group.assignee) : null;
   const label = <span className="lens-abl-gn" title={owner?.title ?? group.label}>{group.label}</span>;
@@ -628,7 +712,7 @@ export function Pie({ done, total }: { done: number; total: number }) {
 /**
  * The quick pills (C-097: All with its count, Need you, In review, Blocked,
  * Stale) and the filters. "tab": a filter chip per field; "toolbar" (the
- * project toolbar, v27): one Filter menu holding every field; "widget": pills only.
+ * project toolbar): one Filter menu holding every field; "widget": pills only.
  */
 export function SummaryAndFilters({ counts, filter, setFilter, items, variant }: {
   counts: ReturnType<typeof summaryCounts>;
@@ -644,7 +728,7 @@ export function SummaryAndFilters({ counts, filter, setFilter, items, variant }:
     </Button>
   );
   const options = useMemo(() => filterOptions(items), [items]);
-  // T-981 r2.1: an owner filter value (a stored id) reads by name.
+  // an owner filter value (a stored id) reads by name.
   const ownerDisplay = useTicketOwnerDisplay();
   const ownerName = (value: string) => ownerDisplay(items.find((item) => item.assignee.id === value || item.activeReview?.reviewerId === value)?.egregoreProjectId, value).name;
   const signals: ReadonlyArray<{ key: SummaryFilter; n: number; word: string; pill: ReactNode }> = [
@@ -653,7 +737,7 @@ export function SummaryAndFilters({ counts, filter, setFilter, items, variant }:
     { key: "blocked", n: counts.blocked, word: "blocked", pill: chip("blocked", <Ban aria-hidden="true" className="lens-abl-i" />, counts.blocked, "blocked", "lens-abl-s-blk") },
     { key: "stale", n: counts.stale, word: "stale", pill: chip("stale", <Clock aria-hidden="true" className="lens-abl-i" />, counts.stale, "stale", "lens-abl-s-stale") },
   ];
-  // The toolbar keeps its pills on one row: those that do not fit fold into Filter (v27, gate 2).
+  // The toolbar keeps its pills on one row: those that do not fit fold into Filter (gate 2).
   const fold = usePillFold(variant === "toolbar", signals.length);
   const folded = signals.slice(fold.shown);
   const quick = folded.map(({ key, n, word }) => ({
@@ -744,14 +828,19 @@ function usePillFold(enabled: boolean, total: number) {
     // The group never gets narrower than All, Filter and Clear: the toolbar
     // wraps what comes after it instead (gate 2 round 1, fix A: Filter sat under Ideas).
     // Set before reading the width, which then already honours it.
-    if (always) el.style.setProperty("--abl-fold-min", `${Math.ceil(always)}px`);
+    if (always) {
+      const nextMin = `${Math.ceil(always)}px`;
+      if (el.style.getPropertyValue("--abl-fold-min") !== nextMin) {
+        el.style.setProperty("--abl-fold-min", nextMin);
+      }
+    }
     const available = el.clientWidth;
     if (!available) return;
     const keys = ["you", "review", "blocked", "stale"].slice(0, total);
     const next = pillsThatFit(available, always, gap, keys.map((key) => widths.current.get(key) ?? 0));
     setShown((current) => (current === next ? current : next));
   }, [enabled, total]);
-  useLayoutEffect(measure);
+  useLayoutEffect(measure, [measure]);
   useEffect(() => {
     const el = box.current;
     if (!enabled || !el || typeof ResizeObserver === "undefined") return;
@@ -765,7 +854,7 @@ function usePillFold(enabled: boolean, total: number) {
 type FilterMenuProps =
   | { all?: false; label: string; icon: ReactNode; values: readonly string[]; name(value: string): string; chosen: ReadonlySet<string>; onChange(next: ReadonlySet<string>): void }
   | { all: true; label: string; icon: ReactNode; filter: ListFilter; options: ReturnType<typeof filterOptions>; setFilter(next: ListFilter): void;
-      /** An owner value (a stored id) as it reads (T-981 r2.1). */
+      /** An owner value (a stored id) as it reads. */
       ownerName?(value: string): string;
       /** Quick pills that did not fit the toolbar's row, offered here instead. */
       quick?: ReadonlyArray<{ key: string; label: string; checked: boolean; select(): void }> };
@@ -923,7 +1012,7 @@ const ListRow = memo(function ListRow({
   });
   const open = (event: ReactMouseEvent<HTMLElement>) => {
     // The second click of a double-click opens nothing here: the double-click
-    // opens the dialog (v27 C-118).
+    // opens the dialog (C-118).
     if (isRepeatTicketClick(event)) return;
     if ((event.target as Element).closest("button, a, input, [role='menu']")) return;
     if (pick) pick.onToggle();
@@ -1042,12 +1131,12 @@ export function Owner({ item, reviewing, library }: { item: ActionItem; reviewin
       </span>
     );
   }
-  // T-1297 / D6: when an active review round links a reviewer via `reviewed_by`,
+  // D6: when an active review round links a reviewer via `reviewed_by`,
   // project that reviewer separately from the builder (`assignee`).
   const reviewerBadge = linkedReviewer ? <LinkedReviewer reviewer={linkedReviewer} /> : null;
   if (!id && reviewerBadge) return reviewerBadge;
   const you = isPersonAssignee(id);
-  // T-981 r2.1: an agent owner reads by name; an unknown agent shows its id only on hover.
+  // an agent owner reads by name; an unknown agent shows its id only on hover.
   const shown = you ? null : ownerDisplay(item.egregoreProjectId, id);
   const name = you ? "you" : shown!.name;
   const hover = you ? name : shown!.title;

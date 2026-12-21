@@ -1,5 +1,5 @@
 /* Session brief — layout-only feature CSS, ONE-TO-ONE with the wire
-   (internal/design/session-brief-core.html). Interactive/visual atoms come
+   (the design notes). Interactive/visual atoms come
    from primitives: TabStrip, Meter, Disclosure, Chip, Button, Input,
    EmptyState. This file owns arrangement: hero grid, single-row ctxbar,
    LATEST REPLY tray, artifact cards, krow rows (86px k column), skill list,
@@ -171,7 +171,7 @@
     flex: 1;
   }
 
-  /* --- Live turn card above tabs (v23 A-156, A-157, A-158) ----------------- */
+  /* --- Live turn card above tabs (A-156, A-157, A-158) ----------------- */
   .lens-brief-live-card {
     flex: none;
     display: flex;
@@ -491,7 +491,7 @@
     /* steps(), not smooth interpolation: a continuous opacity tween forces a
      * compositor frame every vsync FOREVER (~40fps at idle, measured) — the
      * page never idles, and under software GL that snowballed to ~10 cores
-     * (2026-07-10). Discrete steps produce a handful of frames per cycle. */
+     *. Discrete steps produce a handful of frames per cycle. */
     animation: lens-brief-pulse 1.6s steps(2, jump-none) infinite;
   }
   @keyframes lens-brief-pulse {
@@ -953,7 +953,7 @@
   }
 
   /* Draft chats (no session minted yet): the brief renders a single quiet
-     line, not a populated scaffold (Owner 2026-07-05). */
+     line, not a populated scaffold. */
   .lens-brief-blank {
     flex: 1 1 auto;
     display: flex;

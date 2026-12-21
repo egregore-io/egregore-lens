@@ -1,7 +1,7 @@
-// Shared Peek Protocol Host Card (T-1739).
+// Shared Peek Protocol Host Card.
 // Renders both "description" (host-drawn validated sections) and "custom" (plugin Body
 // inside a crash-isolated ErrorBoundary) modes inside the single PeekShell frame,
-// reusing T-1740's ThemeScope and ProjectThemeScope for isolated theme scoping.
+// reusing 's ThemeScope and ProjectThemeScope for isolated theme scoping.
 import {
   Component,
   useCallback,

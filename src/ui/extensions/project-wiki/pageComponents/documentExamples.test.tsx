@@ -6,7 +6,7 @@ import { parsePage } from "../pageFormat/parse";
 import { createPageComponentRegistry, PageComponentRegistryProvider } from "./registry";
 import { registerDocumentExamples } from "./documentExamples";
 
-const map = '<Nexus.IdentityMap example={"Timber"} sessions={["Session A","Session B"]} />';
+const map = '<Nexus.IdentityMap example={"Tech"} sessions={["Session A","Session B"]} />';
 const steps = '<NerveCenter.Steps items={\n [["Open a page","Find the author."],\n["Change sessions","Reopen the page."]]\n} />';
 const ref = '<NerveCenter.Reference title={"T-1333 Design Delta"} section={"Plans"} />';
 const header = "---\nexample: true\nplugins: [NerveCenter, Nexus]\n---\n";
@@ -26,7 +26,7 @@ function draw(source: string, frontmatter = header, mode: "read" | "edit" = "rea
 
 it.each(["read","edit"] as const)("renders only static, accessible example data in %s mode", mode => {
   const root = draw([map, steps, ref].join("\n\n"), header, mode);
-  expect(screen.getByRole("group").textContent).toBe("Session AClaudeTimberSession BCodex");
+  expect(screen.getByRole("group").textContent).toBe("Session AClaudeTechSession BCodex");
   expect(screen.getAllByRole("listitem")).toHaveLength(2);
   expect(screen.getByText("Open a page")).toBeTruthy();
   expect(screen.getByText("Plans · T-1333")).toBeTruthy();
@@ -53,11 +53,11 @@ it("keeps JSON-escaped values literal, even with braces and angle brackets", () 
 
 it("refuses attributes outside the strict JSON grammar", () => {
   for (const source of [
-    map.replace('{"Timber"}', 'run()'), map.replace('{"Timber"}', '{run()}'),
-    map.replace('{"Timber"}', '{"Timber" + "Other"}'), map.replace('{"Timber"}', '"Timber"'),
-    map.replace('{"Timber"}', '{false}'), map.replace('/>', 'extra={"x"} />'),
+    map.replace('{"Tech"}', 'run()'), map.replace('{"Tech"}', '{run()}'),
+    map.replace('{"Tech"}', '{"Tech" + "Other"}'), map.replace('{"Tech"}', '"Tech"'),
+    map.replace('{"Tech"}', '{false}'), map.replace('/>', 'extra={"x"} />'),
     map.replace("sessions=", 'example={"Other"} sessions='), map.replace('/>', '></Nexus.IdentityMap>'),
-    map + " text", map.replace('{"Timber"}', '{"' + "🌕".repeat(4100) + '"}'),
+    map + " text", map.replace('{"Tech"}', '{"' + "🌕".repeat(4100) + '"}'),
     '<NerveCenter.Steps items={["text",alert(1)]} />',
   ]) {
     const {errors, page} = parsePage(header + source);
@@ -73,14 +73,14 @@ it("contains malformed shapes, invalid scalar values and overlong content locall
   for (const source of [
     items([]), items([["Title"]]), items([["Title", "  "]]), items([["a", "b", "c"]]),
     items([["a".repeat(121), "b"]]), items([["a", "b".repeat(1025)]]), items(Array(33).fill(["a","b"])),
-    map.replace("Timber", "x".repeat(81)), map.replace(',"Session B"', ""),
+    map.replace("Tech", "x".repeat(81)), map.replace(',"Session B"', ""),
     map.replace('"Session B"', "null"), map.replace("Session B", "\\udfff"),
     ref.replace("Plans", "\\ud800"), ref.replace("Plans", "\\n"), ref.replace("Plans", "a".repeat(81)),
     ref.replace("T-1333", "x".repeat(241)),
   ]) {
     expect(draw(source).querySelector(".nerve-document-example-invalid")).toBeTruthy();
   }
-  expect(draw(map.replace("Timber", "🌕".repeat(80))).querySelector('[role="group"]')).toBeTruthy();
+  expect(draw(map.replace("Tech", "🌕".repeat(80))).querySelector('[role="group"]')).toBeTruthy();
 });
 
 it("preserves existing registrations and tears down its own definitions", () => {

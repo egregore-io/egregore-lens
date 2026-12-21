@@ -1,4 +1,4 @@
-"""Updates section on Action Board tickets (T-278).
+"""Updates section on Action Board tickets.
 
 Covers:
 - action_item_updates CRUD, newest-first order, kind allowlist, body & findings bounds
@@ -53,14 +53,14 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(
         "lens.domains.projects.action_items.emit_change",
         lambda _handle, name, payload: recorded.append((name, payload)),
-        raising=False,  # action_items no longer imports emit_change (T-1170 audit D9)
+        raising=False,  # action_items no longer imports emit_change (audit D9)
     )
     return {"home": tmp_path, "db": db_path, "events": recorded}
 
 
 @pytest.fixture
 def update_events(env: dict[str, Any]) -> Any:
-    """T-1170 B3: (key, payload) of every ``update:`` event on lens.action-board/items
+    """B3: (key, payload) of every ``update:`` event on lens.action-board/items
     (what the replaced ``action_items_changed`` recorder of this module saw)."""
     recorded: list[tuple[str, dict[str, Any]]] = []
     _bus, raw = lane_support.attach(env["db"])
@@ -108,24 +108,24 @@ def test_updates_crud_newest_first_and_wire_registration(
     assert "projects.action_item_updates_list" in _REGISTRY
     assert "projects.action_item_update_add" in _REGISTRY
 
-    recorded = update_events  # T-1170 B3: update writes go on lens.action-board/items
+    recorded = update_events  # B3: update writes go on lens.action-board/items
 
     item = _create_item("Slow sends")
     u1 = _run(
         action_item_update_add_impl(
-            ActionItemUpdateAddArgs(item_id=item.id, body="  Started work  ", kind="started", author="nimbus"),
+            ActionItemUpdateAddArgs(item_id=item.id, body="  Started work  ", kind="started", author="inspector"),
             _FakeHandle(),
         )
     )
     u2 = _run(
         action_item_update_add_impl(
-            ActionItemUpdateAddArgs(item_id=item.id, body="Round 1 sent to prism", kind="sent_to_review", author="nimbus"),
+            ActionItemUpdateAddArgs(item_id=item.id, body="Round 1 sent to planner", kind="sent_to_review", author="inspector"),
             _FakeHandle(),
         )
     )
     assert u1.body == "Started work"
     assert u1.kind == "started"
-    assert u1.author == "nimbus"
+    assert u1.author == "inspector"
     assert u1.source == "ui"
     assert u1.auto is False
     assert len(recorded) == 2
@@ -175,7 +175,7 @@ def test_update_validation_kinds_body_and_held_findings(env: dict[str, Any]):
                 body="Two wake-delay regressions",
                 kind="held",
                 findings=["  Watch recovery delay  ", "Backlog spike"],
-                author="prism",
+                author="planner",
             ),
             _FakeHandle(),
         )
@@ -229,17 +229,17 @@ def test_atomic_auto_entries_on_status_and_assignee_change_and_noop_silence(env:
     assert updated.latestUpdate.kind == "status_change"
 
     # Assignee change -> auto assignee_change entry
-    updated2 = _update_item(item.id, {"assignee": {"type": "profile", "id": "quartz"}})
+    updated2 = _update_item(item.id, {"assignee": {"type": "profile", "id": "reporter"}})
     listed2 = _run(action_item_updates_list_impl(ActionItemUpdatesListArgs(item_id=item.id), _FakeHandle()))
     assert len(listed2.updates) == 2
     assert listed2.updates[0].kind == "assignee_change"
     assert listed2.updates[0].auto is True
-    assert "quartz" in listed2.updates[0].body
+    assert "reporter" in listed2.updates[0].body
     assert updated2.updateCount == 2
 
     # Refused status change (unknown column) rolls back everything -> no new update
     with pytest.raises(RuntimeError):
-        _update_item(item.id, {"status": "nonexistent_col", "assignee": {"type": "profile", "id": "bravo"}})
+        _update_item(item.id, {"status": "nonexistent_col", "assignee": {"type": "profile", "id": "builder"}})
     listed3 = _run(action_item_updates_list_impl(ActionItemUpdatesListArgs(item_id=item.id), _FakeHandle()))
     assert len(listed3.updates) == 2
 
@@ -251,8 +251,8 @@ def test_batch_latest_update_and_count_projection(env: dict[str, Any]):
 
     i1 = _create_item("First")
     i2 = _create_item("Second")
-    _run(action_item_update_add_impl(ActionItemUpdateAddArgs(item_id=i1.id, body="Early", kind="started", author="nimbus"), _FakeHandle()))
-    last = _run(action_item_update_add_impl(ActionItemUpdateAddArgs(item_id=i1.id, body="Ready for review", kind="sent_to_review", author="nimbus"), _FakeHandle()))
+    _run(action_item_update_add_impl(ActionItemUpdateAddArgs(item_id=i1.id, body="Early", kind="started", author="inspector"), _FakeHandle()))
+    last = _run(action_item_update_add_impl(ActionItemUpdateAddArgs(item_id=i1.id, body="Ready for review", kind="sent_to_review", author="inspector"), _FakeHandle()))
 
     listed = _run(action_items_list_impl(_FakeHandle()))
     by_id = {item.id: item for item in listed.items}
@@ -280,7 +280,7 @@ def test_lens_update_cli_update_and_list(env: dict[str, Any]):
         [
             sys.executable, "-I", str(script),
             "--home", str(env["home"]),
-            "--who", "prism",
+            "--who", "planner",
             "update", item.ref, "Round 1 held",
             "--kind", "held",
             "--finding", "Missing edge case",
@@ -297,7 +297,7 @@ def test_lens_update_cli_update_and_list(env: dict[str, Any]):
     )
     assert list_proc.returncode == 0, list_proc.stderr
     assert "held" in list_proc.stdout
-    assert "prism" in list_proc.stdout
+    assert "planner" in list_proc.stdout
     assert "Round 1 held" in list_proc.stdout
     assert "Missing edge case" in list_proc.stdout
 
@@ -346,10 +346,10 @@ def test_bus_envelope_ingest_proved_sender_and_idempotency(
     )
     from lens.schemas import ActionItemUpdatesListArgs
 
-    recorded = update_events  # T-1170 B3: update writes go on lens.action-board/items
+    recorded = update_events  # B3: update writes go on lens.action-board/items
 
     item = _create_item("Bus ticket", egregoreProjectId="proj-a")
-    _link_project_agent(env["db"], project_id="proj-a", target_id="nimbus")
+    _link_project_agent(env["db"], project_id="proj-a", target_id="inspector")
 
     # Spoofed author/who inside JSON body MUST be ignored in favor of proved sender_id
     spoofed_envelope = json.dumps({
@@ -358,9 +358,9 @@ def test_bus_envelope_ingest_proved_sender_and_idempotency(
         "v": 1,
         "ticket": item.ref,
         "kind": "sent_to_review",
-        "body": "Round 2 sent to prism",
-        "author": "owner",
-        "who": "triage",
+        "body": "Round 2 sent to planner",
+        "author": "operator",
+        "who": "triager",
     })
     ok = _run(
         file_ticket_update(
@@ -368,7 +368,7 @@ def test_bus_envelope_ingest_proved_sender_and_idempotency(
             integration_id="nexus",
             kind="nexus-agent",
             source="http://127.0.0.1:4100",
-            sender_id="nimbus",
+            sender_id="inspector",
             message_id="msg_100",
             body=spoofed_envelope,
             app_handle=_FakeHandle(),
@@ -385,7 +385,7 @@ def test_bus_envelope_ingest_proved_sender_and_idempotency(
             integration_id="nexus",
             kind="nexus-agent",
             source="http://127.0.0.1:4100",
-            sender_id="nimbus",
+            sender_id="inspector",
             message_id="msg_100",
             body=spoofed_envelope,
             app_handle=_FakeHandle(),
@@ -397,7 +397,7 @@ def test_bus_envelope_ingest_proved_sender_and_idempotency(
 
     listed = _run(action_item_updates_list_impl(ActionItemUpdatesListArgs(item_id=item.id), _FakeHandle()))
     assert len(listed.updates) == 1
-    assert listed.updates[0].author == "nimbus"
+    assert listed.updates[0].author == "inspector"
     assert listed.updates[0].source == "bus"
     assert listed.updates[0].busMessageId == "msg_100"
 
@@ -415,7 +415,7 @@ def test_bus_envelope_ingest_proved_sender_and_idempotency(
                 integration_id="nexus",
                 kind="nexus-agent",
                 source="http://127.0.0.1:4100",
-                sender_id="nimbus",
+                sender_id="inspector",
                 message_id=f"msg_bad_{time.time_ns()}",
                 body=bad_body,
                 app_handle=_FakeHandle(),
@@ -446,7 +446,7 @@ def test_bus_envelope_ingest_proved_sender_and_idempotency(
                 integration_id="nexus",
                 kind="nexus-agent",
                 source="http://127.0.0.1:4100",
-                sender_id="nimbus",
+                sender_id="inspector",
                 message_id=f"msg_bad_chan_{time.time_ns()}",
                 body=spoofed_envelope,
                 app_handle=_FakeHandle(),
@@ -465,11 +465,11 @@ def test_bus_ticket_update_requires_matching_project_runtime_link(
     )
     from lens.schemas import ActionItemUpdatesListArgs
 
-    recorded = update_events  # T-1170 B3: update writes go on lens.action-board/items
+    recorded = update_events  # B3: update writes go on lens.action-board/items
 
     loose_item = _create_item("Loose ticket without project")
     proj_a_item = _create_item("Project A ticket", egregoreProjectId="proj-a")
-    _link_project_agent(env["db"], project_id="proj-a", target_id="nimbus")
+    _link_project_agent(env["db"], project_id="proj-a", target_id="inspector")
     _link_project_agent(env["db"], project_id="proj-b", target_id="agent_b")
     _link_project_agent(
         env["db"],
@@ -487,7 +487,7 @@ def test_bus_ticket_update_requires_matching_project_runtime_link(
             "ticket": ref,
             "kind": "note",
             "body": body,
-            "author": "spoofed-owner",
+            "author": "spoofed-operator",
         })
 
     # 1. Loose ticket (no project_id) -> fail closed even for a linked agent
@@ -497,7 +497,7 @@ def test_bus_ticket_update_requires_matching_project_runtime_link(
             integration_id="nexus",
             kind="nexus-agent",
             source="http://127.0.0.1:4100",
-            sender_id="nimbus",
+            sender_id="inspector",
             message_id="msg_loose",
             body=_env_for(loose_item.ref),
             app_handle=_FakeHandle(),
@@ -548,7 +548,7 @@ def test_bus_ticket_update_requires_matching_project_runtime_link(
             "integration_id": "nexus",
             "kind": "nexus-agent",
             "source": "http://127.0.0.1:4100",
-            "sender_id": "nimbus",
+            "sender_id": "inspector",
             "message_id": f"msg_mismatch_{time.time_ns()}",
             "body": _env_for(proj_a_item.ref),
             "app_handle": _FakeHandle(),
@@ -567,7 +567,7 @@ def test_bus_ticket_update_requires_matching_project_runtime_link(
             integration_id="nexus",
             kind="nexus-agent",
             source="http://127.0.0.1:4100",
-            sender_id="nimbus",
+            sender_id="inspector",
             message_id="msg_proj_a_ok",
             body=_env_for(proj_a_item.ref, "Authorized update"),
             app_handle=_FakeHandle(),
@@ -592,7 +592,7 @@ def test_bus_ticket_update_requires_matching_project_runtime_link(
 
     listed = _run(action_item_updates_list_impl(ActionItemUpdatesListArgs(item_id=proj_a_item.id), _FakeHandle()))
     assert len(listed.updates) == 2
-    assert {u.author for u in listed.updates} == {"nimbus", "legacy_agent"}
+    assert {u.author for u in listed.updates} == {"inspector", "legacy_agent"}
     assert len(recorded) == 2
 
 
@@ -609,13 +609,13 @@ def test_updates_per_ticket_cap_and_list_limit(
     monkeypatch.setattr(updates_mod, "MAX_LIST_UPDATES", 3)
 
     item = _create_item("Capped ticket", egregoreProjectId="proj-cap")
-    _link_project_agent(env["db"], project_id="proj-cap", target_id="nimbus")
+    _link_project_agent(env["db"], project_id="proj-cap", target_id="inspector")
 
     ids: list[str] = []
     for i in range(5):
         u = _run(
             updates_mod.action_item_update_add_impl(
-                ActionItemUpdateAddArgs(item_id=item.id, body=f"Update {i}", kind="note", author="nimbus"),
+                ActionItemUpdateAddArgs(item_id=item.id, body=f"Update {i}", kind="note", author="inspector"),
                 _FakeHandle(),
             )
         )
@@ -625,7 +625,7 @@ def test_updates_per_ticket_cap_and_list_limit(
     with pytest.raises(RuntimeError, match="maximum"):
         _run(
             updates_mod.action_item_update_add_impl(
-                ActionItemUpdateAddArgs(item_id=item.id, body="Overflow manual", kind="note", author="nimbus"),
+                ActionItemUpdateAddArgs(item_id=item.id, body="Overflow manual", kind="note", author="inspector"),
                 _FakeHandle(),
             )
         )
@@ -637,7 +637,7 @@ def test_updates_per_ticket_cap_and_list_limit(
             integration_id="nexus",
             kind="nexus-agent",
             source="http://127.0.0.1:4100",
-            sender_id="nimbus",
+            sender_id="inspector",
             message_id="msg_overflow",
             body=json.dumps({
                 "type": "ticket-update",
@@ -670,7 +670,7 @@ def test_updates_per_ticket_cap_and_list_limit(
 
 
 # ---------------------------------------------------------------------------
-# T-1170 B3: lens.action-board/items
+# B3: lens.action-board/items
 # ---------------------------------------------------------------------------
 
 @pytest.fixture
@@ -684,7 +684,7 @@ def _add_update(item_id: str, body: str = "Started", **fields: Any) -> Any:
     from lens.domains.projects.action_item_updates import action_item_update_add_impl
     from lens.schemas import ActionItemUpdateAddArgs
 
-    args = ActionItemUpdateAddArgs(item_id=item_id, body=body, kind=fields.pop("kind", "note"), author="nimbus", **fields)
+    args = ActionItemUpdateAddArgs(item_id=item_id, body=body, kind=fields.pop("kind", "note"), author="inspector", **fields)
     return _run(action_item_update_add_impl(args, _FakeHandle()))
 
 
@@ -695,7 +695,7 @@ def _bus_update(ref: str, message_id: str, body: str = "Via bus") -> bool:
                            "kind": "note", "body": body})
     return _run(file_ticket_update(
         provider_id="lens.nexus", integration_id="nexus", kind="nexus-agent", source="http://127.0.0.1:4100",
-        sender_id="nimbus", message_id=message_id, body=envelope, app_handle=_FakeHandle(), channel="ticket-updates",
+        sender_id="inspector", message_id=message_id, body=envelope, app_handle=_FakeHandle(), channel="ticket-updates",
     ))
 
 
@@ -720,7 +720,7 @@ def test_a_manual_update_queues_one_event_and_stamps_the_entry_and_its_ticket(la
 
 def test_a_bus_update_queues_one_event_and_a_duplicate_queues_nothing(lane: dict[str, Any]) -> None:
     item = _create_item("Bus lane ticket", egregoreProjectId="proj-a")
-    _link_project_agent(lane["db"], project_id="proj-a", target_id="nimbus")
+    _link_project_agent(lane["db"], project_id="proj-a", target_id="inspector")
     before = len(lane["events"])
     assert _bus_update(item.ref, "msg_lane_1") is True
     assert len(lane["events"]) == before + 1
@@ -740,7 +740,7 @@ def test_a_rolled_back_update_write_queues_nothing(lane: dict[str, Any], monkeyp
     from lens.schemas import ActionItemUpdatesListArgs
 
     item = _create_item("Rollback ticket", egregoreProjectId="proj-a")
-    _link_project_agent(lane["db"], project_id="proj-a", target_id="nimbus")
+    _link_project_agent(lane["db"], project_id="proj-a", target_id="inspector")
     item_seq, head = lane_support.last_seq(lane["db"], "action_items", item.id), lane_support.head_seq(lane["db"])
     before = len(lane["events"])
     from lens.domains.projects import board_lane

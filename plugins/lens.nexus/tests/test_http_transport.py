@@ -47,7 +47,7 @@ async def test_anonymous_read_strips_identity_and_missing_write_auth_fails_close
         auth=NexusAuth(bearer="token", gateway="http://127.0.0.1:4551"),
         client_transport=httpx.MockTransport(handler),
     )
-    await transport.get("/api/v1/dms/Bravo/history", anonymous=True)
+    await transport.get("/api/v1/dms/Clerk/history", anonymous=True)
     assert "authorization" not in requests[0].headers
 
     unauthenticated = HttpTransport(

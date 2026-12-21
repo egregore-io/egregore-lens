@@ -106,9 +106,9 @@ describe("a click on a row", () => {
   });
 
   it("routes owner clicks through the project's person peek without opening the ticket", () => {
-    render(<Tab items={[ticket("todo", { assignee: { type: "profile", id: "nimbus" } })]} />);
-    fireEvent.click(screen.getByTitle("Owner: nimbus"));
-    expect(openedPerson).toHaveBeenCalledWith({ name: "nimbus", role: "Owner of this task", projectId: "p1" });
+    render(<Tab items={[ticket("todo", { assignee: { type: "profile", id: "navigator" } })]} />);
+    fireEvent.click(screen.getByTitle("Owner: navigator"));
+    expect(openedPerson).toHaveBeenCalledWith({ name: "navigator", role: "Owner of this task", projectId: "p1" });
     expect(openInRail).not.toHaveBeenCalled();
   });
 
@@ -189,7 +189,7 @@ describe("the summary strip and groups", () => {
       const startsAt = new Date(windowStart).getTime();
       vi.setSystemTime(startsAt - 60_000);
       const install = ticket("todo", {
-        assignee: { type: "user", id: "owner" },
+        assignee: { type: "user", id: "operator" },
         description: "**Now:** Install the package.",
         scheduledStart: windowStart,
         metadata: {
@@ -244,9 +244,9 @@ describe("the summary strip and groups", () => {
 
   it("counts from the data, filters on a chip, and marks the waiting ticket in its own status", () => {
     const items = [
-      ticket("in_review", { title: "Mine", assignee: { type: "user", id: "owner" }, description: "**Now:** Install r9d: passed prism",
-        latestUpdate: { id: "u1", kind: "progress", body: "2026-11-25 18:22 PHT — **Install r9d**: passed prism", author: "prism", auto: false, createdAt: NOW } } as never),
-      ticket("in_review", { title: "Prism's", assignee: { type: "user", id: "prism" } }),
+      ticket("in_review", { title: "Mine", assignee: { type: "user", id: "operator" }, description: "**Now:** Install r9d: passed peer",
+        latestUpdate: { id: "u1", kind: "progress", body: "2026-11-25 18:22 PHT — **Install r9d**: passed peer", author: "peer", auto: false, createdAt: NOW } } as never),
+      ticket("in_review", { title: "Peer's", assignee: { type: "user", id: "peer" } }),
       ticket("blocked", { title: "Stuck" }),
       ticket("in_progress", { title: "Old", statusChangedAt: NOW - 3 * 86_400_000 }),
     ];
@@ -262,7 +262,7 @@ describe("the summary strip and groups", () => {
     expect(within(mine).getByText("YOU")).toBeTruthy();
     expect(document.querySelector(".lens-abl-l2")).toBeNull();
     // The reviewer is the owner with the eye.
-    expect(screen.getByRole("button", { name: "Open T-2 Prism's" }).querySelector(".lens-abl-rv")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Open T-2 Peer's" }).querySelector(".lens-abl-rv")).toBeTruthy();
     // The amber age.
     expect(screen.getByRole("button", { name: "Open T-4 Old" }).querySelector(".lens-abl-age")!.getAttribute("data-stale")).toBe("true");
     fireEvent.click(chip("blocked"));
@@ -283,10 +283,10 @@ describe("the summary strip and groups", () => {
   });
 
   it("regroups by assignee: the person first, each owner's load", () => {
-    const items = [ticket("in_progress", { assignee: { type: "user", id: "pulse" } }), ticket("todo", { assignee: { type: "user", id: "owner" } })];
+    const items = [ticket("in_progress", { assignee: { type: "user", id: "pilot" } }), ticket("todo", { assignee: { type: "user", id: "operator" } })];
     render(<Tab items={items} grouping="assignee" />);
     const names = Array.from(document.querySelectorAll(".lens-abl-gn"), (node) => node.textContent);
-    expect(names).toEqual(["You", "pulse"]);
+    expect(names).toEqual(["You", "pilot"]);
   });
 });
 

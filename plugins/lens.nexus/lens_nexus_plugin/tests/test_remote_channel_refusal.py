@@ -1,4 +1,4 @@
-"""T-1000: a control-lane 403 keeps the Gateway's typed reason (create channel with a remote member)."""
+"""a control-lane 403 keeps the Gateway's typed reason (create channel with a remote member)."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ import pytest
 from lens.plugin import PluginCommandError
 from lens_nexus_plugin.backend import NexusBackend
 
-PEER_REASON = "peer pop-os requires an owner link to modify thread membership"
+PEER_REASON = "peer workstation requires an owner link to modify thread membership"
 
 
 @pytest.mark.asyncio
@@ -39,7 +39,7 @@ async def test_create_thread_403_surfaces_gateway_reason(monkeypatch, tmp_path):
 
     async def _fake_ipc(**_kwargs):
         return daemon_ipc.DaemonOperatorToken(
-            token="nx_op_test", daemon_boot_id="boot-test", name="Owner", project="default"
+            token="nx_op_test", daemon_boot_id="boot-test", name="Overseer", project="default"
         )
 
     monkeypatch.setattr(daemon_ipc, "fetch_operator_token", _fake_ipc)
@@ -81,10 +81,10 @@ async def test_create_thread_403_surfaces_gateway_reason(monkeypatch, tmp_path):
     status = await backend.status(NexusEmptyArgs(), handle)
     assert status.connected and status.write_authenticated
 
-    args = NexusCreateThreadArgs(name="with-brim", members=["indigo", "Brim@peer-fresh"], expectedGatewayUrl=gateway)
+    args = NexusCreateThreadArgs(name="with-brim", members=["lookout", "Brim@peer-fresh"], expectedGatewayUrl=gateway)
     with pytest.raises(PluginCommandError) as refused:
         await backend.create_thread(args, handle)
-    assert thread_posts == [{"name": "with-brim", "members": ["indigo", "Brim@peer-fresh"]}]
+    assert thread_posts == [{"name": "with-brim", "members": ["lookout", "Brim@peer-fresh"]}]
     assert str(refused.value) == PEER_REASON
     assert refused.value.kind == "user"
     assert getattr(refused.value, "status_code", None) == 403

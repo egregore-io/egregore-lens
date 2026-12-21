@@ -1,4 +1,4 @@
-// What each kind's peek shows, from real data only (Owner 2026-11-25):
+// What each kind's peek shows, from real data only:
 // ticket = ring, number, state, age, the full title, the assignee, and the
 // description as the card draws it (capped, fading); decision = mark, title,
 // context, state, the chosen option and who answered (or the options and the
@@ -150,7 +150,7 @@ export default function PeekCard(props: CardProps) {
     );
   }
   if (target.kind === "scoped") {
-    // Dispatch once (T-1739): if the owning plugin bound a shared peek protocol provider for this
+    // Dispatch once: if the owning plugin bound a shared peek protocol provider for this
     // reference kind, dispatch exclusively through it (null/denied/error ends the visit cleanly).
     const parsedOwner = parseScopedReferenceKindOwner(target.reference.kind);
     const protocolOwner = parsedOwner
@@ -647,7 +647,7 @@ function TicketBody({ alias, task, ...props }: CardProps & { alias: string; task
   const stage = ticketStage(task);
   const closed = stage === "done" || stage === "cancelled";
   const owner = task.assignee?.id?.trim() ?? "";
-  // T-981 r2.1: the owner reads by name through the one owner resolver; an unknown agent's id only on hover.
+  // the owner reads by name through the one owner resolver; an unknown agent's id only on hover.
   const shownOwner = useTicketOwnerDisplay()(scope || null, owner);
   const priority = task.priority && task.priority !== "none" ? task.priority : null;
   const description = typeof task.description === "string" ? task.description : "";

@@ -234,8 +234,8 @@ export function ActionDetail({
   /** Opened from outside Action Board (so chips inside stay in popup mode). */
   outsideBoard?: boolean;
   /**
-   * The ticket's sections built elsewhere, in Owner's order: Description,
-   * Subtasks, Documents, Related, Updates, Discussion (2026-11-25). Documents,
+   * The ticket's sections built elsewhere, in Operator's order: Description,
+   * Subtasks, Documents, Related, Updates, Discussion. Documents,
    * Related and Updates are separate builds: each has its slot here, empty
    * until it exists.
    */
@@ -305,8 +305,8 @@ export function ActionDetail({
 }) {
   const inline = placement !== "companion";
   const showHeading = placement === "companion" || placement === "page";
-  // Edit makes the card's own text editable where it stands (Owner
-  // 2026-11-25); the full form, with the rarely used fields, is one click
+  // Edit makes the card's own text editable where it stands (Operator
+  // context); the full form, with the rarely used fields, is one click
   // further ("More fields").
   const [fullForm, setFullForm] = useState(false);
   if (!editing && fullForm) setFullForm(false);
@@ -375,7 +375,7 @@ export function ActionDetail({
     return null;
   }
   // The owner changes in place only where the board can name who to give it to: the project's linked agents.
-  // T-981 r2: each is stored by its exact target id, which the comment owner resolves by.
+  // each is stored by its exact target id, which the comment owner resolves by.
   const owners = linkedTicketOwners(commentDelivery?.targets ?? []);
   const primaryOwnerDisplay = ticketOwnerDisplay(owners, stored.assignee.id);
   const ownerDisplay = primaryOwnerDisplay.unknown
@@ -469,7 +469,7 @@ export function ActionDetail({
     )}
     {inPlace ? (
       // Right under the edited text and held at the bottom of the view while the text is
-      // taller than it: Save and Cancel are always in reach (Owner 2026-11-25).
+      // taller than it: Save and Cancel are always in reach.
       <div className="lens-task-edit-bar">
         {confirmDiscard ? (
           <span className="lens-task-edit-actions" role="group" aria-label="Discard changes">
@@ -1069,7 +1069,7 @@ export function ActionDetail({
                         onClick={lifecycle.run}
                       >
                         <CheckCircle2 aria-hidden="true" className="lens-project-action-glyph" />
-                        {/* The ticket's status, not the window: the frame's × closes the window (T-1799). */}
+                        {/* The ticket's status, not the window: the frame's × closes the window. */}
                         <span>Close ticket</span>
                       </button>
                     )
@@ -1147,14 +1147,14 @@ export function ActionDetail({
                     <TaskSubtasks story={selected} subtasks={subtasks} depth={depth} renderOpen={renderSubtask} onOpenOwn={onOpenOwn}
                       shownCount={placement === "card" ? CARD_SUBTASKS_SHOWN : SUBTASKS_SHOWN} onAdd={onAddSubtask} />
                   ) : null}
-                  {/* Documents and Related (T-269), in Owner's order after the subtasks. */}
+                  {/* Documents and Related, in Operator's order after the subtasks. */}
                   <ActionBoardAssociations
                     item={selected}
                     onOpenTask={onOpenTask}
                     externalDropRequest={fileDropRequest}
                   />
                 </div>
-                {/* Separate builds fill these, in this order (Owner 2026-11-25). */}
+                {/* Separate builds fill these, in this order. */}
                 {sections?.documents ? <div className="lens-task-section" data-section="documents">{sections.documents}</div> : null}
                 {sections?.related ? <div className="lens-task-section" data-section="related">{sections.related}</div> : null}
                 {sections?.updates ? <div className="lens-task-section" data-section="updates">{sections.updates}</div> : null}

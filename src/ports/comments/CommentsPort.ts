@@ -134,7 +134,7 @@ export function isFileOwnerRecipient(recipient: CommentRecipientInput | null | u
   return Boolean(recipient && recipient.projectId === "" && recipient.kind.startsWith("file-owner:"));
 }
 
-/** Snapshot tuple for a direct unlinked roster recipient (T-1073 / T-1055). */
+/** Snapshot tuple for a direct unlinked roster recipient. */
 export function directAgentRecipient(endpoint: CommentFileOwnerEndpoint): CommentRecipientInput {
   return {
     projectId: "",
@@ -158,7 +158,7 @@ export type CommentDirectRecipientInput = Readonly<{
   label: string;
 }>;
 
-/** One file's synthetic comment-routing owner: either a linked/named agent or a human (e.g. Owner). */
+/** One file's synthetic comment-routing owner: either a linked/named agent or a human (e.g. Operator). */
 export type CommentFileOwnerView = {
   kind: "agent" | "human";
   id: string;
@@ -287,7 +287,7 @@ export type CommentAddressView = {
   recipients: CommentAddressedRecipientView[];
 };
 
-/** One agent to address a comment to, resolved from live data at Send (T-981, Owner 12-10). */
+/** One agent to address a comment to, resolved from live data at Send. */
 export type CommentAddressInput = Readonly<{
   /** The exact identity the send goes through (a project link, or a direct roster agent). */
   recipient: CommentRecipientInput;
@@ -441,8 +441,8 @@ export type CommentThreadsPageView = {
 export type CommentLastSentView = CommentRecipientInput & { label: string; sentAt: number };
 
 /**
- * An agent that replied on a thread: a SUGGESTION source only (Bravo
- * 2026-11-24). `via` says how its replies arrived: a relay reply was checked
+ * An agent that replied on a thread: a SUGGESTION source only (Reviewer
+ * ). `via` says how its replies arrived: a relay reply was checked
  * against a current link when it was filed ("verified sender"); a script
  * reply only names someone ("suggested from reply name"). No identity is
  * bound, and a reply never makes its author a recipient.
@@ -586,7 +586,7 @@ export interface CommentsPort {
   ): Promise<CommentRecipientView>;
   removeRecipient(threadId: string, recipientId: string): Promise<CommentRecipientView>;
   /**
-   * The user's Send of a saved comment (T-981, Owner 12-10): record who it goes to (the owner
+   * The user's Send of a saved comment: record who it goes to (the owner
    * first, then its @mentions, resolved from live data at Send) and get each one's message.
    * Sends, freezes and refuses nothing; Nexus owns delivery. Optional with `recordReceipt`: a
    * port without both cannot send (a read-only or legacy adapter), and the panel saves only.

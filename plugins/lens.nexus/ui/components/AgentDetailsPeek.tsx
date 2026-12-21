@@ -1,4 +1,4 @@
-// T-638: Details-only hover peek for rail agent lists (both Nexus rail and
+// Details-only hover peek for rail agent lists (both Nexus rail and
 // left-rail project agent lists). Shows identity, harness/model, state + last
 // seen, current task, project, and subagents/usage at a glance — never the
 // mention chat peek (no transcript, no composer, no session observer).
@@ -82,7 +82,7 @@ export interface AgentDetailsPeekProps {
   suppressOpen?: boolean;
   /** Optional interactive handler to assign or clear metadata.role. */
   onSetJobRole?: (jobRoleId: string | null) => Promise<void> | void;
-  /** v5 peek actions on the exact agent: open the session, the actions
+  /** peek actions on the exact agent: open the session, the actions
    * menu, the profile, a message. Absent actions render no button. */
   actions?: {
     session?: () => void;

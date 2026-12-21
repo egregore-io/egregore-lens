@@ -1,4 +1,4 @@
-// Sending a file's waiting comments (the file reader's "Send N" bar; T-981, Owner 12-10).
+// Sending a file's waiting comments (the file reader's "Send N" bar).
 //
 // File comments are saved first (drafts). The bar's Send hands EACH waiting comment to the
 // one send path (`sendComment`): at that moment, from the delivery the host holds now, the

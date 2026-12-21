@@ -1,6 +1,6 @@
 """Health-cache TTL split (contract §2 hardening).
 
-Why this exists: 2026-07-10, live under Owner — Lens ran on SwiftShader, the
+Why this exists: live under Operator — Lens ran on SwiftShader, the
 GPU-process spin starved the machine, one health probe false-timed-out at 2s,
 and the failure was cached for the full 10s TTL. Every nexus command in that
 window failed "no healthy nexus gateway" while the gateway answered in ~2ms.

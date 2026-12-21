@@ -2,7 +2,7 @@
  * L2 navigation-door gate — unit tests (Slice A: fn isolated, unwired).
  *
  * Spec: docs/contracts/navigation-door.md
- * Forgery is inexpressible (liv hardening): nav-driven is minted only by
+ * Forgery is inexpressible (editor hardening): nav-driven is minted only by
  * markNavDriven; exemptions are a closed enumerated set of pre-built constants.
  * Wiring (Slice B) threads NavProvenance through materializeSurface +
  * NavigationProvider and fixes the bypass sites.
@@ -62,7 +62,7 @@ describe("assertNavProvenance — L2 navigation-door gate", () => {
     }
   });
 
-  // --- forgery resistance (liv hardening) ---
+  // --- forgery resistance (editor hardening) ---
 
   it("rejects a FORGED nav-driven (brand absent) at runtime", () => {
     // External code cannot construct the branded variant through the type

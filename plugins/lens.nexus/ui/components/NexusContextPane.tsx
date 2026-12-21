@@ -8,7 +8,7 @@ import {
   isLivePresence,
   isRemoteMember,
   remoteNodeOf,
-  visibleMembers,
+  agentMembers,
 } from "../model";
 import type { SurfaceRenderProps } from "../plugin-api";
 import {
@@ -55,7 +55,7 @@ export function makeNexusContextPane(ui: NexusUi) {
     const selected = selectedChat(props.params, gatewayUrl);
     const [showLaunch, setShowLaunch] = useState(false);
     const [launched, setLaunched] = useState(false);
-    const agents = visibleMembers(snapshot.members).sort((left, right) =>
+    const agents = agentMembers(snapshot.members, snapshot.runtimes).sort((left, right) =>
       left.name.localeCompare(right.name, undefined, { sensitivity: "base" }),
     );
     const hasRemoteAgents = agents.some(isRemoteMember);
@@ -251,7 +251,7 @@ export function makeNexusContextPane(ui: NexusUi) {
                     disabled={snapshot.gatewayOffline}
                     aria-label={`DM ${member.name}`}
                     title={`Direct message ${member.name} on the bus`}
-                    // The HUMAN DM entry (Prism, dm m_c85870f9): the signed-in
+                    // The HUMAN DM entry (Maintainer, dm m_c85870f9): the signed-in
                     // human messages this agent over the bus DM lane. The
                     // agent-viewpoint synthetic DM (params.me) stays a
                     // read-only view reached from transcripts, never here.

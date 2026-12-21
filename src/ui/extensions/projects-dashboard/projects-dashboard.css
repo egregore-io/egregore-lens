@@ -823,7 +823,7 @@
     color: var(--lens-good);
   }
 
-  /* T-981 r2.1: a Discuss note's recipients, owner first: avatar and @name. */
+  /* a Discuss note's recipients, owner first: avatar and @name. */
   .lens-decision-recipient {
     display: inline-flex;
     align-items: center;
@@ -2800,7 +2800,7 @@
     }
   }
 
-  /* ---- Actionables (Owner 2026-11-25): the top of the Overview's Action Board widget ---- */
+  /* ---- Actionables: the top of the Overview's Action Board widget ---- */
   .lens-actionables { height: auto; margin-block-end: var(--lens-space-3); min-inline-size: 0; }
   .lens-actionables[data-empty] { border-color: var(--lens-border-default); background: none; }
   .lens-actionables-head { display: flex; align-items: center; gap: var(--lens-space-2); block-size: 34px; padding: 0 var(--lens-space-3); border-block-end: 1px solid var(--lens-border-default); }

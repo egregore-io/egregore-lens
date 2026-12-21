@@ -5,7 +5,7 @@ export const HANDOFF_EXAMPLE = `<PageComponent name="Handoff" version="1" source
   <StageTrack />
 </PageComponent>
 
-<Local name="Handoff" version="1" agent="Theo" task="the reader" />`;
+<Local name="Handoff" version="1" agent="Reviewer" task="the reader" />`;
 
 const local: PageComponentDefinition[] = [
   { tag: "PageComponent", provider: PAGE_CORE_PROVIDER, label: "Page component", group: "Lens core",

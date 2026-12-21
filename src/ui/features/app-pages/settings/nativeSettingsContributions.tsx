@@ -186,7 +186,7 @@ const nativeSettingsContributions: readonly SettingsContribution[] = [
 const ROLE_ROW_SEGMENT = /^[^/\s?#]+$/;
 
 /**
- * T-1768 (v9): Job roles belong to each project. The page is project-scoped;
+ * Job roles belong to each project. The page is project-scoped;
  * the host Project picker chooses the project. Its rows list the picked
  * project's roles (`role-<id>`), so search finds a role by name and its deep
  * link lands on it.

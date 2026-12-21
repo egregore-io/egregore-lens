@@ -33,7 +33,7 @@ import "./new-pane-picker.css";
 
 // Blank-canvas surface opened by the side tab bar's "+": pick what this
 // pane becomes. Every card maps to a REAL surface kind — no dead options
-// (PRODUCT.md bans affordances that don't connect to capability).
+// (Lens has no affordances that don't connect to capability).
 const PICKER_TESTIDS: Partial<Record<SurfaceKind, string>> = {
   files: "newpane-files",
   browser: "newpane-browser",
@@ -57,7 +57,7 @@ export function NewPanePicker(props: PaneContributionRenderProps) {
   const layout = useLayoutPort();
   const navigation = useNavigationOptional();
   const hintPrefix = useId();
-  // T-970: the Terminal card's local shell starts in the active project's
+  // the Terminal card's local shell starts in the active project's
   // folder (home only when there is none), stamped at click time. While the
   // folder is still being read the card waits: opening now would pin a home
   // shell for good (one shell per folder).
@@ -138,7 +138,7 @@ export function NewPanePicker(props: PaneContributionRenderProps) {
                   return;
                 }
                 if (option.id === "core.files") {
-                  // One Files rail element (T-1019 files-v5a): it opens on
+                  // One Files rail element (files-v5a): it opens on
                   // All files; an open file is a sub-tab of the same pane.
                   openWorkspaceFilesPane(layout, {
                     pickerId: sourcePaneId,

@@ -1,4 +1,4 @@
-// T-910 story 3 on r2.3: a pane never holds two tabs of the same thing. A Shell tab's
+// story 3 on r2.3: a pane never holds two tabs of the same thing. A Shell tab's
 // identity is its terminal endpoint (story 1's matcher), so dropping a Shell tab onto a pane
 // that already holds the same endpoint focuses that pane's tab and closes the dropped one
 // (a view only: the PTY is never closed by a tab close). Such a twin can only come from an
@@ -17,7 +17,7 @@ import {
 } from "@/ui/workbench/protocol";
 import { sessionShellOpenInput } from "./localShell";
 
-const key = encodeURIComponent(JSON.stringify(["native", "timber"]));
+const key = encodeURIComponent(JSON.stringify(["native", "tech"]));
 
 function withTab(node: TileNode, leafId: string, surfaceId: string): TileNode {
   if (node.type === "leaf") {
@@ -30,7 +30,7 @@ describe("Shell tab twins", () => {
   it("dropping a Shell tab onto a pane that holds the same endpoint focuses that tab and closes the dropped twin", () => {
     const ids = createIdFactory();
     let state: WorkbenchLayoutState = createDefaultLayout(ids);
-    const shell = openTab(state, sessionShellOpenInput(key, "Timber · Shell"), ids);
+    const shell = openTab(state, sessionShellOpenInput(key, "Tech · Shell"), ids);
     state = shell.state;
     const top = mainPaneLeaf(state)!;
     const chat = top.surfaceId;

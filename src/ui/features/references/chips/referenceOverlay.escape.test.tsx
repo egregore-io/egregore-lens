@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-594 mounted regression: real ReferenceOverlayRoot (decision/message dialogs)
+// mounted regression: real ReferenceOverlayRoot (decision/message dialogs)
 // and real ActionBoardTicketPopupHost mounted alongside the real window Escape
 // coordinator and a registered floating chat dismissal. Verifies:
 //   - First Escape closes the newer decision/ticket dialog, leaving the background

@@ -102,6 +102,8 @@ function notifyAttachedTerminalListeners(): void {
 }
 
 function publishTerminalSnapshot(sessionId: string, handle: ActiveTerminalHandle): void {
+  // A replaced attachment can still drain output or receive a late exit.
+  if (activeTerminalHandles.get(sessionId) !== handle) return;
   attachedTerminalSnapshots.set(
     sessionId,
     Object.freeze({
@@ -120,7 +122,7 @@ function publishTerminalSnapshot(sessionId: string, handle: ActiveTerminalHandle
 
 /**
  * Strip ANSI CSI/OSC escape sequences and keep a bounded plain-text tail for
- * read-only harness wedge checks (T-1839). Never executes or mutates PTY state.
+ * read-only harness wedge checks. Never executes or mutates PTY state.
  */
 export function stripAnsiForScreenTail(raw: string): string {
   // Strip OSC sequences, CSI sequences, and remaining two-byte ESC sequences.
@@ -600,7 +602,7 @@ export function createNexusTerminalProvider(
             });
         },
         close() {
-          if (closed) return;
+          const wasClosed = closed;
           closed = true;
           pendingOutput.length = 0;
           pendingExitAfterDrain = null;
@@ -612,6 +614,8 @@ export function createNexusTerminalProvider(
               notifyAttachedTerminalListeners();
             }
           }
+          // Exit already released the transport, but the view still owned its snapshot.
+          if (wasClosed) return;
           setHeld(false);
           outputListeners.clear();
           sizeListeners.clear();

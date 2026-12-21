@@ -1,13 +1,13 @@
 """C45 Nerve Center document history, Story 1 (docs/contracts/nerve-center.md).
 
 The history is an ordinary repository, a plain .git at the project folder's
-root, that people and agents also use (Owner, 2026-11-24: "no, it should be
-A"). After Bravo's second hold (2fc128fe) the contract makes a smaller
+root, that people and agents also use ("no, it should be
+A"). After Reviewer's second hold (2fc128fe) the contract makes a smaller
 promise: Lens creates the repository only in a folder with no .git, never
 removes, publishes or finishes another process's lock or work, and
 publishes a save only when its order is proved; otherwise it reports.
 
-Bravo ratified the contract and these fixtures at 737477d4. The first
+Reviewer ratified the contract and these fixtures at 737477d4. The first
 implementation pin is the read-only pre-enrollment inventory: classify()
 and inventory() with the git availability check they need. Their tests run
 as ordinary tests. Every other rule test names the door functions it needs
@@ -176,7 +176,7 @@ def test_fixture_outside_commit_is_on_the_branch(home: Path) -> None:
     first = fx.init_repository(home)
     commit = fx.outside_commit(home, "docs/b.md", "outside\n")
     assert fx.branch_tip(home) == commit and fx.parent_of(home, commit) == first
-    assert fx.author_name(home, commit) == "nimbus"
+    assert fx.author_name(home, commit) == "moderator"
 
 
 def test_fixture_branch_switch_and_detach(home: Path) -> None:
@@ -607,7 +607,7 @@ def test_capture_leaves_a_staged_change_to_another_page_staged_and_out_of_the_co
 
 @needs_door("Writer", "capture_pending", "capture_save", "enroll", "save_base")
 def test_staged_change_to_the_same_page_defers_capture_and_touches_nothing(home: Path) -> None:
-    """Bravo: the staged edit must keep meaning what its author meant, or Lens waits."""
+    """Reviewer: the staged edit must keep meaning what its author meant, or Lens waits."""
     nh = door()
     runner = enrolled(nh, home)
     fx.stage(home, "plans/a.md", "# Plan A\n\nstaged intent\n")
@@ -671,12 +671,12 @@ def test_commit_made_outside_lens_before_the_save_is_kept_as_parent(home: Path, 
     outcome = save(nh, home, "plans/a.md", "# Plan A\n\nsaved in Lens\n", "act-after-outside", runner)
     assert outcome.state == "recorded"
     assert fx.parent_of(home, outcome.commit) == outside
-    assert fx.author_name(home, outside) == "nimbus", "never rewritten"
+    assert fx.author_name(home, outside) == "moderator", "never rewritten"
 
 
 @needs_door("Writer", "capture_save", "enroll", "save_base")
 def test_reverse_arrival_never_puts_an_older_save_on_top(home: Path) -> None:
-    """Bravo: A writes and pauses before capture; B writes and records; A resumes."""
+    """Reviewer: A writes and pauses before capture; B writes and records; A resumes."""
     nh = door()
     runner = enrolled(nh, home)
     base_a = nh.save_base(home, "plans/a.md", runner=runner)
@@ -851,7 +851,7 @@ def test_captures_run_without_hooks_unsigned_and_with_an_explicit_identity(home:
     assert fx.author_name(home, outcome.commit) == "Local user"
 
 
-# --- I14, I15, I16 interrupted and concurrent publication (Bravo's hold at 2fc128fe, point 1) ----
+# --- I14, I15, I16 interrupted and concurrent publication (Reviewer's hold at 2fc128fe, point 1) ----
 
 
 def _crash_after_ref_update(nh: Any, home: Path, runner: Any, action_id: str = "act-crash") -> str:
@@ -1321,13 +1321,13 @@ def test_writer_labels_are_claims_not_identities(home: Path) -> None:
     runner = enrolled(nh, home)
     mine = save(nh, home, "plans/a.md", "mine\n", "act-mine", runner).commit
     by_hand = fx.outside_commit(home, "plans/a.md", "by hand\n")
-    claimed = save(nh, home, "plans/a.md", "agent\n", "act-agent", runner, writer=nh.Writer("claimed", claim="nimbus")).commit
-    assert fx.author_name(home, claimed) == "nimbus (claimed)"
+    claimed = save(nh, home, "plans/a.md", "agent\n", "act-agent", runner, writer=nh.Writer("claimed", claim="moderator")).commit
+    assert fx.author_name(home, claimed) == "moderator (claimed)"
     entries = {e.commit: e for e in nh.history(home, "plans/a.md", runner=runner).entries}
     assert (entries[mine].writer_kind, entries[mine].recorded_by_lens) == ("local_user", True)
     assert (entries[by_hand].writer_kind, entries[by_hand].writer_label, entries[by_hand].recorded_by_lens,
-            entries[by_hand].source, entries[by_hand].saved_at) == ("claimed", "nimbus (claimed)", False, "outside_commit", None)
-    assert (entries[claimed].writer_kind, entries[claimed].writer_label) == ("claimed", "nimbus (claimed)")
+            entries[by_hand].source, entries[by_hand].saved_at) == ("claimed", "moderator (claimed)", False, "outside_commit", None)
+    assert (entries[claimed].writer_kind, entries[claimed].writer_label) == ("claimed", "moderator (claimed)")
     for entry in entries.values():
         for name in ("author", "author_id", "identity", "agent_id", "runtime_link", "recipient"):
             assert not hasattr(entry, name), name
@@ -1397,7 +1397,7 @@ def test_staged_changes_are_reported_against_the_checkout_apart_from_divergence(
     assert fx.tree_snapshot(home) == before
 
 
-# --- Bravo's hold at e051ac72: stop without mutation when nothing is proved ------------------
+# --- Reviewer's hold at e051ac72: stop without mutation when nothing is proved ------------------
 
 
 def test_fixture_lost_result_after_a_reset_and_a_sentinel(home: Path) -> None:
@@ -1519,7 +1519,7 @@ def test_publication_never_replaces_a_git_folder_that_appears(home: Path, action
     assert not list(home.glob(".git.lens-tmp-*")), "Lens removed only its own temporary folder"
 
 
-# --- Bravo's hold at 234b95f0: merges decline the proof; the ledger keeps the sequence --------
+# --- Reviewer's hold at 234b95f0: merges decline the proof; the ledger keeps the sequence --------
 
 
 def test_fixture_merge_hiding_a_change_from_the_path_log(home: Path) -> None:
@@ -1735,7 +1735,7 @@ def test_digest_changes_when_an_ignore_file_changes(home: Path) -> None:
     assert len({first, second, third}) == 3
 
 
-# --- Bravo's hold at 83254fbe: boundaries, identity, bound inputs, counting --------------------
+# --- Reviewer's hold at 83254fbe: boundaries, identity, bound inputs, counting --------------------
 
 
 def test_inventory_counts_listed_entries_2000_versus_2001(home: Path) -> None:
@@ -1874,7 +1874,7 @@ def test_inventory_starts_no_process(tmp_path: Path, scenario: str, monkeypatch:
     nh.classify(home, "plans/a.md")
 
 
-# --- Bravo's hold at e23002cb: an inspection failure is never an omission ----------------------
+# --- Reviewer's hold at e23002cb: an inspection failure is never an omission ----------------------
 
 
 def _fail_os(monkeypatch: pytest.MonkeyPatch, function: str, name: str, err: int = errno.EIO) -> None:
@@ -1946,7 +1946,7 @@ def test_confirmed_absence_and_ordinary_exclusions_stay_usable(home: Path) -> No
     assert ("plans/Draft_Plan.md", "name_rule") in result.excluded
 
 
-# --- Bravo's hold at 225397b9: contrary or incomplete observations make the inventory decline ---
+# --- Reviewer's hold at 225397b9: contrary or incomplete observations make the inventory decline ---
 
 
 def test_a_listed_tracked_folder_that_vanishes_is_not_an_exclusion(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:

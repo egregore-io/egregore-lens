@@ -18,7 +18,7 @@
  *      a non-takeover exclusive surface with a RegionExit, invoke that exit.
  *      The caller supplies a `getExclusiveRegionExit` getter that reads live
  *      layout state (React context) and returns the thunk, or null when none.
- *   5. A real OS pop-out window (T-1806, `registerWindowEscapeDismissal`): when
+ * 5. A real OS pop-out window (`registerWindowEscapeDismissal`): when
  *      nothing above took Escape, close the pop-out window (the same close as
  *      its × and the OS close: its tabs go back to the main window).
  *
@@ -87,12 +87,12 @@ const modalEscapeStack: EscapeDismissalEntry[] = [];
 // exclusive region exits, so a newer dialog/menu/overlay always dismisses
 // ahead of a background floating window.
 const floatingEscapeStack: EscapeDismissalEntry[] = [];
-// T-1806: the OS pop-out window this renderer is (at most one per renderer); last step.
+// the OS pop-out window this renderer is (at most one per renderer); last step.
 const windowEscapeStack: EscapeDismissalEntry[] = [];
 const activeCoordinatorCounts = new WeakMap<EscapeCoordinatorTarget, number>();
 
 /**
- * T-1806: seat this renderer's OS pop-out window as Escape's last step: closed only when
+ * seat this renderer's OS pop-out window as Escape's last step: closed only when
  * no overlay, dialog, floating window, takeover or exclusive exit took Escape.
  */
 export function registerWindowEscapeDismissal(onClose: EscapeDismissalCallback): () => void {
@@ -315,7 +315,7 @@ export function buildEscapeCoordinator(
       }
     }
 
-    // Step 5 (T-1806): nothing in the window took it: a real OS pop-out closes.
+    // Step 5: nothing in the window took it: a real OS pop-out closes.
     const popoutWindow = windowEscapeStack[windowEscapeStack.length - 1];
     if (popoutWindow) {
       event.stopPropagation();

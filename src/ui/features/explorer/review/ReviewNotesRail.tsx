@@ -45,7 +45,7 @@ interface RailProps {
   placement?: { floating: boolean; toggle?: () => void };
 }
 
-// T-1035 slice 1: the rail lists notes only. Its footer Send, camera and recipient picker
+// slice 1: the rail lists notes only. Its footer Send, camera and recipient picker
 // are retired; the page's one Send island sends every waiting note.
 
 export function ReviewNotesRail({

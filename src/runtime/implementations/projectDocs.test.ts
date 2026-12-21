@@ -58,7 +58,7 @@ describe("Nerve Center pages runtime (iteration 6)", () => {
     await searchProjectDocs("p1", "gateway", { limit: 5 });
     await searchProjectDocs("p1", "gateway");
     await readProjectSections("p1");
-    await addProjectSection("p1", { label: "Field notes", template: "brief", createdBy: "Owner" });
+    await addProjectSection("p1", { label: "Field notes", template: "brief", createdBy: "Host" });
     await listProjectPageTemplates("p1");
     await listProjectPageReads("p1");
     await markProjectPageRead("p1", "/home/p1/docs/a.md");
@@ -71,7 +71,7 @@ describe("Nerve Center pages runtime (iteration 6)", () => {
       ["projects.project_sections_read", { project_id: "p1" }],
       [
         "projects.project_section_add",
-        { project_id: "p1", label: "Field notes", template: "brief", icon: null, created_by: "Owner" },
+        { project_id: "p1", label: "Field notes", template: "brief", icon: null, created_by: "Host" },
       ],
       ["projects.project_page_templates", { project_id: "p1" }],
       ["projects.project_page_reads", { project_id: "p1" }],
@@ -104,7 +104,7 @@ describe("Nerve Center pages runtime (iteration 6)", () => {
 
   it("creates a page: no template means the section's, an empty one a blank page", async () => {
     await createProjectPage({ projectId: "p1", section: "briefs", title: "Weekly" });
-    await createProjectPage({ projectId: "p1", section: "plans", title: "Loose ends", template: "", createdBy: "Owner" });
+    await createProjectPage({ projectId: "p1", section: "plans", title: "Loose ends", template: "", createdBy: "Host" });
 
     expect(calls()).toEqual([
       [
@@ -113,7 +113,7 @@ describe("Nerve Center pages runtime (iteration 6)", () => {
       ],
       [
         "projects.project_page_create",
-        { project_id: "p1", section: "plans", title: "Loose ends", template: "", created_by: "Owner", session_id: null, profile_id: null },
+        { project_id: "p1", section: "plans", title: "Loose ends", template: "", created_by: "Host", session_id: null, profile_id: null },
       ],
     ]);
   });

@@ -18,7 +18,7 @@ const partialRow = {
   streamEventId: "10",
   sourceSeq: "10",
   role: "agent",
-  from: "osprey",
+  from: "organizer",
   when: 1,
   text: "Hello ",
 };
@@ -87,7 +87,7 @@ describe("NexusSessionStreamStore", () => {
     }));
     for (const row of settled) {
       store.apply({
-        session: "osprey",
+        session: "organizer",
         op: "upsert",
         sourceEventId: `${row.streamEventId}:start`,
         row: {
@@ -97,7 +97,7 @@ describe("NexusSessionStreamStore", () => {
         },
       });
       const args = {
-        session: "osprey",
+        session: "organizer",
         op: "append_tool_args" as const,
         rowId: row.occurrenceId,
         delta: row.tool.args,
@@ -106,28 +106,28 @@ describe("NexusSessionStreamStore", () => {
       };
       store.apply(args);
       store.apply(args);
-      expect(store.getSnapshot("osprey").rows.get(row.occurrenceId)?.tool)
+      expect(store.getSnapshot("organizer").rows.get(row.occurrenceId)?.tool)
         .toEqual({ ...row.tool, status: "running", result: "" });
-      expect(store.getSnapshot("osprey").openRowIds.has(row.occurrenceId))
+      expect(store.getSnapshot("organizer").openRowIds.has(row.occurrenceId))
         .toBe(true);
       store.apply({
-        session: "osprey",
+        session: "organizer",
         op: "upsert",
         sourceEventId: `${row.streamEventId}:end`,
         row,
       });
     }
-    expect([...store.getSnapshot("osprey").rows.keys()]).toEqual(
+    expect([...store.getSnapshot("organizer").rows.keys()]).toEqual(
       settled.map((row) => row.occurrenceId),
     );
-    expect(store.getSnapshot("osprey").openRowIds.size).toBe(0);
+    expect(store.getSnapshot("organizer").openRowIds.size).toBe(0);
 
     for (let replay = 0; replay < 2; replay += 1) {
       store.seed(
-        "osprey", settled, false, store.getSnapshot("osprey").revision,
+        "organizer", settled, false, store.getSnapshot("organizer").revision,
       );
-      expect([...store.getSnapshot("osprey").rows.values()]).toEqual(settled);
-      expect([...store.getSnapshot("osprey").rows.values()].map((row) => row.tool?.id))
+      expect([...store.getSnapshot("organizer").rows.values()]).toEqual(settled);
+      expect([...store.getSnapshot("organizer").rows.values()].map((row) => row.tool?.id))
         .toEqual(["native-tool-reused", "native-tool-reused"]);
     }
   });
@@ -141,7 +141,7 @@ describe("NexusSessionStreamStore", () => {
         const source = 10 + index * 10;
         return [
           {
-            session: "osprey",
+            session: "organizer",
             op: "upsert" as const,
             row: {
               ...partialRow,
@@ -154,7 +154,7 @@ describe("NexusSessionStreamStore", () => {
             sourceEventId: `boot:${source}`,
           },
           {
-            session: "osprey",
+            session: "organizer",
             op: "append_text" as const,
             rowId: occurrenceId,
             delta: text,
@@ -162,7 +162,7 @@ describe("NexusSessionStreamStore", () => {
             sourceSeq: source + 1,
           },
           {
-            session: "osprey",
+            session: "organizer",
             op: "settle" as const,
             rowId: occurrenceId,
             sourceEventId: `boot:${source + 2}`,
@@ -174,7 +174,7 @@ describe("NexusSessionStreamStore", () => {
       store.applyBatch(mutations);
       store.applyBatch(mutations);
 
-      const state = store.getSnapshot("osprey");
+      const state = store.getSnapshot("organizer");
       expect([...state.rows.keys()]).toEqual(["occurrence:1", "occurrence:2"]);
       expect([...state.rows.values()]).toEqual([
         expect.objectContaining({ messageId: "m1", text: "first text" }),
@@ -202,25 +202,25 @@ describe("NexusSessionStreamStore", () => {
       headRevision: 1,
     };
 
-    store.seed("osprey", [occurrence(2), occurrence(3)], false, 0, page);
+    store.seed("organizer", [occurrence(2), occurrence(3)], false, 0, page);
     store.seed(
-      "osprey",
+      "organizer",
       [occurrence(2), occurrence(3)],
       false,
-      store.getSnapshot("osprey").revision,
+      store.getSnapshot("organizer").revision,
       page,
     );
-    store.prependPage("osprey", [occurrence(1), occurrence(2)], {
+    store.prependPage("organizer", [occurrence(1), occurrence(2)], {
       ...page,
       hasBefore: false,
       beforeCursor: { rowId: "occurrence:1", seq: 1 },
     });
-    store.appendPage("osprey", [occurrence(3), occurrence(4)], {
+    store.appendPage("organizer", [occurrence(3), occurrence(4)], {
       ...page,
       afterCursor: { rowId: "occurrence:4", seq: 4 },
     });
 
-    const state = store.getSnapshot("osprey");
+    const state = store.getSnapshot("organizer");
     expect([...state.rows.keys()]).toEqual([
       "occurrence:1",
       "occurrence:2",
@@ -236,9 +236,9 @@ describe("NexusSessionStreamStore", () => {
 
   it("does not alias an occurrence to legacy history by native message id", () => {
     const store = new NexusSessionStreamStore();
-    store.seed("osprey", [partialRow], false);
+    store.seed("organizer", [partialRow], false);
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "upsert",
       row: {
         ...partialRow,
@@ -247,7 +247,7 @@ describe("NexusSessionStreamStore", () => {
       },
     });
 
-    expect([...store.getSnapshot("osprey").rows.keys()]).toEqual([
+    expect([...store.getSnapshot("organizer").rows.keys()]).toEqual([
       "m1",
       "occurrence:later",
     ]);
@@ -263,43 +263,43 @@ describe("NexusSessionStreamStore", () => {
     "exact inspection respects viewport and per-command authority: %s",
     (caseName) => {
       const store = new NexusSessionStreamStore();
-      store.bindRuntimeSession("osprey", "s_osprey");
+      store.bindRuntimeSession("organizer", "s_organizer");
       store.apply({
-        session: "osprey",
+        session: "organizer",
         op: "queue_snapshot",
-        runtimeSessionId: "s_osprey",
+        runtimeSessionId: "s_organizer",
         queueSequence: 100,
         queueRevision: 100,
         commands: [
-          { ...queueCommand("visible", "queued", 90), sessionId: "s_osprey" },
+          { ...queueCommand("visible", "queued", 90), sessionId: "s_organizer" },
         ],
       });
       if (caseName === "old-command")
         store.apply({
-          session: "osprey",
+          session: "organizer",
           op: "queue_transition",
-          runtimeSessionId: "s_osprey",
+          runtimeSessionId: "s_organizer",
           correlationCurrent: true,
           command: {
             ...queueCommand("inspected", "completed", 110),
-            sessionId: "s_osprey",
+            sessionId: "s_organizer",
             correlationOwned: true,
           },
         });
       store.apply({
-        session: "osprey",
+        session: "organizer",
         op: "queue_inspection",
-        runtimeSessionId: "s_osprey",
+        runtimeSessionId: "s_organizer",
         correlationCurrent: caseName !== "unowned",
         queueSequence: caseName === "stale-read" ? 99 : 120,
         queueRevision: 120,
         command: {
           ...queueCommand("inspected", "queued", 80),
-          sessionId: caseName === "foreign-session" ? "s_other" : "s_osprey",
+          sessionId: caseName === "foreign-session" ? "s_other" : "s_organizer",
           correlationOwned: true,
         },
       });
-      const state = store.getSnapshot("osprey");
+      const state = store.getSnapshot("organizer");
       expect(state.queueCommands.has("visible")).toBe(true);
       expect(state.queueCommands.get("inspected")?.state).toBe(
         caseName === "current"
@@ -312,129 +312,129 @@ describe("NexusSessionStreamStore", () => {
   );
   it("re-establishes current owned tombstones only from current caller evidence after revocation", () => {
     const store = new NexusSessionStreamStore();
-    store.bindRuntimeSession("osprey", "s_osprey");
+    store.bindRuntimeSession("organizer", "s_organizer");
     const command = {
       ...queueCommand("cmd", "completed", 1),
       clientMessageId: "same",
-      sessionId: "s_osprey",
+      sessionId: "s_organizer",
       correlationOwned: true,
     };
     store.apply({
-      session: "osprey",
-      runtimeSessionId: "s_osprey",
+      session: "organizer",
+      runtimeSessionId: "s_organizer",
       op: "queue_transition",
       correlationCurrent: true,
       command,
     });
     store.invalidateCallerCorrelations();
     store.apply({
-      session: "osprey",
-      runtimeSessionId: "s_osprey",
+      session: "organizer",
+      runtimeSessionId: "s_organizer",
       op: "queue_transition",
       correlationCurrent: true,
       command: { ...command, sequence: 2, revision: 2 },
     });
     store.apply({
-      session: "osprey",
-      runtimeSessionId: "s_osprey",
+      session: "organizer",
+      runtimeSessionId: "s_organizer",
       op: "queue_snapshot",
       queueSequence: 3,
       queueRevision: 3,
       commands: [],
     });
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_transition",
       command: { ...queueCommand("local", "failed"), clientMessageId: "same" },
     });
-    expect(store.getSnapshot("osprey").queueCommands.size).toBe(0);
+    expect(store.getSnapshot("organizer").queueCommands.size).toBe(0);
   });
   it("still accepts a complete newer typed terminal row after preserving uncertainty", () => {
     const store = new NexusSessionStreamStore();
-    store.bindRuntimeSession("osprey", "s_osprey");
+    store.bindRuntimeSession("organizer", "s_organizer");
     const command = {
       ...queueCommand("cmd", "failed", 2),
-      sessionId: "s_osprey",
+      sessionId: "s_organizer",
       correlationOwned: true,
       errorCode: -32011,
     };
     store.apply({
-      session: "osprey",
-      runtimeSessionId: "s_osprey",
+      session: "organizer",
+      runtimeSessionId: "s_organizer",
       op: "queue_transition",
       correlationCurrent: true,
       command,
     });
     store.apply({
-      session: "osprey",
-      runtimeSessionId: "s_osprey",
+      session: "organizer",
+      runtimeSessionId: "s_organizer",
       op: "queue_snapshot",
       correlationCurrent: true,
       queueSequence: 3,
       queueRevision: 3,
       commands: [{ ...command, sequence: 3, revision: 3, errorCode: -32001 }],
     });
-    expect(store.getSnapshot("osprey").queueCommands.get("cmd")).toMatchObject({
+    expect(store.getSnapshot("organizer").queueCommands.get("cmd")).toMatchObject({
       sequence: 3,
       revision: 3,
       errorCode: -32001,
       state: "failed",
     });
     expect(
-      store.getSnapshot("osprey").queueCommands.get("cmd")?.deliveryEvidence,
+      store.getSnapshot("organizer").queueCommands.get("cmd")?.deliveryEvidence,
     ).toBeUndefined();
   });
   it("keeps pending uncertainty through an owned sparse failed transition", () => {
     const store = new NexusSessionStreamStore();
-    store.bindRuntimeSession("osprey", "s_osprey");
+    store.bindRuntimeSession("organizer", "s_organizer");
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_transition",
       command: {
         ...queueCommand("client", "saving"),
         clientMessageId: "client",
-        sessionId: "s_osprey",
+        sessionId: "s_organizer",
         deliveryEvidence: "ack_pending_uncertain",
       },
     });
     store.apply({
-      session: "osprey",
-      runtimeSessionId: "s_osprey",
+      session: "organizer",
+      runtimeSessionId: "s_organizer",
       op: "queue_transition",
       correlationCurrent: true,
       command: {
         ...queueCommand("cmd", "failed", 2),
         clientMessageId: "client",
-        sessionId: "s_osprey",
+        sessionId: "s_organizer",
         correlationOwned: true,
       },
     });
     expect(
-      store.getSnapshot("osprey").queueCommands.get("cmd")?.deliveryEvidence,
+      store.getSnapshot("organizer").queueCommands.get("cmd")?.deliveryEvidence,
     ).toBe("ack_pending_uncertain");
   });
   it("enriches exact owned failed row from a full uncertain terminal without a snapshot", () => {
     const store = new NexusSessionStreamStore();
-    store.bindRuntimeSession("osprey", "s_osprey");
+    store.bindRuntimeSession("organizer", "s_organizer");
     store.apply({
-      session: "osprey",
-      runtimeSessionId: "s_osprey",
+      session: "organizer",
+      runtimeSessionId: "s_organizer",
       op: "queue_transition",
       correlationCurrent: true,
       command: {
         ...queueCommand("cmd", "failed", 2),
         clientMessageId: "client",
-        sessionId: "s_osprey",
+        sessionId: "s_organizer",
         correlationOwned: true,
       },
     });
     store.apply({
-      session: "osprey",
-      runtimeSessionId: "s_osprey",
+      session: "organizer",
+      runtimeSessionId: "s_organizer",
       op: "command_receipt",
       commandId: "cmd",
       clientId: "client",
-      sessionId: "s_osprey",
+      sessionId: "s_organizer",
       commandKind: "harness.prompt",
       state: "failed",
       seq: 2,
@@ -445,7 +445,7 @@ describe("NexusSessionStreamStore", () => {
       callerKind: "local.human",
       error: { code: -32011, message: "unconfirmed" },
     });
-    expect(store.getSnapshot("osprey").queueCommands.get("cmd")).toMatchObject({
+    expect(store.getSnapshot("organizer").queueCommands.get("cmd")).toMatchObject({
       state: "failed",
       errorCode: -32011,
       deliveryEvidence: "terminal_uncertain",
@@ -462,38 +462,38 @@ describe("NexusSessionStreamStore", () => {
     "preserves known terminal uncertainty through sparse/lower row $sequence/$revision under a newer header",
     (rowClock) => {
       const store = new NexusSessionStreamStore();
-      store.bindRuntimeSession("osprey", "s_osprey");
+      store.bindRuntimeSession("organizer", "s_organizer");
       const terminal = {
         ...queueCommand("original", "failed", 2),
-        sessionId: "s_osprey",
+        sessionId: "s_organizer",
         correlationOwned: true,
         errorCode: -32011,
       };
       store.apply({
-        session: "osprey",
-        runtimeSessionId: "s_osprey",
+        session: "organizer",
+        runtimeSessionId: "s_organizer",
         op: "queue_transition",
         correlationCurrent: true,
         command: terminal,
       });
-      const stronger = store.getSnapshot("osprey").queueCommands.get("original");
+      const stronger = store.getSnapshot("organizer").queueCommands.get("original");
       expect(stronger?.deliveryEvidence).toBe("terminal_uncertain");
       store.apply({
-        session: "osprey",
-        runtimeSessionId: "s_osprey",
+        session: "organizer",
+        runtimeSessionId: "s_organizer",
         op: "queue_transition",
         command: {
           ...queueCommand("omitted", "queued", 1),
-          sessionId: "s_osprey",
+          sessionId: "s_organizer",
         },
       });
       const unrelated = {
         ...queueCommand("unrelated", "queued", 3),
-        sessionId: "s_osprey",
+        sessionId: "s_organizer",
       };
       store.apply({
-        session: "osprey",
-        runtimeSessionId: "s_osprey",
+        session: "organizer",
+        runtimeSessionId: "s_organizer",
         op: "queue_snapshot",
         correlationCurrent: true,
         queueSequence: 3,
@@ -503,7 +503,7 @@ describe("NexusSessionStreamStore", () => {
           unrelated,
         ],
       });
-      const snapshot = store.getSnapshot("osprey");
+      const snapshot = store.getSnapshot("organizer");
       expect(snapshot.queueCommands.get("original")).toEqual(stronger);
       expect(snapshot.queueCommands.get("unrelated")).toEqual(unrelated);
       expect(snapshot.queueCommands.has("omitted")).toBe(false);
@@ -515,9 +515,9 @@ describe("NexusSessionStreamStore", () => {
     "does not retire an unknown-ACK alias from a %s terminal snapshot",
     (shape) => {
       const store = new NexusSessionStreamStore();
-      store.bindRuntimeSession("osprey", "s_osprey");
+      store.bindRuntimeSession("organizer", "s_organizer");
       store.apply({
-        session: "osprey",
+        session: "organizer",
         op: "queue_transition",
         command: {
           ...queueCommand("original", "saving"),
@@ -525,19 +525,19 @@ describe("NexusSessionStreamStore", () => {
         },
       });
       store.apply({
-        session: "osprey",
-        runtimeSessionId: "s_osprey",
+        session: "organizer",
+        runtimeSessionId: "s_organizer",
         op: "queue_transition",
         queueSequence: 5,
         command: {
           ...queueCommand("cmd", "failed", 5),
           clientMessageId: undefined,
-          sessionId: "s_osprey",
+          sessionId: "s_organizer",
         },
       });
       store.apply({
-        session: "osprey",
-        runtimeSessionId: "s_osprey",
+        session: "organizer",
+        runtimeSessionId: "s_organizer",
         op: "queue_snapshot",
         correlationCurrent: true,
         ...(shape === "lower" ? { queueSequence: 4, queueRevision: 1 } : {}),
@@ -545,12 +545,12 @@ describe("NexusSessionStreamStore", () => {
           {
             ...queueCommand("cmd", "failed", 5),
             clientMessageId: "original",
-            sessionId: "s_osprey",
+            sessionId: "s_organizer",
             correlationOwned: true,
           },
         ],
       });
-      expect(store.getSnapshot("osprey").queueCommands.has("original")).toBe(
+      expect(store.getSnapshot("organizer").queueCommands.has("original")).toBe(
         true,
       );
     },
@@ -565,10 +565,10 @@ describe("NexusSessionStreamStore", () => {
         { correlationCurrent: true, correlationOwned: "true" },
       ]) {
         const store = new NexusSessionStreamStore();
-        store.bindRuntimeSession("osprey", "s_osprey");
+        store.bindRuntimeSession("organizer", "s_organizer");
         const sparse = {
           commandId: "cmd",
-          sessionId: "s_osprey",
+          sessionId: "s_organizer",
           clientMessageId: "original",
           state: "completed" as const,
           text: "original",
@@ -577,8 +577,8 @@ describe("NexusSessionStreamStore", () => {
           revision: 5,
         };
         store.apply({
-          session: "osprey",
-          runtimeSessionId: "s_osprey",
+          session: "organizer",
+          runtimeSessionId: "s_organizer",
           op: "queue_transition",
           command: sparse,
           queueSequence: 5,
@@ -588,15 +588,15 @@ describe("NexusSessionStreamStore", () => {
           correlationOwned: evidence.correlationOwned,
         };
         store.apply({
-          session: "osprey",
-          runtimeSessionId: "s_osprey",
+          session: "organizer",
+          runtimeSessionId: "s_organizer",
           op,
           correlationCurrent: evidence.correlationCurrent,
           queueSequence: 5,
           ...(op === "queue_snapshot" ? { commands: [command] } : { command }),
         } as any);
         expect(
-          store.getSnapshot("osprey").queueCommands.get("cmd")?.correlationOwned,
+          store.getSnapshot("organizer").queueCommands.get("cmd")?.correlationOwned,
         ).not.toBe(true);
       }
     },
@@ -605,17 +605,17 @@ describe("NexusSessionStreamStore", () => {
     "rejects a conflicting reverse command/client snapshot before any alias retirement (duplicate client=%s)",
     (duplicateClient) => {
       const store = new NexusSessionStreamStore();
-      store.bindRuntimeSession("osprey", "s_osprey");
+      store.bindRuntimeSession("organizer", "s_organizer");
       for (const cid of ["c1", "c2"])
         store.apply({
-          session: "osprey",
+          session: "organizer",
           op: "queue_transition",
           command: { ...queueCommand(cid, "saving"), clientMessageId: cid },
         });
       const commands = ["c1", "c2"].map((cid) => ({
         ...queueCommand("same", "failed", 5),
         clientMessageId: cid,
-        sessionId: "s_osprey",
+        sessionId: "s_organizer",
         correlationOwned: true,
       }));
       if (duplicateClient)
@@ -625,15 +625,15 @@ describe("NexusSessionStreamStore", () => {
           state: "cancelled",
         };
       store.apply({
-        session: "osprey",
-        runtimeSessionId: "s_osprey",
+        session: "organizer",
+        runtimeSessionId: "s_organizer",
         op: "queue_snapshot",
         correlationCurrent: true,
         queueSequence: 5,
         queueRevision: 1,
         commands,
       });
-      expect([...store.getSnapshot("osprey").queueCommands.keys()]).toEqual([
+      expect([...store.getSnapshot("organizer").queueCommands.keys()]).toEqual([
         "c1",
         "c2",
       ]);
@@ -643,10 +643,10 @@ describe("NexusSessionStreamStore", () => {
     "learns current owned identity at equal sequence without rewinding via %s",
     (op) => {
       const store = new NexusSessionStreamStore();
-      store.bindRuntimeSession("osprey", "s_osprey");
+      store.bindRuntimeSession("organizer", "s_organizer");
       const sparse = {
         commandId: "cmd",
-        sessionId: "s_osprey",
+        sessionId: "s_organizer",
         state: "completed" as const,
         text: "original",
         createdAt: 1,
@@ -654,8 +654,8 @@ describe("NexusSessionStreamStore", () => {
         revision: 5,
       };
       store.apply({
-        session: "osprey",
-        runtimeSessionId: "s_osprey",
+        session: "organizer",
+        runtimeSessionId: "s_organizer",
         op: "queue_transition",
         command: sparse,
         queueSequence: 5,
@@ -666,8 +666,8 @@ describe("NexusSessionStreamStore", () => {
         correlationOwned: true,
       };
       store.apply({
-        session: "osprey",
-        runtimeSessionId: "s_osprey",
+        session: "organizer",
+        runtimeSessionId: "s_organizer",
         op,
         correlationCurrent: true,
         queueSequence: 5,
@@ -676,7 +676,7 @@ describe("NexusSessionStreamStore", () => {
           ? { commands: [owned] }
           : { command: owned }),
       });
-      expect(store.getSnapshot("osprey").queueCommands.get("cmd")).toMatchObject({
+      expect(store.getSnapshot("organizer").queueCommands.get("cmd")).toMatchObject({
         ...sparse,
         clientMessageId: "original",
         correlationOwned: true,
@@ -685,38 +685,38 @@ describe("NexusSessionStreamStore", () => {
   );
   it("does not let an unowned same-client terminal replace the original optimistic submission", () => {
     const store = new NexusSessionStreamStore();
-    store.bindRuntimeSession("osprey", "s_osprey");
+    store.bindRuntimeSession("organizer", "s_organizer");
     const original = {
       ...queueCommand("original", "saving"),
       clientMessageId: "same",
-      sessionId: "s_osprey",
+      sessionId: "s_organizer",
     };
-    store.apply({ session: "osprey", op: "queue_transition", command: original });
+    store.apply({ session: "organizer", op: "queue_transition", command: original });
     store.apply({
-      session: "osprey",
-      runtimeSessionId: "s_osprey",
+      session: "organizer",
+      runtimeSessionId: "s_organizer",
       op: "queue_snapshot",
       queueSequence: 2,
       correlationCurrent: true,
       commands: [
         {
           ...queueCommand("foreign", "failed", 2),
-          sessionId: "s_osprey",
+          sessionId: "s_organizer",
           clientMessageId: "same",
           correlationOwned: false,
         },
       ],
     });
-    expect(store.getSnapshot("osprey").queueCommands.get("original")).toEqual(
+    expect(store.getSnapshot("organizer").queueCommands.get("original")).toEqual(
       original,
     );
     expect(
-      store.getSnapshot("osprey").queueCommands.get("foreign")?.correlationOwned,
+      store.getSnapshot("organizer").queueCommands.get("foreign")?.correlationOwned,
     ).toBe(false);
   });
   it("applies native revisions independently of queue sequence and fences older reads", () => {
     const store = new NexusSessionStreamStore();
-    store.bindRuntimeSession("osprey", "s_osprey");
+    store.bindRuntimeSession("organizer", "s_organizer");
     const apply = (
       state: string,
       revision: number,
@@ -724,12 +724,12 @@ describe("NexusSessionStreamStore", () => {
       owner = "owner-A",
     ) =>
       store.apply({
-        session: "osprey",
-        runtimeSessionId: "s_osprey",
+        session: "organizer",
+        runtimeSessionId: "s_organizer",
         op: "queue_snapshot",
         queueSequence: seq,
         observation: {
-          sessionId: "s_osprey",
+          sessionId: "s_organizer",
           state,
           owner,
           revision,
@@ -737,27 +737,27 @@ describe("NexusSessionStreamStore", () => {
         },
       } as any);
     apply("nativeOpen", 2, 10);
-    expect(store.getSnapshot("osprey").turnActive).toBe(true);
-    const oldRead = store.captureActivityRead("osprey");
+    expect(store.getSnapshot("organizer").turnActive).toBe(true);
+    const oldRead = store.captureActivityRead("organizer");
     apply("nativeOpen", 2, 10);
     expect(oldRead()).toBe(false);
     apply("verifiedIdle", 1, 11);
-    expect(store.getSnapshot("osprey").turnActive).toBe(true);
+    expect(store.getSnapshot("organizer").turnActive).toBe(true);
     apply("verifiedIdle", 2, 12);
-    expect(store.getSnapshot("osprey").turnActive).toBe(true);
+    expect(store.getSnapshot("organizer").turnActive).toBe(true);
     apply("verifiedIdle", 3, 9);
-    expect(store.getSnapshot("osprey").turnActive).toBe(false);
-    expect(store.getSnapshot("osprey").queueSequence).toBe(12);
+    expect(store.getSnapshot("organizer").turnActive).toBe(false);
+    expect(store.getSnapshot("organizer").queueSequence).toBe(12);
   });
 
   it("ownerless unknown cannot erase open evidence or its capability", () => {
     const store = new NexusSessionStreamStore();
-    store.bindRuntimeSession("osprey", "s_osprey");
+    store.bindRuntimeSession("organizer", "s_organizer");
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_snapshot",
       observation: {
-        sessionId: "s_osprey",
+        sessionId: "s_organizer",
         state: "nativeOpen",
         owner: "A",
         revision: 1,
@@ -765,27 +765,27 @@ describe("NexusSessionStreamStore", () => {
       },
     } as any);
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_snapshot",
       observation: {
-        sessionId: "s_osprey",
+        sessionId: "s_organizer",
         state: "unknown",
         steerCapability: "none",
       },
     } as any);
-    expect(store.getSnapshot("osprey").turnActive).toBe(true);
-    expect(store.getSnapshot("osprey").redirectMode).toBe("native_steer");
+    expect(store.getSnapshot("organizer").turnActive).toBe(true);
+    expect(store.getSnapshot("organizer").redirectMode).toBe("native_steer");
   });
 
   it("unknown and legacy completion cannot clear established native open", () => {
     const store = new NexusSessionStreamStore();
-    store.bindRuntimeSession("osprey", "s_osprey");
+    store.bindRuntimeSession("organizer", "s_organizer");
     const apply = (state: string, revision: number) =>
       store.apply({
-        session: "osprey",
+        session: "organizer",
         op: "queue_snapshot",
         observation: {
-          sessionId: "s_osprey",
+          sessionId: "s_organizer",
           state,
           owner: "A",
           revision,
@@ -794,72 +794,72 @@ describe("NexusSessionStreamStore", () => {
       } as any);
     apply("nativeOpen", 1);
     apply("unknown", 3);
-    store.apply({ session: "osprey", op: "turn_active", turnActive: false });
-    expect(store.getSnapshot("osprey").turnActive).toBe(true);
+    store.apply({ session: "organizer", op: "turn_active", turnActive: false });
+    expect(store.getSnapshot("organizer").turnActive).toBe(true);
     apply("verifiedIdle", 2);
-    expect(store.getSnapshot("osprey").turnActive).toBe(true);
+    expect(store.getSnapshot("organizer").turnActive).toBe(true);
     apply("verifiedIdle", 4);
-    expect(store.getSnapshot("osprey").turnActive).toBe(false);
+    expect(store.getSnapshot("organizer").turnActive).toBe(false);
   });
 
   it("records live turn endings independently of corrections to the busy bit", () => {
     const store = new NexusSessionStreamStore();
-    store.apply({ session: "osprey", op: "turn_active", turnActive: true });
-    const busyRevision = store.getSnapshot("osprey").revision;
-    store.apply({ session: "osprey", op: "turn_active", turnActive: false, turnEndObserved: false });
-    expect(store.getSnapshot("osprey").turnActive).toBe(false);
-    expect(store.getSnapshot("osprey").turnEndRevision).toBe(0);
+    store.apply({ session: "organizer", op: "turn_active", turnActive: true });
+    const busyRevision = store.getSnapshot("organizer").revision;
+    store.apply({ session: "organizer", op: "turn_active", turnActive: false, turnEndObserved: false });
+    expect(store.getSnapshot("organizer").turnActive).toBe(false);
+    expect(store.getSnapshot("organizer").turnEndRevision).toBe(0);
 
-    store.apply({ session: "osprey", op: "turn_active", turnActive: false });
-    expect(store.getSnapshot("osprey").turnEndRevision).toBeGreaterThan(busyRevision);
-    store.apply({ session: "osprey", op: "turn_active", turnActive: true });
-    expect(store.getSnapshot("osprey").turnEndRevision).toBe(0);
+    store.apply({ session: "organizer", op: "turn_active", turnActive: false });
+    expect(store.getSnapshot("organizer").turnEndRevision).toBeGreaterThan(busyRevision);
+    store.apply({ session: "organizer", op: "turn_active", turnActive: true });
+    expect(store.getSnapshot("organizer").turnEndRevision).toBe(0);
   });
 
   it("discards turn-end evidence when the observer disconnects in the same batch", () => {
     const store = new NexusSessionStreamStore();
-    store.apply({ session: "osprey", op: "turn_active", turnActive: true });
+    store.apply({ session: "organizer", op: "turn_active", turnActive: true });
     store.applyBatch([
-      { session: "osprey", op: "turn_active", turnActive: false },
-      { session: "osprey", op: "compaction_state", state: "cleared", reason: "disconnect" },
+      { session: "organizer", op: "turn_active", turnActive: false },
+      { session: "organizer", op: "compaction_state", state: "cleared", reason: "disconnect" },
     ]);
-    expect(store.getSnapshot("osprey").turnEndRevision).toBe(0);
+    expect(store.getSnapshot("organizer").turnEndRevision).toBe(0);
 
-    store.apply({ session: "osprey", op: "turn_active", turnActive: false });
-    expect(store.getSnapshot("osprey").turnEndRevision).toBeGreaterThan(0);
+    store.apply({ session: "organizer", op: "turn_active", turnActive: false });
+    expect(store.getSnapshot("organizer").turnEndRevision).toBeGreaterThan(0);
   });
 
   it("requires fresh live verified idle when native observation owns turn state", () => {
     const store = new NexusSessionStreamStore();
-    store.bindRuntimeSession("osprey", "s_osprey");
+    store.bindRuntimeSession("organizer", "s_organizer");
     const apply = (
       state: "nativeOpen" | "verifiedIdle",
       revision: number,
       observationReadCurrent?: boolean,
     ) => store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_snapshot",
       observationReadCurrent,
-      observation: { sessionId: "s_osprey", state, owner: "boot", revision, steerCapability: "none" },
+      observation: { sessionId: "s_organizer", state, owner: "boot", revision, steerCapability: "none" },
     });
     apply("nativeOpen", 1);
-    store.apply({ session: "osprey", op: "turn_active", turnActive: false });
-    expect(store.getSnapshot("osprey").turnEndRevision).toBe(0);
+    store.apply({ session: "organizer", op: "turn_active", turnActive: false });
+    expect(store.getSnapshot("organizer").turnEndRevision).toBe(0);
     apply("verifiedIdle", 2, true);
     apply("verifiedIdle", 2);
-    expect(store.getSnapshot("osprey").turnEndRevision).toBe(0);
+    expect(store.getSnapshot("organizer").turnEndRevision).toBe(0);
     apply("verifiedIdle", 3);
-    const ended = store.getSnapshot("osprey").turnEndRevision;
+    const ended = store.getSnapshot("organizer").turnEndRevision;
     expect(ended).toBeGreaterThan(0);
     apply("verifiedIdle", 3);
-    expect(store.getSnapshot("osprey").turnEndRevision).toBe(ended);
+    expect(store.getSnapshot("organizer").turnEndRevision).toBe(ended);
   });
 
   it("drops native ownership on exact lane rebind", () => {
     const store = new NexusSessionStreamStore();
-    store.bindRuntimeSession("osprey", "S1");
+    store.bindRuntimeSession("organizer", "S1");
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_snapshot",
       observation: {
         sessionId: "S1",
@@ -869,8 +869,8 @@ describe("NexusSessionStreamStore", () => {
         steerCapability: "none",
       },
     } as any);
-    store.bindRuntimeSession("osprey", "S2");
-    expect(store.getSnapshot("osprey").observation).toBeUndefined();
+    store.bindRuntimeSession("organizer", "S2");
+    expect(store.getSnapshot("organizer").observation).toBeUndefined();
   });
 
   it.each([
@@ -886,10 +886,10 @@ describe("NexusSessionStreamStore", () => {
     "rejects malformed native evidence %j without suppressing queue facts",
     (change) => {
       const store = new NexusSessionStreamStore();
-      store.bindRuntimeSession("osprey", "S1");
-      store.apply({ session: "osprey", op: "turn_active", turnActive: true });
+      store.bindRuntimeSession("organizer", "S1");
+      store.apply({ session: "organizer", op: "turn_active", turnActive: true });
       store.apply({
-        session: "osprey",
+        session: "organizer",
         op: "queue_snapshot",
         queueSequence: 9,
         commands: [queueCommand("A", "queued", 9)],
@@ -902,9 +902,9 @@ describe("NexusSessionStreamStore", () => {
           ...change,
         },
       } as any);
-      expect(store.getSnapshot("osprey").turnActive).toBe(true);
-      expect(store.getSnapshot("osprey").observation).toBeUndefined();
-      expect(store.getSnapshot("osprey").queueCommands.has("A")).toBe(true);
+      expect(store.getSnapshot("organizer").turnActive).toBe(true);
+      expect(store.getSnapshot("organizer").observation).toBeUndefined();
+      expect(store.getSnapshot("organizer").queueCommands.has("A")).toBe(true);
     },
   );
 
@@ -912,10 +912,10 @@ describe("NexusSessionStreamStore", () => {
     "invalidates an activity read on a same-valued %s fact",
     (op) => {
       const store = new NexusSessionStreamStore();
-      const current = store.captureActivityRead("osprey");
+      const current = store.captureActivityRead("organizer");
       expect(current()).toBe(true);
-      store.apply({ session: "osprey", op, turnActive: false });
-      expect(store.getSnapshot("osprey").turnActive).toBe(false);
+      store.apply({ session: "organizer", op, turnActive: false });
+      expect(store.getSnapshot("organizer").turnActive).toBe(false);
       expect(current()).toBe(false);
     },
   );
@@ -924,21 +924,21 @@ describe("NexusSessionStreamStore", () => {
     "never revalidates an activity read across %s",
     (reset) => {
       const store = new NexusSessionStreamStore();
-      store.bindRuntimeSession("osprey", "old");
-      const current = store.captureActivityRead("osprey");
-      if (reset === "discard") store.discard("osprey");
-      store.bindRuntimeSession("osprey", reset === "discard" ? "old" : "new");
-      expect(store.captureActivityRead("osprey")()).toBe(true);
+      store.bindRuntimeSession("organizer", "old");
+      const current = store.captureActivityRead("organizer");
+      if (reset === "discard") store.discard("organizer");
+      store.bindRuntimeSession("organizer", reset === "discard" ? "old" : "new");
+      expect(store.captureActivityRead("organizer")()).toBe(true);
       expect(current()).toBe(false);
     },
   );
 
   it("does not invalidate an activity read for unrelated row or queue revisions", () => {
     const store = new NexusSessionStreamStore();
-    const current = store.captureActivityRead("osprey");
-    store.apply({ session: "osprey", op: "upsert", row: partialRow });
+    const current = store.captureActivityRead("organizer");
+    store.apply({ session: "organizer", op: "upsert", row: partialRow });
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_transition",
       command: queueCommand("A", "queued", 3),
     });
@@ -948,15 +948,15 @@ describe("NexusSessionStreamStore", () => {
   it("stores one exact-session terminal prompt receipt and dedupes replay", () => {
     const accepted = vi.fn();
     const store = new NexusSessionStreamStore(accepted);
-    store.bindRuntimeSession("osprey", "s_osprey");
+    store.bindRuntimeSession("organizer", "s_organizer");
     const receipt = {
-      session: "osprey",
-      runtimeSessionId: "s_osprey",
+      session: "organizer",
+      runtimeSessionId: "s_organizer",
       op: "command_receipt" as const,
       commandKind: "harness.prompt",
       commandId: "cmd-1",
       clientId: "client-1",
-      sessionId: "s_osprey",
+      sessionId: "s_organizer",
       state: "completed" as const,
       revision: 2,
       seq: 3,
@@ -976,7 +976,7 @@ describe("NexusSessionStreamStore", () => {
       },
     };
 
-    admit(store, "osprey", "s_osprey", "cmd-1", "client-1");
+    admit(store, "organizer", "s_organizer", "cmd-1", "client-1");
     store.apply(receipt);
     store.apply(receipt);
 
@@ -984,11 +984,11 @@ describe("NexusSessionStreamStore", () => {
     expect(accepted).toHaveBeenCalledWith(
       expect.objectContaining({
         clientId: "client-1",
-        sessionId: "s_osprey",
+        sessionId: "s_organizer",
         state: "completed",
       }),
     );
-    expect(store.getSnapshot("osprey").commandReceipts.size).toBe(1);
+    expect(store.getSnapshot("organizer").commandReceipts.size).toBe(1);
   });
 
   it("keeps same-label exact lanes distinct and settles each receipt once", () => {
@@ -1053,17 +1053,17 @@ describe("NexusSessionStreamStore", () => {
   it("stores a result-only PromptResponse without fabricating applied proof", () => {
     const accepted = vi.fn();
     const store = new NexusSessionStreamStore(accepted);
-    store.bindRuntimeSession("osprey", "s_osprey");
-    admit(store, "osprey", "s_osprey", "cmd-ordinary", "client-ordinary");
+    store.bindRuntimeSession("organizer", "s_organizer");
+    admit(store, "organizer", "s_organizer", "cmd-ordinary", "client-ordinary");
 
     store.apply({
-      session: "osprey",
-      runtimeSessionId: "s_osprey",
+      session: "organizer",
+      runtimeSessionId: "s_organizer",
       op: "command_receipt",
       commandKind: "harness.prompt",
       commandId: "cmd-ordinary",
       clientId: "client-ordinary",
-      sessionId: "s_osprey",
+      sessionId: "s_organizer",
       state: "completed",
       revision: 2,
       seq: 3,
@@ -1084,15 +1084,15 @@ describe("NexusSessionStreamStore", () => {
   it("fails closed on foreign, missing, malformed-authority, and conflicting receipts", () => {
     const accepted = vi.fn();
     const store = new NexusSessionStreamStore(accepted);
-    store.bindRuntimeSession("osprey", "s_osprey");
+    store.bindRuntimeSession("organizer", "s_organizer");
     const base = {
-      session: "osprey",
-      runtimeSessionId: "s_osprey",
+      session: "organizer",
+      runtimeSessionId: "s_organizer",
       op: "command_receipt" as const,
       commandKind: "harness.prompt",
       commandId: "cmd-1",
       clientId: "client-1",
-      sessionId: "s_osprey",
+      sessionId: "s_organizer",
       state: "completed" as const,
       revision: 2,
       seq: 3,
@@ -1112,7 +1112,7 @@ describe("NexusSessionStreamStore", () => {
       },
     };
 
-    admit(store, "osprey", "s_osprey", "cmd-1", "client-1");
+    admit(store, "organizer", "s_organizer", "cmd-1", "client-1");
     store.apply({ ...base, callerId: undefined });
     expect(accepted).not.toHaveBeenCalled();
     store.apply({
@@ -1143,20 +1143,20 @@ describe("NexusSessionStreamStore", () => {
     });
 
     expect(accepted).toHaveBeenCalledOnce();
-    expect(store.getSnapshot("osprey").commandReceipts.size).toBe(1);
+    expect(store.getSnapshot("organizer").commandReceipts.size).toBe(1);
   });
 
   it("validates typed prompt and steer results while carrying result-less commands", () => {
     const accepted = vi.fn();
     const store = new NexusSessionStreamStore(accepted);
-    store.bindRuntimeSession("osprey", "s_osprey");
+    store.bindRuntimeSession("organizer", "s_organizer");
     for (const suffix of ["prompt-invalid", "steer-invalid", "prompt", "steer"])
-      admit(store, "osprey", "s_osprey", `cmd-${suffix}`, `client-${suffix}`);
+      admit(store, "organizer", "s_organizer", `cmd-${suffix}`, `client-${suffix}`);
     const base = {
-      session: "osprey",
-      runtimeSessionId: "s_osprey",
+      session: "organizer",
+      runtimeSessionId: "s_organizer",
       op: "command_receipt" as const,
-      sessionId: "s_osprey",
+      sessionId: "s_organizer",
       state: "completed" as const,
       revision: 1,
       seq: 1,
@@ -1220,14 +1220,14 @@ describe("NexusSessionStreamStore", () => {
         "harness.compact",
       ],
     );
-    expect(store.getSnapshot("osprey").commandReceipts.size).toBe(4);
+    expect(store.getSnapshot("organizer").commandReceipts.size).toBe(4);
   });
 
   it("isolates the same receipt client id across runtime-session rebinds", () => {
     const accepted = vi.fn();
     const store = new NexusSessionStreamStore(accepted);
     const receipt = (sessionId: string, commandId: string) => ({
-      session: "osprey",
+      session: "organizer",
       runtimeSessionId: sessionId,
       op: "command_receipt" as const,
       commandKind: "harness.prompt",
@@ -1247,11 +1247,11 @@ describe("NexusSessionStreamStore", () => {
     store.apply(receipt("s_unbound", "cmd-unbound"));
     expect(accepted).not.toHaveBeenCalled();
 
-    store.bindRuntimeSession("osprey", "s_one");
-    admit(store, "osprey", "s_one", "cmd-one", "same-client");
+    store.bindRuntimeSession("organizer", "s_one");
+    admit(store, "organizer", "s_one", "cmd-one", "same-client");
     store.apply(receipt("s_one", "cmd-one"));
-    store.bindRuntimeSession("osprey", "s_two");
-    admit(store, "osprey", "s_two", "cmd-two", "same-client");
+    store.bindRuntimeSession("organizer", "s_two");
+    admit(store, "organizer", "s_two", "cmd-two", "same-client");
     store.apply(receipt("s_one", "cmd-stale"));
     store.apply(receipt("s_two", "cmd-two"));
 
@@ -1262,7 +1262,7 @@ describe("NexusSessionStreamStore", () => {
       ["s_one", "cmd-one"],
       ["s_two", "cmd-two"],
     ]);
-    expect(store.getSnapshot("osprey").commandReceipts.size).toBe(1);
+    expect(store.getSnapshot("organizer").commandReceipts.size).toBe(1);
   });
 
   it("dedupes the exact receipt across display-name aliases", () => {
@@ -1285,12 +1285,12 @@ describe("NexusSessionStreamStore", () => {
       callerSessionId: "s_human",
       error: { code: -32001, message: "apply failed" },
     });
-    store.bindRuntimeSession("osprey", "s_same");
+    store.bindRuntimeSession("organizer", "s_same");
     store.bindRuntimeSession("apollo", "s_same");
-    admit(store, "osprey", "s_same", "cmd-same", "client-same");
+    admit(store, "organizer", "s_same", "cmd-same", "client-same");
     admit(store, "apollo", "s_same", "cmd-same", "client-same");
 
-    store.apply(receipt("osprey"));
+    store.apply(receipt("organizer"));
     store.apply(receipt("apollo"));
 
     expect(accepted).toHaveBeenCalledOnce();
@@ -1299,18 +1299,18 @@ describe("NexusSessionStreamStore", () => {
   it("discards a deleted identity's rebuildable live projection", () => {
     const store = new NexusSessionStreamStore();
     store.seed(
-      "harbor",
+      "integrator",
       [{ id: "m1", role: "agent", when: 1, text: "stale" }],
       true,
     );
     const notify = vi.fn();
     store.subscribe(notify);
 
-    store.discard("harbor");
+    store.discard("integrator");
 
-    expect(store.getSnapshot("harbor").rows.size).toBe(0);
-    expect(store.getSnapshot("harbor").turnActive).toBe(false);
-    expect(store.getArtifactRevision("harbor")).toBe(0);
+    expect(store.getSnapshot("integrator").rows.size).toBe(0);
+    expect(store.getSnapshot("integrator").turnActive).toBe(false);
+    expect(store.getArtifactRevision("integrator")).toBe(0);
     expect(notify).toHaveBeenCalledOnce();
   });
 
@@ -1322,9 +1322,9 @@ describe("NexusSessionStreamStore", () => {
     });
 
     store.applyBatch([
-      { session: "osprey", op: "upsert", row: partialRow },
+      { session: "organizer", op: "upsert", row: partialRow },
       {
-        session: "osprey",
+        session: "organizer",
         op: "append_text",
         rowId: "m1",
         delta: "world",
@@ -1332,7 +1332,7 @@ describe("NexusSessionStreamStore", () => {
         sourceSeq: "11",
       },
       {
-        session: "osprey",
+        session: "organizer",
         op: "settle",
         rowId: "m1",
         sourceEventId: "event-12",
@@ -1341,16 +1341,16 @@ describe("NexusSessionStreamStore", () => {
     ]);
 
     expect(notifications).toBe(1);
-    expect([...store.getSnapshot("osprey").rows.values()]).toEqual([
+    expect([...store.getSnapshot("organizer").rows.values()]).toEqual([
       expect.objectContaining({ text: "Hello world" }),
     ]);
   });
 
   it("dedupes replayed deltas by source event identity", () => {
     const store = new NexusSessionStreamStore();
-    store.apply({ session: "osprey", op: "upsert", row: partialRow });
+    store.apply({ session: "organizer", op: "upsert", row: partialRow });
     const delta = {
-      session: "osprey",
+      session: "organizer",
       op: "append_text" as const,
       rowId: "m1",
       delta: "world",
@@ -1361,25 +1361,25 @@ describe("NexusSessionStreamStore", () => {
     store.apply(delta);
     store.apply(delta);
 
-    expect([...store.getSnapshot("osprey").rows.values()]).toEqual([
+    expect([...store.getSnapshot("organizer").rows.values()]).toEqual([
       expect.objectContaining({ messageId: "m1", text: "Hello world" }),
     ]);
   });
 
   it("redraws a partial row from a settled reconnect snapshot without duplication", () => {
     const store = new NexusSessionStreamStore();
-    store.seed("osprey", [partialRow], false);
+    store.seed("organizer", [partialRow], false);
 
     // Socket drops with only "Hello " visible. The reconnect bootstrap is
     // authoritative and replaces that row by the same stable message id.
     store.seed(
-      "osprey",
+      "organizer",
       [{ ...partialRow, sourceSeq: "12", text: "Hello world" }],
       false,
-      store.getSnapshot("osprey").revision,
+      store.getSnapshot("organizer").revision,
     );
 
-    const rows = [...store.getSnapshot("osprey").rows.values()];
+    const rows = [...store.getSnapshot("organizer").rows.values()];
     expect(rows).toHaveLength(1);
     expect(rows[0]).toEqual(
       expect.objectContaining({ messageId: "m1", text: "Hello world" }),
@@ -1388,9 +1388,9 @@ describe("NexusSessionStreamStore", () => {
 
   it("does not let a bootstrap snapshot rewind a row pushed while it was loading", () => {
     const store = new NexusSessionStreamStore();
-    const startRevision = store.getSnapshot("osprey").revision;
+    const startRevision = store.getSnapshot("organizer").revision;
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "upsert",
       row: { ...partialRow, text: "new live text" },
       sourceEventId: "live-11",
@@ -1398,20 +1398,20 @@ describe("NexusSessionStreamStore", () => {
     });
 
     store.seed(
-      "osprey",
+      "organizer",
       [{ ...partialRow, text: "stale" }],
       false,
       startRevision,
     );
 
-    expect([...store.getSnapshot("osprey").rows.values()]).toEqual([
+    expect([...store.getSnapshot("organizer").rows.values()]).toEqual([
       expect.objectContaining({ text: "new live text" }),
     ]);
   });
 
   it("replaces settled stale-cursor rows while preserving a concurrent live redraw", () => {
     const store = new NexusSessionStreamStore();
-    store.seed("osprey", [{ ...partialRow, text: "verified cache" }], false, 0, {
+    store.seed("organizer", [{ ...partialRow, text: "verified cache" }], false, 0, {
       hasBefore: false,
       hasAfter: false,
       beforeCursor: { rowId: "turn-1", seq: 1 },
@@ -1419,10 +1419,10 @@ describe("NexusSessionStreamStore", () => {
       headRootId: "root-1",
       headRevision: 1,
     });
-    store.invalidatePactCursors("osprey");
-    const startRevision = store.getSnapshot("osprey").revision;
+    store.invalidatePactCursors("organizer");
+    const startRevision = store.getSnapshot("organizer").revision;
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "upsert",
       row: { ...partialRow, text: "live redraw", sourceSeq: "12" },
       sourceEventId: "live-12",
@@ -1430,7 +1430,7 @@ describe("NexusSessionStreamStore", () => {
     });
 
     store.seed(
-      "osprey",
+      "organizer",
       [
         {
           ...partialRow,
@@ -1454,11 +1454,11 @@ describe("NexusSessionStreamStore", () => {
     );
 
     expect(
-      [...store.getSnapshot("osprey").rows.values()].map((row) => row.text),
+      [...store.getSnapshot("organizer").rows.values()].map((row) => row.text),
     // The latest canonical page owns order. The concurrent redraw survives
     // as an uncommitted overlay, not at a position inferred from its clock.
     ).toEqual(["fresh latest page", "live redraw"]);
-    expect(store.getSnapshot("osprey").afterCursor).toEqual({
+    expect(store.getSnapshot("organizer").afterCursor).toEqual({
       rowId: "turn-2",
       seq: 2,
     });
@@ -1466,9 +1466,9 @@ describe("NexusSessionStreamStore", () => {
 
   it("lets a provably newer settled bootstrap replace a partial live row", () => {
     const store = new NexusSessionStreamStore();
-    const startRevision = store.getSnapshot("osprey").revision;
+    const startRevision = store.getSnapshot("organizer").revision;
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "upsert",
       row: { ...partialRow, sourceSeq: "10", text: "partial" },
       sourceEventId: "live-10",
@@ -1476,13 +1476,13 @@ describe("NexusSessionStreamStore", () => {
     });
 
     store.seed(
-      "osprey",
+      "organizer",
       [{ ...partialRow, sourceSeq: "12", text: "settled answer" }],
       false,
       startRevision,
     );
 
-    expect([...store.getSnapshot("osprey").rows.values()]).toEqual([
+    expect([...store.getSnapshot("organizer").rows.values()]).toEqual([
       expect.objectContaining({ text: "settled answer", sourceSeq: "12" }),
     ]);
   });
@@ -1490,34 +1490,34 @@ describe("NexusSessionStreamStore", () => {
   it("uses row sourceSeq when an upsert omits top-level sourceSeq", () => {
     const store = new NexusSessionStreamStore();
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "upsert",
       row: { ...partialRow, sourceSeq: "12", text: "newer" },
     });
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "upsert",
       row: { ...partialRow, sourceSeq: "10", text: "stale" },
       sourceEventId: "stale-upsert",
     });
 
-    expect([...store.getSnapshot("osprey").rows.values()]).toEqual([
+    expect([...store.getSnapshot("organizer").rows.values()]).toEqual([
       expect.objectContaining({ text: "newer", sourceSeq: "12" }),
     ]);
   });
 
   it("uses an authoritative settled upsert to replace an incomplete row", () => {
     const store = new NexusSessionStreamStore();
-    store.apply({ session: "osprey", op: "upsert", row: partialRow });
+    store.apply({ session: "organizer", op: "upsert", row: partialRow });
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "upsert",
       row: { ...partialRow, sourceSeq: "12", text: "Hello world" },
       sourceEventId: "event-end",
       sourceSeq: "12",
     });
 
-    expect([...store.getSnapshot("osprey").rows.values()]).toEqual([
+    expect([...store.getSnapshot("organizer").rows.values()]).toEqual([
       expect.objectContaining({ messageId: "m1", text: "Hello world" }),
     ]);
   });
@@ -1525,7 +1525,7 @@ describe("NexusSessionStreamStore", () => {
   it("prepends a durable cursor page without replacing the live overlay", () => {
     const store = new NexusSessionStreamStore();
     store.seed(
-      "osprey",
+      "organizer",
       [
         { ...partialRow, id: "m2", messageId: "m2", when: 2, text: "tail" },
         { ...partialRow, id: "m3", messageId: "m3", when: 3, text: "partial" },
@@ -1540,7 +1540,7 @@ describe("NexusSessionStreamStore", () => {
       },
     );
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "upsert",
       row: {
         ...partialRow,
@@ -1551,11 +1551,11 @@ describe("NexusSessionStreamStore", () => {
         sourceSeq: "12",
       },
     });
-    store.setHistoryLoading("osprey", true);
+    store.setHistoryLoading("organizer", true);
 
     expect(
       store.prependPage(
-        "osprey",
+        "organizer",
         [
           { ...partialRow, id: "m1", messageId: "m1", when: 1, text: "old" },
           { ...partialRow, id: "m3", messageId: "m3", when: 3, text: "stale" },
@@ -1569,7 +1569,7 @@ describe("NexusSessionStreamStore", () => {
       ),
     ).toBe(true);
 
-    const snapshot = store.getSnapshot("osprey");
+    const snapshot = store.getSnapshot("organizer");
     expect([...snapshot.rows.values()].map((row) => row.text)).toEqual([
       "old",
       "tail",
@@ -1582,30 +1582,30 @@ describe("NexusSessionStreamStore", () => {
 
   it("rejects an older page from a replaced PACT ledger", () => {
     const store = new NexusSessionStreamStore();
-    store.seed("osprey", [partialRow], false, 0, {
+    store.seed("organizer", [partialRow], false, 0, {
       hasBefore: true,
       beforeCursor: { rowId: "turn-1" },
       headRootId: "root-new",
       headRevision: 2,
     });
-    store.setHistoryLoading("osprey", true);
+    store.setHistoryLoading("organizer", true);
 
     expect(
-      store.prependPage("osprey", [], {
+      store.prependPage("organizer", [], {
         hasBefore: false,
         beforeCursor: null,
         headRootId: "root-old",
         headRevision: 1,
       }),
     ).toBe(false);
-    expect(store.getSnapshot("osprey").loadingBefore).toBe(false);
-    expect(store.getSnapshot("osprey").pactRootId).toBe("root-new");
+    expect(store.getSnapshot("organizer").loadingBefore).toBe(false);
+    expect(store.getSnapshot("organizer").pactRootId).toBe("root-new");
   });
 
   it("appends only new PACT rows without rewinding older-page progress", () => {
     const store = new NexusSessionStreamStore();
     store.seed(
-      "osprey",
+      "organizer",
       [
         { ...partialRow, id: "m2", messageId: "m2", when: 2, text: "two" },
         { ...partialRow, id: "m3", messageId: "m3", when: 3, text: "three" },
@@ -1622,7 +1622,7 @@ describe("NexusSessionStreamStore", () => {
       },
     );
     store.prependPage(
-      "osprey",
+      "organizer",
       [{ ...partialRow, id: "m1", messageId: "m1", when: 1, text: "one" }],
       {
         hasBefore: false,
@@ -1636,7 +1636,7 @@ describe("NexusSessionStreamStore", () => {
 
     expect(
       store.appendPage(
-        "osprey",
+        "organizer",
         [{ ...partialRow, id: "m4", messageId: "m4", when: 4, text: "four" }],
         {
           hasBefore: true,
@@ -1649,7 +1649,7 @@ describe("NexusSessionStreamStore", () => {
       ),
     ).toBe(true);
 
-    const snapshot = store.getSnapshot("osprey");
+    const snapshot = store.getSnapshot("organizer");
     expect([...snapshot.rows.values()].map((row) => row.text)).toEqual([
       "one",
       "two",
@@ -1665,13 +1665,13 @@ describe("NexusSessionStreamStore", () => {
     const store = new NexusSessionStreamStore();
     for (let index = 0; index < 140; index += 1) {
       store.apply({
-        session: "osprey",
+        session: "organizer",
         op: "input_ack",
         clientMessageId: `client-${index}`,
       });
     }
 
-    const results = store.getSnapshot("osprey").inputResults;
+    const results = store.getSnapshot("organizer").inputResults;
     expect(results.size).toBe(128);
     expect(results.has("client-0")).toBe(false);
     expect(results.has("client-139")).toBe(true);
@@ -1690,7 +1690,7 @@ describe("NexusSessionStreamStore", () => {
       sequence: 10,
     };
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_snapshot",
       commands: [queued],
       queueRevision: 3,
@@ -1699,21 +1699,21 @@ describe("NexusSessionStreamStore", () => {
       turnActive: true,
     });
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_transition",
       command: { ...queued, state: "claimed", revision: 4, sequence: 11 },
       queueRevision: 4,
       queueSequence: 11,
     });
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_snapshot",
       commands: [queued],
       queueRevision: 3,
       queueSequence: 10,
     });
 
-    const state = store.getSnapshot("osprey");
+    const state = store.getSnapshot("organizer");
     expect(state.queueCommands.get("cmd-1")?.state).toBe("claimed");
     expect(state.queueRevision).toBe(4);
     expect(state.queueSequence).toBe(11);
@@ -1728,9 +1728,9 @@ describe("NexusSessionStreamStore", () => {
       queueCommand("B", "queued", 3),
       queueCommand("A", "completed", 2),
     ]) {
-      store.apply({ session: "osprey", op: "queue_transition", command });
+      store.apply({ session: "organizer", op: "queue_transition", command });
     }
-    const state = store.getSnapshot("osprey");
+    const state = store.getSnapshot("organizer");
     expect(state.queueCommands.get("A")?.state).toBe("completed");
     expect(state.queueCommands.get("B")?.state).toBe("queued");
     expect(state.queueSequence).toBe(3);
@@ -1740,25 +1740,25 @@ describe("NexusSessionStreamStore", () => {
   it("repairs membership with an equal receipt-sequence snapshot without reviving busy", () => {
     const store = new NexusSessionStreamStore();
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_transition",
       command: queueCommand("A", "queued", 1),
     });
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_transition",
       command: queueCommand("B", "queued", 3),
     });
-    store.apply({ session: "osprey", op: "turn_active", turnActive: false });
+    store.apply({ session: "organizer", op: "turn_active", turnActive: false });
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_snapshot",
       queueSequence: 3,
       queueRevision: 3,
       commands: [queueCommand("B", "queued", 3)],
       turnActive: true,
     });
-    const state = store.getSnapshot("osprey");
+    const state = store.getSnapshot("organizer");
     expect([...state.queueCommands.keys()]).toEqual(["B"]);
     expect(state.turnActive).toBe(false);
   });
@@ -1768,15 +1768,15 @@ describe("NexusSessionStreamStore", () => {
     (queueSequence) => {
       const store = new NexusSessionStreamStore();
       const command = queueCommand("A", "started", 4);
-      store.apply({ session: "osprey", op: "queue_transition", command });
+      store.apply({ session: "organizer", op: "queue_transition", command });
       store.apply({
-        session: "osprey",
+        session: "organizer",
         op: "queue_snapshot",
         queueSequence,
         queueRevision: 0,
         commands: [],
       });
-      const state = store.getSnapshot("osprey");
+      const state = store.getSnapshot("organizer");
       expect(state.queueCommands.get("A")).toEqual(command);
       expect(state.queueSequence).toBe(4);
       expect(state.queueRevision).toBe(4);
@@ -1786,19 +1786,19 @@ describe("NexusSessionStreamStore", () => {
   it("merges a snapshot below high-water around newer command facts", () => {
     const store = new NexusSessionStreamStore();
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_transition",
       command: queueCommand("A", "queued", 1),
     });
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_transition",
       command: queueCommand("C", "queued", 2),
     });
     const newerB = queueCommand("B", "started", 5);
-    store.apply({ session: "osprey", op: "queue_transition", command: newerB });
+    store.apply({ session: "organizer", op: "queue_transition", command: newerB });
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_snapshot",
       queueSequence: 3,
       queueRevision: 3,
@@ -1807,54 +1807,54 @@ describe("NexusSessionStreamStore", () => {
         queueCommand("B", "queued", 2),
       ],
     });
-    const state = store.getSnapshot("osprey");
+    const state = store.getSnapshot("organizer");
     expect(state.queueCommands.get("A")?.state).toBe("claimed");
     expect(state.queueCommands.get("B")).toEqual(newerB);
     expect(state.queueCommands.has("C")).toBe(false);
     expect(state.queueSequence).toBe(5);
     expect(state.queueRevision).toBe(5);
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_transition",
       command: queueCommand("C", "queued", 2),
     });
-    expect(store.getSnapshot("osprey").queueCommands.has("C")).toBe(false);
+    expect(store.getSnapshot("organizer").queueCommands.has("C")).toBe(false);
   });
 
   it("keeps sequenced command evidence from a snapshot with no sequence header", () => {
     const store = new NexusSessionStreamStore();
     const command = queueCommand("A", "started", 3);
-    store.apply({ session: "osprey", op: "queue_snapshot", commands: [command] });
+    store.apply({ session: "organizer", op: "queue_snapshot", commands: [command] });
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_snapshot",
       commands: [],
       queueSequence: 0,
     });
-    expect(store.getSnapshot("osprey").queueCommands.get("A")).toEqual(command);
-    expect(store.getSnapshot("osprey").queueSequence).toBe(3);
+    expect(store.getSnapshot("organizer").queueCommands.get("A")).toEqual(command);
+    expect(store.getSnapshot("organizer").queueSequence).toBe(3);
   });
 
   it("retains a newer command absent from an older snapshot", () => {
     const store = new NexusSessionStreamStore();
     const newer = queueCommand("B", "started", 5);
-    store.apply({ session: "osprey", op: "queue_transition", command: newer });
+    store.apply({ session: "organizer", op: "queue_transition", command: newer });
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_snapshot",
       queueSequence: 3,
       commands: [queueCommand("A", "queued", 2)],
     });
-    expect(store.getSnapshot("osprey").queueCommands.get("B")).toEqual(newer);
-    expect(store.getSnapshot("osprey").queueCommands.has("A")).toBe(true);
+    expect(store.getSnapshot("organizer").queueCommands.get("B")).toEqual(newer);
+    expect(store.getSnapshot("organizer").queueCommands.has("A")).toBe(true);
   });
 
   it("preserves newer per-command state inside a higher-sequence non-atomic snapshot", () => {
     const store = new NexusSessionStreamStore();
     const started = queueCommand("A", "started", 5);
-    store.apply({ session: "osprey", op: "queue_transition", command: started });
+    store.apply({ session: "organizer", op: "queue_transition", command: started });
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_snapshot",
       queueSequence: 6,
       commands: [
@@ -1862,14 +1862,14 @@ describe("NexusSessionStreamStore", () => {
         queueCommand("B", "queued", 6),
       ],
     });
-    expect(store.getSnapshot("osprey").queueCommands.get("A")).toEqual(started);
-    expect(store.getSnapshot("osprey").queueCommands.has("B")).toBe(true);
+    expect(store.getSnapshot("organizer").queueCommands.get("A")).toEqual(started);
+    expect(store.getSnapshot("organizer").queueCommands.has("B")).toBe(true);
   });
 
   it("applies a newer command transition below the containing snapshot cursor", () => {
     const store = new NexusSessionStreamStore();
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_snapshot",
       queueSequence: 6,
       commands: [
@@ -1878,15 +1878,15 @@ describe("NexusSessionStreamStore", () => {
       ],
     });
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_transition",
       command: queueCommand("A", "completed", 5),
     });
-    expect(store.getSnapshot("osprey").queueCommands.get("A")?.state).toBe(
+    expect(store.getSnapshot("organizer").queueCommands.get("A")?.state).toBe(
       "completed",
     );
-    expect(store.getSnapshot("osprey").queueSequence).toBe(6);
-    expect(store.getSnapshot("osprey").queueRevision).toBe(6);
+    expect(store.getSnapshot("organizer").queueSequence).toBe(6);
+    expect(store.getSnapshot("organizer").queueRevision).toBe(6);
   });
 
   it.each([5, 0])(
@@ -1894,7 +1894,7 @@ describe("NexusSessionStreamStore", () => {
     (queueSequence) => {
       const store = new NexusSessionStreamStore();
       store.apply({
-        session: "osprey",
+        session: "organizer",
         op: "queue_snapshot",
         queueSequence: 6,
         queueRevision: 6,
@@ -1906,7 +1906,7 @@ describe("NexusSessionStreamStore", () => {
         redirectMode: "native_steer",
       });
       store.apply({
-        session: "osprey",
+        session: "organizer",
         op: "queue_snapshot",
         queueSequence,
         queueRevision: 5,
@@ -1917,7 +1917,7 @@ describe("NexusSessionStreamStore", () => {
         turnActive: true,
         redirectMode: "none",
       });
-      const state = store.getSnapshot("osprey");
+      const state = store.getSnapshot("organizer");
       expect(state.queueCommands.get("A")?.state).toBe("completed");
       expect(state.queueCommands.has("B")).toBe(true);
       expect(state.queueCommands.has("stale")).toBe(false);
@@ -1930,14 +1930,14 @@ describe("NexusSessionStreamStore", () => {
 
   it("reconciles an optimistic client alias when a snapshot supplies its durable id", () => {
     const store = new NexusSessionStreamStore();
-    store.bindRuntimeSession("osprey", "s_osprey");
+    store.bindRuntimeSession("organizer", "s_organizer");
     const durable = {
       ...queueCommand("A", "queued", 3),
-      sessionId: "s_osprey",
+      sessionId: "s_organizer",
       correlationOwned: true,
     };
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_transition",
       command: {
         ...queueCommand("local-A", "saving"),
@@ -1945,13 +1945,13 @@ describe("NexusSessionStreamStore", () => {
       },
     });
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_snapshot",
       queueSequence: 3,
       commands: [durable],
       correlationCurrent: true,
     });
-    expect([...store.getSnapshot("osprey").queueCommands.values()]).toEqual([
+    expect([...store.getSnapshot("organizer").queueCommands.values()]).toEqual([
       durable,
     ]);
   });
@@ -1959,18 +1959,18 @@ describe("NexusSessionStreamStore", () => {
   it("does not revive removed newer evidence from a stale command in a later snapshot", () => {
     const store = new NexusSessionStreamStore();
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_transition",
       command: queueCommand("A", "completed", 5),
     });
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_snapshot",
       queueSequence: 6,
       commands: [],
     });
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_snapshot",
       queueSequence: 7,
       commands: [
@@ -1978,99 +1978,99 @@ describe("NexusSessionStreamStore", () => {
         queueCommand("B", "queued", 7),
       ],
     });
-    expect([...store.getSnapshot("osprey").queueCommands.keys()]).toEqual(["B"]);
+    expect([...store.getSnapshot("organizer").queueCommands.keys()]).toEqual(["B"]);
   });
 
   it("allows a newer snapshot viewport to include unchanged completed evidence again", () => {
     const store = new NexusSessionStreamStore();
     const completed = queueCommand("A", "completed", 5);
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_transition",
       command: completed,
     });
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_snapshot",
       queueSequence: 6,
       commands: [],
     });
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_snapshot",
       queueSequence: 7,
       commands: [completed],
     });
-    expect(store.getSnapshot("osprey").queueCommands.get("A")).toEqual(completed);
+    expect(store.getSnapshot("organizer").queueCommands.get("A")).toEqual(completed);
   });
 
   it("normalizes snapshot command sequence before merging later partial snapshots", () => {
     const store = new NexusSessionStreamStore();
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_snapshot",
       queueSequence: 5,
       commands: [queueCommand("A", "started")],
     });
-    expect(store.getSnapshot("osprey").queueCommands.get("A")?.sequence).toBe(5);
+    expect(store.getSnapshot("organizer").queueCommands.get("A")?.sequence).toBe(5);
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_transition",
       command: queueCommand("B", "queued", 7),
     });
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_snapshot",
       queueSequence: 6,
       commands: [queueCommand("A", "queued", 2)],
     });
-    expect(store.getSnapshot("osprey").queueCommands.get("A")?.state).toBe(
+    expect(store.getSnapshot("organizer").queueCommands.get("A")?.state).toBe(
       "started",
     );
-    expect(store.getSnapshot("osprey").queueCommands.get("B")?.sequence).toBe(7);
+    expect(store.getSnapshot("organizer").queueCommands.get("B")?.sequence).toBe(7);
   });
 
   it("does not resurrect commands absent from a newer authoritative snapshot", () => {
     const store = new NexusSessionStreamStore();
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_snapshot",
       queueSequence: 4,
       commands: [],
     });
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_transition",
       command: queueCommand("A", "queued", 3),
     });
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_snapshot",
       queueSequence: 2,
       commands: [queueCommand("A", "queued", 1)],
     });
-    expect(store.getSnapshot("osprey").queueCommands.size).toBe(0);
+    expect(store.getSnapshot("organizer").queueCommands.size).toBe(0);
   });
 
   it.each(["saving", "failed"] as const)(
     "preserves durable started/completed truth against late local %s aliases",
     (localState) => {
       const store = new NexusSessionStreamStore();
-      store.bindRuntimeSession("osprey", "s_osprey");
+      store.bindRuntimeSession("organizer", "s_organizer");
       for (const state of ["started", "completed"] as const) {
         const durable = {
           ...queueCommand(state, state, state === "started" ? 4 : 5),
-          sessionId: "s_osprey",
+          sessionId: "s_organizer",
           correlationOwned: true,
         };
         store.apply({
-          session: "osprey",
+          session: "organizer",
           op: "queue_transition",
           command: durable,
           correlationCurrent: true,
         });
         store.apply({
-          session: "osprey",
+          session: "organizer",
           op: "queue_transition",
           queueRevision: 0,
           command: {
@@ -2078,13 +2078,13 @@ describe("NexusSessionStreamStore", () => {
             clientMessageId: durable.clientMessageId,
           },
         });
-        expect(store.getSnapshot("osprey").queueCommands.get(state)).toEqual(
+        expect(store.getSnapshot("organizer").queueCommands.get(state)).toEqual(
           durable,
         );
         expect(
-          store.getSnapshot("osprey").queueCommands.has(`local-${state}`),
+          store.getSnapshot("organizer").queueCommands.has(`local-${state}`),
         ).toBe(false);
-        expect(store.getSnapshot("osprey").queueRevision).toBe(durable.revision);
+        expect(store.getSnapshot("organizer").queueRevision).toBe(durable.revision);
       }
     },
   );
@@ -2092,37 +2092,37 @@ describe("NexusSessionStreamStore", () => {
   it("retains legacy optimistic rows without a durable match", () => {
     const store = new NexusSessionStreamStore();
     const local = queueCommand("local", "saving");
-    store.apply({ session: "osprey", op: "queue_transition", command: local });
+    store.apply({ session: "organizer", op: "queue_transition", command: local });
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_snapshot",
       queueSequence: 2,
       commands: [queueCommand("A", "queued", 2)],
     });
-    expect(store.getSnapshot("osprey").queueCommands.get("local")).toEqual(local);
+    expect(store.getSnapshot("organizer").queueCommands.get("local")).toEqual(local);
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_transition",
       command: { ...local, state: "failed" },
     });
-    expect(store.getSnapshot("osprey").queueCommands.get("local")?.state).toBe(
+    expect(store.getSnapshot("organizer").queueCommands.get("local")?.state).toBe(
       "failed",
     );
-    expect(store.getSnapshot("osprey").queueRevision).toBe(2);
+    expect(store.getSnapshot("organizer").queueRevision).toBe(2);
   });
 
   it.each(["queue_snapshot", "queue_transition"] as const)(
     "retains client identity learned from an equal-sequence %s",
     (op) => {
       const store = new NexusSessionStreamStore();
-      store.bindRuntimeSession("osprey", "s_osprey");
+      store.bindRuntimeSession("organizer", "s_organizer");
       const completed = {
         ...queueCommand("A", "completed", 5),
-        sessionId: "s_osprey",
+        sessionId: "s_organizer",
         correlationOwned: true,
       };
       store.apply({
-        session: "osprey",
+        session: "organizer",
         op: "queue_transition",
         command: {
           ...completed,
@@ -2131,7 +2131,7 @@ describe("NexusSessionStreamStore", () => {
         },
       });
       store.apply({
-        session: "osprey",
+        session: "organizer",
         op,
         queueSequence: 5,
         queueRevision: 5,
@@ -2140,21 +2140,21 @@ describe("NexusSessionStreamStore", () => {
         correlationCurrent: true,
       });
       store.apply({
-        session: "osprey",
+        session: "organizer",
         op: "queue_snapshot",
         queueSequence: 6,
         commands: [],
       });
       store.apply({
-        session: "osprey",
+        session: "organizer",
         op: "queue_transition",
         command: {
           ...queueCommand("local-A", "failed"),
           clientMessageId: completed.clientMessageId,
         },
       });
-      expect(store.getSnapshot("osprey").queueCommands.size).toBe(0);
-      expect(store.getSnapshot("osprey").queueRevision).toBe(5);
+      expect(store.getSnapshot("organizer").queueCommands.size).toBe(0);
+      expect(store.getSnapshot("organizer").queueRevision).toBe(5);
     },
   );
 
@@ -2162,20 +2162,20 @@ describe("NexusSessionStreamStore", () => {
     "does not replace known client identity with conflicting evidence at sequence %s",
     (sequence) => {
       const store = new NexusSessionStreamStore();
-      store.bindRuntimeSession("osprey", "s_osprey");
+      store.bindRuntimeSession("organizer", "s_organizer");
       const completed = {
         ...queueCommand("A", "completed", 5),
-        sessionId: "s_osprey",
+        sessionId: "s_organizer",
         correlationOwned: true,
       };
       store.apply({
-        session: "osprey",
+        session: "organizer",
         op: "queue_transition",
         command: completed,
         correlationCurrent: true,
       });
       store.apply({
-        session: "osprey",
+        session: "organizer",
         op: "queue_snapshot",
         queueSequence: sequence,
         commands: [
@@ -2183,20 +2183,20 @@ describe("NexusSessionStreamStore", () => {
         ],
       });
       store.apply({
-        session: "osprey",
+        session: "organizer",
         op: "queue_snapshot",
         queueSequence: 7,
         commands: [],
       });
       store.apply({
-        session: "osprey",
+        session: "organizer",
         op: "queue_transition",
         command: {
           ...queueCommand("local-A", "failed"),
           clientMessageId: completed.clientMessageId,
         },
       });
-      expect(store.getSnapshot("osprey").queueCommands.size).toBe(0);
+      expect(store.getSnapshot("organizer").queueCommands.size).toBe(0);
     },
   );
 
@@ -2207,23 +2207,23 @@ describe("NexusSessionStreamStore", () => {
       const durable = queueCommand("A", "started", 5);
       const local = queueCommand("local-B", "saving");
       store.apply({
-        session: "osprey",
+        session: "organizer",
         op: "queue_transition",
         command: durable,
       });
-      store.apply({ session: "osprey", op: "queue_transition", command: local });
+      store.apply({ session: "organizer", op: "queue_transition", command: local });
       const conflicting = {
         ...queueCommand("A", "completed", 6),
         clientMessageId: local.clientMessageId,
       };
       store.apply({
-        session: "osprey",
+        session: "organizer",
         op,
         queueSequence: 6,
         command: conflicting,
         commands: [conflicting],
       });
-      const state = store.getSnapshot("osprey");
+      const state = store.getSnapshot("organizer");
       expect(state.queueCommands.get("A")).toEqual(durable);
       expect(state.queueCommands.get("local-B")).toEqual(local);
       expect(state.queueCommands.size).toBe(2);
@@ -2236,7 +2236,7 @@ describe("NexusSessionStreamStore", () => {
       const store = new NexusSessionStreamStore();
       const durable = queueCommand("A", "started", 5);
       store.apply({
-        session: "osprey",
+        session: "organizer",
         op: "queue_transition",
         command: durable,
       });
@@ -2245,13 +2245,13 @@ describe("NexusSessionStreamStore", () => {
         clientMessageId: undefined,
       };
       store.apply({
-        session: "osprey",
+        session: "organizer",
         op,
         queueSequence: 6,
         command: completed,
         commands: [completed],
       });
-      expect(store.getSnapshot("osprey").queueCommands.get("A")).toEqual({
+      expect(store.getSnapshot("organizer").queueCommands.get("A")).toEqual({
         ...completed,
         clientMessageId: durable.clientMessageId,
       });
@@ -2267,10 +2267,10 @@ describe("NexusSessionStreamStore", () => {
     "enriches visible correlation without rewinding state via %j",
     ({ op, queueSequence }) => {
       const store = new NexusSessionStreamStore();
-      store.bindRuntimeSession("osprey", "s_osprey");
+      store.bindRuntimeSession("organizer", "s_organizer");
       const completed = {
         ...queueCommand("A", "completed", 5),
-        sessionId: "s_osprey",
+        sessionId: "s_organizer",
         correlationOwned: true,
       };
       const sparse = {
@@ -2279,73 +2279,73 @@ describe("NexusSessionStreamStore", () => {
         correlationOwned: undefined,
       };
       const local = queueCommand("local-B", "saving");
-      store.apply({ session: "osprey", op: "queue_transition", command: local });
+      store.apply({ session: "organizer", op: "queue_transition", command: local });
       store.apply({
-        session: "osprey",
+        session: "organizer",
         op: "queue_snapshot",
         queueSequence: 6,
         queueRevision: 6,
         commands: [sparse],
       });
       store.apply({
-        session: "osprey",
+        session: "organizer",
         op,
         queueSequence,
         command: { ...completed, state: "queued" },
         commands: [{ ...completed, state: "queued" }],
         correlationCurrent: true,
       });
-      expect(store.getSnapshot("osprey").queueCommands.get("A")).toEqual(
+      expect(store.getSnapshot("organizer").queueCommands.get("A")).toEqual(
         completed,
       );
-      expect(store.getSnapshot("osprey").queueCommands.get("local-B")).toEqual(
+      expect(store.getSnapshot("organizer").queueCommands.get("local-B")).toEqual(
         local,
       );
-      expect(store.getSnapshot("osprey").queueSequence).toBe(6);
+      expect(store.getSnapshot("organizer").queueSequence).toBe(6);
       store.apply({
-        session: "osprey",
+        session: "organizer",
         op: "queue_snapshot",
         queueSequence: 7,
         commands: [],
       });
       store.apply({
-        session: "osprey",
+        session: "organizer",
         op: "queue_transition",
         command: {
           ...queueCommand("local-A", "failed"),
           clientMessageId: completed.clientMessageId,
         },
       });
-      expect([...store.getSnapshot("osprey").queueCommands.values()]).toEqual([
+      expect([...store.getSnapshot("organizer").queueCommands.values()]).toEqual([
         local,
       ]);
-      expect(store.getSnapshot("osprey").queueRevision).toBe(6);
+      expect(store.getSnapshot("organizer").queueRevision).toBe(6);
     },
   );
 
   it("rejects a late local failure after a snapshot removes its durable command", () => {
     const store = new NexusSessionStreamStore();
-    store.bindRuntimeSession("osprey", "s_osprey");
+    store.bindRuntimeSession("organizer", "s_organizer");
     const durable = {
       ...queueCommand("A", "completed", 3),
-      sessionId: "s_osprey",
+      sessionId: "s_organizer",
       correlationOwned: true,
     };
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_transition",
       command: durable,
       correlationCurrent: true,
     });
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_snapshot",
       queueSequence: 4,
       queueRevision: 4,
       commands: [],
     });
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_transition",
       queueRevision: 0,
       command: {
@@ -2353,98 +2353,98 @@ describe("NexusSessionStreamStore", () => {
         clientMessageId: durable.clientMessageId,
       },
     });
-    expect(store.getSnapshot("osprey").queueCommands.size).toBe(0);
-    expect(store.getSnapshot("osprey").queueRevision).toBe(4);
+    expect(store.getSnapshot("organizer").queueCommands.size).toBe(0);
+    expect(store.getSnapshot("organizer").queueRevision).toBe(4);
   });
 
   it("does not use a newer queue sequence to override explicit live idle activity", () => {
     const store = new NexusSessionStreamStore();
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_snapshot",
       queueSequence: 1,
       commands: [],
       turnActive: true,
     });
-    store.apply({ session: "osprey", op: "turn_active", turnActive: false });
+    store.apply({ session: "organizer", op: "turn_active", turnActive: false });
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_snapshot",
       queueSequence: 2,
       commands: [queueCommand("A", "queued", 2)],
       turnActive: true,
     });
-    expect(store.getSnapshot("osprey").turnActive).toBe(false);
-    expect(store.getSnapshot("osprey").queueCommands.has("A")).toBe(true);
+    expect(store.getSnapshot("organizer").turnActive).toBe(false);
+    expect(store.getSnapshot("organizer").queueCommands.has("A")).toBe(true);
   });
 
   it("clears queue replay evidence when the runtime session changes", () => {
     const store = new NexusSessionStreamStore();
-    store.bindRuntimeSession("osprey", "old");
+    store.bindRuntimeSession("organizer", "old");
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_snapshot",
       queueSequence: 8,
       commands: [queueCommand("A", "completed", 8)],
     });
-    store.apply({ session: "osprey", op: "turn_active", turnActive: false });
-    store.bindRuntimeSession("osprey", "new");
+    store.apply({ session: "organizer", op: "turn_active", turnActive: false });
+    store.bindRuntimeSession("organizer", "new");
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_snapshot",
       queueSequence: 1,
       commands: [queueCommand("A", "queued", 1)],
       turnActive: true,
     });
-    expect(store.getSnapshot("osprey").queueCommands.get("A")?.state).toBe(
+    expect(store.getSnapshot("organizer").queueCommands.get("A")?.state).toBe(
       "queued",
     );
-    expect(store.getSnapshot("osprey").turnActive).toBe(true);
+    expect(store.getSnapshot("organizer").turnActive).toBe(true);
   });
 
   it("remembers receipt sequence even when the command omits its own sequence", () => {
     const store = new NexusSessionStreamStore();
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_transition",
       queueSequence: 5,
       queueRevision: 5,
       command: queueCommand("A", "started"),
     });
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_transition",
       queueSequence: 4,
       queueRevision: 4,
       command: queueCommand("B", "queued"),
     });
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_snapshot",
       queueSequence: 3,
       commands: [],
     });
-    expect(store.getSnapshot("osprey").queueCommands.get("A")?.state).toBe(
+    expect(store.getSnapshot("organizer").queueCommands.get("A")?.state).toBe(
       "started",
     );
-    expect(store.getSnapshot("osprey").queueCommands.get("B")?.state).toBe(
+    expect(store.getSnapshot("organizer").queueCommands.get("B")?.state).toBe(
       "queued",
     );
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_transition",
       command: queueCommand("A", "queued", 2),
     });
-    expect(store.getSnapshot("osprey").queueCommands.get("A")?.state).toBe(
+    expect(store.getSnapshot("organizer").queueCommands.get("A")?.state).toBe(
       "started",
     );
   });
 
   it("does not let an equal-sequence queue snapshot revive a rejected busy bit", () => {
     const store = new NexusSessionStreamStore();
-    store.bindRuntimeSession("osprey", "session-1");
+    store.bindRuntimeSession("organizer", "session-1");
     store.apply({
-      session: "osprey",
+      session: "organizer",
       runtimeSessionId: "session-1",
       op: "queue_snapshot",
       commands: [],
@@ -2454,14 +2454,14 @@ describe("NexusSessionStreamStore", () => {
       turnActive: true,
     });
     store.apply({
-      session: "osprey",
+      session: "organizer",
       runtimeSessionId: "session-1",
       op: "turn_active",
       turnActive: false,
     });
 
     store.apply({
-      session: "osprey",
+      session: "organizer",
       runtimeSessionId: "session-1",
       op: "queue_snapshot",
       commands: [],
@@ -2471,14 +2471,14 @@ describe("NexusSessionStreamStore", () => {
       turnActive: true,
     });
 
-    expect(store.getSnapshot("osprey").turnActive).toBe(false);
+    expect(store.getSnapshot("organizer").turnActive).toBe(false);
   });
 
   it("resets stale queue authority when an agent binds a new runtime session", () => {
     const store = new NexusSessionStreamStore();
-    store.bindRuntimeSession("osprey", "session-old");
+    store.bindRuntimeSession("organizer", "session-old");
     store.apply({
-      session: "osprey",
+      session: "organizer",
       runtimeSessionId: "session-old",
       op: "queue_snapshot",
       commands: [
@@ -2496,9 +2496,9 @@ describe("NexusSessionStreamStore", () => {
       queueSequence: 20,
     });
 
-    store.bindRuntimeSession("osprey", "session-current");
+    store.bindRuntimeSession("organizer", "session-current");
 
-    const state = store.getSnapshot("osprey");
+    const state = store.getSnapshot("organizer");
     expect(state.runtimeSessionId).toBe("session-current");
     expect(state.queueCommands.size).toBe(0);
     expect(state.queueRevision).toBe(0);
@@ -2506,32 +2506,32 @@ describe("NexusSessionStreamStore", () => {
   });
 
   it("surfaces a typed queue-authority outage and its explicit restore", () => {
-    // Gateway wire contract (Prism, m_01234567bd3ee040256dde799db925e2):
+    // Gateway wire contract (Maintainer, direct message):
     // fatal:false queue.err degrades queue authority only; queue.restored
     // flips it back without requiring a fresh queue.snapshot.
     const store = new NexusSessionStreamStore();
-    store.bindRuntimeSession("osprey", "session-1");
-    expect(store.getSnapshot("osprey").queueAuthority.available).toBe(true);
+    store.bindRuntimeSession("organizer", "session-1");
+    expect(store.getSnapshot("organizer").queueAuthority.available).toBe(true);
 
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_authority",
       available: false,
       error: "event page poll failed",
       phase: "events",
     });
-    let state = store.getSnapshot("osprey");
+    let state = store.getSnapshot("organizer");
     expect(state.queueAuthority.available).toBe(false);
     expect(state.queueAuthority.error).toBe("event page poll failed");
     expect(state.queueAuthority.phase).toBe("events");
 
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_authority",
       available: true,
       seq: 7,
     });
-    state = store.getSnapshot("osprey");
+    state = store.getSnapshot("organizer");
     expect(state.queueAuthority.available).toBe(true);
     expect(state.queueAuthority.error).toBeNull();
     expect(state.queueAuthority.phase).toBeNull();
@@ -2539,68 +2539,68 @@ describe("NexusSessionStreamStore", () => {
   });
 
   it("ignores malformed queue_authority frames instead of clearing a real outage", () => {
-    // Bravo's review (m_012345675cd54e08d9490b541b0d0cbe): restore must
+    // the review (direct message): restore must
     // require explicit available === true. A malformed frame with absent
     // or non-boolean availability must not clear a degraded state.
     const store = new NexusSessionStreamStore();
-    store.bindRuntimeSession("osprey", "session-1");
+    store.bindRuntimeSession("organizer", "session-1");
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_authority",
       available: false,
       error: "event page poll failed",
       phase: "events",
     });
-    expect(store.getSnapshot("osprey").queueAuthority.available).toBe(false);
+    expect(store.getSnapshot("organizer").queueAuthority.available).toBe(false);
 
     // Absent availability.
-    store.apply({ session: "osprey", op: "queue_authority" });
-    expect(store.getSnapshot("osprey").queueAuthority.available).toBe(false);
-    expect(store.getSnapshot("osprey").queueAuthority.error).toBe(
+    store.apply({ session: "organizer", op: "queue_authority" });
+    expect(store.getSnapshot("organizer").queueAuthority.available).toBe(false);
+    expect(store.getSnapshot("organizer").queueAuthority.error).toBe(
       "event page poll failed",
     );
 
     // Non-boolean availability.
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_authority",
       available: "true" as unknown as boolean,
     });
-    expect(store.getSnapshot("osprey").queueAuthority.available).toBe(false);
+    expect(store.getSnapshot("organizer").queueAuthority.available).toBe(false);
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_authority",
       available: 1 as unknown as boolean,
     });
-    expect(store.getSnapshot("osprey").queueAuthority.available).toBe(false);
-    expect(store.getSnapshot("osprey").queueAuthority.phase).toBe("events");
+    expect(store.getSnapshot("organizer").queueAuthority.available).toBe(false);
+    expect(store.getSnapshot("organizer").queueAuthority.phase).toBe("events");
 
     // Only the explicit boolean restore clears it.
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_authority",
       available: true,
       seq: 9,
     });
-    expect(store.getSnapshot("osprey").queueAuthority.available).toBe(true);
-    expect(store.getSnapshot("osprey").queueAuthority.restoredSeq).toBe(9);
+    expect(store.getSnapshot("organizer").queueAuthority.available).toBe(true);
+    expect(store.getSnapshot("organizer").queueAuthority.restoredSeq).toBe(9);
   });
 
   it("keeps typed degradation through queue_snapshot until explicit queue.restored", () => {
-    // Bravo's correction (via Prism, m_012345671ed1b38cd01f4b1196cc5231):
+    // the correction (via Maintainer, direct message):
     // in typed mode a queue.snapshot hydrates queue contents but must NOT
     // clear queue-authority degradation. Only explicit queue.restored does.
     const store = new NexusSessionStreamStore();
-    store.bindRuntimeSession("osprey", "session-1");
+    store.bindRuntimeSession("organizer", "session-1");
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_authority",
       available: false,
       error: "event page poll failed",
       phase: "events",
     });
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_authority",
       available: false,
       error: "snapshot refresh failed",
@@ -2610,7 +2610,7 @@ describe("NexusSessionStreamStore", () => {
     // Overlap: a snapshot arrives while degraded — contents hydrate,
     // authority stays down.
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_snapshot",
       commands: [
         {
@@ -2626,18 +2626,18 @@ describe("NexusSessionStreamStore", () => {
       queueSequence: 3,
       redirectMode: "native_steer",
     });
-    let state = store.getSnapshot("osprey");
+    let state = store.getSnapshot("organizer");
     expect(state.queueCommands.has("cmd-1")).toBe(true);
     expect(state.queueAuthority.available).toBe(false);
     expect(state.queueAuthority.phase).toBe("refresh");
 
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_authority",
       available: true,
       seq: 4,
     });
-    state = store.getSnapshot("osprey");
+    state = store.getSnapshot("organizer");
     expect(state.queueAuthority.available).toBe(true);
     expect(state.queueAuthority.restoredSeq).toBe(4);
   });
@@ -2646,25 +2646,25 @@ describe("NexusSessionStreamStore", () => {
     // Reconnect lands on a fresh socket/lane: stale outage state must not
     // haunt the new runtime session's affordance.
     const store = new NexusSessionStreamStore();
-    store.bindRuntimeSession("osprey", "session-old");
+    store.bindRuntimeSession("organizer", "session-old");
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_authority",
       available: false,
       error: "snapshot refresh failed",
       phase: "refresh",
     });
-    expect(store.getSnapshot("osprey").queueAuthority.available).toBe(false);
+    expect(store.getSnapshot("organizer").queueAuthority.available).toBe(false);
 
-    store.bindRuntimeSession("osprey", "session-new");
-    const state = store.getSnapshot("osprey");
+    store.bindRuntimeSession("organizer", "session-new");
+    const state = store.getSnapshot("organizer");
     expect(state.queueAuthority.available).toBe(true);
     expect(state.queueAuthority.error).toBeNull();
   });
 
   it("dismisses a read-only queue row locally without mutating daemon state", () => {
     const store = new NexusSessionStreamStore();
-    store.bindRuntimeSession("osprey", "session-1");
+    store.bindRuntimeSession("organizer", "session-1");
     const failed = {
       commandId: "failed-command",
       sessionId: "session-1",
@@ -2675,7 +2675,7 @@ describe("NexusSessionStreamStore", () => {
       sequence: 3,
     };
     store.apply({
-      session: "osprey",
+      session: "organizer",
       runtimeSessionId: "session-1",
       op: "queue_snapshot",
       commands: [failed],
@@ -2683,14 +2683,14 @@ describe("NexusSessionStreamStore", () => {
       queueSequence: 3,
     });
 
-    store.dismissQueueCommand("osprey", "failed-command");
+    store.dismissQueueCommand("organizer", "failed-command");
     expect(
-      store.getSnapshot("osprey").queueCommands.get("failed-command"),
+      store.getSnapshot("organizer").queueCommands.get("failed-command"),
     ).toEqual(failed);
-    expect(store.isQueueCommandDismissed("osprey", "failed-command")).toBe(true);
+    expect(store.isQueueCommandDismissed("organizer", "failed-command")).toBe(true);
 
     store.apply({
-      session: "osprey",
+      session: "organizer",
       runtimeSessionId: "session-1",
       op: "queue_snapshot",
       commands: [failed],
@@ -2698,46 +2698,46 @@ describe("NexusSessionStreamStore", () => {
       queueSequence: 3,
     });
     expect(
-      store.getSnapshot("osprey").queueCommands.get("failed-command"),
+      store.getSnapshot("organizer").queueCommands.get("failed-command"),
     ).toEqual(failed);
-    expect(store.isQueueCommandDismissed("osprey", "failed-command")).toBe(true);
+    expect(store.isQueueCommandDismissed("organizer", "failed-command")).toBe(true);
   });
 
   it("restores persisted dismissal before hydration without synthesizing command facts", () => {
     const store = new NexusSessionStreamStore();
-    store.bindRuntimeSession("osprey", "session-1");
-    store.restoreQueueDismissals("osprey", [{ commandId: "A", clientMessageId: "client-A" }]);
-    expect(store.getSnapshot("osprey").queueCommands.size).toBe(0);
-    store.apply({ session: "osprey", op: "queue_transition", command: queueCommand("A", "claimed", 1) });
-    expect(store.isQueueCommandDismissed("osprey", "A")).toBe(true);
-    expect(store.getSnapshot("osprey").queueCommands.get("A")?.state).toBe("claimed");
+    store.bindRuntimeSession("organizer", "session-1");
+    store.restoreQueueDismissals("organizer", [{ commandId: "A", clientMessageId: "client-A" }]);
+    expect(store.getSnapshot("organizer").queueCommands.size).toBe(0);
+    store.apply({ session: "organizer", op: "queue_transition", command: queueCommand("A", "claimed", 1) });
+    expect(store.isQueueCommandDismissed("organizer", "A")).toBe(true);
+    expect(store.getSnapshot("organizer").queueCommands.get("A")?.state).toBe("claimed");
   });
 
   it("revokes persisted dismissal on authentication replacement, including unhydrated selectors", () => {
     const store = new NexusSessionStreamStore();
-    store.bindRuntimeSession("osprey", "session-1");
-    store.restoreQueueDismissals("osprey", [{ commandId: "A" }, { commandId: "not-yet-hydrated" }]);
-    store.apply({ session: "osprey", op: "queue_transition", command: queueCommand("A", "claimed", 1) });
+    store.bindRuntimeSession("organizer", "session-1");
+    store.restoreQueueDismissals("organizer", [{ commandId: "A" }, { commandId: "not-yet-hydrated" }]);
+    store.apply({ session: "organizer", op: "queue_transition", command: queueCommand("A", "claimed", 1) });
     store.invalidateCallerCorrelations();
-    expect(store.isQueueCommandDismissed("osprey", "A")).toBe(false);
-    expect(store.isQueueCommandDismissed("osprey", "not-yet-hydrated")).toBe(false);
+    expect(store.isQueueCommandDismissed("organizer", "A")).toBe(false);
+    expect(store.isQueueCommandDismissed("organizer", "not-yet-hydrated")).toBe(false);
   });
 
   it("does not let a persisted client alias hide another caller's reused ID", () => {
     const store = new NexusSessionStreamStore();
-    store.bindRuntimeSession("osprey", "session-1");
-    store.restoreQueueDismissals("osprey", [{ commandId: "A", clientMessageId: "same" }]);
-    store.apply({ session: "osprey", op: "queue_transition", correlationCurrent: true, command: {
+    store.bindRuntimeSession("organizer", "session-1");
+    store.restoreQueueDismissals("organizer", [{ commandId: "A", clientMessageId: "same" }]);
+    store.apply({ session: "organizer", op: "queue_transition", correlationCurrent: true, command: {
       ...queueCommand("foreign", "claimed", 1), clientMessageId: "same", correlationOwned: false,
     } });
-    expect(store.isQueueCommandDismissed("osprey", "foreign")).toBe(false);
-    store.apply({ session: "osprey", op: "queue_transition", correlationCurrent: true, command: {
+    expect(store.isQueueCommandDismissed("organizer", "foreign")).toBe(false);
+    store.apply({ session: "organizer", op: "queue_transition", correlationCurrent: true, command: {
       ...queueCommand("owned", "claimed", 2), clientMessageId: "same", correlationOwned: true,
     } });
-    expect(store.isQueueCommandDismissed("osprey", "owned")).toBe(true);
+    expect(store.isQueueCommandDismissed("organizer", "owned")).toBe(true);
   });
 
-  // Owner 2026-11-25: "if I dismiss them ... this means that they should be
+  //: "if I dismiss them... this means that they should be
   // dead on the ui." A dismissal is final per viewer and command: no later
   // evidence (delivered, failed or still unconfirmed) brings the row back,
   // in this run or after a reload. The evidence it was made on is kept for
@@ -2751,94 +2751,94 @@ describe("NexusSessionStreamStore", () => {
     const unconfirmed = { ...queueCommand("A", "saving"), deliveryEvidence: "ack_pending_uncertain" } satisfies NexusQueueCommand;
     // This run: dismissed on the row, then evidence arrives.
     const live = new NexusSessionStreamStore();
-    live.bindRuntimeSession("osprey", "session-1");
-    live.apply({ session: "osprey", op: "queue_transition", command: unconfirmed });
-    live.dismissQueueCommand("osprey", "A");
-    live.restoreQueueDismissals("osprey", [{ commandId: "A", clientMessageId: "client-A", evidence: "unconfirmed" }]);
-    expect(live.isQueueCommandDismissed("osprey", "A")).toBe(true);
-    live.apply({ session: "osprey", op: "queue_transition", command: later });
-    expect(live.isQueueCommandDismissed("osprey", "A")).toBe(true);
+    live.bindRuntimeSession("organizer", "session-1");
+    live.apply({ session: "organizer", op: "queue_transition", command: unconfirmed });
+    live.dismissQueueCommand("organizer", "A");
+    live.restoreQueueDismissals("organizer", [{ commandId: "A", clientMessageId: "client-A", evidence: "unconfirmed" }]);
+    expect(live.isQueueCommandDismissed("organizer", "A")).toBe(true);
+    live.apply({ session: "organizer", op: "queue_transition", command: later });
+    expect(live.isQueueCommandDismissed("organizer", "A")).toBe(true);
     // After a reload: the stored dismissal is restored before or after the
     // row's facts, and still hides it whatever they say.
     const reloaded = new NexusSessionStreamStore();
-    reloaded.bindRuntimeSession("osprey", "session-1");
-    reloaded.restoreQueueDismissals("osprey", [{ commandId: "A", clientMessageId: "client-A", evidence: "unconfirmed" }]);
-    reloaded.apply({ session: "osprey", op: "queue_transition", command: unconfirmed });
-    expect(reloaded.isQueueCommandDismissed("osprey", "A")).toBe(true);
-    reloaded.apply({ session: "osprey", op: "queue_transition", command: later });
-    expect(reloaded.isQueueCommandDismissed("osprey", "A")).toBe(true);
+    reloaded.bindRuntimeSession("organizer", "session-1");
+    reloaded.restoreQueueDismissals("organizer", [{ commandId: "A", clientMessageId: "client-A", evidence: "unconfirmed" }]);
+    reloaded.apply({ session: "organizer", op: "queue_transition", command: unconfirmed });
+    expect(reloaded.isQueueCommandDismissed("organizer", "A")).toBe(true);
+    reloaded.apply({ session: "organizer", op: "queue_transition", command: later });
+    expect(reloaded.isQueueCommandDismissed("organizer", "A")).toBe(true);
     const restoredLate = new NexusSessionStreamStore();
-    restoredLate.bindRuntimeSession("osprey", "session-1");
-    restoredLate.apply({ session: "osprey", op: "queue_transition", command: later });
-    restoredLate.restoreQueueDismissals("osprey", [{ commandId: "A", clientMessageId: "client-A", evidence: "unconfirmed" }]);
-    expect(restoredLate.isQueueCommandDismissed("osprey", "A")).toBe(true);
+    restoredLate.bindRuntimeSession("organizer", "session-1");
+    restoredLate.apply({ session: "organizer", op: "queue_transition", command: later });
+    restoredLate.restoreQueueDismissals("organizer", [{ commandId: "A", clientMessageId: "client-A", evidence: "unconfirmed" }]);
+    expect(restoredLate.isQueueCommandDismissed("organizer", "A")).toBe(true);
   });
 
   it("keeps hiding a row dismissed on what it already showed", () => {
     const store = new NexusSessionStreamStore();
-    store.bindRuntimeSession("osprey", "session-1");
+    store.bindRuntimeSession("organizer", "session-1");
     const acknowledged = [{ commandId: "A", clientMessageId: "client-A", evidence: "other" }];
-    store.restoreQueueDismissals("osprey", acknowledged as never);
-    store.apply({ session: "osprey", op: "queue_transition", command: queueCommand("A", "claimed", 1) });
-    expect(store.isQueueCommandDismissed("osprey", "A")).toBe(true);
+    store.restoreQueueDismissals("organizer", acknowledged as never);
+    store.apply({ session: "organizer", op: "queue_transition", command: queueCommand("A", "claimed", 1) });
+    expect(store.isQueueCommandDismissed("organizer", "A")).toBe(true);
   });
 
   it("retains dismissed facts across omissions and still accepts newer transitions", () => {
     const store = new NexusSessionStreamStore();
     const command = queueCommand("A", "claimed", 2);
-    store.apply({ session: "osprey", op: "queue_transition", command });
-    store.dismissQueueCommand("osprey", "A");
+    store.apply({ session: "organizer", op: "queue_transition", command });
+    store.dismissQueueCommand("organizer", "A");
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_snapshot",
       queueSequence: 3,
       commands: [],
     });
-    expect(store.getSnapshot("osprey").queueCommands.get("A")).toEqual(command);
+    expect(store.getSnapshot("organizer").queueCommands.get("A")).toEqual(command);
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_transition",
       command: queueCommand("A", "started", 4),
     });
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_snapshot",
       queueSequence: 5,
       commands: [command],
     });
-    expect(store.getSnapshot("osprey").queueCommands.get("A")?.state).toBe(
+    expect(store.getSnapshot("organizer").queueCommands.get("A")?.state).toBe(
       "started",
     );
-    expect(store.isQueueCommandDismissed("osprey", "A")).toBe(true);
+    expect(store.isQueueCommandDismissed("organizer", "A")).toBe(true);
   });
 
   it("evicts only the oldest dismissal marker at the bounded limit", () => {
     const store = new NexusSessionStreamStore();
     for (let index = 0; index <= SESSION_QUEUE_COMMAND_LIMIT; index += 1) {
       const command = queueCommand(`A${index}`, "claimed", index + 1);
-      store.apply({ session: "osprey", op: "queue_transition", command });
-      store.dismissQueueCommand("osprey", command.commandId);
+      store.apply({ session: "organizer", op: "queue_transition", command });
+      store.dismissQueueCommand("organizer", command.commandId);
     }
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_transition",
       command: queueCommand("A0", "claimed", 200),
     });
-    expect(store.isQueueCommandDismissed("osprey", "A0")).toBe(false);
-    expect(store.isQueueCommandDismissed("osprey", "A1")).toBe(true);
+    expect(store.isQueueCommandDismissed("organizer", "A0")).toBe(false);
+    expect(store.isQueueCommandDismissed("organizer", "A1")).toBe(true);
     expect(
-      store.isQueueCommandDismissed("osprey", `A${SESSION_QUEUE_COMMAND_LIMIT}`),
+      store.isQueueCommandDismissed("organizer", `A${SESSION_QUEUE_COMMAND_LIMIT}`),
     ).toBe(true);
-    expect(store.getSnapshot("osprey").queueCommands.size).toBeLessThanOrEqual(
+    expect(store.getSnapshot("organizer").queueCommands.size).toBeLessThanOrEqual(
       SESSION_QUEUE_COMMAND_LIMIT,
     );
-    store.discard("osprey");
+    store.discard("organizer");
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_transition",
       command: queueCommand("A1", "claimed", 1),
     });
-    expect(store.isQueueCommandDismissed("osprey", "A1")).toBe(false);
+    expect(store.isQueueCommandDismissed("organizer", "A1")).toBe(false);
   });
 
   it("rejects conflicting client aliases before a dismissal can spread", () => {
@@ -2846,12 +2846,12 @@ describe("NexusSessionStreamStore", () => {
     const original = queueCommand("A", "claimed", 1);
     const other = queueCommand("B", "claimed", 2);
     store.applyBatch([
-      { session: "osprey", op: "queue_transition", command: original },
-      { session: "osprey", op: "queue_transition", command: other },
+      { session: "organizer", op: "queue_transition", command: original },
+      { session: "organizer", op: "queue_transition", command: other },
     ]);
-    store.dismissQueueCommand("osprey", "A");
+    store.dismissQueueCommand("organizer", "A");
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_transition",
       command: {
         ...other,
@@ -2859,15 +2859,15 @@ describe("NexusSessionStreamStore", () => {
         sequence: 3,
       },
     });
-    expect(store.getSnapshot("osprey").queueCommands.get("B")).toEqual(other);
-    expect(store.isQueueCommandDismissed("osprey", "B")).toBe(false);
+    expect(store.getSnapshot("organizer").queueCommands.get("B")).toEqual(other);
+    expect(store.isQueueCommandDismissed("organizer", "B")).toBe(false);
   });
 
   it("reconciles an optimistic saving row by stable clientMessageId", () => {
     const store = new NexusSessionStreamStore();
-    store.bindRuntimeSession("osprey", "session-1");
+    store.bindRuntimeSession("organizer", "session-1");
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_transition",
       command: {
         commandId: "client-1",
@@ -2878,7 +2878,7 @@ describe("NexusSessionStreamStore", () => {
       },
     });
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "queue_transition",
       command: {
         commandId: "cmd-1",
@@ -2896,7 +2896,7 @@ describe("NexusSessionStreamStore", () => {
       correlationCurrent: true,
     });
 
-    const commands = store.getSnapshot("osprey").queueCommands;
+    const commands = store.getSnapshot("organizer").queueCommands;
     expect([...commands.keys()]).toEqual(["cmd-1"]);
     expect(commands.get("cmd-1")).toEqual(
       expect.objectContaining({
@@ -2909,21 +2909,21 @@ describe("NexusSessionStreamStore", () => {
   it("removes a regenerated semantic replay row by stable id", () => {
     const store = new NexusSessionStreamStore();
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "upsert",
       row: { ...partialRow, messageId: "replayed", id: "replayed" },
     });
-    store.apply({ session: "osprey", op: "remove", rowId: "replayed" });
+    store.apply({ session: "organizer", op: "remove", rowId: "replayed" });
 
-    expect(store.getSnapshot("osprey").rows.has("replayed")).toBe(false);
-    expect(store.getSnapshot("osprey").rowRevisions.has("replayed")).toBe(false);
+    expect(store.getSnapshot("organizer").rows.has("replayed")).toBe(false);
+    expect(store.getSnapshot("organizer").rowRevisions.has("replayed")).toBe(false);
   });
 
   it("bounds disposable rows and their revisions while preserving open rows", () => {
     const store = new NexusSessionStreamStore();
     for (let index = 0; index < SESSION_STREAM_ROW_LIMIT; index += 1) {
       store.apply({
-        session: "osprey",
+        session: "organizer",
         op: "upsert",
         row: {
           ...partialRow,
@@ -2935,7 +2935,7 @@ describe("NexusSessionStreamStore", () => {
       });
     }
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "upsert",
       row: {
         ...partialRow,
@@ -2947,7 +2947,7 @@ describe("NexusSessionStreamStore", () => {
     });
     for (let index = 0; index < 20; index += 1) {
       store.apply({
-        session: "osprey",
+        session: "organizer",
         op: "upsert",
         row: {
           ...partialRow,
@@ -2959,7 +2959,7 @@ describe("NexusSessionStreamStore", () => {
       });
     }
 
-    const snapshot = store.getSnapshot("osprey");
+    const snapshot = store.getSnapshot("organizer");
     expect(snapshot.rows.size).toBe(SESSION_STREAM_ROW_LIMIT);
     expect(snapshot.rowRevisions.size).toBe(SESSION_STREAM_ROW_LIMIT);
     expect(snapshot.rows.has("open-row")).toBe(true);
@@ -2972,7 +2972,7 @@ describe("NexusSessionStreamStore", () => {
     const batched = new NexusSessionStreamStore();
     const single = new NexusSessionStreamStore();
     const initial = {
-      session: "osprey",
+      session: "organizer",
       op: "upsert" as const,
       sourceEventId: "ev-init",
       row: { ...partialRow, id: "init", messageId: "init", text: "seed", when: 0 },
@@ -2980,7 +2980,7 @@ describe("NexusSessionStreamStore", () => {
     batched.apply(initial);
     single.apply(initial);
 
-    const beforeBatched = batched.getSnapshot("osprey");
+    const beforeBatched = batched.getSnapshot("organizer");
     const beforeRowsSize = beforeBatched.rows.size;
     const beforeRevsSize = beforeBatched.rowRevisions.size;
     const beforeSettledSize = beforeBatched.settledRowRevisions.size;
@@ -2992,7 +2992,7 @@ describe("NexusSessionStreamStore", () => {
       const id = `batch-${i}`;
       mutations.push(
         {
-          session: "osprey",
+          session: "organizer",
           op: "upsert" as const,
           sourceEventId: `ev-${i}-start`,
           row: {
@@ -3005,7 +3005,7 @@ describe("NexusSessionStreamStore", () => {
           },
         },
         {
-          session: "osprey",
+          session: "organizer",
           op: "append_text" as const,
           rowId: id,
           delta: `hello-${i}`,
@@ -3013,7 +3013,7 @@ describe("NexusSessionStreamStore", () => {
           sourceSeq: i * 3 + 2,
         },
         {
-          session: "osprey",
+          session: "organizer",
           op: "settle" as const,
           rowId: id,
           sourceEventId: `ev-${i}-end`,
@@ -3021,7 +3021,7 @@ describe("NexusSessionStreamStore", () => {
       );
     }
     mutations.push({
-      session: "osprey",
+      session: "organizer",
       op: "remove" as const,
       rowId: "batch-0",
       sourceEventId: "ev-remove-0",
@@ -3038,8 +3038,8 @@ describe("NexusSessionStreamStore", () => {
     expect(beforeBatched.settledRowRevisions.size).toBe(beforeSettledSize);
     expect(beforeBatched.seenSourceEvents.size).toBe(beforeSeenSize);
 
-    const afterBatched = batched.getSnapshot("osprey");
-    const afterSingle = single.getSnapshot("osprey");
+    const afterBatched = batched.getSnapshot("organizer");
+    const afterSingle = single.getSnapshot("organizer");
     expect(afterBatched.revision).toBe(afterSingle.revision);
     expect([...afterBatched.rows.entries()]).toEqual([...afterSingle.rows.entries()]);
     expect([...afterBatched.rowRevisions.entries()]).toEqual([
@@ -3055,40 +3055,40 @@ describe("NexusSessionStreamStore", () => {
 
     const postCount = afterBatched.rows.size;
     batched.apply({
-      session: "osprey",
+      session: "organizer",
       op: "upsert",
       sourceEventId: "ev-post",
       row: { ...partialRow, id: "post", messageId: "post", text: "after", when: 999 },
     });
     expect(afterBatched.rows.size).toBe(postCount);
-    expect(batched.getSnapshot("osprey").rows.size).toBe(postCount + 1);
+    expect(batched.getSnapshot("organizer").rows.size).toBe(postCount + 1);
   });
 
   it("does not record sourceEventId for early-rejected mutations during applyBatch", () => {
     const store = new NexusSessionStreamStore();
     store.applyBatch([
       {
-        session: "osprey",
+        session: "organizer",
         op: "upsert",
         sourceEventId: "ev-prime",
         row: { ...partialRow, id: "m1", messageId: "m1", text: "prime", when: 1 },
       },
       // Missing clientMessageId -> rejected early; must NOT pollute seenSourceEvents.
       {
-        session: "osprey",
+        session: "organizer",
         op: "input_ack",
         sourceEventId: "ev-b",
       },
       // Corrected ACK carrying the same sourceEventId must be accepted.
       {
-        session: "osprey",
+        session: "organizer",
         op: "input_ack",
         sourceEventId: "ev-b",
         clientMessageId: "cm-1",
       },
     ]);
 
-    expect(store.getSnapshot("osprey").inputResults.get("cm-1")).toEqual({
+    expect(store.getSnapshot("organizer").inputResults.get("cm-1")).toEqual({
       ok: true,
     });
   });
@@ -3104,15 +3104,15 @@ describe("NexusSessionStreamStore", () => {
       headRootId: "root-1",
       headRevision: 1,
     };
-    store.seed("osprey", [rowA], false, 0, pageMeta, true);
+    store.seed("organizer", [rowA], false, 0, pageMeta, true);
 
     store.applyBatch([
-      { session: "osprey", op: "remove", rowId: "A" },
-      { session: "osprey", op: "upsert", row: rowA },
+      { session: "organizer", op: "remove", rowId: "A" },
+      { session: "organizer", op: "upsert", row: rowA },
     ]);
 
-    store.seed("osprey", [], false, store.getSnapshot("osprey").revision, pageMeta, true);
-    expect(store.getSnapshot("osprey").rows.get("A")).toEqual(
+    store.seed("organizer", [], false, store.getSnapshot("organizer").revision, pageMeta, true);
+    expect(store.getSnapshot("organizer").rows.get("A")).toEqual(
       expect.objectContaining({ id: "A", text: "same text" }),
     );
   });
@@ -3134,13 +3134,13 @@ describe("NexusSessionStreamStore", () => {
       headRootId: "root-1",
       headRevision: 1,
     };
-    store.seed("osprey", seededRows, false, 0, pageMeta, true);
+    store.seed("organizer", seededRows, false, 0, pageMeta, true);
 
     // Pushing one extra row evicts c-0; re-upserting c-0 live in the same batch
     // must treat c-0 as uncommitted live state rather than canonical.
     store.applyBatch([
       {
-        session: "osprey",
+        session: "organizer",
         op: "upsert",
         row: {
           ...partialRow,
@@ -3150,11 +3150,11 @@ describe("NexusSessionStreamStore", () => {
           when: SESSION_STREAM_ROW_LIMIT + 1,
         },
       },
-      { session: "osprey", op: "upsert", row: seededRows[0] },
+      { session: "organizer", op: "upsert", row: seededRows[0] },
     ]);
 
-    store.seed("osprey", [], false, store.getSnapshot("osprey").revision, pageMeta, true);
-    expect(store.getSnapshot("osprey").rows.get("c-0")).toEqual(
+    store.seed("organizer", [], false, store.getSnapshot("organizer").revision, pageMeta, true);
+    expect(store.getSnapshot("organizer").rows.get("c-0")).toEqual(
       expect.objectContaining({ id: "c-0", text: "canonical-0" }),
     );
   });
@@ -3174,12 +3174,12 @@ describe("NexusSessionStreamStore", () => {
       callbackSnapshot = store.getSnapshot(laneKey);
       callbackTextAtCapture = callbackSnapshot.rows.get("nested")?.text;
     });
-    store.bindRuntimeSession("osprey", "s_osprey");
+    store.bindRuntimeSession("organizer", "s_organizer");
 
     store.applyBatch([
       {
-        session: "osprey",
-        runtimeSessionId: "s_osprey",
+        session: "organizer",
+        runtimeSessionId: "s_organizer",
         op: "queue_snapshot",
         queueSequence: 1,
         queueRevision: 1,
@@ -3188,7 +3188,7 @@ describe("NexusSessionStreamStore", () => {
           {
             commandId: "cmd-1",
             clientMessageId: "cm-1",
-            sessionId: "s_osprey",
+            sessionId: "s_organizer",
             text: "hi",
             state: "completed",
             sequence: 1,
@@ -3199,7 +3199,7 @@ describe("NexusSessionStreamStore", () => {
         ],
       },
       {
-        session: "osprey",
+        session: "organizer",
         op: "append_text",
         rowId: "nested",
         delta: " + outer",
@@ -3209,8 +3209,8 @@ describe("NexusSessionStreamStore", () => {
     expect(callbackSnapshot).not.toBeNull();
     expect(callbackTextAtCapture).toBe("start");
     expect(callbackSnapshot!.rows.get("nested")?.text).toBe("start");
-    expect(store.getSnapshot("osprey").rows.get("nested")?.text).toBe("start + outer");
-    expect(store.getSnapshot("osprey").revision).toBeGreaterThan(
+    expect(store.getSnapshot("organizer").rows.get("nested")?.text).toBe("start + outer");
+    expect(store.getSnapshot("organizer").revision).toBeGreaterThan(
       callbackSnapshot!.revision,
     );
   });
@@ -3229,12 +3229,12 @@ describe("NexusSessionStreamStore", () => {
       canonicalRowIds: ["a", "b"],
     };
 
-    store.seed("osprey", [rowA, rowB], false, 0, meta, true);
+    store.seed("organizer", [rowA, rowB], false, 0, meta, true);
     // Live batch mutates rowB while leaving rowA untouched.
     store.applyBatch([
-      { session: "osprey", op: "append_text", rowId: "b", delta: " + live" },
+      { session: "organizer", op: "append_text", rowId: "b", delta: " + live" },
       {
-        session: "osprey",
+        session: "organizer",
         op: "upsert",
         row: { ...rowB, text: "saved-b + live", settled: true, sourceSeq: 10 },
       },
@@ -3244,15 +3244,15 @@ describe("NexusSessionStreamStore", () => {
     // from the new page, but keeps mutated rowB because its frozen canonical
     // digest differs from the live content.
     store.seed(
-      "osprey",
+      "organizer",
       [],
       false,
-      store.getSnapshot("osprey").revision,
+      store.getSnapshot("organizer").revision,
       { ...meta, headRevision: 3, canonicalRowIds: [] },
       true,
     );
-    expect(store.getSnapshot("osprey").rows.has("a")).toBe(false);
-    expect(store.getSnapshot("osprey").rows.get("b")?.text).toBe("saved-b + live");
+    expect(store.getSnapshot("organizer").rows.has("a")).toBe(false);
+    expect(store.getSnapshot("organizer").rows.get("b")?.text).toBe("saved-b + live");
   });
 });
 
@@ -3261,39 +3261,39 @@ it("rejects replayed START and CONTENT behind a restored finalized occurrence", 
   const id = "same-occurrence";
   const final = { id, occurrenceId: id, messageId: "native", role: "agent" as const, when: 1,
     text: "Fully written response", sourceSeq: "22", settled: true };
-  store.seed("osprey", [final], false);
-  store.apply({ session: "osprey", op: "upsert", row: { ...final, sourceSeq: "19", text: "", settled: false },
+  store.seed("organizer", [final], false);
+  store.apply({ session: "organizer", op: "upsert", row: { ...final, sourceSeq: "19", text: "", settled: false },
     sourceSeq: "19", sourceEventId: "replayed-start" });
-  store.apply({ session: "osprey", op: "append_text", rowId: id, delta: "Fully",
+  store.apply({ session: "organizer", op: "append_text", rowId: id, delta: "Fully",
     sourceSeq: "20", sourceEventId: "replayed-content" });
-  expect(store.getSnapshot("osprey").rows.get(id)).toEqual(final);
-  expect(store.getSnapshot("osprey").openRowIds.has(id)).toBe(false);
+  expect(store.getSnapshot("organizer").rows.get(id)).toEqual(final);
+  expect(store.getSnapshot("organizer").openRowIds.has(id)).toBe(false);
 });
 
 it("accepts new tool arguments after the saved sequence and rejects replayed ones in the same boot", () => {
   const store = new NexusSessionStreamStore();
   const id = "tool-occurrence";
-  store.seed("osprey", [{ id, occurrenceId: id, role: "tool", when: 1, text: "", sourceSeq: "boot:22",
+  store.seed("organizer", [{ id, occurrenceId: id, role: "tool", when: 1, text: "", sourceSeq: "boot:22",
     tool: { id: "native", name: "command", status: "running", args: "saved", result: "" } }], true);
-  store.apply({ session: "osprey", op: "append_tool_args", rowId: id, delta: "-replayed", sourceSeq: "boot:9" });
-  store.apply({ session: "osprey", op: "append_tool_args", rowId: id, delta: "-new", sourceSeq: "boot:23" });
-  expect(store.getSnapshot("osprey").rows.get(id)).toMatchObject({ sourceSeq: "boot:23", tool: { args: "saved-new" } });
+  store.apply({ session: "organizer", op: "append_tool_args", rowId: id, delta: "-replayed", sourceSeq: "boot:9" });
+  store.apply({ session: "organizer", op: "append_tool_args", rowId: id, delta: "-new", sourceSeq: "boot:23" });
+  expect(store.getSnapshot("organizer").rows.get(id)).toMatchObject({ sourceSeq: "boot:23", tool: { args: "saved-new" } });
 });
 
 it("applies only new content to restored unfinished text and tool arguments", () => {
   const store = new NexusSessionStreamStore();
-  store.seed("osprey", [
+  store.seed("organizer", [
     { id: "text", role: "agent", when: 1, text: "Hello", sourceSeq: "2" },
     { id: "tool", occurrenceId: "tool", role: "tool", when: 1, text: "", sourceSeq: "4",
       tool: { id: "write", name: "write", status: "running", args: "ab", result: "" } },
   ], true);
   store.applyBatch([
-    { session: "osprey", op: "append_text", rowId: "text", delta: "Hello", sourceSeq: 2 },
-    { session: "osprey", op: "append_tool_args", rowId: "tool", delta: "ab", sourceSeq: 4 },
-    { session: "osprey", op: "append_text", rowId: "text", delta: "!", sourceSeq: "5" },
-    { session: "osprey", op: "append_tool_args", rowId: "tool", delta: "c", sourceSeq: "6" },
+    { session: "organizer", op: "append_text", rowId: "text", delta: "Hello", sourceSeq: 2 },
+    { session: "organizer", op: "append_tool_args", rowId: "tool", delta: "ab", sourceSeq: 4 },
+    { session: "organizer", op: "append_text", rowId: "text", delta: "!", sourceSeq: "5" },
+    { session: "organizer", op: "append_tool_args", rowId: "tool", delta: "c", sourceSeq: "6" },
   ]);
-  const { rows } = store.getSnapshot("osprey");
+  const { rows } = store.getSnapshot("organizer");
   expect(rows.get("text")).toMatchObject({ text: "Hello!", sourceSeq: "5" });
   expect(rows.get("tool")).toMatchObject({ tool: { args: "abc" }, sourceSeq: "6" });
 });
@@ -3301,25 +3301,25 @@ it("applies only new content to restored unfinished text and tool arguments", ()
 it.each([null, "reasoning"] as const)("keeps distinct live fragments sharing START's sequence on a %s row", (channel) => {
   const store = new NexusSessionStreamStore();
   const row = { id: "occ", occurrenceId: "occ", messageId: "native", role: "agent", when: 1, channel, text: "", sourceSeq: "20" };
-  store.apply({ session: "osprey", op: "upsert", row, sourceSeq: "20", sourceEventId: "start" });
-  const first = { session: "osprey", op: "append_text" as const, rowId: "occ", delta: "Hello", sourceSeq: "20", sourceEventId: "content" };
+  store.apply({ session: "organizer", op: "upsert", row, sourceSeq: "20", sourceEventId: "start" });
+  const first = { session: "organizer", op: "append_text" as const, rowId: "occ", delta: "Hello", sourceSeq: "20", sourceEventId: "content" };
   store.apply(first);
   store.apply(first);
-  expect(store.getSnapshot("osprey").rows.get("occ")?.text).toBe("Hello");
+  expect(store.getSnapshot("organizer").rows.get("occ")?.text).toBe("Hello");
   store.apply({ ...first, delta: " again", sourceEventId: "other-content" });
   store.apply({ ...first, delta: "!", sourceSeq: "21", sourceEventId: "next-content" });
-  expect(store.getSnapshot("osprey").rows.get("occ")?.text).toBe("Hello again!");
+  expect(store.getSnapshot("organizer").rows.get("occ")?.text).toBe("Hello again!");
 });
 
 it("does not erase a restored aggregate when the opening update replays at its exact sequence", () => {
   const store = new NexusSessionStreamStore();
   const row = { id: "occ", occurrenceId: "occ", messageId: "native", role: "agent", when: 1, text: "Hello", sourceSeq: "20" };
-  store.seed("osprey", [row], false);
-  store.apply({ session: "osprey", op: "upsert", row: { ...row, text: "" }, sourceSeq: "20", sourceEventId: "start" });
-  expect(store.getSnapshot("osprey").rows.get("occ")?.text).toBe("Hello");
-  store.apply({ session: "osprey", op: "append_text", rowId: "occ", delta: "Hello", sourceSeq: "20", sourceEventId: "content" });
-  store.apply({ session: "osprey", op: "append_text", rowId: "occ", delta: "!", sourceSeq: "21", sourceEventId: "new" });
-  expect(store.getSnapshot("osprey").rows.get("occ")?.text).toBe("Hello!");
+  store.seed("organizer", [row], false);
+  store.apply({ session: "organizer", op: "upsert", row: { ...row, text: "" }, sourceSeq: "20", sourceEventId: "start" });
+  expect(store.getSnapshot("organizer").rows.get("occ")?.text).toBe("Hello");
+  store.apply({ session: "organizer", op: "append_text", rowId: "occ", delta: "Hello", sourceSeq: "20", sourceEventId: "content" });
+  store.apply({ session: "organizer", op: "append_text", rowId: "occ", delta: "!", sourceSeq: "21", sourceEventId: "new" });
+  expect(store.getSnapshot("organizer").rows.get("occ")?.text).toBe("Hello!");
 });
 
 describe.each(["text", "reasoning", "tool arguments"] as const)("restoring unfinished %s", (kind) => {
@@ -3331,20 +3331,20 @@ describe.each(["text", "reasoning", "tool arguments"] as const)("restoring unfin
       role: isTool ? "tool" : "agent", channel: kind === "reasoning" ? "reasoning" as const : null,
       when: 1, text: "", tool: isTool ? { id: "run", name: "run", args: "", result: "", status: "running" } : null };
     const cached = isTool ? { ...row, tool: { ...row.tool!, args: "start" } } : { ...row, text: "start" };
-    const startRevision = store.getSnapshot("osprey").revision;
-    const replayStart = () => store.apply({ session: "osprey", op: "upsert", row, sourceEventId: "start", sourceSeq: "1" });
+    const startRevision = store.getSnapshot("organizer").revision;
+    const replayStart = () => store.apply({ session: "organizer", op: "upsert", row, sourceEventId: "start", sourceSeq: "1" });
     const content = () => {
-      const held = store.getSnapshot("osprey").rows.get(id);
+      const held = store.getSnapshot("organizer").rows.get(id);
       return isTool ? held?.tool?.args : held?.text;
     };
     if (order === "while reading") replayStart();
-    store.seed("osprey", [cached], true, startRevision);
+    store.seed("organizer", [cached], true, startRevision);
     if (order === "after reading") replayStart();
     expect(content()).toBe("start");
     const op = isTool ? "append_tool_args" as const : "append_text" as const;
-    store.apply({ session: "osprey", op, rowId: id, delta: "start", sourceEventId: "replayed-content", sourceSeq: 1 });
+    store.apply({ session: "organizer", op, rowId: id, delta: "start", sourceEventId: "replayed-content", sourceSeq: 1 });
     expect(content()).toBe("start");
-    store.apply({ session: "osprey", op, rowId: id, delta: "+", sourceEventId: "next-content", sourceSeq: 2 });
+    store.apply({ session: "organizer", op, rowId: id, delta: "+", sourceEventId: "next-content", sourceSeq: 2 });
     expect(content()).toBe("start+");
   });
 });
@@ -3500,49 +3500,49 @@ describe("evictTranscriptCache", () => {
 describe("nativeQueued receipt race and snapshot retention", () => {
   it("review: a receipt-only completion cannot erase a verified native hold", () => {
     const store = new NexusSessionStreamStore();
-    store.bindRuntimeSession("osprey", "s_osprey");
+    store.bindRuntimeSession("organizer", "s_organizer");
     const held: NexusQueueCommand = {
-      commandId: "cmd-1", clientMessageId: "client-1", sessionId: "s_osprey",
+      commandId: "cmd-1", clientMessageId: "client-1", sessionId: "s_organizer",
       text: "waiting in agy", state: "completed", nativeQueued: true,
       mode: "queue", createdAt: 1, sequence: 10, revision: 3, correlationOwned: true,
     };
-    store.apply({ session: "osprey", runtimeSessionId: "s_osprey", op: "queue_transition",
+    store.apply({ session: "organizer", runtimeSessionId: "s_organizer", op: "queue_transition",
       correlationCurrent: true, command: held });
     const receiptOnly: NexusQueueCommand = {
       commandId: held.commandId, clientMessageId: held.clientMessageId,
       sessionId: held.sessionId, text: held.text, state: "completed",
       createdAt: held.createdAt, sequence: 15, revision: 4, correlationOwned: true,
     };
-    store.apply({ session: "osprey", runtimeSessionId: "s_osprey", op: "queue_transition",
+    store.apply({ session: "organizer", runtimeSessionId: "s_organizer", op: "queue_transition",
       correlationCurrent: true, terminalReceiptOnly: true, command: receiptOnly });
-    expect.soft(store.getSnapshot("osprey").queueCommands.get("cmd-1")?.nativeQueued).toBe(true);
-    store.apply({ session: "osprey", runtimeSessionId: "s_osprey", op: "queue_snapshot",
+    expect.soft(store.getSnapshot("organizer").queueCommands.get("cmd-1")?.nativeQueued).toBe(true);
+    store.apply({ session: "organizer", runtimeSessionId: "s_organizer", op: "queue_snapshot",
       queueSequence: 16, queueRevision: 4, commands: [] });
-    expect.soft(store.getSnapshot("osprey").queueCommands.get("cmd-1")?.nativeQueued).toBe(true);
+    expect.soft(store.getSnapshot("organizer").queueCommands.get("cmd-1")?.nativeQueued).toBe(true);
 
     // Subsequent canonical same-clock (15, 4) queue_transition without nativeQueued clears it cleanly.
     store.apply({
-      session: "osprey",
-      runtimeSessionId: "s_osprey",
+      session: "organizer",
+      runtimeSessionId: "s_organizer",
       op: "queue_transition",
       correlationCurrent: true,
       queueSequence: 15,
       queueRevision: 4,
       command: receiptOnly,
     });
-    expect(store.getSnapshot("osprey").queueCommands.get("cmd-1")?.nativeQueued).toBeUndefined();
+    expect(store.getSnapshot("organizer").queueCommands.get("cmd-1")?.nativeQueued).toBeUndefined();
 
     // A terminalReceiptOnly transition with terminalReceiptProvesDelivered: true clears immediately.
     store.apply({
-      session: "osprey",
-      runtimeSessionId: "s_osprey",
+      session: "organizer",
+      runtimeSessionId: "s_organizer",
       op: "queue_transition",
       correlationCurrent: true,
       command: { ...held, commandId: "cmd-2", clientMessageId: "client-2" },
     });
     store.apply({
-      session: "osprey",
-      runtimeSessionId: "s_osprey",
+      session: "organizer",
+      runtimeSessionId: "s_organizer",
       op: "queue_transition",
       correlationCurrent: true,
       terminalReceiptOnly: true,
@@ -3553,17 +3553,17 @@ describe("nativeQueued receipt race and snapshot retention", () => {
         clientMessageId: "client-2",
       },
     });
-    expect(store.getSnapshot("osprey").queueCommands.get("cmd-2")?.nativeQueued).toBeUndefined();
+    expect(store.getSnapshot("organizer").queueCommands.get("cmd-2")?.nativeQueued).toBeUndefined();
   });
 
   const receiptBase = {
-    session: "osprey",
-    runtimeSessionId: "s_osprey",
+    session: "organizer",
+    runtimeSessionId: "s_organizer",
     op: "command_receipt" as const,
     commandKind: "harness.prompt",
     commandId: "cmd-1",
     clientId: "client-1",
-    sessionId: "s_osprey",
+    sessionId: "s_organizer",
     revision: 2,
     seq: 2,
     callerId: "s_human",
@@ -3576,27 +3576,27 @@ describe("nativeQueued receipt race and snapshot retention", () => {
     "restores nativeQueued: true when command_receipt races ahead of same-clock %s",
     (followOp) => {
       const store = new NexusSessionStreamStore();
-      store.bindRuntimeSession("osprey", "s_osprey");
-      admit(store, "osprey", "s_osprey", "cmd-1", "client-1");
+      store.bindRuntimeSession("organizer", "s_organizer");
+      admit(store, "organizer", "s_organizer", "cmd-1", "client-1");
 
       store.apply({
         ...receiptBase,
         state: "completed",
         result: { delivered: true },
       });
-      expect(store.getSnapshot("osprey").queueCommands.get("cmd-1")).toMatchObject({
+      expect(store.getSnapshot("organizer").queueCommands.get("cmd-1")).toMatchObject({
         state: "completed",
         sequence: 2,
         revision: 2,
       });
       expect(
-        store.getSnapshot("osprey").queueCommands.get("cmd-1")?.nativeQueued,
+        store.getSnapshot("organizer").queueCommands.get("cmd-1")?.nativeQueued,
       ).toBeUndefined();
 
       const nativeCompleted: NexusQueueCommand = {
         commandId: "cmd-1",
         clientMessageId: "client-1",
-        sessionId: "s_osprey",
+        sessionId: "s_organizer",
         text: "fixture admission",
         state: "completed",
         nativeQueued: true,
@@ -3607,8 +3607,8 @@ describe("nativeQueued receipt race and snapshot retention", () => {
         correlationOwned: true,
       };
       store.apply({
-        session: "osprey",
-        runtimeSessionId: "s_osprey",
+        session: "organizer",
+        runtimeSessionId: "s_organizer",
         op: followOp,
         correlationCurrent: true,
         queueSequence: 2,
@@ -3618,7 +3618,7 @@ describe("nativeQueued receipt race and snapshot retention", () => {
           : { command: nativeCompleted }),
       });
 
-      expect(store.getSnapshot("osprey").queueCommands.get("cmd-1")).toMatchObject({
+      expect(store.getSnapshot("organizer").queueCommands.get("cmd-1")).toMatchObject({
         state: "completed",
         nativeQueued: true,
         sequence: 2,
@@ -3629,11 +3629,11 @@ describe("nativeQueued receipt race and snapshot retention", () => {
 
   it("preserves nativeQueued on later completed receipt and clears it on failed receipt", () => {
     const store = new NexusSessionStreamStore();
-    store.bindRuntimeSession("osprey", "s_osprey");
+    store.bindRuntimeSession("organizer", "s_organizer");
     store.applyBatch([
       {
-        session: "osprey",
-        runtimeSessionId: "s_osprey",
+        session: "organizer",
+        runtimeSessionId: "s_organizer",
         op: "queue_transition",
         correlationCurrent: true,
         queueSequence: 2,
@@ -3641,7 +3641,7 @@ describe("nativeQueued receipt race and snapshot retention", () => {
         command: {
           commandId: "cmd-1",
           clientMessageId: "client-1",
-          sessionId: "s_osprey",
+          sessionId: "s_organizer",
           text: "waiting",
           state: "completed",
           nativeQueued: true,
@@ -3653,8 +3653,8 @@ describe("nativeQueued receipt race and snapshot retention", () => {
         },
       },
       {
-        session: "osprey",
-        runtimeSessionId: "s_osprey",
+        session: "organizer",
+        runtimeSessionId: "s_organizer",
         op: "queue_transition",
         correlationCurrent: true,
         queueSequence: 3,
@@ -3662,7 +3662,7 @@ describe("nativeQueued receipt race and snapshot retention", () => {
         command: {
           commandId: "cmd-2",
           clientMessageId: "client-2",
-          sessionId: "s_osprey",
+          sessionId: "s_organizer",
           text: "will fail",
           state: "completed",
           nativeQueued: true,
@@ -3680,7 +3680,7 @@ describe("nativeQueued receipt race and snapshot retention", () => {
       state: "completed",
       result: { delivered: true },
     });
-    expect(store.getSnapshot("osprey").queueCommands.get("cmd-1")?.nativeQueued).toBe(
+    expect(store.getSnapshot("organizer").queueCommands.get("cmd-1")?.nativeQueued).toBe(
       true,
     );
 
@@ -3693,7 +3693,7 @@ describe("nativeQueued receipt race and snapshot retention", () => {
       revision: 4,
       error: { code: -32001, message: "failed late" },
     });
-    const failed = store.getSnapshot("osprey").queueCommands.get("cmd-2");
+    const failed = store.getSnapshot("organizer").queueCommands.get("cmd-2");
     expect(failed?.state).toBe("failed");
     expect(failed?.nativeQueued).toBeUndefined();
   });
@@ -3705,10 +3705,10 @@ describe("nativeQueued receipt race and snapshot retention", () => {
     "clears nativeQueued immediately when a newer queue_transition ($sequence/$revision) omits nativeQueued",
     ({ sequence, revision }) => {
       const store = new NexusSessionStreamStore();
-      store.bindRuntimeSession("osprey", "s_osprey");
+      store.bindRuntimeSession("organizer", "s_organizer");
       store.apply({
-        session: "osprey",
-        runtimeSessionId: "s_osprey",
+        session: "organizer",
+        runtimeSessionId: "s_organizer",
         op: "queue_transition",
         correlationCurrent: true,
         queueSequence: 2,
@@ -3716,7 +3716,7 @@ describe("nativeQueued receipt race and snapshot retention", () => {
         command: {
           commandId: "cmd-1",
           clientMessageId: "client-1",
-          sessionId: "s_osprey",
+          sessionId: "s_organizer",
           text: "waiting",
           state: "completed",
           nativeQueued: true,
@@ -3729,8 +3729,8 @@ describe("nativeQueued receipt race and snapshot retention", () => {
       });
 
       store.apply({
-        session: "osprey",
-        runtimeSessionId: "s_osprey",
+        session: "organizer",
+        runtimeSessionId: "s_organizer",
         op: "queue_transition",
         correlationCurrent: true,
         queueSequence: sequence,
@@ -3738,7 +3738,7 @@ describe("nativeQueued receipt race and snapshot retention", () => {
         command: {
           commandId: "cmd-1",
           clientMessageId: "client-1",
-          sessionId: "s_osprey",
+          sessionId: "s_organizer",
           text: "waiting",
           state: "completed",
           mode: "queue",
@@ -3749,7 +3749,7 @@ describe("nativeQueued receipt race and snapshot retention", () => {
         },
       });
 
-      const updated = store.getSnapshot("osprey").queueCommands.get("cmd-1");
+      const updated = store.getSnapshot("organizer").queueCommands.get("cmd-1");
       expect(updated?.state).toBe("completed");
       expect(updated?.nativeQueued).toBeUndefined();
     },
@@ -3757,11 +3757,11 @@ describe("nativeQueued receipt race and snapshot retention", () => {
 
   it("retains omitted completed+nativeQueued rows across queue_snapshot until user_input, dismissal, or explicit superseding command", () => {
     const store = new NexusSessionStreamStore();
-    store.bindRuntimeSession("osprey", "s_osprey");
+    store.bindRuntimeSession("organizer", "s_organizer");
     const cmd1: NexusQueueCommand = {
       commandId: "cmd-1",
       clientMessageId: "client-1",
-      sessionId: "s_osprey",
+      sessionId: "s_organizer",
       text: "first queued",
       state: "completed",
       nativeQueued: true,
@@ -3774,7 +3774,7 @@ describe("nativeQueued receipt race and snapshot retention", () => {
     const cmd2: NexusQueueCommand = {
       commandId: "cmd-2",
       clientMessageId: "client-2",
-      sessionId: "s_osprey",
+      sessionId: "s_organizer",
       text: "second queued",
       state: "completed",
       nativeQueued: true,
@@ -3787,7 +3787,7 @@ describe("nativeQueued receipt race and snapshot retention", () => {
     const cmd3: NexusQueueCommand = {
       commandId: "cmd-3",
       clientMessageId: "client-3",
-      sessionId: "s_osprey",
+      sessionId: "s_organizer",
       text: "third queued",
       state: "completed",
       nativeQueued: true,
@@ -3799,22 +3799,22 @@ describe("nativeQueued receipt race and snapshot retention", () => {
     };
 
     store.applyBatch([
-      { session: "osprey", runtimeSessionId: "s_osprey", op: "queue_transition", correlationCurrent: true, command: cmd1 },
-      { session: "osprey", runtimeSessionId: "s_osprey", op: "queue_transition", correlationCurrent: true, command: cmd2 },
-      { session: "osprey", runtimeSessionId: "s_osprey", op: "queue_transition", correlationCurrent: true, command: cmd3 },
+      { session: "organizer", runtimeSessionId: "s_organizer", op: "queue_transition", correlationCurrent: true, command: cmd1 },
+      { session: "organizer", runtimeSessionId: "s_organizer", op: "queue_transition", correlationCurrent: true, command: cmd2 },
+      { session: "organizer", runtimeSessionId: "s_organizer", op: "queue_transition", correlationCurrent: true, command: cmd3 },
     ]);
 
     // Omitting snapshot retains all three completed+nativeQueued commands while unconfirmed.
     store.apply({
-      session: "osprey",
-      runtimeSessionId: "s_osprey",
+      session: "organizer",
+      runtimeSessionId: "s_organizer",
       op: "queue_snapshot",
       correlationCurrent: true,
       queueSequence: 5,
       queueRevision: 5,
       commands: [],
     });
-    expect([...store.getSnapshot("osprey").queueCommands.keys()]).toEqual([
+    expect([...store.getSnapshot("organizer").queueCommands.keys()]).toEqual([
       "cmd-1",
       "cmd-2",
       "cmd-3",
@@ -3822,7 +3822,7 @@ describe("nativeQueued receipt race and snapshot retention", () => {
 
     // 1) Matching user_input populates nativeSubmissions -> next omitting snapshot retires cmd-1.
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "upsert",
       row: {
         id: "client-1",
@@ -3832,18 +3832,18 @@ describe("nativeQueued receipt race and snapshot retention", () => {
         text: "first queued",
       },
     });
-    expect(store.getSnapshot("osprey").nativeSubmissions.get("client-1")).toEqual({
+    expect(store.getSnapshot("organizer").nativeSubmissions.get("client-1")).toEqual({
       commandId: "cmd-1",
       text: "first queued",
     });
 
     // 2) Dismissing cmd-2 -> next omitting snapshot stops retaining cmd-2.
-    store.dismissQueueCommand("osprey", "cmd-2");
+    store.dismissQueueCommand("organizer", "cmd-2");
 
     // 3) Explicitly returning cmd-3 without nativeQueued at a newer revision supersedes cmd-3.
     store.apply({
-      session: "osprey",
-      runtimeSessionId: "s_osprey",
+      session: "organizer",
+      runtimeSessionId: "s_organizer",
       op: "queue_snapshot",
       correlationCurrent: true,
       queueSequence: 6,
@@ -3858,7 +3858,7 @@ describe("nativeQueued receipt race and snapshot retention", () => {
       ],
     });
 
-    const finalState = store.getSnapshot("osprey");
+    const finalState = store.getSnapshot("organizer");
     expect(finalState.queueCommands.has("cmd-1")).toBe(false);
     expect(finalState.queueCommands.has("cmd-2")).toBe(false);
     expect(finalState.queueCommands.get("cmd-3")?.nativeQueued).toBeUndefined();
@@ -3872,10 +3872,10 @@ describe("nativeQueued receipt race and snapshot retention", () => {
     "closes nativeQueued when a newer completed receipt (delivered=$delivered) races ahead of closing $followOp",
     ({ delivered, followOp }) => {
       const store = new NexusSessionStreamStore();
-      store.bindRuntimeSession("osprey", "s_osprey");
+      store.bindRuntimeSession("organizer", "s_organizer");
       store.apply({
-        session: "osprey",
-        runtimeSessionId: "s_osprey",
+        session: "organizer",
+        runtimeSessionId: "s_organizer",
         op: "queue_transition",
         correlationCurrent: true,
         queueSequence: 10,
@@ -3883,7 +3883,7 @@ describe("nativeQueued receipt race and snapshot retention", () => {
         command: {
           commandId: "cmd-1",
           clientMessageId: "client-1",
-          sessionId: "s_osprey",
+          sessionId: "s_organizer",
           text: "waiting in agy",
           state: "completed",
           nativeQueued: true,
@@ -3894,7 +3894,7 @@ describe("nativeQueued receipt race and snapshot retention", () => {
           correlationOwned: true,
         },
       });
-      expect(store.getSnapshot("osprey").queueCommands.get("cmd-1")?.nativeQueued).toBe(
+      expect(store.getSnapshot("organizer").queueCommands.get("cmd-1")?.nativeQueued).toBe(
         true,
       );
 
@@ -3908,18 +3908,18 @@ describe("nativeQueued receipt race and snapshot retention", () => {
 
       if (delivered) {
         expect(
-          store.getSnapshot("osprey").queueCommands.get("cmd-1")?.nativeQueued,
+          store.getSnapshot("organizer").queueCommands.get("cmd-1")?.nativeQueued,
         ).toBeUndefined();
       } else {
         expect(
-          store.getSnapshot("osprey").queueCommands.get("cmd-1")?.nativeQueued,
+          store.getSnapshot("organizer").queueCommands.get("cmd-1")?.nativeQueued,
         ).toBe(true);
       }
 
       const closingCommand: NexusQueueCommand = {
         commandId: "cmd-1",
         clientMessageId: "client-1",
-        sessionId: "s_osprey",
+        sessionId: "s_organizer",
         text: "waiting in agy",
         state: "completed",
         mode: "queue",
@@ -3929,8 +3929,8 @@ describe("nativeQueued receipt race and snapshot retention", () => {
         correlationOwned: true,
       };
       store.apply({
-        session: "osprey",
-        runtimeSessionId: "s_osprey",
+        session: "organizer",
+        runtimeSessionId: "s_organizer",
         op: followOp,
         correlationCurrent: true,
         queueSequence: 15,
@@ -3940,7 +3940,7 @@ describe("nativeQueued receipt race and snapshot retention", () => {
           : { command: closingCommand }),
       });
 
-      const finalCommand = store.getSnapshot("osprey").queueCommands.get("cmd-1");
+      const finalCommand = store.getSnapshot("organizer").queueCommands.get("cmd-1");
       expect(finalCommand).toMatchObject({
         state: "completed",
         sequence: 15,
@@ -3954,60 +3954,60 @@ describe("nativeQueued receipt race and snapshot retention", () => {
 describe("fast Stop turnActive settlement", () => {
   it("clears turnActive immediately on verifiedIdle queue_snapshot while ignoring stale revision, foreign sessionId, and receipt-only completion", () => {
     const store = new NexusSessionStreamStore();
-    store.bindRuntimeSession("osprey", "s_osprey");
+    store.bindRuntimeSession("organizer", "s_organizer");
 
     store.apply({
-      session: "osprey",
-      runtimeSessionId: "s_osprey",
+      session: "organizer",
+      runtimeSessionId: "s_organizer",
       op: "queue_snapshot",
       turnActive: true,
       observation: {
-        sessionId: "s_osprey",
+        sessionId: "s_organizer",
         state: "nativeOpen",
         owner: "A",
         revision: 5,
         steerCapability: "interrupt_and_send",
       },
     } as any);
-    expect(store.getSnapshot("osprey").turnActive).toBe(true);
+    expect(store.getSnapshot("organizer").turnActive).toBe(true);
 
     // Completed harness.interrupt command_receipt alone never clears turnActive.
     store.apply({
-      session: "osprey",
-      runtimeSessionId: "s_osprey",
+      session: "organizer",
+      runtimeSessionId: "s_organizer",
       op: "command_receipt",
       commandKind: "harness.interrupt",
       commandId: "cmd-int-1",
       clientId: "int-1",
-      sessionId: "s_osprey",
+      sessionId: "s_organizer",
       state: "completed",
       revision: 6,
       seq: 10,
       callerId: "s_human",
       callerKind: "local.human",
     });
-    expect(store.getSnapshot("osprey").turnActive).toBe(true);
+    expect(store.getSnapshot("organizer").turnActive).toBe(true);
 
     // Stale revision cannot clear turnActive.
     store.apply({
-      session: "osprey",
-      runtimeSessionId: "s_osprey",
+      session: "organizer",
+      runtimeSessionId: "s_organizer",
       op: "queue_snapshot",
       turnActive: false,
       observation: {
-        sessionId: "s_osprey",
+        sessionId: "s_organizer",
         state: "verifiedIdle",
         owner: "A",
         revision: 5,
         steerCapability: "none",
       },
     } as any);
-    expect(store.getSnapshot("osprey").turnActive).toBe(true);
+    expect(store.getSnapshot("organizer").turnActive).toBe(true);
 
     // Foreign sessionId observation cannot clear turnActive.
     store.apply({
-      session: "osprey",
-      runtimeSessionId: "s_osprey",
+      session: "organizer",
+      runtimeSessionId: "s_organizer",
       op: "queue_snapshot",
       turnActive: false,
       observation: {
@@ -4018,30 +4018,30 @@ describe("fast Stop turnActive settlement", () => {
         steerCapability: "none",
       },
     } as any);
-    expect(store.getSnapshot("osprey").turnActive).toBe(true);
+    expect(store.getSnapshot("organizer").turnActive).toBe(true);
 
     // Matching verifiedIdle with revision prev + 1 clears turnActive immediately.
     store.apply({
-      session: "osprey",
-      runtimeSessionId: "s_osprey",
+      session: "organizer",
+      runtimeSessionId: "s_organizer",
       op: "queue_snapshot",
       turnActive: false,
       observation: {
-        sessionId: "s_osprey",
+        sessionId: "s_organizer",
         state: "verifiedIdle",
         owner: "A",
         revision: 6,
         steerCapability: "none",
       },
     } as any);
-    expect(store.getSnapshot("osprey").turnActive).toBe(false);
+    expect(store.getSnapshot("organizer").turnActive).toBe(false);
   });
 
   it("upgrades an unknown generic tool row in place to shell/done when upsert arrives with the same occurrenceId and newer sourceSeq", () => {
     const store = new NexusSessionStreamStore();
     const occurrenceId = "nexus-occurrence:v1:exec-1807d5b1";
     store.seed(
-      "osprey",
+      "organizer",
       [
         {
           id: occurrenceId,
@@ -4064,7 +4064,7 @@ describe("fast Stop turnActive settlement", () => {
     );
 
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "upsert",
       sourceSeq: "20",
       row: {
@@ -4083,13 +4083,13 @@ describe("fast Stop turnActive settlement", () => {
         },
       },
     });
-    expect(store.getSnapshot("osprey").rows.get(occurrenceId)?.tool).toMatchObject({
+    expect(store.getSnapshot("organizer").rows.get(occurrenceId)?.tool).toMatchObject({
       name: "tool",
       status: "running",
     });
 
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "upsert",
       sourceSeq: "21",
       row: {
@@ -4109,7 +4109,7 @@ describe("fast Stop turnActive settlement", () => {
       },
     });
 
-    const snap = store.getSnapshot("osprey");
+    const snap = store.getSnapshot("organizer");
     expect(snap.rows.size).toBe(1);
     expect(snap.rows.get(occurrenceId)?.tool).toEqual({
       id: "exec-1807d5b1",
@@ -4180,10 +4180,10 @@ describe("fast Stop turnActive settlement", () => {
     };
 
     // Page 1 returns ONLY the latest continuation; then Page 2 returns Turn 1 via beforeCursor.
-    store.seed("osprey", [page1Row], false, 0, page1Meta, true);
-    expect(store.prependPage("osprey", [page2Row], page2Meta)).toBe(true);
+    store.seed("organizer", [page1Row], false, 0, page1Meta, true);
+    expect(store.prependPage("organizer", [page2Row], page2Meta)).toBe(true);
 
-    const afterPrepend = store.getSnapshot("osprey");
+    const afterPrepend = store.getSnapshot("organizer");
     expect(afterPrepend.rows.size).toBe(1);
     expect(afterPrepend.hasBefore).toBe(false);
     expect(afterPrepend.rows.get(occA)).toMatchObject({
@@ -4200,8 +4200,8 @@ describe("fast Stop turnActive settlement", () => {
     });
 
     // Remount / background Page 1 re-seed preserves Turn 1's original args/name/when and Turn 2's result.
-    store.seed("osprey", [page1Row], false, afterPrepend.revision, page1Meta, false);
-    const afterRemountSeed = store.getSnapshot("osprey");
+    store.seed("organizer", [page1Row], false, afterPrepend.revision, page1Meta, false);
+    const afterRemountSeed = store.getSnapshot("organizer");
     expect(afterRemountSeed.rows.size).toBe(1);
     expect(afterRemountSeed.rows.get(occA)).toMatchObject({
       id: occA,
@@ -4357,10 +4357,10 @@ describe("fast Stop turnActive settlement", () => {
       canonicalContent: page2Rows,
     };
 
-    store.seed("osprey", page1Rows, false, 0, page1Meta, true);
-    expect(store.prependPage("osprey", page2Rows, page2Meta)).toBe(true);
+    store.seed("organizer", page1Rows, false, 0, page1Meta, true);
+    expect(store.prependPage("organizer", page2Rows, page2Meta)).toBe(true);
 
-    const afterPrepend = store.getSnapshot("osprey");
+    const afterPrepend = store.getSnapshot("organizer");
     expect(afterPrepend.rows.get(occAppend)?.tool).toEqual({
       id: "call-append",
       name: "Bash",
@@ -4384,8 +4384,8 @@ describe("fast Stop turnActive settlement", () => {
     });
 
     // Re-seeding Page 1 must NOT double-append "suffix" onto "prefixsuffix".
-    store.seed("osprey", page1Rows, false, afterPrepend.revision, page1Meta, false);
-    const afterReseed = store.getSnapshot("osprey");
+    store.seed("organizer", page1Rows, false, afterPrepend.revision, page1Meta, false);
+    const afterReseed = store.getSnapshot("organizer");
     expect(afterReseed.rows.get(occAppend)?.tool?.result).toBe("prefixsuffix");
     expect(afterReseed.rows.get(occClear)?.tool?.result).toBe("");
     expect(afterReseed.rows.get(occReplaceArgs)?.tool?.args).toBe('{"replaced": true}');
@@ -4424,13 +4424,13 @@ describe("fast Stop turnActive settlement", () => {
       canonicalContent: [c14Row],
     };
 
-    store.seed("osprey", [c14Row], false, 0, meta, true);
-    const first = store.getSnapshot("osprey");
+    store.seed("organizer", [c14Row], false, 0, meta, true);
+    const first = store.getSnapshot("organizer");
     expect(first.rows.get(occA)?.tool?.result).toBe("suffix");
 
     // Refresh exact same continuation-only Page 1 BEFORE fetching Turn 1 origin.
-    store.seed("osprey", [c14Row], false, first.revision, meta, false);
-    const second = store.getSnapshot("osprey");
+    store.seed("organizer", [c14Row], false, first.revision, meta, false);
+    const second = store.getSnapshot("organizer");
     expect(second.rows.get(occA)?.id).toBe(`${occA}:cont:boot-A:14`);
     expect(second.rows.get(occA)?.tool?.result).toBe("suffix");
   });
@@ -4526,11 +4526,11 @@ describe("fast Stop turnActive settlement", () => {
     };
 
     // Seed Page 1 (C15), refresh Page 1 (C15), prepend overlapping Page 2 (C14 + C15).
-    store.seed("osprey", [c15Row], false, 0, page1Meta, true);
-    store.seed("osprey", [c15Row], false, store.getSnapshot("osprey").revision, page1Meta, false);
-    expect(store.prependPage("osprey", [c14Row, c15Row], page2OverlapMeta)).toBe(true);
+    store.seed("organizer", [c15Row], false, 0, page1Meta, true);
+    store.seed("organizer", [c15Row], false, store.getSnapshot("organizer").revision, page1Meta, false);
+    expect(store.prependPage("organizer", [c14Row, c15Row], page2OverlapMeta)).toBe(true);
 
-    const beforeOrigin = store.getSnapshot("osprey").rows.get(occA);
+    const beforeOrigin = store.getSnapshot("organizer").rows.get(occA);
     expect(beforeOrigin?.id).toBe(`${occA}:cont:boot-A:15`);
     expect(beforeOrigin?.tool?.result).toBe("-mid-end");
     expect(beforeOrigin?.mergedContinuationIds).toEqual([
@@ -4539,13 +4539,13 @@ describe("fast Stop turnActive settlement", () => {
     ]);
 
     // Re-seeding C15 or [C14, C15] before origin stays idempotent.
-    store.seed("osprey", [c15Row], false, store.getSnapshot("osprey").revision, page1Meta, false);
-    store.seed("osprey", [c14Row, c15Row], false, store.getSnapshot("osprey").revision, page2OverlapMeta, false);
-    expect(store.getSnapshot("osprey").rows.get(occA)?.tool?.result).toBe("-mid-end");
+    store.seed("organizer", [c15Row], false, store.getSnapshot("organizer").revision, page1Meta, false);
+    store.seed("organizer", [c14Row, c15Row], false, store.getSnapshot("organizer").revision, page2OverlapMeta, false);
+    expect(store.getSnapshot("organizer").rows.get(occA)?.tool?.result).toBe("-mid-end");
 
     // Prepend Page 3 (origin "prefix") -> "prefix-mid-end", id=occA.
-    expect(store.prependPage("osprey", [originRow], page3OriginMeta)).toBe(true);
-    const afterOrigin = store.getSnapshot("osprey").rows.get(occA);
+    expect(store.prependPage("organizer", [originRow], page3OriginMeta)).toBe(true);
+    const afterOrigin = store.getSnapshot("organizer").rows.get(occA);
     expect(afterOrigin?.id).toBe(occA);
     expect(afterOrigin?.tool).toEqual({
       id: "call-multi",
@@ -4556,8 +4556,8 @@ describe("fast Stop turnActive settlement", () => {
     });
 
     // Re-seeding C14 or C15 after origin stays idempotent.
-    store.seed("osprey", [c14Row, c15Row], false, store.getSnapshot("osprey").revision, page2OverlapMeta, false);
-    expect(store.getSnapshot("osprey").rows.get(occA)?.tool?.result).toBe("prefix-mid-end");
+    store.seed("organizer", [c14Row, c15Row], false, store.getSnapshot("organizer").revision, page2OverlapMeta, false);
+    expect(store.getSnapshot("organizer").rows.get(occA)?.tool?.result).toBe("prefix-mid-end");
 
     // Provenance list keeps all 70 entries under the 512 cap, and compacts cleanly at 64 and >512.
     let acc70: NexusStreamRow = {
@@ -4685,18 +4685,18 @@ describe("fast Stop turnActive settlement", () => {
       ...meta15,
       canonicalContent: [agg1415],
     };
-    store1.seed("osprey", [c15Row], false, 0, meta15, true);
-    store1.seed("osprey", [agg1415], false, store1.getSnapshot("osprey").revision, meta1415, false);
-    const dir1Row = store1.getSnapshot("osprey").rows.get(occA);
+    store1.seed("organizer", [c15Row], false, 0, meta15, true);
+    store1.seed("organizer", [agg1415], false, store1.getSnapshot("organizer").revision, meta1415, false);
+    const dir1Row = store1.getSnapshot("organizer").rows.get(occA);
     expect(dir1Row?.id).toBe(`${occA}:cont:boot-A:15`);
     expect(dir1Row?.tool?.result).toBe("-mid-end");
     expect(dir1Row?.tool?.args).toBe(',"mid":1,"end":2');
 
     // Direction 2: Seed aggregate {C14, C15}, then re-seed with singleton C15 (no double-append).
     const store2 = new NexusSessionStreamStore();
-    store2.seed("osprey", [agg1415], false, 0, meta1415, true);
-    store2.seed("osprey", [c15Row], false, store2.getSnapshot("osprey").revision, meta15, false);
-    const dir2Row = store2.getSnapshot("osprey").rows.get(occA);
+    store2.seed("organizer", [agg1415], false, 0, meta1415, true);
+    store2.seed("organizer", [c15Row], false, store2.getSnapshot("organizer").revision, meta15, false);
+    const dir2Row = store2.getSnapshot("organizer").rows.get(occA);
     expect(dir2Row?.id).toBe(`${occA}:cont:boot-A:15`);
     expect(dir2Row?.tool?.result).toBe("-mid-end");
     expect(dir2Row?.tool?.args).toBe(',"mid":1,"end":2');
@@ -4720,13 +4720,13 @@ describe("fast Stop turnActive settlement", () => {
 
     // Held refresh/seed in both directions with {C15, C16} (seq 16) <-> {C14, C15} (seq 15), then prepend origin.
     const meta1516 = { ...meta15, canonicalContent: [agg1516] };
-    store1.seed("osprey", [agg1516], false, store1.getSnapshot("osprey").revision, meta1516, false);
-    expect(store1.getSnapshot("osprey").rows.get(occA)?.tool?.result).toBe("-mid-end-tail");
+    store1.seed("organizer", [agg1516], false, store1.getSnapshot("organizer").revision, meta1516, false);
+    expect(store1.getSnapshot("organizer").rows.get(occA)?.tool?.result).toBe("-mid-end-tail");
     const storeReverse = new NexusSessionStreamStore();
-    storeReverse.seed("osprey", [agg1516], false, 0, meta1516, true);
-    storeReverse.seed("osprey", [agg1415], false, storeReverse.getSnapshot("osprey").revision, meta1415, false);
-    expect(storeReverse.getSnapshot("osprey").rows.get(occA)?.tool?.result).toBe("-mid-end-tail");
-    expect(storeReverse.getSnapshot("osprey").rows.get(occA)?.tool?.args).toBe('{"replaced":true}');
+    storeReverse.seed("organizer", [agg1516], false, 0, meta1516, true);
+    storeReverse.seed("organizer", [agg1415], false, storeReverse.getSnapshot("organizer").revision, meta1415, false);
+    expect(storeReverse.getSnapshot("organizer").rows.get(occA)?.tool?.result).toBe("-mid-end-tail");
+    expect(storeReverse.getSnapshot("organizer").rows.get(occA)?.tool?.args).toBe('{"replaced":true}');
 
     const originMeta = {
       hasBefore: false,
@@ -4738,8 +4738,8 @@ describe("fast Stop turnActive settlement", () => {
       canonicalRowIds: [occA],
       canonicalContent: [originRow],
     };
-    expect(storeReverse.prependPage("osprey", [originRow], originMeta)).toBe(true);
-    const withOrigin = storeReverse.getSnapshot("osprey").rows.get(occA);
+    expect(storeReverse.prependPage("organizer", [originRow], originMeta)).toBe(true);
+    const withOrigin = storeReverse.getSnapshot("organizer").rows.get(occA);
     expect(withOrigin?.id).toBe(occA);
     expect(withOrigin?.tool?.result).toBe("prefix-mid-end-tail");
     expect(withOrigin?.tool?.args).toBe('{"replaced":true}');
@@ -4748,9 +4748,9 @@ describe("fast Stop turnActive settlement", () => {
     const storeOriginRefold = new NexusSessionStreamStore();
     const originPlus15 = mergeToolOccurrenceRows(originRow, c15Row);
     expect(originPlus15.tool?.result).toBe("prefix-end");
-    storeOriginRefold.seed("osprey", [originPlus15], false, 0, originMeta, true);
-    storeOriginRefold.seed("osprey", [agg1415], false, storeOriginRefold.getSnapshot("osprey").revision, meta1415, false);
-    const refolded = storeOriginRefold.getSnapshot("osprey").rows.get(occA);
+    storeOriginRefold.seed("organizer", [originPlus15], false, 0, originMeta, true);
+    storeOriginRefold.seed("organizer", [agg1415], false, storeOriginRefold.getSnapshot("organizer").revision, meta1415, false);
+    const refolded = storeOriginRefold.getSnapshot("organizer").rows.get(occA);
     expect(refolded?.id).toBe(occA);
     expect(refolded?.tool?.result).toBe("prefix-mid-end");
     expect(refolded?.tool?.args).toBe('{"start":0,"mid":1,"end":2');
@@ -4867,9 +4867,9 @@ describe("fast Stop turnActive settlement", () => {
 
     // Direction A: seed(origin+C15+C16) then seed(origin+C14+C15).
     const storeA = new NexusSessionStreamStore();
-    storeA.seed("osprey", [originC15C16], false, 0, meta1516, true);
-    storeA.seed("osprey", [originC14C15], false, storeA.getSnapshot("osprey").revision, meta1415, false);
-    const rowA = storeA.getSnapshot("osprey").rows.get(occA);
+    storeA.seed("organizer", [originC15C16], false, 0, meta1516, true);
+    storeA.seed("organizer", [originC14C15], false, storeA.getSnapshot("organizer").revision, meta1415, false);
+    const rowA = storeA.getSnapshot("organizer").rows.get(occA);
     expect(rowA?.id).toBe(occA);
     expect(rowA?.sourceSeq).toBe("16");
     expect(rowA?.tool?.status).toBe("done");
@@ -4883,9 +4883,9 @@ describe("fast Stop turnActive settlement", () => {
 
     // Direction B: seed(origin+C14+C15) then seed(origin+C15+C16).
     const storeB = new NexusSessionStreamStore();
-    storeB.seed("osprey", [originC14C15], false, 0, meta1415, true);
-    storeB.seed("osprey", [originC15C16], false, storeB.getSnapshot("osprey").revision, meta1516, false);
-    const rowB = storeB.getSnapshot("osprey").rows.get(occA);
+    storeB.seed("organizer", [originC14C15], false, 0, meta1415, true);
+    storeB.seed("organizer", [originC15C16], false, storeB.getSnapshot("organizer").revision, meta1516, false);
+    const rowB = storeB.getSnapshot("organizer").rows.get(occA);
     expect(rowB?.id).toBe(occA);
     expect(rowB?.sourceSeq).toBe("16");
     expect(rowB?.tool?.status).toBe("done");
@@ -4980,9 +4980,9 @@ describe("fast Stop turnActive settlement", () => {
       canonicalRowIds: [occA],
       canonicalContent: [originRow],
     };
-    storeCont.seed("osprey", [contOnly], false, 0, contMeta, true);
-    expect(storeCont.prependPage("osprey", [originRow], originMeta)).toBe(true);
-    const afterPrepend = storeCont.getSnapshot("osprey").rows.get(occA);
+    storeCont.seed("organizer", [contOnly], false, 0, contMeta, true);
+    expect(storeCont.prependPage("organizer", [originRow], originMeta)).toBe(true);
+    const afterPrepend = storeCont.getSnapshot("organizer").rows.get(occA);
     expect(afterPrepend?.id).toBe(occA);
     expect(afterPrepend?.continuationRecords?.length).toBe(64);
     expect(afterPrepend?.mergedContinuationIds?.length).toBe(64);
@@ -4991,9 +4991,9 @@ describe("fast Stop turnActive settlement", () => {
 
     // Re-seeding early c01..c06 after origin prepend stays idempotent (no double-append).
     for (let seq = 1; seq <= 6; seq += 1) {
-      storeCont.seed("osprey", [makeCont(seq)], false, storeCont.getSnapshot("osprey").revision, contMeta, false);
+      storeCont.seed("organizer", [makeCont(seq)], false, storeCont.getSnapshot("organizer").revision, contMeta, false);
     }
-    const afterReseedEarly = storeCont.getSnapshot("osprey").rows.get(occA);
+    const afterReseedEarly = storeCont.getSnapshot("organizer").rows.get(occA);
     expect(afterReseedEarly?.tool?.args).toBe(`{"head":0${expectedArgsSuffix}`);
     expect(afterReseedEarly?.tool?.result).toBe(`origin${expectedResultSuffix}`);
 
@@ -5038,7 +5038,7 @@ describe("fast Stop turnActive settlement", () => {
   });
 
   it("folds C1..C70 vs C5..C74 and origin+C1..C70 vs no-origin+C1..C74 in both directions with exact union at 512 cap", () => {
-    const occA = "nexus-occurrence:v1:bravo-r9-controls";
+    const occA = "nexus-occurrence:v1:checker-r9-controls";
     const originRow: NexusStreamRow = {
       id: occA,
       occurrenceId: occA,
@@ -5130,7 +5130,7 @@ describe("fast Stop turnActive settlement", () => {
   });
 
   it("preserves explicit compacted empty replace across older origin re-seed and fails closed on unresolvable compacted overlaps", () => {
-    const occA = "nexus-occurrence:v1:bravo-r9-empty-and-fail-closed";
+    const occA = "nexus-occurrence:v1:checker-r9-empty-and-fail-closed";
     const oldOrigin: NexusStreamRow = {
       id: occA,
       occurrenceId: occA,
@@ -5686,11 +5686,11 @@ describe("fast Stop turnActive settlement", () => {
 
   it("treats identical repeated queue_snapshot, queue_inspection, and turn_active mutations as structural no-ops", () => {
     const store = new NexusSessionStreamStore();
-    store.bindRuntimeSession("osprey", "s_osprey");
+    store.bindRuntimeSession("organizer", "s_organizer");
     const cmd = {
       commandId: "cmd-1",
       clientMessageId: "client-1",
-      sessionId: "s_osprey",
+      sessionId: "s_organizer",
       text: "hello",
       state: "queued" as const,
       createdAt: 100,
@@ -5699,7 +5699,7 @@ describe("fast Stop turnActive settlement", () => {
       correlationOwned: true,
     };
     const obs = {
-      sessionId: "s_osprey",
+      sessionId: "s_organizer",
       state: "verifiedIdle" as const,
       owner: "native-A",
       revision: 1,
@@ -5707,8 +5707,8 @@ describe("fast Stop turnActive settlement", () => {
     };
 
     store.apply({
-      session: "osprey",
-      runtimeSessionId: "s_osprey",
+      session: "organizer",
+      runtimeSessionId: "s_organizer",
       op: "queue_snapshot",
       correlationCurrent: true,
       queueSequence: 2,
@@ -5722,13 +5722,13 @@ describe("fast Stop turnActive settlement", () => {
     const listener = vi.fn();
     const laneListener = vi.fn();
     const unsubGlobal = store.subscribe(listener);
-    const unsubLane = store.subscribeLane("osprey", laneListener);
-    const baseline = store.getSnapshot("osprey");
+    const unsubLane = store.subscribeLane("organizer", laneListener);
+    const baseline = store.getSnapshot("organizer");
 
     // Repeated identical queue_snapshot must not allocate a new Map, bump revision, or notify.
     store.apply({
-      session: "osprey",
-      runtimeSessionId: "s_osprey",
+      session: "organizer",
+      runtimeSessionId: "s_organizer",
       op: "queue_snapshot",
       correlationCurrent: true,
       queueSequence: 2,
@@ -5738,7 +5738,7 @@ describe("fast Stop turnActive settlement", () => {
       commands: [{ ...cmd }],
       observation: { ...obs },
     });
-    const afterSnapshot = store.getSnapshot("osprey");
+    const afterSnapshot = store.getSnapshot("organizer");
     expect(afterSnapshot.revision).toBe(baseline.revision);
     expect(afterSnapshot.queueCommands).toBe(baseline.queueCommands);
     expect(listener).not.toHaveBeenCalled();
@@ -5746,15 +5746,15 @@ describe("fast Stop turnActive settlement", () => {
 
     // Repeated identical queue_inspection must be a structural no-op.
     store.apply({
-      session: "osprey",
-      runtimeSessionId: "s_osprey",
+      session: "organizer",
+      runtimeSessionId: "s_organizer",
       op: "queue_inspection",
       correlationCurrent: true,
       queueSequence: 2,
       queueRevision: 2,
       command: { ...cmd },
     });
-    const afterInspection = store.getSnapshot("osprey");
+    const afterInspection = store.getSnapshot("organizer");
     expect(afterInspection.revision).toBe(baseline.revision);
     expect(afterInspection.queueCommands).toBe(baseline.queueCommands);
     expect(listener).not.toHaveBeenCalled();
@@ -5762,12 +5762,12 @@ describe("fast Stop turnActive settlement", () => {
 
     // Repeated identical turn_active must be a structural no-op (both with observation owner and without).
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "turn_active",
       turnActive: false,
       turnEndObserved: false,
     });
-    expect(store.getSnapshot("osprey").revision).toBe(baseline.revision);
+    expect(store.getSnapshot("organizer").revision).toBe(baseline.revision);
     expect(listener).not.toHaveBeenCalled();
 
     const ownerless = new NexusSessionStreamStore();
@@ -5793,7 +5793,7 @@ describe("fast Stop turnActive settlement", () => {
     const cmdB = {
       commandId: "cmd-2",
       clientMessageId: "client-2",
-      sessionId: "s_osprey",
+      sessionId: "s_organizer",
       text: "second",
       state: "queued" as const,
       createdAt: 101,
@@ -5802,25 +5802,25 @@ describe("fast Stop turnActive settlement", () => {
       correlationOwned: true,
     };
     store.apply({
-      session: "osprey",
-      runtimeSessionId: "s_osprey",
+      session: "organizer",
+      runtimeSessionId: "s_organizer",
       op: "queue_snapshot",
       correlationCurrent: true,
       queueSequence: 3,
       queueRevision: 3,
       commands: [cmd, cmdB],
     });
-    expect([...store.getSnapshot("osprey").queueCommands.keys()]).toEqual(["cmd-1", "cmd-2"]);
+    expect([...store.getSnapshot("organizer").queueCommands.keys()]).toEqual(["cmd-1", "cmd-2"]);
     store.apply({
-      session: "osprey",
-      runtimeSessionId: "s_osprey",
+      session: "organizer",
+      runtimeSessionId: "s_organizer",
       op: "queue_snapshot",
       correlationCurrent: true,
       queueSequence: 4,
       queueRevision: 4,
       commands: [cmdB, cmd],
     });
-    expect([...store.getSnapshot("osprey").queueCommands.keys()]).toEqual(["cmd-2", "cmd-1"]);
+    expect([...store.getSnapshot("organizer").queueCommands.keys()]).toEqual(["cmd-2", "cmd-1"]);
   });
 
   it("subscribeLane isolates notifications to the committed lane", () => {
@@ -5862,21 +5862,21 @@ describe("fast Stop turnActive settlement", () => {
 
   it("subscribeCompactionState ignores routine text/queue commits and fires only on compaction transitions", () => {
     const store = new NexusSessionStreamStore();
-    store.bindRuntimeSession("osprey", "s_osprey");
+    store.bindRuntimeSession("organizer", "s_organizer");
     const compactionListener = vi.fn();
     const unsub = store.subscribeCompactionState(compactionListener);
     const startRev = store.getCompactionLiveRevision();
 
     // Routine text delta and queue ticks do not trigger compaction listeners.
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "upsert",
       row: { id: "m1", messageId: "m1", role: "agent", when: 1, text: "chunk" },
     });
-    store.apply({ session: "osprey", op: "turn_active", turnActive: true });
+    store.apply({ session: "organizer", op: "turn_active", turnActive: true });
     store.apply({
-      session: "osprey",
-      runtimeSessionId: "s_osprey",
+      session: "organizer",
+      runtimeSessionId: "s_organizer",
       op: "queue_snapshot",
       queueSequence: 1,
       queueRevision: 1,
@@ -5887,7 +5887,7 @@ describe("fast Stop turnActive settlement", () => {
 
     // Compaction start fires listener and bumps revision.
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "compaction_state",
       state: "active",
       compaction: { operationId: "cmp-1", phase: "started", trigger: "auto" },
@@ -5897,14 +5897,14 @@ describe("fast Stop turnActive settlement", () => {
     expect(activeRev).toBeGreaterThan(startRev);
 
     // Routine text delta while compacting does not refire compaction listener.
-    store.apply({ session: "osprey", op: "append_text", rowId: "m1", delta: " more" });
+    store.apply({ session: "organizer", op: "append_text", rowId: "m1", delta: " more" });
     expect(compactionListener).toHaveBeenCalledTimes(1);
     expect(store.getCompactionLiveRevision()).toBe(activeRev);
 
     // Adding a waiting queued message while compacting updates waiting count and fires.
     store.apply({
-      session: "osprey",
-      runtimeSessionId: "s_osprey",
+      session: "organizer",
+      runtimeSessionId: "s_organizer",
       op: "queue_snapshot",
       queueSequence: 2,
       queueRevision: 2,
@@ -5915,7 +5915,7 @@ describe("fast Stop turnActive settlement", () => {
 
     // Compaction end fires listener again.
     store.apply({
-      session: "osprey",
+      session: "organizer",
       op: "compaction_state",
       state: "completed",
       compaction: { operationId: "cmp-1", phase: "ended", trigger: "auto" },
@@ -5927,11 +5927,11 @@ describe("fast Stop turnActive settlement", () => {
 
   it("rejects conflicting foreign clientId in queue_snapshot fast path without advancing clock or clearing receipt provenance", () => {
     const store = new NexusSessionStreamStore();
-    store.bindRuntimeSession("osprey", "s_osprey");
+    store.bindRuntimeSession("organizer", "s_organizer");
     const cmdA: NexusQueueCommand = {
       commandId: "cmd-1",
       clientMessageId: "client-A",
-      sessionId: "s_osprey",
+      sessionId: "s_organizer",
       text: "hello",
       state: "queued",
       createdAt: 100,
@@ -5940,8 +5940,8 @@ describe("fast Stop turnActive settlement", () => {
       correlationOwned: true,
     };
     store.apply({
-      session: "osprey",
-      runtimeSessionId: "s_osprey",
+      session: "organizer",
+      runtimeSessionId: "s_organizer",
       op: "queue_snapshot",
       correlationCurrent: true,
       queueSequence: 10,
@@ -5950,14 +5950,14 @@ describe("fast Stop turnActive settlement", () => {
     });
 
     const listener = vi.fn();
-    const unsub = store.subscribeLane("osprey", listener);
-    const baselineRev = store.getSnapshot("osprey").revision;
+    const unsub = store.subscribeLane("organizer", listener);
+    const baselineRev = store.getSnapshot("organizer").revision;
 
     // Conflicting snapshot naming foreign client B@20 under the same commandId
     // with unchanged snapshot metadata must not commit/notify or advance clock.
     store.apply({
-      session: "osprey",
-      runtimeSessionId: "s_osprey",
+      session: "organizer",
+      runtimeSessionId: "s_organizer",
       op: "queue_snapshot",
       correlationCurrent: true,
       queueSequence: 10,
@@ -5972,9 +5972,9 @@ describe("fast Stop turnActive settlement", () => {
         },
       ],
     });
-    expect(store.getSnapshot("osprey").revision).toBe(baselineRev);
+    expect(store.getSnapshot("organizer").revision).toBe(baselineRev);
     expect(listener).not.toHaveBeenCalled();
-    expect(store.getSnapshot("osprey").queueCommands.get("cmd-1")).toMatchObject({
+    expect(store.getSnapshot("organizer").queueCommands.get("cmd-1")).toMatchObject({
       clientMessageId: "client-A",
       state: "queued",
       sequence: 10,
@@ -5983,8 +5983,8 @@ describe("fast Stop turnActive settlement", () => {
 
     // Also verify a seq=20 snapshot carrying foreign B@20 does not advance cmd-1's clock.
     store.apply({
-      session: "osprey",
-      runtimeSessionId: "s_osprey",
+      session: "organizer",
+      runtimeSessionId: "s_organizer",
       op: "queue_snapshot",
       correlationCurrent: true,
       queueSequence: 20,
@@ -5999,7 +5999,7 @@ describe("fast Stop turnActive settlement", () => {
         },
       ],
     });
-    expect(store.getSnapshot("osprey").queueCommands.get("cmd-1")).toMatchObject({
+    expect(store.getSnapshot("organizer").queueCommands.get("cmd-1")).toMatchObject({
       clientMessageId: "client-A",
       state: "queued",
       sequence: 10,
@@ -6008,8 +6008,8 @@ describe("fast Stop turnActive settlement", () => {
 
     // Legitimate A failed@19 must still be accepted (B@20 must not have poisoned cmd-1's clock).
     store.apply({
-      session: "osprey",
-      runtimeSessionId: "s_osprey",
+      session: "organizer",
+      runtimeSessionId: "s_organizer",
       op: "queue_transition",
       correlationCurrent: true,
       queueSequence: 19,
@@ -6021,7 +6021,7 @@ describe("fast Stop turnActive settlement", () => {
         error: "rejected",
       },
     });
-    expect(store.getSnapshot("osprey").queueCommands.get("cmd-1")).toMatchObject({
+    expect(store.getSnapshot("organizer").queueCommands.get("cmd-1")).toMatchObject({
       clientMessageId: "client-A",
       state: "failed",
       sequence: 19,
@@ -6031,10 +6031,10 @@ describe("fast Stop turnActive settlement", () => {
 
     // Verify receipt-only provenance is also preserved when fast path rejects foreign client.
     const store2 = new NexusSessionStreamStore();
-    store2.bindRuntimeSession("osprey", "s_osprey");
+    store2.bindRuntimeSession("organizer", "s_organizer");
     store2.apply({
-      session: "osprey",
-      runtimeSessionId: "s_osprey",
+      session: "organizer",
+      runtimeSessionId: "s_organizer",
       op: "queue_snapshot",
       correlationCurrent: true,
       queueSequence: 10,
@@ -6050,13 +6050,13 @@ describe("fast Stop turnActive settlement", () => {
       ],
     });
     store2.apply({
-      session: "osprey",
-      runtimeSessionId: "s_osprey",
+      session: "organizer",
+      runtimeSessionId: "s_organizer",
       op: "command_receipt",
       commandKind: "harness.prompt",
       commandId: "cmd-1",
       clientId: "client-A",
-      sessionId: "s_osprey",
+      sessionId: "s_organizer",
       state: "completed",
       seq: 15,
       revision: 2,
@@ -6064,8 +6064,8 @@ describe("fast Stop turnActive settlement", () => {
       result: { delivered: false },
     });
     store2.apply({
-      session: "osprey",
-      runtimeSessionId: "s_osprey",
+      session: "organizer",
+      runtimeSessionId: "s_organizer",
       op: "queue_snapshot",
       correlationCurrent: true,
       queueSequence: 20,
@@ -6082,8 +6082,8 @@ describe("fast Stop turnActive settlement", () => {
     });
     // Closing snapshot for A@15 still reconciles using preserved receipt provenance.
     store2.apply({
-      session: "osprey",
-      runtimeSessionId: "s_osprey",
+      session: "organizer",
+      runtimeSessionId: "s_organizer",
       op: "queue_snapshot",
       correlationCurrent: true,
       queueSequence: 20,
@@ -6098,7 +6098,7 @@ describe("fast Stop turnActive settlement", () => {
       ],
     });
     expect(
-      store2.getSnapshot("osprey").queueCommands.get("cmd-1")?.nativeQueued,
+      store2.getSnapshot("organizer").queueCommands.get("cmd-1")?.nativeQueued,
     ).toBeUndefined();
 
     unsub();
@@ -6106,9 +6106,9 @@ describe("fast Stop turnActive settlement", () => {
 
   it("identical same-owner socket queue_snapshot advances activityRevision to retire stale HTTP reads with 0 render commits", () => {
     const store = new NexusSessionStreamStore();
-    store.bindRuntimeSession("osprey", "s_osprey");
+    store.bindRuntimeSession("organizer", "s_organizer");
     const obsA = {
-      sessionId: "s_osprey",
+      sessionId: "s_organizer",
       state: "nativeOpen" as const,
       owner: "A",
       revision: 1,
@@ -6117,37 +6117,37 @@ describe("fast Stop turnActive settlement", () => {
 
     // 1. Socket queue_snapshot with native observation owner A.
     store.apply({
-      session: "osprey",
-      runtimeSessionId: "s_osprey",
+      session: "organizer",
+      runtimeSessionId: "s_organizer",
       op: "queue_snapshot",
       queueSequence: 10,
       queueRevision: 10,
       observation: obsA,
     });
-    expect(store.getSnapshot("osprey").observation?.owner).toBe("A");
-    expect(store.getSnapshot("osprey").turnActive).toBe(true);
+    expect(store.getSnapshot("organizer").observation?.owner).toBe("A");
+    expect(store.getSnapshot("organizer").turnActive).toBe(true);
 
     // 2. Capture HTTP queue freshness (simulating in-flight HTTP read).
-    const heldHttpRead = store.captureActivityRead("osprey");
+    const heldHttpRead = store.captureActivityRead("organizer");
     expect(heldHttpRead()).toBe(true);
 
     const listener = vi.fn();
     const laneListener = vi.fn();
     const unsubGlobal = store.subscribe(listener);
-    const unsubLane = store.subscribeLane("osprey", laneListener);
-    const baselineRev = store.getSnapshot("osprey").revision;
+    const unsubLane = store.subscribeLane("organizer", laneListener);
+    const baselineRev = store.getSnapshot("organizer").revision;
 
     // 3. Identical socket queue_snapshot owner A arrives again:
     //    must invalidate heldHttpRead WITHOUT bumping revision or notifying UI.
     store.apply({
-      session: "osprey",
-      runtimeSessionId: "s_osprey",
+      session: "organizer",
+      runtimeSessionId: "s_organizer",
       op: "queue_snapshot",
       queueSequence: 10,
       queueRevision: 10,
       observation: { ...obsA },
     });
-    expect(store.getSnapshot("osprey").revision).toBe(baselineRev);
+    expect(store.getSnapshot("organizer").revision).toBe(baselineRev);
     expect(listener).not.toHaveBeenCalled();
     expect(laneListener).not.toHaveBeenCalled();
     expect(heldHttpRead()).toBe(false);
@@ -6155,22 +6155,22 @@ describe("fast Stop turnActive settlement", () => {
     // 4. Delayed HTTP queue read resolves with stale owner B using earlier captured freshness:
     //    stale HTTP owner B must be retired and NOT overwrite A.
     store.apply({
-      session: "osprey",
-      runtimeSessionId: "s_osprey",
+      session: "organizer",
+      runtimeSessionId: "s_organizer",
       op: "queue_snapshot",
       queueSequence: 10,
       queueRevision: 10,
       observationReadCurrent: heldHttpRead(),
       observation: {
-        sessionId: "s_osprey",
+        sessionId: "s_organizer",
         state: "verifiedIdle",
         owner: "B",
         revision: 2,
         steerCapability: "none",
       },
     });
-    expect(store.getSnapshot("osprey").observation?.owner).toBe("A");
-    expect(store.getSnapshot("osprey").turnActive).toBe(true);
+    expect(store.getSnapshot("organizer").observation?.owner).toBe("A");
+    expect(store.getSnapshot("organizer").turnActive).toBe(true);
 
     unsubGlobal();
     unsubLane();
@@ -6178,37 +6178,37 @@ describe("fast Stop turnActive settlement", () => {
 
   it("equal-valued distinct turn_active brackets and unbracketed RUN_ERROR retire held HTTP reads with 0 render commits while exact replays are strict no-ops", () => {
     const store = new NexusSessionStreamStore();
-    store.bindRuntimeSession("osprey", "s_osprey");
+    store.bindRuntimeSession("organizer", "s_organizer");
 
     // 1. Initial RUN_STARTED (ev-201) flips turnActive -> true.
     store.apply({
-      session: "osprey",
-      runtimeSessionId: "s_osprey",
+      session: "organizer",
+      runtimeSessionId: "s_organizer",
       op: "turn_active",
       turnActive: true,
       sourceEventId: "ev-201",
     });
-    expect(store.getSnapshot("osprey").turnActive).toBe(true);
+    expect(store.getSnapshot("organizer").turnActive).toBe(true);
 
     // Capture in-flight HTTP read between two equal-valued distinct RUN_STARTED brackets.
-    const heldReadBusy = store.captureActivityRead("osprey");
+    const heldReadBusy = store.captureActivityRead("organizer");
     expect(heldReadBusy()).toBe(true);
 
     const listener = vi.fn();
     const laneListener = vi.fn();
     const unsubGlobal = store.subscribe(listener);
-    const unsubLane = store.subscribeLane("osprey", laneListener);
-    const busyRev = store.getSnapshot("osprey").revision;
+    const unsubLane = store.subscribeLane("organizer", laneListener);
+    const busyRev = store.getSnapshot("organizer").revision;
 
     // 2. Distinct ev-202 (same turnActive: true) retires heldReadBusy with 0 state.revision bump and 0 notify.
     store.apply({
-      session: "osprey",
-      runtimeSessionId: "s_osprey",
+      session: "organizer",
+      runtimeSessionId: "s_organizer",
       op: "turn_active",
       turnActive: true,
       sourceEventId: "ev-202",
     });
-    expect(store.getSnapshot("osprey").revision).toBe(busyRev);
+    expect(store.getSnapshot("organizer").revision).toBe(busyRev);
     expect(listener).not.toHaveBeenCalled();
     expect(laneListener).not.toHaveBeenCalled();
     expect(heldReadBusy()).toBe(false);
@@ -6216,135 +6216,135 @@ describe("fast Stop turnActive settlement", () => {
     // Delayed HTTP read using earlier freshness is retired and cannot overwrite turnActive.
     if (heldReadBusy()) {
       store.apply({
-        session: "osprey",
-        runtimeSessionId: "s_osprey",
+        session: "organizer",
+        runtimeSessionId: "s_organizer",
         op: "turn_active",
         turnActive: false,
         turnEndObserved: false,
       });
     }
     store.apply({
-      session: "osprey",
-      runtimeSessionId: "s_osprey",
+      session: "organizer",
+      runtimeSessionId: "s_organizer",
       op: "queue_snapshot",
       queueSequence: 0,
       queueRevision: 0,
       observationReadCurrent: heldReadBusy(),
       observation: {
-        sessionId: "s_osprey",
+        sessionId: "s_organizer",
         state: "verifiedIdle",
         owner: "stale-http",
         revision: 1,
         steerCapability: "none",
       },
     });
-    expect(store.getSnapshot("osprey").turnActive).toBe(true);
-    expect(store.getSnapshot("osprey").observation).toBeUndefined();
-    expect(store.getSnapshot("osprey").revision).toBe(busyRev);
+    expect(store.getSnapshot("organizer").turnActive).toBe(true);
+    expect(store.getSnapshot("organizer").observation).toBeUndefined();
+    expect(store.getSnapshot("organizer").revision).toBe(busyRev);
     expect(listener).not.toHaveBeenCalled();
 
     // 3. Exact replay of ev-202 is a strict no-op: does not advance activityRevision, revision, or notify.
-    const readAfterBusyReplay = store.captureActivityRead("osprey");
+    const readAfterBusyReplay = store.captureActivityRead("organizer");
     store.apply({
-      session: "osprey",
-      runtimeSessionId: "s_osprey",
+      session: "organizer",
+      runtimeSessionId: "s_organizer",
       op: "turn_active",
       turnActive: true,
       sourceEventId: "ev-202",
     });
     expect(readAfterBusyReplay()).toBe(true);
-    expect(store.getSnapshot("osprey").revision).toBe(busyRev);
+    expect(store.getSnapshot("organizer").revision).toBe(busyRev);
     expect(listener).not.toHaveBeenCalled();
     expect(laneListener).not.toHaveBeenCalled();
 
     // 4. First RUN_FINISHED (ev-203) flips turnActive -> false and advances turnEndRevision.
     store.apply({
-      session: "osprey",
-      runtimeSessionId: "s_osprey",
+      session: "organizer",
+      runtimeSessionId: "s_organizer",
       op: "turn_active",
       turnActive: false,
       sourceEventId: "ev-203",
     });
-    expect(store.getSnapshot("osprey").turnActive).toBe(false);
-    const firstTurnEndRev = store.getSnapshot("osprey").turnEndRevision;
+    expect(store.getSnapshot("organizer").turnActive).toBe(false);
+    const firstTurnEndRev = store.getSnapshot("organizer").turnEndRevision;
     expect(firstTurnEndRev).toBeGreaterThan(0);
 
     listener.mockClear();
     laneListener.mockClear();
-    const idleRev = store.getSnapshot("osprey").revision;
-    const heldReadIdle = store.captureActivityRead("osprey");
+    const idleRev = store.getSnapshot("organizer").revision;
+    const heldReadIdle = store.captureActivityRead("organizer");
     expect(heldReadIdle()).toBe(true);
 
     // 5. Equal-valued distinct RUN_FINISHED (ev-204) retires heldReadIdle with 0 revision bump and 0 notify.
     store.apply({
-      session: "osprey",
-      runtimeSessionId: "s_osprey",
+      session: "organizer",
+      runtimeSessionId: "s_organizer",
       op: "turn_active",
       turnActive: false,
       sourceEventId: "ev-204",
     });
-    expect(store.getSnapshot("osprey").revision).toBe(idleRev);
-    expect(store.getSnapshot("osprey").turnEndRevision).toBe(firstTurnEndRev);
+    expect(store.getSnapshot("organizer").revision).toBe(idleRev);
+    expect(store.getSnapshot("organizer").turnEndRevision).toBe(firstTurnEndRev);
     expect(listener).not.toHaveBeenCalled();
     expect(laneListener).not.toHaveBeenCalled();
     expect(heldReadIdle()).toBe(false);
 
     // Delayed HTTP read cannot overwrite idle state either.
     store.apply({
-      session: "osprey",
-      runtimeSessionId: "s_osprey",
+      session: "organizer",
+      runtimeSessionId: "s_organizer",
       op: "queue_snapshot",
       queueSequence: 0,
       queueRevision: 0,
       observationReadCurrent: heldReadIdle(),
       observation: {
-        sessionId: "s_osprey",
+        sessionId: "s_organizer",
         state: "nativeOpen",
         owner: "stale-http",
         revision: 2,
         steerCapability: "none",
       },
     });
-    expect(store.getSnapshot("osprey").turnActive).toBe(false);
-    expect(store.getSnapshot("osprey").observation).toBeUndefined();
-    expect(store.getSnapshot("osprey").revision).toBe(idleRev);
+    expect(store.getSnapshot("organizer").turnActive).toBe(false);
+    expect(store.getSnapshot("organizer").observation).toBeUndefined();
+    expect(store.getSnapshot("organizer").revision).toBe(idleRev);
     expect(listener).not.toHaveBeenCalled();
 
     // Exact replay of ev-204 is a strict no-op.
-    const readAfterIdleReplay = store.captureActivityRead("osprey");
+    const readAfterIdleReplay = store.captureActivityRead("organizer");
     store.apply({
-      session: "osprey",
-      runtimeSessionId: "s_osprey",
+      session: "organizer",
+      runtimeSessionId: "s_organizer",
       op: "turn_active",
       turnActive: false,
       sourceEventId: "ev-204",
     });
     expect(readAfterIdleReplay()).toBe(true);
-    expect(store.getSnapshot("osprey").revision).toBe(idleRev);
+    expect(store.getSnapshot("organizer").revision).toBe(idleRev);
     expect(listener).not.toHaveBeenCalled();
 
     // 6. Legacy unbracketed RUN_ERROR (no sourceEventId) retires held reads without visual commit.
-    const heldReadLegacy = store.captureActivityRead("osprey");
+    const heldReadLegacy = store.captureActivityRead("organizer");
     store.apply({
-      session: "osprey",
-      runtimeSessionId: "s_osprey",
+      session: "organizer",
+      runtimeSessionId: "s_organizer",
       op: "turn_active",
       turnActive: false,
     });
     expect(heldReadLegacy()).toBe(false);
-    expect(store.getSnapshot("osprey").revision).toBe(idleRev);
+    expect(store.getSnapshot("organizer").revision).toBe(idleRev);
     expect(listener).not.toHaveBeenCalled();
     expect(laneListener).not.toHaveBeenCalled();
 
-    const heldReadLegacy2 = store.captureActivityRead("osprey");
+    const heldReadLegacy2 = store.captureActivityRead("organizer");
     store.apply({
-      session: "osprey",
-      runtimeSessionId: "s_osprey",
+      session: "organizer",
+      runtimeSessionId: "s_organizer",
       op: "turn_active",
       turnActive: false,
     });
     expect(heldReadLegacy2()).toBe(false);
-    expect(store.getSnapshot("osprey").revision).toBe(idleRev);
+    expect(store.getSnapshot("organizer").revision).toBe(idleRev);
     expect(listener).not.toHaveBeenCalled();
 
     unsubGlobal();
@@ -6364,12 +6364,12 @@ describe("fast Stop turnActive settlement", () => {
       sourceSeq: "conn1:10",
       settled: true,
     };
-    store.seed("osprey", [row], false);
-    expect(isRowMarkdownSettled(store.getSnapshot("osprey"), id)).toBe(true);
+    store.seed("organizer", [row], false);
+    expect(isRowMarkdownSettled(store.getSnapshot("organizer"), id)).toBe(true);
 
     // WS reconnect ObserveReader resets sourceSeq and omits settled:true with identical canonical content.
     store.seed(
-      "osprey",
+      "organizer",
       [
         {
           id,
@@ -6382,13 +6382,13 @@ describe("fast Stop turnActive settlement", () => {
         },
       ],
       false,
-      store.getSnapshot("osprey").revision,
+      store.getSnapshot("organizer").revision,
     );
-    expect(isRowMarkdownSettled(store.getSnapshot("osprey"), id)).toBe(true);
+    expect(isRowMarkdownSettled(store.getSnapshot("organizer"), id)).toBe(true);
 
     // Explicitly unsettled redraw (`settled: false`) clears settlement.
     store.seed(
-      "osprey",
+      "organizer",
       [
         {
           id,
@@ -6402,15 +6402,15 @@ describe("fast Stop turnActive settlement", () => {
         },
       ],
       true,
-      store.getSnapshot("osprey").revision,
+      store.getSnapshot("organizer").revision,
     );
-    expect(isRowMarkdownSettled(store.getSnapshot("osprey"), id)).toBe(false);
+    expect(isRowMarkdownSettled(store.getSnapshot("organizer"), id)).toBe(false);
 
     // Re-settle, then verify a changed-content redraw clears settledRowRevisions.
-    store.seed("osprey", [{ ...row, sourceSeq: "conn2:3", settled: true }], false);
-    expect(isRowMarkdownSettled(store.getSnapshot("osprey"), id)).toBe(true);
+    store.seed("organizer", [{ ...row, sourceSeq: "conn2:3", settled: true }], false);
+    expect(isRowMarkdownSettled(store.getSnapshot("organizer"), id)).toBe(true);
     store.seed(
-      "osprey",
+      "organizer",
       [
         {
           id,
@@ -6423,9 +6423,9 @@ describe("fast Stop turnActive settlement", () => {
         },
       ],
       true,
-      store.getSnapshot("osprey").revision,
+      store.getSnapshot("organizer").revision,
     );
-    expect(isRowMarkdownSettled(store.getSnapshot("osprey"), id)).toBe(false);
+    expect(isRowMarkdownSettled(store.getSnapshot("organizer"), id)).toBe(false);
   });
 
   it("seed refuses cross-version settlement reuse when occurrenceId is absent on either the settled row or the redraw", () => {
@@ -6434,7 +6434,7 @@ describe("fast Stop turnActive settlement", () => {
     // (a) Absent occurrenceId on both the settled row and the same-byte redraw.
     const unstampedId = "msg-unstamped";
     store.seed(
-      "osprey",
+      "organizer",
       [
         {
           id: unstampedId,
@@ -6448,10 +6448,10 @@ describe("fast Stop turnActive settlement", () => {
       ],
       false,
     );
-    expect(isRowMarkdownSettled(store.getSnapshot("osprey"), unstampedId)).toBe(true);
+    expect(isRowMarkdownSettled(store.getSnapshot("organizer"), unstampedId)).toBe(true);
 
     store.seed(
-      "osprey",
+      "organizer",
       [
         {
           id: unstampedId,
@@ -6463,14 +6463,14 @@ describe("fast Stop turnActive settlement", () => {
         },
       ],
       false,
-      store.getSnapshot("osprey").revision,
+      store.getSnapshot("organizer").revision,
     );
-    expect(isRowMarkdownSettled(store.getSnapshot("osprey"), unstampedId)).toBe(false);
+    expect(isRowMarkdownSettled(store.getSnapshot("organizer"), unstampedId)).toBe(false);
 
     // (b) Stamped settled row redrawn by an unstamped same-byte snapshot.
     const stampedId = "occ-stamped";
     store.seed(
-      "osprey",
+      "organizer",
       [
         {
           id: stampedId,
@@ -6485,10 +6485,10 @@ describe("fast Stop turnActive settlement", () => {
       ],
       false,
     );
-    expect(isRowMarkdownSettled(store.getSnapshot("osprey"), stampedId)).toBe(true);
+    expect(isRowMarkdownSettled(store.getSnapshot("organizer"), stampedId)).toBe(true);
 
     store.seed(
-      "osprey",
+      "organizer",
       [
         {
           id: stampedId,
@@ -6500,16 +6500,16 @@ describe("fast Stop turnActive settlement", () => {
         },
       ],
       false,
-      store.getSnapshot("osprey").revision,
+      store.getSnapshot("organizer").revision,
     );
-    expect(isRowMarkdownSettled(store.getSnapshot("osprey"), stampedId)).toBe(false);
+    expect(isRowMarkdownSettled(store.getSnapshot("organizer"), stampedId)).toBe(false);
   });
 
   it("accepts RUN_FINISHED turnEnded upsert on a settled row without losing settlement and preserves turnEnded across equal-content snapshots", () => {
     const store = new NexusSessionStreamStore();
-    const id = "occ-t1114-noop";
+    const id = "occ-turn-ended-noop";
     store.apply({
-      session: "triage",
+      session: "planner",
       op: "upsert",
       sourceSeq: "conn1:44",
       row: {
@@ -6523,12 +6523,12 @@ describe("fast Stop turnActive settlement", () => {
         settled: true,
       },
     });
-    expect(isRowMarkdownSettled(store.getSnapshot("triage"), id)).toBe(true);
-    expect(store.getSnapshot("triage").rows.get(id)?.turnEnded).toBeUndefined();
+    expect(isRowMarkdownSettled(store.getSnapshot("planner"), id)).toBe(true);
+    expect(store.getSnapshot("planner").rows.get(id)?.turnEnded).toBeUndefined();
 
     // RUN_FINISHED emits an attested upsert with both settled=true and turnEnded=true at the same sourceSeq.
     store.apply({
-      session: "triage",
+      session: "planner",
       op: "upsert",
       row: {
         id,
@@ -6542,12 +6542,12 @@ describe("fast Stop turnActive settlement", () => {
         turnEnded: true,
       },
     });
-    expect(store.getSnapshot("triage").rows.get(id)?.turnEnded).toBe(true);
-    expect(isRowMarkdownSettled(store.getSnapshot("triage"), id)).toBe(true);
+    expect(store.getSnapshot("planner").rows.get(id)?.turnEnded).toBe(true);
+    expect(isRowMarkdownSettled(store.getSnapshot("planner"), id)).toBe(true);
 
     // An equal-content snapshot missing turnEnded does not regress turnEnded.
     store.seed(
-      "triage",
+      "planner",
       [
         {
           id,
@@ -6561,10 +6561,10 @@ describe("fast Stop turnActive settlement", () => {
         },
       ],
       false,
-      store.getSnapshot("triage").revision,
+      store.getSnapshot("planner").revision,
     );
-    expect(store.getSnapshot("triage").rows.get(id)?.turnEnded).toBe(true);
-    expect(isRowMarkdownSettled(store.getSnapshot("triage"), id)).toBe(true);
+    expect(store.getSnapshot("planner").rows.get(id)?.turnEnded).toBe(true);
+    expect(isRowMarkdownSettled(store.getSnapshot("planner"), id)).toBe(true);
   });
 
   it("never inherits turnEnded across different source versions or unstamped legacy rows with matching ID/body", () => {
@@ -6573,7 +6573,7 @@ describe("fast Stop turnActive settlement", () => {
 
     // Active turn emits a newer settled text item reusing an older ID and no-op-looking prefix body.
     store.apply({
-      session: "triage",
+      session: "planner",
       op: "upsert",
       sourceSeq: "conn1:200",
       row: {
@@ -6586,12 +6586,12 @@ describe("fast Stop turnActive settlement", () => {
         settled: true,
       },
     });
-    expect(isRowMarkdownSettled(store.getSnapshot("triage"), reusedId)).toBe(true);
-    expect(store.getSnapshot("triage").rows.get(reusedId)?.turnEnded).toBeUndefined();
+    expect(isRowMarkdownSettled(store.getSnapshot("planner"), reusedId)).toBe(true);
+    expect(store.getSnapshot("planner").rows.get(reusedId)?.turnEnded).toBeUndefined();
 
     // Older history snapshot arrives carrying turnEnded=true for the SAME ID/body at an OLDER sourceSeq.
     store.seed(
-      "triage",
+      "planner",
       [
         {
           id: reusedId,
@@ -6605,33 +6605,33 @@ describe("fast Stop turnActive settlement", () => {
         },
       ],
       false,
-      store.getSnapshot("triage").revision,
+      store.getSnapshot("planner").revision,
     );
-    expect(store.getSnapshot("triage").rows.get(reusedId)?.sourceSeq).toBe("conn1:200");
-    expect(store.getSnapshot("triage").rows.get(reusedId)?.turnEnded).toBeUndefined();
+    expect(store.getSnapshot("planner").rows.get(reusedId)?.sourceSeq).toBe("conn1:200");
+    expect(store.getSnapshot("planner").rows.get(reusedId)?.turnEnded).toBeUndefined();
 
     // End-to-end chat contract check: because the newer row did not inherit old
     // turnEnded, its no-op-looking prefix stays visible while the active turn is inFlight.
-    const liveRow = store.getSnapshot("triage").rows.get(reusedId)!;
+    const liveRow = store.getSnapshot("planner").rows.get(reusedId)!;
     const contract = buildNexusChatContract({
       chatPlane: createChatPlaneContract(),
       mode: "session",
-      target: "triage",
+      target: "planner",
       operatorName: "me",
       claudeSession: true,
       onSubmit: async () => {},
       rows: [
         {
           key: reusedId,
-          author: "triage",
+          author: "planner",
           authorKind: "agent",
-          sessionId: "triage",
+          sessionId: "planner",
           when: liveRow.when,
           summary: liveRow.text,
           body: liveRow.text,
           mine: false,
           presence: "online",
-          markdownSettled: isRowMarkdownSettled(store.getSnapshot("triage"), reusedId),
+          markdownSettled: isRowMarkdownSettled(store.getSnapshot("planner"), reusedId),
           ...(liveRow.turnEnded === true ? { liveTurnEnded: true } : {}),
         },
       ],
@@ -6642,9 +6642,9 @@ describe("fast Stop turnActive settlement", () => {
     // Unstamped legacy row held across an in-flight bootstrap snapshot (no occurrenceId, no sourceSeq)
     // must never inherit turnEnded by text equality alone.
     const legacyId = "legacy-unstamped";
-    const legacyBootRev = store.getSnapshot("triage").revision;
+    const legacyBootRev = store.getSnapshot("planner").revision;
     store.apply({
-      session: "triage",
+      session: "planner",
       op: "upsert",
       row: {
         id: legacyId,
@@ -6656,7 +6656,7 @@ describe("fast Stop turnActive settlement", () => {
       },
     });
     store.seed(
-      "triage",
+      "planner",
       [
         {
           id: legacyId,
@@ -6671,15 +6671,15 @@ describe("fast Stop turnActive settlement", () => {
       false,
       legacyBootRev,
     );
-    expect(store.getSnapshot("triage").rows.get(legacyId)?.when).toBe(300);
-    expect(store.getSnapshot("triage").rows.get(legacyId)?.turnEnded).toBeUndefined();
+    expect(store.getSnapshot("planner").rows.get(legacyId)?.when).toBe(300);
+    expect(store.getSnapshot("planner").rows.get(legacyId)?.turnEnded).toBeUndefined();
 
     // Same-ledger exact-version snapshot (matching occurrenceId + sourceSeq + canonical content) DOES carry turnEnded
     // onto a held row during bootstrap.
     const exactId = "occ-exact-match";
-    const exactBootRev = store.getSnapshot("triage").revision;
+    const exactBootRev = store.getSnapshot("planner").revision;
     store.apply({
-      session: "triage",
+      session: "planner",
       op: "upsert",
       sourceSeq: "conn1:310",
       row: {
@@ -6694,7 +6694,7 @@ describe("fast Stop turnActive settlement", () => {
       },
     });
     store.seed(
-      "triage",
+      "planner",
       [
         {
           id: exactId,
@@ -6711,93 +6711,93 @@ describe("fast Stop turnActive settlement", () => {
       false,
       exactBootRev,
     );
-    expect(store.getSnapshot("triage").rows.get(exactId)?.turnEnded).toBe(true);
+    expect(store.getSnapshot("planner").rows.get(exactId)?.turnEnded).toBe(true);
   });
 
   it("forceClearIdle clears stale turnActive under Unknown or NativeOpen observation while keeping delayed RUN_STARTED blocked on VerifiedIdle", () => {
     const store = new NexusSessionStreamStore();
-    store.bindRuntimeSession("timber", "s_timber");
+    store.bindRuntimeSession("drafter", "s_drafter");
     store.apply({
-      session: "timber",
-      runtimeSessionId: "s_timber",
+      session: "drafter",
+      runtimeSessionId: "s_drafter",
       op: "queue_snapshot",
       queueSequence: 1,
       queueRevision: 1,
       observation: {
-        sessionId: "s_timber",
+        sessionId: "s_drafter",
         state: "nativeOpen",
         owner: "acp-1",
         revision: 1,
         steerCapability: "native_steer",
       },
     });
-    expect(store.getSnapshot("timber").turnActive).toBe(true);
+    expect(store.getSnapshot("drafter").turnActive).toBe(true);
 
     // Daemon restart moves observation to Unknown; stale turnActive was still true.
     store.apply({
-      session: "timber",
-      runtimeSessionId: "s_timber",
+      session: "drafter",
+      runtimeSessionId: "s_drafter",
       op: "queue_snapshot",
       queueSequence: 2,
       queueRevision: 2,
       observation: {
-        sessionId: "s_timber",
+        sessionId: "s_drafter",
         state: "unknown",
         owner: "acp-2",
         revision: 1,
         steerCapability: "native_steer",
       },
     });
-    expect(store.getSnapshot("timber").turnActive).toBe(true);
+    expect(store.getSnapshot("drafter").turnActive).toBe(true);
 
     // Explicit forceClearIdle (interrupt reason="idle" or ACTIVE_TURN_REQUIRED) clears stale busy
     // under Unknown observation and upgrades observation to verifiedIdle.
     store.apply({
-      session: "timber",
-      runtimeSessionId: "s_timber",
+      session: "drafter",
+      runtimeSessionId: "s_drafter",
       op: "turn_active",
       turnActive: false,
       turnEndObserved: true,
       forceClearIdle: true,
     });
-    expect(store.getSnapshot("timber").turnActive).toBe(false);
-    expect(store.getSnapshot("timber").observation?.state).toBe("verifiedIdle");
+    expect(store.getSnapshot("drafter").turnActive).toBe(false);
+    expect(store.getSnapshot("drafter").observation?.state).toBe("verifiedIdle");
 
     // Explicit forceClearIdle clears even a stale nativeOpen observation and upgrades to verifiedIdle.
     store.apply({
-      session: "timber",
-      runtimeSessionId: "s_timber",
+      session: "drafter",
+      runtimeSessionId: "s_drafter",
       op: "queue_snapshot",
       queueSequence: 3,
       queueRevision: 3,
       observation: {
-        sessionId: "s_timber",
+        sessionId: "s_drafter",
         state: "nativeOpen",
         owner: "acp-2",
         revision: 2,
         steerCapability: "native_steer",
       },
     });
-    expect(store.getSnapshot("timber").turnActive).toBe(true);
+    expect(store.getSnapshot("drafter").turnActive).toBe(true);
     store.apply({
-      session: "timber",
-      runtimeSessionId: "s_timber",
+      session: "drafter",
+      runtimeSessionId: "s_drafter",
       op: "turn_active",
       turnActive: false,
       turnEndObserved: false,
       forceClearIdle: true,
     });
-    expect(store.getSnapshot("timber").turnActive).toBe(false);
-    expect(store.getSnapshot("timber").observation?.state).toBe("verifiedIdle");
+    expect(store.getSnapshot("drafter").turnActive).toBe(false);
+    expect(store.getSnapshot("drafter").observation?.state).toBe("verifiedIdle");
 
     // Delayed bare RUN_STARTED must still never reopen a VerifiedIdle lane.
     store.apply({
-      session: "timber",
-      runtimeSessionId: "s_timber",
+      session: "drafter",
+      runtimeSessionId: "s_drafter",
       op: "turn_active",
       turnActive: true,
       turnEndObserved: true,
     });
-    expect(store.getSnapshot("timber").turnActive).toBe(false);
+    expect(store.getSnapshot("drafter").turnActive).toBe(false);
   });
 });

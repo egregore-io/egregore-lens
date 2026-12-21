@@ -2,7 +2,7 @@
 // A task card's discussion (presentation "card", the task card mock-up,
 // screen 05) and the recipient shown once. Through the REAL comments port
 // and runtime bindings, with the fake backend behind `window.lensElectron`.
-// Who a comment goes to and what is sent are the panel's rules (Owner 12-10: the
+// Who a comment goes to and what is sent are the panel's rules (the
 // owner plus whom the comment mentions): these tests check how they are drawn.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -27,7 +27,7 @@ import { useGlobalAguiBridge } from "@/stores/session/sessions/runtime/useGlobal
 import { CommentThreads } from "./CommentThreads";
 
 /**
- * Owner 12-10 (no sticky membership): the Send names this comment's recipients and never says
+ * (no sticky membership): the Send names this comment's recipients and never says
  * anyone joins the thread (the retired "Add <name> to thread and send" label and its hover).
  */
 function plainSend<T extends HTMLElement>(send: T, names: string): T {
@@ -46,7 +46,7 @@ function agent(name: string, targetId = `a_${name}`, linkId = `link-${name}`, ex
   };
 }
 const COORDINATOR = agent("triage");
-const WORKER = agent("bravo");
+const WORKER = agent("bot");
 const RAY = agent("ray");
 
 function delivery(fields: Partial<CommentDelivery> = {}): CommentDelivery & { send: ReturnType<typeof vi.fn> } {
@@ -124,7 +124,7 @@ function card(host: CommentDelivery | null) {
   return render(<Bridge><CommentThreads subject={subject} delivery={host} presentation="card" /></Bridge>);
 }
 
-/** T-981: the agent chips drawn INSIDE the field (its mirror layer), in order: [name, owner?]. */
+/** the agent chips drawn INSIDE the field (its mirror layer), in order: [name, owner?]. */
 function inField(field: HTMLElement): Array<[string | null, string | null]> {
   const holder = field.closest(".lens-comments-mention-field");
   expect(holder, "the field sits in the mention field holder").not.toBeNull();
@@ -132,7 +132,7 @@ function inField(field: HTMLElement): Array<[string | null, string | null]> {
     .map((chip) => [chip.getAttribute("data-mention"), chip.getAttribute("data-owner")]);
 }
 
-/** T-981: the comment composer has no recipient picker or suggestion chips; @mentions replace them. */
+/** the comment composer has no recipient picker or suggestion chips; @mentions replace them. */
 function expectNoPicker() {
   expect(screen.queryByRole("button", { name: /^(Change recipient|Thread recipients)/ })).toBeNull();
   expect(screen.queryByRole("combobox")).toBeNull();
@@ -149,29 +149,29 @@ describe("the recipient is shown once (Operator: \"coordinator\" twice)", () => 
   // A records agent opened the thread with no recipient and replied through
   // the script door; the project manager is that same agent. The reply's
   // author used to be offered as an "Add to thread" chip beside the
-  // recipient control that already names it. (Owner 12-10: the PM is no default; here the
+  // recipient control that already names it. (the PM is no default; here the
   // project manager is also the task's owner, so every comment goes to them.)
   it.each(["discussion", "card"] as const)("%s: the project manager who replied is named once, and the send sends once", async (presentation) => {
     const th = await openCommentThread({ kind: "task", v: 1, taskId: "a1" });
-    backend.comments.storeEntry(th.id, { kind: "reply", source: "local_script", body: "Assigned to Bravo", author: { type: "agent", label: "triage", id: "triage" } });
+    backend.comments.storeEntry(th.id, { kind: "reply", source: "local_script", body: "Assigned to Bot", author: { type: "agent", label: "triage", id: "triage" } });
     const host = delivery({ projectManagerLinkId: COORDINATOR.linkId, ownerLinkId: COORDINATOR.linkId });
     render(<Bridge><CommentThreads subject={subject} delivery={host} presentation={presentation} /></Bridge>);
     await reply("TH-1", "Who has this?");
     const send = plainSend(await screen.findByRole("button", { name: "Send to triage" }), "triage");
-    expect(screen.queryByRole("button", { name: /^Add trisha to thread \(suggested/ })).toBeNull();
-    // T-981: who it goes to is named once, as the owner triage's chip leading the field.
+    expect(screen.queryByRole("button", { name: /^Add triage to thread \(suggested/ })).toBeNull();
+    // who it goes to is named once, as the owner manager's chip leading the field.
     expectNoPicker();
     expect(inField(screen.getByRole("textbox", { name: "Comment on TH-1" }))).toEqual([["triage", "true"]]);
     fireEvent.click(send);
     await waitFor(() => expect(host.send).toHaveBeenCalledTimes(1));
-    // A send adds nobody to the thread (T-981, Owner 12-10).
+    // A send adds nobody to the thread.
     expect(await members(th.id)).toEqual([]);
   });
 
   it("an agent who replied, while the comment goes to someone else, is one @ away (suggestion chips retired with the picker)", async () => {
     const th = await savedThread();
     await addCommentRecipient(th.id, identity(COORDINATOR));
-    backend.comments.storeEntry(th.id, { kind: "reply", source: "local_script", body: "Seen", author: { type: "agent", label: "bravo", id: "bravo" } });
+    backend.comments.storeEntry(th.id, { kind: "reply", source: "local_script", body: "Seen", author: { type: "agent", label: "bot", id: "bot" } });
     card(delivery({ ownerLinkId: COORDINATOR.linkId }));
     await reply("TH-1", "Draft");
     const field = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Comment on TH-1" });
@@ -182,7 +182,7 @@ describe("the recipient is shown once (Operator: \"coordinator\" twice)", () => 
     field.setSelectionRange(8, 8);
     fireEvent.change(field, { target: { value: "Draft @b" } });
     const option = within(await screen.findByRole("listbox", { name: "Mention an agent" })).getByRole("option");
-    expect(option.textContent).toContain("bravo");
+    expect(option.textContent).toContain("bot");
     expect(option.textContent).not.toContain("joins this thread");
   });
 });
@@ -228,7 +228,7 @@ describe("a task card's discussion", () => {
     const row = within(replyRow());
     const field = row.getByRole("textbox", { name: "Comment on TH-1" });
     expect(field.getAttribute("placeholder")).toBe("Comment or ask triage about this");
-    // T-981: who it goes to is the owner triage's chip leading inside the field, in the row.
+    // who it goes to is the owner manager's chip leading inside the field, in the row.
     expectNoPicker();
     expect(inField(field)).toEqual([["triage", "true"]]);
     expect(replyRow().contains(field.closest(".lens-comments-mention-field"))).toBe(true);
@@ -238,8 +238,8 @@ describe("a task card's discussion", () => {
     expect(await members(th.id)).toEqual(["a_triage"]);
   });
 
-  // Slice 4 (Owner 12-09) superseded ruling 1's labelled add-and-send: the action is the thread's
-  // Send (icon only, named for who it goes to); Owner 12-10: nobody joins, so no join hover.
+  // Slice 4 (Operator 12-09) superseded ruling 1's labelled add-and-send: the action is the thread's
+  // Send (icon only, named for who it goes to);: nobody joins, so no join hover.
   it("the action is the plain Send, with no hover saying the agent joins the thread (Operator 12-10; fourth stage, was ruling 1)", async () => {
     await savedThread();
     card(delivery({ ownerLinkId: RAY.linkId }));
@@ -295,14 +295,14 @@ describe("each agent is named once", () => {
     // The picker, its ticks and its own Add are retired: nothing to tick or add from here.
     expectNoPicker();
     expect(screen.queryByRole("checkbox")).toBeNull();
-    expect(screen.queryByRole("button", { name: /^Add (trisha|bob|ray) to thread$/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Add (triage|bot|ray) to thread$/ })).toBeNull();
     expect(inField(field)).toEqual([["triage", "true"]]);
     fireEvent.change(field, { target: { value: "Who has this? @" } });
     field.setSelectionRange(15, 15);
     fireEvent.change(field, { target: { value: "Who has this? @" } });
     const options = within(await screen.findByRole("listbox", { name: "Mention an agent" })).getAllByRole("option");
     const names = options.map((option) => option.querySelector(".lens-comments-mention-name")?.textContent);
-    expect(names.sort()).toEqual(["bravo", "ray", "triage"]);
+    expect(names.sort()).toEqual(["bot", "ray", "triage"]);
     // Writing a mention adds nobody and sends nothing by itself.
     await flush();
     expect(await members(th.id)).toEqual([]);

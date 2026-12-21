@@ -31,10 +31,10 @@ from lens.json_safety import to_jsonable
 _REGISTRY: dict[str, Callable[..., Any]] = {}
 _REGISTRY_LOCK = threading.RLock()
 
-#: domain-name -> one-shot lazy constructor (T-1824 bridge-first boot).
+#: domain-name -> one-shot lazy constructor (bridge-first boot).
 _LAZY_DOMAIN_LOADERS: dict[str, Callable[[], None]] = {}
 _LAZY_LOCK = threading.RLock()
-#: Single re-entrant lock serializing all lazy domain imports & service init (T-1846).
+#: Single re-entrant lock serializing all lazy domain imports & service init.
 #: Prevents concurrent worker threads from racing inside Python's per-module
 #: _ModuleLock machinery (which raises _DeadlockError / half-initialized modules).
 _LAZY_LOAD_LOCK = threading.RLock()

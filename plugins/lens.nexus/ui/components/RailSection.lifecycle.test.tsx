@@ -14,10 +14,10 @@ import type { NexusMember, NexusRuntime } from "../model";
 const GATEWAY = "http://127.0.0.1:4551";
 
 const LIVE_MEMBER: NexusMember = {
-  agentId: "a_rover",
-  sessionId: "s_rover",
+  agentId: "a_reviewer",
+  sessionId: "s_reviewer",
   kind: "agent",
-  name: "rover",
+  name: "reviewer",
   agent: "claude",
   role: null,
   presence: "online",
@@ -36,8 +36,8 @@ const STOPPED_MEMBER: NexusMember = {
 };
 
 const LIVE_RUNTIME: NexusRuntime = {
-  agentId: "a_rover",
-  runtimeId: "s_rover",
+  agentId: "a_reviewer",
+  runtimeId: "s_reviewer",
   active: true,
   presence: "online",
   harness: "claude",
@@ -66,7 +66,7 @@ function makeHarness(options: {
       ...(options.agentLifecycleAuthorized
         ? { agentLifecycleAuthorized: true }
         : {}),
-      localOperatorName: "Owner",
+      localOperatorName: "Principal",
       localOperatorProject: "egregore",
       sourceGeneration: "gen-1",
     },
@@ -133,7 +133,7 @@ describe("RailSection operator lifecycle controls", () => {
     const Rail = makeRailSection(ui);
     render(<Rail />);
 
-    const agentRow = screen.getByRole("button", { name: /rook/i });
+    const agentRow = screen.getByRole("button", { name: /reviewer/i });
     fireEvent.contextMenu(agentRow);
 
     expect(await screen.findByRole("menuitem", { name: "Rename agent" })).toBeTruthy();
@@ -155,13 +155,13 @@ describe("RailSection operator lifecycle controls", () => {
     expect(stoppedBadge.getAttribute("title")).toBe("Stopped by operator");
 
     // Live agent context menu -> Restart + Stop (no Resume).
-    const agentRow = screen.getByRole("button", { name: /rook/i });
+    const agentRow = screen.getByRole("button", { name: /reviewer/i });
     fireEvent.contextMenu(agentRow);
     const restartItem = await screen.findByRole("menuitem", { name: "Restart agent" });
     expect(screen.getByRole("menuitem", { name: "Stop agent" })).toBeTruthy();
     expect(screen.queryByRole("menuitem", { name: "Resume agent" })).toBeNull();
     fireEvent.click(restartItem);
-    // v5: Restart asks first ("Restart rover?"); nothing runs until Restart now.
+    // Restart asks first ("Restart reviewer?"); nothing runs until Restart now.
     expect(runAgentLifecycleAction).not.toHaveBeenCalled();
     fireEvent.click(await screen.findByRole("button", { name: "Restart now" }));
     await waitFor(() => expect(runAgentLifecycleAction).toHaveBeenCalledWith(LIVE_MEMBER, "restart"));
@@ -179,11 +179,11 @@ describe("RailSection operator lifecycle controls", () => {
   it("shows 'Restarting…' cue with waiting-for-idle tooltip and keeps Stop enabled to preempt Restart", async () => {
     const ops = new Map<string, AgentLifecycleOperation>([
       [
-        agentLifecycleTargetKey(GATEWAY, "a_rover", "s_rover"),
+        agentLifecycleTargetKey(GATEWAY, "a_reviewer", "s_reviewer"),
         {
           gatewayUrl: GATEWAY,
-          agentId: "a_rover",
-          sessionId: "s_rover",
+          agentId: "a_reviewer",
+          sessionId: "s_reviewer",
           action: "restart",
           idempotencyKey: "k-restart",
           commandId: "cmd_1",
@@ -204,14 +204,14 @@ describe("RailSection operator lifecycle controls", () => {
     const Rail = makeRailSection(ui);
     render(<Rail />);
 
-    const badge = screen.getByTestId("nexus-rail-lifecycle-a_rover");
+    const badge = screen.getByTestId("nexus-rail-lifecycle-a_reviewer");
     expect(badge.textContent).toBe("Restarting…");
     expect(badge.getAttribute("title")).toBe(
       "Restarting… waiting for idle (active turn in progress)",
     );
     expect(badge.textContent).not.toMatch(/MB|RSS|memory freed/i);
 
-    const agentRow = screen.getByRole("button", { name: /rook/i });
+    const agentRow = screen.getByRole("button", { name: /reviewer/i });
     fireEvent.contextMenu(agentRow);
     expect(screen.queryByRole("menuitem", { name: "Restart agent" })).toBeNull();
     const stopItem = await screen.findByRole("menuitem", { name: "Stop agent" });
@@ -232,7 +232,7 @@ describe("RailSection operator lifecycle controls", () => {
               gatewayUrl: GATEWAY,
               writeAuthenticated: true,
               agentLifecycleAuthorized: true,
-              localOperatorName: "Owner",
+              localOperatorName: "Principal",
               localOperatorProject: "egregore",
               sourceGeneration: "gen-1",
             };
@@ -258,26 +258,26 @@ describe("RailSection operator lifecycle controls", () => {
     render(<Rail />);
 
     // Initially online -> Stop + Restart present, Resume absent.
-    const agentRow = screen.getByRole("button", { name: /rook/i });
+    const agentRow = screen.getByRole("button", { name: /reviewer/i });
     fireEvent.contextMenu(agentRow);
     expect(await screen.findByRole("menuitem", { name: "Stop agent" })).toBeTruthy();
     expect(screen.getByRole("menuitem", { name: "Restart agent" })).toBeTruthy();
     expect(screen.queryByRole("menuitem", { name: "Resume agent" })).toBeNull();
     fireEvent.keyDown(document, { key: "Escape" });
 
-    // Volatile bus status transitions rover to offline (no structural fleet redraw).
+    // Volatile bus status transitions reviewer to offline (no structural fleet redraw).
     act(() => {
       realStore.applyBusEvent({
         kind: "agent_lifecycle",
         lifecycle: "status",
-        sessionId: "s_rover",
+        sessionId: "s_reviewer",
         data: { presence: "offline" },
       });
     });
     expect(structureNotifies).not.toHaveBeenCalled();
 
     // AgentRow must reflect stopped state live: Resume present, Stop & Restart absent.
-    fireEvent.contextMenu(screen.getByRole("button", { name: /rook/i }));
+    fireEvent.contextMenu(screen.getByRole("button", { name: /reviewer/i }));
     expect(await screen.findByRole("menuitem", { name: "Resume agent" })).toBeTruthy();
     expect(screen.queryByRole("menuitem", { name: "Stop agent" })).toBeNull();
     expect(screen.queryByRole("menuitem", { name: "Restart agent" })).toBeNull();

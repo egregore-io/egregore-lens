@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-481: Real Nexus ReferenceScope + NexusAgentPeekSession wiring tests.
+// Real Nexus ReferenceScope + NexusAgentPeekSession wiring tests.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ReferenceScope, ReferenceText } from "@/ui/features/references/ReferenceLink";
@@ -18,9 +18,9 @@ const GATEWAY = "http://127.0.0.1:4100";
 
 function makeMember(over: Partial<NexusMember> = {}): NexusMember {
   return {
-    name: "Bravo",
-    agentId: "a_bravo",
-    sessionId: "s_bravo",
+    name: "Implementer",
+    agentId: "a_implementer",
+    sessionId: "s_implementer",
     agent: "codex",
     role: null,
     presence: "online",
@@ -36,7 +36,7 @@ function makeSnapshot(over: Partial<NexusSnapshot> = {}): NexusSnapshot {
       connected: true,
       gatewayUrl: GATEWAY,
       writeAuthenticated: true,
-      localOperatorName: "Owner",
+      localOperatorName: "Principal",
       localOperatorProject: "egregore",
     },
     threads: [],
@@ -94,7 +94,7 @@ function setupNexusScope(initialSnapshot = makeSnapshot()) {
     store,
     sessionStream,
     hookRequests,
-    identityName: () => "Owner",
+    identityName: () => "Principal",
     sessionLaneKey: (target, authority) =>
       authority ? `${GATEWAY}\n${authority.agentId}\n${authority.sessionId}` : target,
     sessionConversationRows: (target, me, authority) => {
@@ -103,7 +103,7 @@ function setupNexusScope(initialSnapshot = makeSnapshot()) {
       return [...snap.rows.values()].map((row, idx) => ({
         key: row.id ?? row.occurrenceId ?? `${idx}`,
         messageId: row.messageId ?? null,
-        author: row.role === "operator" ? (me ?? "Owner") : target,
+        author: row.role === "operator" ? (me ?? "Principal") : target,
         mine: row.role === "operator",
         when: row.when,
         body: row.text,
@@ -174,8 +174,8 @@ describe("Nexus agent peek session wiring", () => {
   it("does not start another live session for the first tap of a phone double-tap", () => {
     const ctx = setupNexusScope(makeSnapshot({}));
     cleanupScope = ctx.dispose;
-    const session = createNexusAgentPeekSession(ctx.runtime, "Bravo",
-      { gatewayUrl: GATEWAY, agentId: "a_bravo", sessionId: "s_bravo" }, snap => snap.members[0] ?? null);
+    const session = createNexusAgentPeekSession(ctx.runtime, "Implementer",
+      { gatewayUrl: GATEWAY, agentId: "a_implementer", sessionId: "s_implementer" }, snap => snap.members[0] ?? null);
     vi.useFakeTimers();
     document.documentElement.setAttribute("data-lens-phone", "");
     try {
@@ -196,13 +196,13 @@ describe("Nexus agent peek session wiring", () => {
   });
 
   it("reports only the live, scoped session's native metrics and clears them offline", () => {
-    const exact = { ...fixture, runtimeId: "s_bravo", agentId: "a_bravo" };
+    const exact = { ...fixture, runtimeId: "s_implementer", agentId: "a_implementer" };
     const ctx = setupNexusScope(makeSnapshot({
       runtimes: [{ ...exact, node: "peer", remote: true, modelReport: undefined, model: "wrong" }, exact],
     }));
     cleanupScope = ctx.dispose;
-    const session = createNexusAgentPeekSession(ctx.runtime, "Bravo",
-      { gatewayUrl: GATEWAY, agentId: "a_bravo", sessionId: "s_bravo" }, snap => snap.members[0] ?? null);
+    const session = createNexusAgentPeekSession(ctx.runtime, "Implementer",
+      { gatewayUrl: GATEWAY, agentId: "a_implementer", sessionId: "s_implementer" }, snap => snap.members[0] ?? null);
     const release = session.subscribe(() => {});
     try {
       expect(session.getSnapshot()?.model).toBeNull();
@@ -222,8 +222,8 @@ describe("Nexus agent peek session wiring", () => {
     );
     cleanupScope = ctx.dispose;
 
-    const laneKey = ctx.runtime.sessionLaneKey("Bravo", { agentId: "a_bravo", sessionId: "s_bravo" });
-    ctx.sessionStream.bindRuntimeSession(laneKey, "s_bravo");
+    const laneKey = ctx.runtime.sessionLaneKey("Implementer", { agentId: "a_implementer", sessionId: "s_implementer" });
+    ctx.sessionStream.bindRuntimeSession(laneKey, "s_implementer");
     ctx.sessionStream.seed(
       laneKey,
       [
@@ -242,11 +242,11 @@ describe("Nexus agent peek session wiring", () => {
 
     render(
       <ReferenceScope value={{ gateway: GATEWAY }}>
-        <ReferenceText text="Ping @Bravo" />
+        <ReferenceText text="Ping @Implementer" />
       </ReferenceScope>,
     );
 
-    const chip = screen.getByRole("button", { name: /@Bob/ });
+    const chip = screen.getByRole("button", { name: /@Implementer/ });
     fireEvent.pointerEnter(chip, { pointerType: "mouse" });
     fireEvent.pointerMove(chip, { pointerType: "mouse" });
 
@@ -254,29 +254,29 @@ describe("Nexus agent peek session wiring", () => {
     await waitFor(() => expect(dialog.textContent).toContain("Working"));
     expect(dialog.textContent).toContain("bash vitest run");
     expect(within(dialog).getByRole("log").textContent).toContain("Reading peekCards.tsx now.");
-    expect(ctx.retainSessionObserver).toHaveBeenCalledWith("Bravo", "s_bravo", {
+    expect(ctx.retainSessionObserver).toHaveBeenCalledWith("Implementer", "s_implementer", {
       gatewayUrl: GATEWAY,
-      agentId: "a_bravo",
-      sessionId: "s_bravo",
+      agentId: "a_implementer",
+      sessionId: "s_implementer",
     });
     expect(ctx.bootstrapSession).toHaveBeenCalled();
 
     // Send a prompt via Enter -> routes to exact bound agent session.
-    const input = await within(dialog).findByRole("textbox", { name: "Message Bravo" });
+    const input = await within(dialog).findByRole("textbox", { name: "Message Implementer" });
     fireEvent.change(input, { target: { value: "Looks good" } });
     fireEvent.keyDown(input, { key: "Enter", shiftKey: false });
     await waitFor(() =>
-      expect(ctx.send).toHaveBeenCalledWith("session", "Bravo", "Looks good", {
-        sessionAuthority: { gatewayUrl: GATEWAY, agentId: "a_bravo", sessionId: "s_bravo" },
+      expect(ctx.send).toHaveBeenCalledWith("session", "Implementer", "Looks good", {
+        sessionAuthority: { gatewayUrl: GATEWAY, agentId: "a_implementer", sessionId: "s_implementer" },
       }),
     );
 
     // Live reply streams into open card.
     act(() => {
       ctx.sessionStream.apply({
-        session: "Bravo",
+        session: "Implementer",
         laneKey,
-        runtimeSessionId: "s_bravo",
+        runtimeSessionId: "s_implementer",
         op: "upsert",
         row: { id: "r3", role: "assistant", when: Date.now(), text: "Streaming reply" },
       });
@@ -285,7 +285,7 @@ describe("Nexus agent peek session wiring", () => {
 
     // Header "Open in main area" calls openAgentSession.
     fireEvent.click(within(dialog).getByRole("button", { name: "Open in main area" }));
-    expect(ctx.openAgentSession).toHaveBeenCalledWith("Bravo", { agentId: "a_bravo", sessionId: "s_bravo" });
+    expect(ctx.openAgentSession).toHaveBeenCalledWith("Implementer", { agentId: "a_implementer", sessionId: "s_implementer" });
 
     // Clicking the chip directly navigates to the agent lane (side chat) without opening a peek.
     fireEvent.click(chip);
@@ -299,8 +299,8 @@ describe("Nexus agent peek session wiring", () => {
 
     const session = createNexusAgentPeekSession(
       ctx.runtime,
-      "Bravo",
-      { gatewayUrl: GATEWAY, agentId: "a_bravo", sessionId: "s_bravo" },
+      "Implementer",
+      { gatewayUrl: GATEWAY, agentId: "a_implementer", sessionId: "s_implementer" },
       (snap) => snap.members[0] ?? null,
     );
     const listener = vi.fn();
@@ -316,27 +316,27 @@ describe("Nexus agent peek session wiring", () => {
       ctx.emitHook({
         kind: "frame",
         gatewayUrl: GATEWAY,
-        agentId: "a_bravo",
-        sessionId: "s_bravo",
+        agentId: "a_implementer",
+        sessionId: "s_implementer",
         watchId: watchArgs.watchId,
         frame: {
           t: "acp.requests.snapshot",
-          agentId: "a_bravo",
-          sessionId: "s_bravo",
+          agentId: "a_implementer",
+          sessionId: "s_implementer",
           streamIncarnation: "inc-1",
-          runtimeId: "s_bravo",
+          runtimeId: "s_implementer",
           seq: 0,
           items: [
             {
               requestId: "req-perm-1",
-              agentId: "a_bravo",
-              sessionId: "s_bravo",
-              runtimeId: "s_bravo",
+              agentId: "a_implementer",
+              sessionId: "s_implementer",
+              runtimeId: "s_implementer",
               harness: "codex",
               createdAtMs: 1000,
               method: "session/request_permission",
               params: {
-                sessionId: "s_bravo",
+                sessionId: "s_implementer",
                 toolCall: {
                   toolCallId: "tc-1",
                   title: "cargo test -p nexus-gateway",
@@ -396,8 +396,8 @@ describe("Nexus agent peek session wiring", () => {
 
     const session = createNexusAgentPeekSession(
       ctx.runtime,
-      "Bravo",
-      { gatewayUrl: GATEWAY, agentId: "a_bravo", sessionId: "s_bravo" },
+      "Implementer",
+      { gatewayUrl: GATEWAY, agentId: "a_implementer", sessionId: "s_implementer" },
       (snap) => snap.members[0] ?? null,
     );
     const snap = session.getSnapshot()!;
@@ -410,13 +410,13 @@ describe("Nexus agent peek session wiring", () => {
     const ctx = setupNexusScope(
       makeSnapshot({
         members: [makeMember({ presence: "busy", currentWork: "Running checks" })],
-        runtimes: [{ agentId: "a_bravo", runtimeId: "s_bravo", active: true, presence: "online", harness: "codex" }],
+        runtimes: [{ agentId: "a_implementer", runtimeId: "s_implementer", active: true, presence: "online", harness: "codex" }],
       }),
     );
     cleanupScope = ctx.dispose;
 
-    const laneKey = ctx.runtime.sessionLaneKey("Bravo", { agentId: "a_bravo", sessionId: "s_bravo" });
-    ctx.sessionStream.bindRuntimeSession(laneKey, "s_bravo");
+    const laneKey = ctx.runtime.sessionLaneKey("Implementer", { agentId: "a_implementer", sessionId: "s_implementer" });
+    ctx.sessionStream.bindRuntimeSession(laneKey, "s_implementer");
     ctx.sessionStream.seed(
       laneKey,
       [
@@ -434,8 +434,8 @@ describe("Nexus agent peek session wiring", () => {
 
     const session = createNexusAgentPeekSession(
       ctx.runtime,
-      "Bravo",
-      { gatewayUrl: GATEWAY, agentId: "a_bravo", sessionId: "s_bravo" },
+      "Implementer",
+      { gatewayUrl: GATEWAY, agentId: "a_implementer", sessionId: "s_implementer" },
       (snap) => snap.members[0] ?? null,
     );
     const unsub = session.subscribe(() => undefined);
@@ -445,27 +445,27 @@ describe("Nexus agent peek session wiring", () => {
       ctx.emitHook({
         kind: "frame",
         gatewayUrl: GATEWAY,
-        agentId: "a_bravo",
-        sessionId: "s_bravo",
+        agentId: "a_implementer",
+        sessionId: "s_implementer",
         watchId: watchArgs.watchId,
         frame: {
           t: "acp.requests.snapshot",
-          agentId: "a_bravo",
-          sessionId: "s_bravo",
+          agentId: "a_implementer",
+          sessionId: "s_implementer",
           streamIncarnation: "inc-1",
-          runtimeId: "s_bravo",
+          runtimeId: "s_implementer",
           seq: 0,
           items: [
             {
               requestId: "req-stale-1",
-              agentId: "a_bravo",
-              sessionId: "s_bravo",
-              runtimeId: "s_bravo",
+              agentId: "a_implementer",
+              sessionId: "s_implementer",
+              runtimeId: "s_implementer",
               harness: "codex",
               createdAtMs: 1000,
               method: "session/request_permission",
               params: {
-                sessionId: "s_bravo",
+                sessionId: "s_implementer",
                 toolCall: { toolCallId: "tc-1", title: "rm -rf /tmp/x" },
                 options: [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" }],
               },
@@ -484,7 +484,7 @@ describe("Nexus agent peek session wiring", () => {
       ctx.setSnapshot(
         makeSnapshot({
           members: [makeMember({ presence: "busy", currentWork: "Running checks" })],
-          runtimes: [{ agentId: "a_bravo", runtimeId: "s_bravo", active: false, presence: "offline", harness: "codex" }],
+          runtimes: [{ agentId: "a_implementer", runtimeId: "s_implementer", active: false, presence: "offline", harness: "codex" }],
         }),
       );
     });
@@ -509,7 +509,7 @@ describe("Nexus agent peek session wiring", () => {
       ctx.setSnapshot(
         makeSnapshot({
           members: [makeMember({ presence: "online", currentWork: "Ready" })],
-          runtimes: [{ agentId: "a_bravo", runtimeId: "s_bravo", active: true, presence: "online", harness: "codex" }],
+          runtimes: [{ agentId: "a_implementer", runtimeId: "s_implementer", active: true, presence: "online", harness: "codex" }],
         }),
       );
     });
@@ -549,8 +549,8 @@ describe("Nexus agent peek session wiring", () => {
 
     const session = createNexusAgentPeekSession(
       ctx.runtime,
-      "Bravo",
-      { gatewayUrl: GATEWAY, agentId: "a_bravo", sessionId: "s_bravo" },
+      "Implementer",
+      { gatewayUrl: GATEWAY, agentId: "a_implementer", sessionId: "s_implementer" },
       (snap) => snap.members[0] ?? null,
     );
     const unsub = session.subscribe(() => undefined);
@@ -562,27 +562,27 @@ describe("Nexus agent peek session wiring", () => {
       ctx.emitHook({
         kind: "frame",
         gatewayUrl: GATEWAY,
-        agentId: "a_bravo",
-        sessionId: "s_bravo",
+        agentId: "a_implementer",
+        sessionId: "s_implementer",
         watchId: watchArgs.watchId,
         frame: {
           t: "acp.requests.snapshot",
-          agentId: "a_bravo",
-          sessionId: "s_bravo",
+          agentId: "a_implementer",
+          sessionId: "s_implementer",
           streamIncarnation: "inc-1",
-          runtimeId: "s_bravo",
+          runtimeId: "s_implementer",
           seq: 0,
           items: [
             {
               requestId: "req-tui-1",
-              agentId: "a_bravo",
-              sessionId: "s_bravo",
-              runtimeId: "s_bravo",
+              agentId: "a_implementer",
+              sessionId: "s_implementer",
+              runtimeId: "s_implementer",
               harness: "codex",
               createdAtMs: 1000,
               method: "session/request_permission",
               params: {
-                sessionId: "s_bravo",
+                sessionId: "s_implementer",
                 toolCall: { toolCallId: "tc-tui", title: "git status" },
                 options: [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" }],
               },
@@ -608,15 +608,15 @@ describe("Nexus agent peek session wiring", () => {
       ctx.emitHook({
         kind: "frame",
         gatewayUrl: GATEWAY,
-        agentId: "a_bravo",
-        sessionId: "s_bravo",
+        agentId: "a_implementer",
+        sessionId: "s_implementer",
         watchId: watchArgs.watchId,
         frame: {
           t: "acp.request.settled",
-          agentId: "a_bravo",
-          sessionId: "s_bravo",
+          agentId: "a_implementer",
+          sessionId: "s_implementer",
           streamIncarnation: "inc-1",
-          runtimeId: "s_bravo",
+          runtimeId: "s_implementer",
           seq: 1,
           requestId: "req-tui-1",
           state: "dismissed",
@@ -641,22 +641,22 @@ describe("Nexus agent peek session wiring", () => {
       ctx.emitHook({
         kind: "frame",
         gatewayUrl: GATEWAY,
-        agentId: "a_bravo",
-        sessionId: "s_bravo",
+        agentId: "a_implementer",
+        sessionId: "s_implementer",
         watchId: watchArgs.watchId,
         frame: {
           t: "acp.request",
-          agentId: "a_bravo",
-          sessionId: "s_bravo",
+          agentId: "a_implementer",
+          sessionId: "s_implementer",
           streamIncarnation: "inc-1",
-          runtimeId: "s_bravo",
+          runtimeId: "s_implementer",
           seq: 2,
           requestId: "req-q-tui",
           harness: "codex",
           createdAtMs: 2000,
           method: "elicitation/create",
           params: {
-            sessionId: "s_bravo",
+            sessionId: "s_implementer",
             mode: "form",
             message: "Proceed?",
             requestedSchema: {
@@ -687,22 +687,22 @@ describe("Nexus agent peek session wiring", () => {
       ctx.emitHook({
         kind: "frame",
         gatewayUrl: GATEWAY,
-        agentId: "a_bravo",
-        sessionId: "s_bravo",
+        agentId: "a_implementer",
+        sessionId: "s_implementer",
         watchId: watchArgs.watchId,
         frame: {
           t: "acp.request",
-          agentId: "a_bravo",
-          sessionId: "s_bravo",
+          agentId: "a_implementer",
+          sessionId: "s_implementer",
           streamIncarnation: "inc-1",
-          runtimeId: "s_bravo",
+          runtimeId: "s_implementer",
           seq: 3,
           requestId: "req-q-lens",
           harness: "codex",
           createdAtMs: 3000,
           method: "elicitation/create",
           params: {
-            sessionId: "s_bravo",
+            sessionId: "s_implementer",
             mode: "form",
             message: "Proceed?",
             requestedSchema: {
@@ -735,7 +735,7 @@ describe("Nexus agent peek session wiring", () => {
     const ctx = setupNexusScope(
       makeSnapshot({
         members: [makeMember({ presence: "busy", currentWork: "Running checks" })],
-        runtimes: [{ agentId: "a_bravo", runtimeId: "s_bravo", active: true, presence: "online", harness: "codex" }],
+        runtimes: [{ agentId: "a_implementer", runtimeId: "s_implementer", active: true, presence: "online", harness: "codex" }],
       }),
     );
     cleanupScope = ctx.dispose;
@@ -746,8 +746,8 @@ describe("Nexus agent peek session wiring", () => {
 
     const session = createNexusAgentPeekSession(
       ctx.runtime,
-      "Bravo",
-      { gatewayUrl: GATEWAY, agentId: "a_bravo", sessionId: "s_bravo" },
+      "Implementer",
+      { gatewayUrl: GATEWAY, agentId: "a_implementer", sessionId: "s_implementer" },
       (snap) => snap.members[0] ?? null,
     );
     const unsub = session.subscribe(() => undefined);
@@ -759,27 +759,27 @@ describe("Nexus agent peek session wiring", () => {
       ctx.emitHook({
         kind: "frame",
         gatewayUrl: GATEWAY,
-        agentId: "a_bravo",
-        sessionId: "s_bravo",
+        agentId: "a_implementer",
+        sessionId: "s_implementer",
         watchId: watchArgs.watchId,
         frame: {
           t: "acp.requests.snapshot",
-          agentId: "a_bravo",
-          sessionId: "s_bravo",
+          agentId: "a_implementer",
+          sessionId: "s_implementer",
           streamIncarnation: "inc-stop",
-          runtimeId: "s_bravo",
+          runtimeId: "s_implementer",
           seq: 0,
           items: [
             {
               requestId: "req-perm-stop",
-              agentId: "a_bravo",
-              sessionId: "s_bravo",
-              runtimeId: "s_bravo",
+              agentId: "a_implementer",
+              sessionId: "s_implementer",
+              runtimeId: "s_implementer",
               harness: "codex",
               createdAtMs: 1000,
               method: "session/request_permission",
               params: {
-                sessionId: "s_bravo",
+                sessionId: "s_implementer",
                 toolCall: { toolCallId: "tc-stop", title: "git status" },
                 options: [
                   { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
@@ -808,22 +808,22 @@ describe("Nexus agent peek session wiring", () => {
       ctx.emitHook({
         kind: "frame",
         gatewayUrl: GATEWAY,
-        agentId: "a_bravo",
-        sessionId: "s_bravo",
+        agentId: "a_implementer",
+        sessionId: "s_implementer",
         watchId: watchArgs.watchId,
         frame: {
           t: "acp.request",
-          agentId: "a_bravo",
-          sessionId: "s_bravo",
+          agentId: "a_implementer",
+          sessionId: "s_implementer",
           streamIncarnation: "inc-stop",
-          runtimeId: "s_bravo",
+          runtimeId: "s_implementer",
           seq: 1,
           requestId: "req-q-stop",
           harness: "codex",
           createdAtMs: 1100,
           method: "elicitation/create",
           params: {
-            sessionId: "s_bravo",
+            sessionId: "s_implementer",
             mode: "form",
             message: "Ship?",
             requestedSchema: {
@@ -845,8 +845,8 @@ describe("Nexus agent peek session wiring", () => {
           members: [makeMember({ presence: "busy", currentWork: "Running checks" })],
           runtimes: [
             {
-              agentId: "a_bravo",
-              runtimeId: "s_bravo",
+              agentId: "a_implementer",
+              runtimeId: "s_implementer",
               active: true,
               presence: "online",
               harness: "codex",
@@ -883,7 +883,7 @@ describe("Nexus agent peek session wiring", () => {
             writeAuthenticated: false,
           },
           members: [makeMember({ presence: "online" })],
-          runtimes: [{ agentId: "a_bravo", runtimeId: "s_bravo", active: true, presence: "online", harness: "codex" }],
+          runtimes: [{ agentId: "a_implementer", runtimeId: "s_implementer", active: true, presence: "online", harness: "codex" }],
         }),
       );
     });
@@ -898,7 +898,7 @@ describe("Nexus agent peek session wiring", () => {
       ctx.setSnapshot(
         makeSnapshot({
           members: [makeMember({ presence: "online" })],
-          runtimes: [{ agentId: "a_bravo", runtimeId: "s_bravo", active: true, presence: "online", harness: "codex" }],
+          runtimes: [{ agentId: "a_implementer", runtimeId: "s_implementer", active: true, presence: "online", harness: "codex" }],
         }),
       );
     });
@@ -959,8 +959,8 @@ describe("Nexus agent peek session wiring", () => {
 
     const session = createNexusAgentPeekSession(
       ctx.runtime,
-      "Bravo",
-      { gatewayUrl: GATEWAY, agentId: "a_bravo", sessionId: "s_bravo" },
+      "Implementer",
+      { gatewayUrl: GATEWAY, agentId: "a_implementer", sessionId: "s_implementer" },
       (snap) => snap.members[0] ?? null,
     );
     const unsub = session.subscribe(() => undefined);
@@ -972,27 +972,27 @@ describe("Nexus agent peek session wiring", () => {
       ctx.emitHook({
         kind: "frame",
         gatewayUrl: GATEWAY,
-        agentId: "a_bravo",
-        sessionId: "s_bravo",
+        agentId: "a_implementer",
+        sessionId: "s_implementer",
         watchId: watchArgs.watchId,
         frame: {
           t: "acp.requests.snapshot",
-          agentId: "a_bravo",
-          sessionId: "s_bravo",
+          agentId: "a_implementer",
+          sessionId: "s_implementer",
           streamIncarnation: "inc-opt",
-          runtimeId: "s_bravo",
+          runtimeId: "s_implementer",
           seq: 0,
           items: [
             {
               requestId: "req-mismatch-1",
-              agentId: "a_bravo",
-              sessionId: "s_bravo",
-              runtimeId: "s_bravo",
+              agentId: "a_implementer",
+              sessionId: "s_implementer",
+              runtimeId: "s_implementer",
               harness: "codex",
               createdAtMs: 1000,
               method: "session/request_permission",
               params: {
-                sessionId: "s_bravo",
+                sessionId: "s_implementer",
                 toolCall: { toolCallId: "tc-m1", title: "git push" },
                 options: [
                   { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
@@ -1024,22 +1024,22 @@ describe("Nexus agent peek session wiring", () => {
       ctx.emitHook({
         kind: "frame",
         gatewayUrl: GATEWAY,
-        agentId: "a_bravo",
-        sessionId: "s_bravo",
+        agentId: "a_implementer",
+        sessionId: "s_implementer",
         watchId: watchArgs.watchId,
         frame: {
           t: "acp.request",
-          agentId: "a_bravo",
-          sessionId: "s_bravo",
+          agentId: "a_implementer",
+          sessionId: "s_implementer",
           streamIncarnation: "inc-opt",
-          runtimeId: "s_bravo",
+          runtimeId: "s_implementer",
           seq: 1,
           requestId: "req-rule-race",
           harness: "codex",
           createdAtMs: 1300,
           method: "session/request_permission",
           params: {
-            sessionId: "s_bravo",
+            sessionId: "s_implementer",
             toolCall: { toolCallId: "tc-r1", title: "git status" },
             options: [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" }],
           },
@@ -1077,22 +1077,22 @@ describe("Nexus agent peek session wiring", () => {
       ctx.emitHook({
         kind: "frame",
         gatewayUrl: GATEWAY,
-        agentId: "a_bravo",
-        sessionId: "s_bravo",
+        agentId: "a_implementer",
+        sessionId: "s_implementer",
         watchId: watchArgs.watchId,
         frame: {
           t: "acp.request",
-          agentId: "a_bravo",
-          sessionId: "s_bravo",
+          agentId: "a_implementer",
+          sessionId: "s_implementer",
           streamIncarnation: "inc-opt",
-          runtimeId: "s_bravo",
+          runtimeId: "s_implementer",
           seq: 2,
           requestId: "req-rule-lens",
           harness: "codex",
           createdAtMs: 1360,
           method: "session/request_permission",
           params: {
-            sessionId: "s_bravo",
+            sessionId: "s_implementer",
             toolCall: { toolCallId: "tc-r2", title: "git status" },
             options: [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" }],
           },
@@ -1130,22 +1130,22 @@ describe("Nexus agent peek session wiring", () => {
       ctx.emitHook({
         kind: "frame",
         gatewayUrl: GATEWAY,
-        agentId: "a_bravo",
-        sessionId: "s_bravo",
+        agentId: "a_implementer",
+        sessionId: "s_implementer",
         watchId: watchArgs.watchId,
         frame: {
           t: "acp.request",
-          agentId: "a_bravo",
-          sessionId: "s_bravo",
+          agentId: "a_implementer",
+          sessionId: "s_implementer",
           streamIncarnation: "inc-opt",
-          runtimeId: "s_bravo",
+          runtimeId: "s_implementer",
           seq: 3,
           requestId: "req-perm-lens",
           harness: "codex",
           createdAtMs: 1400,
           method: "session/request_permission",
           params: {
-            sessionId: "s_bravo",
+            sessionId: "s_implementer",
             toolCall: { toolCallId: "tc-p1", title: "git diff" },
             options: [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" }],
           },
@@ -1173,22 +1173,22 @@ describe("Nexus agent peek session wiring", () => {
       ctx.emitHook({
         kind: "frame",
         gatewayUrl: GATEWAY,
-        agentId: "a_bravo",
-        sessionId: "s_bravo",
+        agentId: "a_implementer",
+        sessionId: "s_implementer",
         watchId: watchArgs.watchId,
         frame: {
           t: "acp.request",
-          agentId: "a_bravo",
-          sessionId: "s_bravo",
+          agentId: "a_implementer",
+          sessionId: "s_implementer",
           streamIncarnation: "inc-opt",
-          runtimeId: "s_bravo",
+          runtimeId: "s_implementer",
           seq: 4,
           requestId: "req-unmount",
           harness: "codex",
           createdAtMs: 1500,
           method: "session/request_permission",
           params: {
-            sessionId: "s_bravo",
+            sessionId: "s_implementer",
             toolCall: { toolCallId: "tc-u1", title: "git log" },
             options: [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" }],
           },
@@ -1235,8 +1235,8 @@ describe("Nexus agent peek session wiring", () => {
 
     const session = createNexusAgentPeekSession(
       ctx.runtime,
-      "Bravo",
-      { gatewayUrl: GATEWAY, agentId: "a_bravo", sessionId: "s_bravo" },
+      "Implementer",
+      { gatewayUrl: GATEWAY, agentId: "a_implementer", sessionId: "s_implementer" },
       (snap) => snap.members[0] ?? null,
     );
     const unsub = session.subscribe(() => undefined);
@@ -1248,27 +1248,27 @@ describe("Nexus agent peek session wiring", () => {
       ctx.emitHook({
         kind: "frame",
         gatewayUrl: GATEWAY,
-        agentId: "a_bravo",
-        sessionId: "s_bravo",
+        agentId: "a_implementer",
+        sessionId: "s_implementer",
         watchId: watchArgs.watchId,
         frame: {
           t: "acp.requests.snapshot",
-          agentId: "a_bravo",
-          sessionId: "s_bravo",
+          agentId: "a_implementer",
+          sessionId: "s_implementer",
           streamIncarnation: "inc-race",
-          runtimeId: "s_bravo",
+          runtimeId: "s_implementer",
           seq: 0,
           items: [
             {
               requestId: "req-cancel-race",
-              agentId: "a_bravo",
-              sessionId: "s_bravo",
-              runtimeId: "s_bravo",
+              agentId: "a_implementer",
+              sessionId: "s_implementer",
+              runtimeId: "s_implementer",
               harness: "codex",
               createdAtMs: 1000,
               method: "session/request_permission",
               params: {
-                sessionId: "s_bravo",
+                sessionId: "s_implementer",
                 toolCall: { toolCallId: "tc-cr", title: "rm -rf /tmp/x" },
                 options: [
                   { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
@@ -1302,22 +1302,22 @@ describe("Nexus agent peek session wiring", () => {
       ctx.emitHook({
         kind: "frame",
         gatewayUrl: GATEWAY,
-        agentId: "a_bravo",
-        sessionId: "s_bravo",
+        agentId: "a_implementer",
+        sessionId: "s_implementer",
         watchId: watchArgs.watchId,
         frame: {
           t: "acp.request",
-          agentId: "a_bravo",
-          sessionId: "s_bravo",
+          agentId: "a_implementer",
+          sessionId: "s_implementer",
           streamIncarnation: "inc-race",
-          runtimeId: "s_bravo",
+          runtimeId: "s_implementer",
           seq: 1,
           requestId: "req-q-race",
           harness: "codex",
           createdAtMs: 1100,
           method: "elicitation/create",
           params: {
-            sessionId: "s_bravo",
+            sessionId: "s_implementer",
             mode: "form",
             message: "Deploy now?",
             requestedSchema: {
@@ -1351,22 +1351,22 @@ describe("Nexus agent peek session wiring", () => {
       ctx.emitHook({
         kind: "frame",
         gatewayUrl: GATEWAY,
-        agentId: "a_bravo",
-        sessionId: "s_bravo",
+        agentId: "a_implementer",
+        sessionId: "s_implementer",
         watchId: watchArgs.watchId,
         frame: {
           t: "acp.request",
-          agentId: "a_bravo",
-          sessionId: "s_bravo",
+          agentId: "a_implementer",
+          sessionId: "s_implementer",
           streamIncarnation: "inc-race",
-          runtimeId: "s_bravo",
+          runtimeId: "s_implementer",
           seq: 2,
           requestId: "req-no-flag",
           harness: "codex",
           createdAtMs: 1200,
           method: "session/request_permission",
           params: {
-            sessionId: "s_bravo",
+            sessionId: "s_implementer",
             toolCall: { toolCallId: "tc-nf", title: "git status" },
             options: [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" }],
           },
@@ -1394,22 +1394,22 @@ describe("Nexus agent peek session wiring", () => {
       ctx.emitHook({
         kind: "frame",
         gatewayUrl: GATEWAY,
-        agentId: "a_bravo",
-        sessionId: "s_bravo",
+        agentId: "a_implementer",
+        sessionId: "s_implementer",
         watchId: watchArgs.watchId,
         frame: {
           t: "acp.request",
-          agentId: "a_bravo",
-          sessionId: "s_bravo",
+          agentId: "a_implementer",
+          sessionId: "s_implementer",
           streamIncarnation: "inc-race",
-          runtimeId: "s_bravo",
+          runtimeId: "s_implementer",
           seq: 3,
           requestId: "req-ws-first",
           harness: "codex",
           createdAtMs: 1300,
           method: "session/request_permission",
           params: {
-            sessionId: "s_bravo",
+            sessionId: "s_implementer",
             toolCall: { toolCallId: "tc-wf", title: "git diff" },
             options: [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" }],
           },
@@ -1430,15 +1430,15 @@ describe("Nexus agent peek session wiring", () => {
       ctx.emitHook({
         kind: "frame",
         gatewayUrl: GATEWAY,
-        agentId: "a_bravo",
-        sessionId: "s_bravo",
+        agentId: "a_implementer",
+        sessionId: "s_implementer",
         watchId: watchArgs.watchId,
         frame: {
           t: "acp.request.settled",
-          agentId: "a_bravo",
-          sessionId: "s_bravo",
+          agentId: "a_implementer",
+          sessionId: "s_implementer",
           streamIncarnation: "inc-race",
-          runtimeId: "s_bravo",
+          runtimeId: "s_implementer",
           seq: 4,
           requestId: "req-ws-first",
           state: "settled",
@@ -1466,10 +1466,10 @@ describe("Nexus agent peek session wiring", () => {
   it("retains agent replies and does not let completed queueCommands, raw evidence, or bus deliveries drop them", () => {
     const ctx = setupNexusScope(makeSnapshot());
     cleanupScope = ctx.dispose;
-    const laneKey = ctx.runtime.sessionLaneKey("Bravo", { agentId: "a_bravo", sessionId: "s_bravo" });
-    ctx.sessionStream.bindRuntimeSession(laneKey, "s_bravo");
+    const laneKey = ctx.runtime.sessionLaneKey("Implementer", { agentId: "a_implementer", sessionId: "s_implementer" });
+    ctx.sessionStream.bindRuntimeSession(laneKey, "s_implementer");
 
-    // Seed real conversation with both Owner's prompt and Bravo's reply, plus a bus delivery envelope.
+    // Seed real conversation with both Operator's prompt and Reviewer's reply, plus a bus delivery envelope.
     ctx.sessionStream.seed(
       laneKey,
       [
@@ -1479,7 +1479,7 @@ describe("Nexus agent peek session wiring", () => {
           id: "r3",
           role: "operator",
           when: 2500,
-          text: '<nexus-batch><nexus id="m_1" from="prism" kind="agent" scope="dm" target="dm:s_bravo">Ping</nexus></nexus-batch>',
+          text: '<nexus-batch><nexus id="m_1" from="inspector" kind="agent" scope="dm" target="dm:s_implementer">Ping</nexus></nexus-batch>',
         },
       ],
       false,
@@ -1487,9 +1487,9 @@ describe("Nexus agent peek session wiring", () => {
 
     // Populate 35 historical completed queueCommands + 1 active queued command.
     ctx.sessionStream.apply({
-      session: "Bravo",
+      session: "Implementer",
       laneKey,
-      runtimeSessionId: "s_bravo",
+      runtimeSessionId: "s_implementer",
       op: "queue_snapshot",
       queueRevision: 40,
       queueSequence: 40,
@@ -1497,7 +1497,7 @@ describe("Nexus agent peek session wiring", () => {
         ...Array.from({ length: 35 }, (_, idx) => ({
           commandId: `cmd-done-${idx}`,
           clientMessageId: `cid-done-${idx}`,
-          sessionId: "s_bravo",
+          sessionId: "s_implementer",
           text: `Old completed prompt ${idx}`,
           state: "completed" as const,
           createdAt: 100 + idx,
@@ -1505,7 +1505,7 @@ describe("Nexus agent peek session wiring", () => {
         {
           commandId: "cmd-queued-1",
           clientMessageId: "cid-queued-1",
-          sessionId: "s_bravo",
+          sessionId: "s_implementer",
           text: "Follow up question",
           state: "queued" as const,
           createdAt: 3000,
@@ -1515,9 +1515,9 @@ describe("Nexus agent peek session wiring", () => {
 
     const session = createNexusAgentPeekSession(
       ctx.runtime,
-      "Bravo",
-      { gatewayUrl: GATEWAY, agentId: "a_bravo", sessionId: "s_bravo" },
-      (snapshot) => snapshot.members.find((m) => m.name === "Bravo") ?? null,
+      "Implementer",
+      { gatewayUrl: GATEWAY, agentId: "a_implementer", sessionId: "s_implementer" },
+      (snapshot) => snapshot.members.find((m) => m.name === "Implementer") ?? null,
     );
     const unsub = session.subscribe(() => undefined);
     const snap = session.getSnapshot()!;
@@ -1532,10 +1532,10 @@ describe("Nexus agent peek session wiring", () => {
   it("keeps distinct repeat-text started sends and unconfirmed nativeQueued sends until exact submission proof", () => {
     const ctx = setupNexusScope(makeSnapshot());
     cleanupScope = ctx.dispose;
-    const laneKey = ctx.runtime.sessionLaneKey("Bravo", { agentId: "a_bravo", sessionId: "s_bravo" });
-    ctx.sessionStream.bindRuntimeSession(laneKey, "s_bravo");
+    const laneKey = ctx.runtime.sessionLaneKey("Implementer", { agentId: "a_implementer", sessionId: "s_implementer" });
+    ctx.sessionStream.bindRuntimeSession(laneKey, "s_implementer");
 
-    // Earlier prompt "continue" + Bravo's reply already echoed in transcript rows.
+    // Earlier prompt "continue" + Reviewer's reply already echoed in transcript rows.
     ctx.sessionStream.seed(
       laneKey,
       [
@@ -1549,9 +1549,9 @@ describe("Nexus agent peek session wiring", () => {
     // 2) Completed + nativeQueued:true send still awaiting exact native submission proof.
     // 3) Terminal historical completed command (no nativeQueued) -> must stay excluded.
     ctx.sessionStream.apply({
-      session: "Bravo",
+      session: "Implementer",
       laneKey,
-      runtimeSessionId: "s_bravo",
+      runtimeSessionId: "s_implementer",
       op: "queue_snapshot",
       queueRevision: 5,
       queueSequence: 5,
@@ -1560,7 +1560,7 @@ describe("Nexus agent peek session wiring", () => {
         {
           commandId: "cmd-hist-1",
           clientMessageId: "cid-hist-1",
-          sessionId: "s_bravo",
+          sessionId: "s_implementer",
           text: "Old completed command",
           state: "completed",
           sequence: 1,
@@ -1570,7 +1570,7 @@ describe("Nexus agent peek session wiring", () => {
         {
           commandId: "cmd-repeat-2",
           clientMessageId: "cid-2",
-          sessionId: "s_bravo",
+          sessionId: "s_implementer",
           text: "continue",
           state: "started",
           sequence: 4,
@@ -1581,7 +1581,7 @@ describe("Nexus agent peek session wiring", () => {
         {
           commandId: "cmd-native-3",
           clientMessageId: "cid-3",
-          sessionId: "s_bravo",
+          sessionId: "s_implementer",
           text: "Held in native harness queue",
           state: "completed",
           nativeQueued: true,
@@ -1595,9 +1595,9 @@ describe("Nexus agent peek session wiring", () => {
 
     const session = createNexusAgentPeekSession(
       ctx.runtime,
-      "Bravo",
-      { gatewayUrl: GATEWAY, agentId: "a_bravo", sessionId: "s_bravo" },
-      (snapshot) => snapshot.members.find((m) => m.name === "Bravo") ?? null,
+      "Implementer",
+      { gatewayUrl: GATEWAY, agentId: "a_implementer", sessionId: "s_implementer" },
+      (snapshot) => snapshot.members.find((m) => m.name === "Implementer") ?? null,
     );
     const unsub = session.subscribe(() => undefined);
 
@@ -1610,7 +1610,7 @@ describe("Nexus agent peek session wiring", () => {
 
     // Once exact native submission proof arrives for cmd-native-3,
     // the queue copy retires cleanly without duplicating the message.
-    ctx.sessionStream.recordNativeSubmissions(laneKey, "s_bravo", [
+    ctx.sessionStream.recordNativeSubmissions(laneKey, "s_implementer", [
       {
         commandId: "cmd-native-3",
         clientMessageId: "cid-3",
@@ -1633,14 +1633,14 @@ describe("Nexus agent peek session wiring", () => {
       'Saved evidence · tool_call · agent hook observation\n{"protocol":"nexus.agent-hook/v1","document":{"kind":"tool_call","data":{"id":"call_1","tool":"run_command"}}}';
     const rawTextHook = JSON.stringify({
       protocol: "nexus.agent-hook/v1",
-      document: { kind: "text", data: { text: "Decoded reply mentioning T-621 and @prism" } },
+      document: { kind: "text", data: { text: "Decoded reply mentioning T-621 and @inspector" } },
     });
     const customRuntime: NexusAgentPeekRuntime = {
       ...ctx.runtime,
       sessionConversationRows: () => [
         {
           key: "ev-kind",
-          author: "Bravo",
+          author: "Implementer",
           authorKind: "evidence",
           mine: false,
           when: 1000,
@@ -1648,14 +1648,14 @@ describe("Nexus agent peek session wiring", () => {
         },
         {
           key: "ev-raw-json",
-          author: "Bravo",
+          author: "Implementer",
           mine: false,
           when: 1500,
           body: rawToolEvidence,
         },
         {
           key: "hook-text",
-          author: "Bravo",
+          author: "Implementer",
           mine: false,
           when: 2000,
           body: rawTextHook,
@@ -1665,23 +1665,23 @@ describe("Nexus agent peek session wiring", () => {
 
     const session = createNexusAgentPeekSession(
       customRuntime,
-      "Bravo",
-      { gatewayUrl: GATEWAY, agentId: "a_bravo", sessionId: "s_bravo" },
-      (snapshot) => snapshot.members.find((m) => m.name === "Bravo") ?? null,
+      "Implementer",
+      { gatewayUrl: GATEWAY, agentId: "a_implementer", sessionId: "s_implementer" },
+      (snapshot) => snapshot.members.find((m) => m.name === "Implementer") ?? null,
     );
     const unsub = session.subscribe(() => undefined);
 
     expect(session.getSnapshot()!.messages.map((m) => m.body)).toEqual([
-      "Decoded reply mentioning T-621 and @prism",
+      "Decoded reply mentioning T-621 and @inspector",
     ]);
 
     unsub();
   });
 
   it("scopes remote peer peek reads, watches, quick-send, and runtime liveness by exact node on same-ID collision", async () => {
-    const localMember = makeMember({ name: "Bravo", agentId: "a_shared", sessionId: "s_shared", presence: "offline" });
+    const localMember = makeMember({ name: "Implementer", agentId: "a_shared", sessionId: "s_shared", presence: "offline" });
     const remoteMember = makeMember({
-      name: "Bravo@box2",
+      name: "Implementer@box2",
       agentId: "a_shared",
       sessionId: "s_shared",
       presence: "online",
@@ -1717,9 +1717,9 @@ describe("Nexus agent peek session wiring", () => {
 
     const peerSession = createNexusAgentPeekSession(
       customRuntime,
-      "Bravo@box2",
+      "Implementer@box2",
       { gatewayUrl: GATEWAY, agentId: "a_shared", sessionId: "s_shared", node: "box2" },
-      (snapshot) => snapshot.members.find((m) => m.name === "Bravo@box2") ?? null,
+      (snapshot) => snapshot.members.find((m) => m.name === "Implementer@box2") ?? null,
     );
     const unsub = peerSession.subscribe(() => undefined);
     const snap = peerSession.getSnapshot()!;
@@ -1727,28 +1727,28 @@ describe("Nexus agent peek session wiring", () => {
     expect(snap.canSend).toBe(true);
 
     await snap.send!("ping box2");
-    expect(ctx.send).toHaveBeenCalledWith("session", "Bravo@box2", "ping box2", {
+    expect(ctx.send).toHaveBeenCalledWith("session", "Implementer@box2", "ping box2", {
       sessionAuthority: { gatewayUrl: GATEWAY, agentId: "a_shared", sessionId: "s_shared", node: "box2" },
     });
-    expect(ctx.retainSessionObserver).toHaveBeenCalledWith("Bravo@box2", "s_shared", {
+    expect(ctx.retainSessionObserver).toHaveBeenCalledWith("Implementer@box2", "s_shared", {
       gatewayUrl: GATEWAY,
       agentId: "a_shared",
       sessionId: "s_shared",
       node: "box2",
     });
-    expect(ctx.bootstrapSession).toHaveBeenCalledWith("Bravo@box2", "s_shared", true, {
+    expect(ctx.bootstrapSession).toHaveBeenCalledWith("Implementer@box2", "s_shared", true, {
       gatewayUrl: GATEWAY,
       agentId: "a_shared",
       sessionId: "s_shared",
       node: "box2",
     });
-    expect(sessionLaneKey).toHaveBeenCalledWith("Bravo@box2", {
+    expect(sessionLaneKey).toHaveBeenCalledWith("Implementer@box2", {
       gatewayUrl: GATEWAY,
       agentId: "a_shared",
       sessionId: "s_shared",
       node: "box2",
     });
-    expect(sessionConversationRows).toHaveBeenCalledWith("Bravo@box2", "Owner", {
+    expect(sessionConversationRows).toHaveBeenCalledWith("Implementer@box2", "Principal", {
       gatewayUrl: GATEWAY,
       agentId: "a_shared",
       sessionId: "s_shared",
@@ -1758,9 +1758,9 @@ describe("Nexus agent peek session wiring", () => {
     // A node-less local authority refuses to read or mutate a remote peer member.
     const mismatchedLocal = createNexusAgentPeekSession(
       customRuntime,
-      "Bravo@box2",
+      "Implementer@box2",
       { gatewayUrl: GATEWAY, agentId: "a_shared", sessionId: "s_shared" },
-      (snapshot) => snapshot.members.find((m) => m.name === "Bravo@box2") ?? null,
+      (snapshot) => snapshot.members.find((m) => m.name === "Implementer@box2") ?? null,
     );
     expect(mismatchedLocal.getSnapshot()).toBeNull();
     unsub();

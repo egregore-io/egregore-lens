@@ -1,4 +1,4 @@
-// T-968 (Bravo's hold on c5a8592e): the parsed bare-path pass spends the block's
+// (Reviewer's hold on c5a8592e): the parsed bare-path pass spends the block's
 // link limit in document order. References before a path are found first;
 // only then is the limit checked, so a path over it stays its text.
 import { describe, expect, it } from "vitest";
@@ -22,12 +22,12 @@ const outline = (nodes: Node[]) =>
   }, []);
 
 describe("parsed bare paths and the block's link limit", () => {
-  const text = "T-1 then /home/developer/a.md, then T-2";
+  const text = "T-1 then /home/operator/a.md, then T-2";
 
   it("a ticket before the path spends the last slot first: the path stays text, in order", () => {
     expect(outline(run(text, 1))).toEqual([
       "link:ticket:T-1",
-      "text: then /home/developer/a.md, then T-2",
+      "text: then /home/operator/a.md, then T-2",
     ]);
   });
 
@@ -36,7 +36,7 @@ describe("parsed bare paths and the block's link limit", () => {
     expect(outline(nodes)).toEqual([
       "link:ticket:T-1",
       "text: then ",
-      "link:path:/home/developer/a.md",
+      "link:path:/home/operator/a.md",
       "text: then T-2",
     ]);
     const path = nodes.find((node) => node.type === "link" && referenceMark(node.title) === "path") as
@@ -48,7 +48,7 @@ describe("parsed bare paths and the block's link limit", () => {
     const nodes = outline(run(text, 3));
     expect(nodes.filter((entry) => entry.startsWith("link:"))).toEqual([
       "link:ticket:T-1",
-      "link:path:/home/developer/a.md",
+      "link:path:/home/operator/a.md",
       "link:ticket:T-2",
     ]);
   });

@@ -1,4 +1,4 @@
-"""T-1440 regression tests: single-source title, enriched live save events, and rename redirects."""
+"""regression tests: single-source title, enriched live save events, and rename redirects."""
 from __future__ import annotations
 
 import asyncio
@@ -141,7 +141,7 @@ def test_write_rejects_mismatched_title_and_emits_enriched_change(project: str):
                 "kind": "plans",
                 "slug": "clean-title",
                 "content": valid,
-                "author": "rover",
+                "author": "researcher",
             },
         )
     page_events = [payload for kind, payload in emitted if kind == "projects_changed"]
@@ -152,17 +152,17 @@ def test_write_rejects_mismatched_title_and_emits_enriched_change(project: str):
     assert last["slug"] == "clean-title"
     assert last["sha256"] == saved["sha256"]
     assert last["page_saved"] is True
-    assert last["author"] == "rover"
+    assert last["author"] == "researcher"
 
 
 # --- 2. Renamed pages keep redirects from old links --------------------------
 
 
 def test_rename_keeps_redirect_flattens_chains_and_avoids_cycles(project: str):
-    legacyDlpmcg = "---\ntitle: Original page\nsection: docs\n---\n\n# Original page\n\nBody v1.\n"
+    initial_rev = "---\ntitle: Original page\nsection: docs\n---\n\n# Original page\n\nBody v1.\n"
     created = _ok(
         "projects.project_doc_write",
-        {"project_id": project, "kind": "docs", "slug": "alpha", "content": legacyDlpmcg},
+        {"project_id": project, "kind": "docs", "slug": "alpha", "content": initial_rev},
     )
 
     # Stale expected_sha256 must fail closed.
@@ -189,7 +189,7 @@ def test_rename_keeps_redirect_flattens_chains_and_avoids_cycles(project: str):
                 "slug": "alpha",
                 "new_slug": "beta",
                 "new_title": "Beta",
-                "author": "kernel",
+                "author": "engineer",
                 "expected_sha256": created["sha256"],
             },
         )
@@ -204,7 +204,7 @@ def test_rename_keeps_redirect_flattens_chains_and_avoids_cycles(project: str):
     assert len(rename_events) == 1
     assert rename_events[0]["doc_kind"] == "docs"
     assert rename_events[0]["slug"] == "beta"
-    assert rename_events[0]["author"] == "kernel"
+    assert rename_events[0]["author"] == "engineer"
 
     # Reading the old slug follows the redirect and marks redirected_from.
     via_old = _ok("projects.project_doc_read", {"project_id": project, "kind": "docs", "slug": "alpha"})
@@ -313,7 +313,7 @@ def test_cli_projects_page_rename_dispatches_command(capsys):
             "--expected-sha256",
             "b" * 64,
             "--who",
-            "kernel",
+            "engineer",
         ]
     )
     asyncio.run(lens_cli.execute(parsed, FakeClient(), io.StringIO()))
@@ -326,7 +326,7 @@ def test_cli_projects_page_rename_dispatches_command(capsys):
                 "slug": "old-slug",
                 "new_slug": "new-slug",
                 "new_title": "New title",
-                "author": "kernel",
+                "author": "engineer",
                 "expected_sha256": "b" * 64,
             },
         )

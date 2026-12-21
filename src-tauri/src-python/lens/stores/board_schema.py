@@ -1,4 +1,4 @@
-"""T-1297 / T-1125: Unified Action Board v2 core schema and zero-loss local migration.
+"""Unified Action Board revision 2 core schema and zero-loss local migration.
 
 Additive, transactional (BEGIN IMMEDIATE), idempotent, NO SQLite FOREIGN KEY constraints
 (per C37). Lives in ``ui-cache.sqlite3`` alongside legacy tables so every cutover and
@@ -9,7 +9,7 @@ Primitives:
   (NO ``reviewer`` column — reviewer is projected from the active round's ``reviewed_by`` link).
 - ``board_aliases``: project-scoped or standalone display refs (``T-<n>``, ``D-<n>``, base62).
 - ``board_link_kinds`` + ``board_links``: one unified link model whose far end can be anything.
-- ``board_events``: append-only history sharing the T-1170 bus event ID & envelope.
+- ``board_events``: append-only history sharing the bus event ID & envelope.
 - ``board_hook_intents``, ``board_pass_assignments``, ``board_reminder_state``: Action Board
   hook delivery ledger, once-per-round PASS auto-assignment ledger, and verified-idle reminder state.
 - ``project_role_policies``: owned by Projects; read by Action Board hooks via the project link.
@@ -48,7 +48,7 @@ def _conn_file_key(conn: Any) -> tuple[int, int] | None:
 
 
 def _ensure_perf_indexes(conn: Any) -> None:
-    """Create missing read/delta performance indexes (T-373).
+    """Create missing read/delta performance indexes.
 
     Runs strictly AFTER all ``ALTER TABLE`` statements and checks table/column
     existence so standalone board-only test databases never fail.
@@ -1124,7 +1124,7 @@ _BOARD_REQUIRED_META_SQL = (
 
 
 def ensure_board_schema(conn: Any) -> None:
-    """Create Action Board v2 tables/indexes/triggers and run zero-loss local migration
+    """Create Action Board revision 2 tables/indexes/triggers and run zero-loss local migration
     inside a single BEGIN IMMEDIATE transaction when not yet applied."""
     file_key = _conn_file_key(conn)
     if file_key is not None:

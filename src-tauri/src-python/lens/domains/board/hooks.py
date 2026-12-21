@@ -1,4 +1,4 @@
-"""Action Board v2 Hooks Engine (T-1297).
+"""Action Board revision 2 Hooks Engine.
 
 Owned by Action Board (`lens.action-board`), registered as a required subscriber on
 `lens.action-board/items`. Follows an item's explicit `project_id` link to read
@@ -19,7 +19,7 @@ from typing import Any, Callable
 
 from lens.domains.board import store as board_store
 from lens.domains.projects import board_lane, role_policies
-from lens.stores.board_schema import ensure_board_v2_schema
+from lens.stores.board_schema import ensure_board_schema
 from lens.stores.scaffold_cache import _connect_ui_cache_db
 
 logger = logging.getLogger(__name__)
@@ -222,7 +222,7 @@ def _enqueue_signal(
         return
 
     target = recipient_id.strip()
-    # Hard v2 rule: NEVER notify the actor of their own change!
+    # Hard revision 2 rule: NEVER notify the actor of their own change!
     if actor:
         clean_actor = actor.strip()
         if target == clean_actor:
@@ -443,7 +443,7 @@ def process_event(event: dict[str, Any], *, now_ms: int | None = None) -> None:
 
     conn = _connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         conn.execute("BEGIN IMMEDIATE")
         # Follow explicit project_id link ONLY; unlinked items get policy=None.
         policy = role_policies.read_policy_conn(conn, project_id)
@@ -673,7 +673,7 @@ def flush_due_intents(
     """Coalesce due intents per (recipient_id, item_id) and deliver:
     - Urgent intents and no-ticket assignments (``skipInbox=True``) deliver immediately via ``sender``.
     - Non-urgent intents go into the recipient's pseudo-mailbox inbox (``board_inbox_messages``)
-      with a topic when ``route_non_urgent_to_inbox=True`` (Owner's settled D5 + Inbox rules).
+      with a topic when ``route_non_urgent_to_inbox=True`` (Operator's settled D5 + Inbox rules).
     Retains every actionable change, strongest priority (urgent > normal), and any HOLD repro."""
     from lens.domains.board.inbox import enqueue_inbox_message_conn
 
@@ -681,7 +681,7 @@ def flush_due_intents(
     delivered: list[dict[str, Any]] = []
     conn = _connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         rows = conn.execute(
             """
             SELECT delivery_key, event_id, item_id, recipient_id, rule, priority, payload_json
@@ -736,7 +736,7 @@ def flush_due_intents(
             item_lbl = ""
             lookup_conn = _connect_ui_cache_db()
             try:
-                ensure_board_v2_schema(lookup_conn)
+                ensure_board_schema(lookup_conn)
                 item_lbl = _resolve_item_label_conn(lookup_conn, item_id)
             finally:
                 lookup_conn.close()
@@ -1045,13 +1045,13 @@ def evaluate_reminders(
     sender: SenderFn,
     now_ms: int | None = None,
 ) -> int:
-    """Evaluate all 5 v2 reminder situations against fresh runtime facts (D5: 15m default,
+    """Evaluate all 5 revision 2 reminder situations against fresh runtime facts (D5: 15m default,
     configurable per role). Returns the number of reminders sent."""
     ts_ms = now_ms if now_ms is not None else int(time.time() * 1000)
     sent_count = 0
     conn = _connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         conn.execute("BEGIN IMMEDIATE")
 
         items = conn.execute(
@@ -1206,7 +1206,7 @@ def evaluate_reminders(
 def list_hook_intents(*, item_id: str | None = None, state: str | None = None) -> list[dict[str, Any]]:
     conn = _connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         clauses: list[str] = []
         params: list[Any] = []
         if item_id:

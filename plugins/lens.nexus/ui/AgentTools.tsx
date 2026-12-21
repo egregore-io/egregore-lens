@@ -50,7 +50,7 @@ const tools = [
   { id: "context", label: "Context", Icon: Gauge },
   { id: "shell", label: "Shell", Icon: SquareTerminal },
 ];
-const keyPrefix = "lens.nexus.session-tools.v1";
+const keyPrefix = "lens.nexus.session-tools";
 const changed = "lens:nexus-session-tools-change";
 function subscribe(fn: () => void) {
   window.addEventListener(changed, fn);

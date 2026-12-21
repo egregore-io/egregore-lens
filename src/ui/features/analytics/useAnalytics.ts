@@ -42,7 +42,7 @@ export function useAnalyticsApi(override?: LensAnalyticsRuntime | null): LensAna
 }
 
 /**
- * Derived, bounded stale-while-revalidate cache for Lens analytics (T-1780).
+ * Derived, bounded stale-while-revalidate cache for Lens analytics.
  *
  * - Strictly body-free (only counts, totals, ids, and timestamps already returned by analytics.*).
  * - Safe to clear at any time; never a second source of truth.
@@ -216,7 +216,7 @@ export interface AnalyticsQueryOptions {
 }
 
 /**
- * One analytics read with instant stale-while-revalidate caching (T-1780).
+ * One analytics read with instant stale-while-revalidate caching.
  *
  * When a cached reading exists for `cacheKey`, it renders synchronously on frame 1
  * (`status: "loading"`, `data: cached`, `fromCache: true`) while a live refresh runs

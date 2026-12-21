@@ -1,5 +1,5 @@
 /**
- * T-1806 (re-ported from T-910 story 4, d70175f57): the OS windows of this Lens (the main window and its pop-outs), as this
+ * (shared window handling, d70175f57): the OS windows of this Lens (the main window and its pop-outs), as this
  * renderer sees them. Each OS window is its own renderer with its own layout; Lens main
  * keeps the list and tells every window what the others hold, so "one instance per thing"
  * (story 1) can search every window, and the tab menu can offer "Move to ... window".
@@ -49,7 +49,7 @@ export function windowSurfaceStateStorageKey(windowId: string): string {
 /**
  * Pop-outs need the desktop app (Lens main makes the OS windows) in its desktop layout.
  * The browser build and the phone (and a desktop window narrow enough for the phone
- * layout) keep the in-window float as Pop out's fallback (T-1806).
+ * layout) keep the in-window float as Pop out's fallback.
  */
 export function osWindowsAvailable(): boolean {
   if (typeof window === "undefined" || typeof window.lensElectron?.moveTabsToWindow !== "function") return false;
@@ -60,7 +60,7 @@ export function osWindowsAvailable(): boolean {
   return true;
 }
 
-// T-1806, the T-1724 pattern: a window's layout written this session wins over what
+// the pattern: a window's layout written this session wins over what
 // storage holds, so a failed write (quota, denied) or a denied read never loses it. Lens
 // main keeps a second copy of a pop-out's layout for the next start.
 const sessionLayouts = new Map<string, string>();
@@ -178,7 +178,7 @@ export function findOpenTabInOtherWindows(
   return null;
 }
 
-/** The other window whose Files tab has `path` open (jump-v4 frame C). */
+/** The other window whose Files tab has `path` open (jump design frame C). */
 export function findOpenFileInOtherWindows(
   path: string,
   selfId: string = currentWindowId(),
@@ -194,7 +194,7 @@ export function findOpenFileInOtherWindows(
 }
 
 /**
- * jump-v4 frame C: opening a file that only another window's Files tab holds brings that
+ * jump design frame C: opening a file that only another window's Files tab holds brings that
  * window forward with its Files tab and that file shown. A file this window holds (or no
  * window holds) opens here as before. Returns true when another window took the open.
  */

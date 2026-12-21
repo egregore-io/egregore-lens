@@ -15,7 +15,7 @@ plugins: []
   <StageTrack />
 </PageComponent>
 
-<Local name="Handoff" version="1" agent="Timber" task="the reader" />
+<Local name="Handoff" version="1" agent="Tester" task="the reader" />
 '''
 
 
@@ -37,7 +37,7 @@ def test_only_the_reviewed_fragment_is_reusable(events, tmp_path, monkeypatch):
     _dispatch("projects.project_page_template_review", review)
     assert current().approved_content == FRAGMENT
     _dispatch("projects.project_doc_write", {
-        **target, "content": FRAGMENT.replace("Timber", "Alex"), "expected_sha256": original.sha256,
+        **target, "content": FRAGMENT.replace("Tester", "Alex"), "expected_sha256": original.sha256,
     })
     assert not current().approved_content
     with pytest.raises(RuntimeError, match="changed"):

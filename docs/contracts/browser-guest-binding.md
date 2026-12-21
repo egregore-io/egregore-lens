@@ -1,6 +1,6 @@
 # BrowserGuestBinding Contract - standard-contract spec
 
-Status: DRAFT (2026-07-08) · author enzo · review Indigo (+ Linus/Remy)
+Status: DRAFT (2026-07-08) · author designer · review Integrator (+ Architect/Implementer)
 Tracker row: C21 in ./00-index.md
 Origin: `url`/`live` browser tabs host an embedded Chromium guest (primitive per spec §8.6 — WebContentsView vs webview pending). The guest needs a durable, opaque binding like C18's terminal endpoint so core never owns guest internals.
 > Hub: [00-index.md](./00-index.md)

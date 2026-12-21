@@ -1,7 +1,7 @@
 """C45 third implementation pin: the writer (docs/contracts/nerve-center.md, section 5).
 
 save_base, capture_save and capture_pending, domain only, on disposable
-homes that the second pin set up or enrolled. Bravo's gate, after he passed
+homes that the second pin set up or enrolled. Reviewer's gate, after he passed
 CP2 at d14372fc:
 
 1. Save identity and order: the host takes save_base BEFORE it publishes
@@ -311,7 +311,7 @@ def test_a_save_on_an_ineligible_checkout_is_held_and_never_promoted(tmp_path: P
 
 WRITERS = {
     "local_user": (lambda: nh.Writer("local_user"), "Local user <local-user@lens.invalid>"),
-    "claimed": (lambda: nh.Writer("claimed", claim="discussion"), "discussion (claimed) <claimed@lens.invalid>"),
+    "claimed": (lambda: nh.Writer("claimed", claim="moderator"), "moderator (claimed) <claimed@lens.invalid>"),
     "unknown": (lambda: nh.Writer("unknown"), "Unknown writer <unknown@lens.invalid>"),
 }
 
@@ -728,7 +728,7 @@ def test_a_recorded_close_leaves_only_its_receipt(tmp_path: Path) -> None:
     home, runner = enrolled_home(tmp_path)
     parent = fx.branch_tip(home)
     outcome = host_save(home, PAGE, "# Plan A\n\nrecorded\n", "act-closed", runner,
-                        writer=nh.Writer("claimed", claim="discussion"))
+                        writer=nh.Writer("claimed", claim="moderator"))
     assert outcome == nh.CaptureOutcome("recorded", outcome.commit, None)
     after = survivors(home)
     assert (after["queue"], after["held"], after["evidence"], after["lock"]) == ([], [], [], None)
@@ -738,7 +738,7 @@ def test_a_recorded_close_leaves_only_its_receipt(tmp_path: Path) -> None:
     assert line == {
         "kind": "save", "repository": format_id, "ref": fx.BRANCH_REF, "commit": outcome.commit, "parent": parent,
         "path": PAGE, "action_id": "act-closed", "seq": line["seq"], "sha256": sha("# Plan A\n\nrecorded\n"),
-        "mode": "100644", "blob": fx.blob_id_at(home, outcome.commit, PAGE), "writer": "claimed", "claim": "discussion",
+        "mode": "100644", "blob": fx.blob_id_at(home, outcome.commit, PAGE), "writer": "claimed", "claim": "moderator",
         "saved_at": SAVED_AT,
     }
     assert nh.save_base(home, PAGE, runner=runner).queued == []
@@ -756,7 +756,7 @@ def test_a_queue_write_failure_is_not_queued_and_the_page_stands(tmp_path: Path)
     assert (after["main"], after["lock"], after["saves"]) == (tip, None, [])
 
 
-# --- Bravo's hold at bab92b80 -----------------------------------------------------------------------
+# --- Reviewer's hold at bab92b80 -----------------------------------------------------------------------
 
 
 def _offline(home: Path) -> Any:
@@ -1035,7 +1035,7 @@ def test_a_receipt_whose_sync_failed_stays_partial_after_the_disk_recovers(
     assert [line["action_id"] for line in save_lines(home)] == ["act-unsynced"], "readable, yet not a confirmed close"
 
 
-# --- Bravo's hold at 04a7ad03 -----------------------------------------------------------------------
+# --- Reviewer's hold at 04a7ad03 -----------------------------------------------------------------------
 
 
 def _competitor_first(monkeypatch: pytest.MonkeyPatch, home: Path, runner: Any) -> list[Any]:
@@ -1156,7 +1156,7 @@ def test_a_partial_report_claims_only_what_the_index_proves(
     assert report.commit in report.reason and "not confirmed" in report.reason
 
 
-# --- Bravo's hold at a6166f33 -----------------------------------------------------------------------
+# --- Reviewer's hold at a6166f33 -----------------------------------------------------------------------
 
 
 def _drain_right_after_admission(monkeypatch: pytest.MonkeyPatch, home: Path, then: Any = None) -> list[Any]:

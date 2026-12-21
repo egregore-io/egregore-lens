@@ -1,5 +1,5 @@
 // The Nexus rail section — flat sections (Channels · Agents) filling the ⬡
-// domain panel of the collapsible-spine rail (Owner 2026-07-05). The spine icon
+// domain panel of the collapsible-spine rail. The spine icon
 // IS the "Nexus" grouping, so the old chevron folds are gone: both sections
 // are always open and scroll INDEPENDENTLY (threads and agents get their own
 // scrollbar), splitting the full panel height. Until canonical project runtime
@@ -25,7 +25,8 @@ import {
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
-import { ChevronDown, ChevronRight, Funnel, Mail, MoreHorizontal } from "lucide-react";
+import { ChevronDown, ChevronRight, Funnel, Mail, MoreHorizontal, Search, Users, X } from "lucide-react";
+import { useWorkspaceSectionCount } from "@/plugin/workspaceSectionDoor";
 import {
   ContextMenu,
   ContextMenuTrigger,
@@ -71,6 +72,7 @@ import {
   remoteNodeOf,
   resolveAgentLiveSubagents,
   SIGN_IN_REQUIRED_LABEL,
+  agentMembers,
   visibleMembers,
   type NexusMember,
   type NexusRuntime,
@@ -151,7 +153,34 @@ const EMPTY_LIFECYCLE_OPS: ReadonlyMap<string, AgentLifecycleOperation> =
 const NOOP_LIFECYCLE_SUB = () => () => {};
 const EMPTY_SUBAGENTS: readonly NexusSubagent[] = [];
 
-const WORKSPACE_LIMIT = 4;
+const WORKSPACE_LIMIT = 3;
+/** Agents shown as tiles above the Workspace roster. */
+const WORKSPACE_FEATURED = 3;
+
+type WorkspaceSelection = {
+  mode: string;
+  target: string;
+  agentId?: string;
+  sessionId?: string;
+};
+
+/** The conversation open in main, passed by the Workspace rail. */
+function workspaceSelection(params: RailRenderProps["params"]): WorkspaceSelection | null {
+  const mode = params?.activeMode;
+  const target = params?.activeTarget;
+  if (typeof mode !== "string" || typeof target !== "string" || !mode || !target) return null;
+  const agentId = typeof params?.activeAgentId === "string" ? params.activeAgentId : undefined;
+  const sessionId = typeof params?.activeSessionId === "string" ? params.activeSessionId : undefined;
+  return { mode, target, agentId, sessionId };
+}
+
+function isSelectedMember(selection: WorkspaceSelection | null, member: NexusMember): boolean {
+  if (!selection || selection.mode === "thread") return false;
+  if (selection.agentId && selection.sessionId) {
+    return member.agentId === selection.agentId && member.sessionId === selection.sessionId;
+  }
+  return member.name === selection.target;
+}
 
 export function makeRailSection(ui: NexusUi) {
   return function NexusRailSection({ params }: RailRenderProps = {}) {
@@ -160,10 +189,12 @@ export function makeRailSection(ui: NexusUi) {
     const showAgents = params?.workspaceSection !== "channels";
     const showChannels = params?.workspaceSection !== "agents";
     const compact = !showAgents || !showChannels;
+    const selection = compact ? workspaceSelection(params) : null;
     const [expanded, setExpanded] = useState(false);
+    const [agentQuery, setAgentQuery] = useState("");
     const limit = compact && !expanded ? WORKSPACE_LIMIT : undefined;
     const [filter] = useAgentRailFilter(ui.ctx.storage);
-    // T-1154/T-1159: Unless filtering by online presence, subscribe only to
+    // Unless filtering by online presence, subscribe only to
     // structural fleet changes here; each AgentRow subscribes to its own agent
     // so a status update redraws only the single row that changed.
     const snapshot = useNexusFleetSnapshot(ui.store, !showAgents || filter.presence !== "online");
@@ -214,7 +245,7 @@ export function makeRailSection(ui: NexusUi) {
       ui.getAgentLifecycleSnapshot ?? (() => EMPTY_LIFECYCLE_OPS),
       () => EMPTY_LIFECYCLE_OPS,
     );
-    // Rows peek at their agent or channel on the connected Gateway (Owner: every chip peeks).
+    // Rows peek at their agent or channel on the connected Gateway (Operator: every chip peeks).
     const peekGateway = snapshot.status?.connected === true ? snapshot.status.gatewayUrl ?? null : null;
     const peekScope = useMemo<ReferenceScopeValue | null>(() => (peekGateway ? { gateway: peekGateway } : null), [peekGateway]);
     const [modalOpen, setModalOpen] = useState(false);
@@ -256,7 +287,7 @@ export function makeRailSection(ui: NexusUi) {
           sourceGeneration: capturedSourceGeneration,
         }),
     );
-    // T-960: remote groups, their open state and what is hidden from the
+    // remote groups, their open state and what is hidden from the
     // rail live with the filter in plugin storage, so they survive restarts.
     const [remotePrefs, updateRemotePrefs] = useRemoteRailPrefs(ui.ctx.storage);
     // Node and agent choices are written only for a PROVED roster: the
@@ -362,7 +393,7 @@ export function makeRailSection(ui: NexusUi) {
       }
     };
 
-    const members = visibleMembers(snapshot.members);
+    const members = showAgents ? agentMembers(snapshot.members, snapshot.runtimes) : visibleMembers(snapshot.members);
     const filteredMembers = showAgents
       ? filterAndSortMembers(snapshot.members, filter, snapshot.runtimes)
       : [];
@@ -524,7 +555,7 @@ export function makeRailSection(ui: NexusUi) {
       ui.openAgentSession(target.name, target.authority);
     }, [resolveMemberOpenTarget, ui]);
 
-    // T-910 r2.1: the same open as a deliberate tab beside main's one thing.
+    // the same open as a deliberate tab beside main's one thing.
     const handleOpenAgentAsTabInMain = useCallback((member: NexusMember) => {
       const target = resolveMemberOpenTarget(member);
       if (!target) return;
@@ -686,7 +717,7 @@ export function makeRailSection(ui: NexusUi) {
       ui.openConversation("thread", name);
     }, [ui]);
 
-    // v5: the row's ⋯ opens the Channel actions sheet; right-click keeps
+    // the row's ⋯ opens the Channel actions sheet; right-click keeps
     // the full menu (open as tab, in the right rail, edit, delete).
     const handleOpenChannelMenu = useCallback(
       (name: string) => {
@@ -744,7 +775,7 @@ export function makeRailSection(ui: NexusUi) {
       void agentLatestRef.current.commitRename();
     }, []);
 
-    const renderMember = (member: NexusMember) => {
+    const renderMember = (member: NexusMember, tile = false) => {
       const runtime = findExactRuntimeForMember(
         snapshot.runtimes,
         member,
@@ -855,6 +886,8 @@ export function makeRailSection(ui: NexusUi) {
         <AgentRow
           key={`${member.node ? `remote:${member.node}:` : ""}${member.agentId ?? "agent"}:${member.sessionId}`}
           compact={compact}
+          selected={isSelectedMember(selection, member)}
+          tile={tile}
           store={ui.store}
           member={member}
           runtime={runtime}
@@ -930,14 +963,28 @@ export function makeRailSection(ui: NexusUi) {
     };
 
     const count = showAgents ? railGroups.local.length : visibleThreads.length;
-    const overflow = compact && count > WORKSPACE_LIMIT && (
+    useWorkspaceSectionCount(compact ? (showAgents ? members.length : visibleThreads.length) : null);
+    // Workspace Agents: the first agents as tiles, then a searchable roster.
+    const query = compact && showAgents ? agentQuery.trim().toLowerCase() : "";
+    // Tiles only when the roster still has rows below them.
+    const featured = compact && showAgents && !query && railGroups.local.length > WORKSPACE_FEATURED
+      ? railGroups.local.slice(0, WORKSPACE_FEATURED)
+      : [];
+    const roster = query
+      ? railGroups.local.filter((member) => member.name.toLowerCase().includes(query))
+      : compact && showAgents
+        ? railGroups.local.slice(featured.length)
+        : railGroups.local;
+    const rosterLimit = query ? undefined : limit;
+    const overflow = compact && !query && count > (showAgents ? featured.length : 0) + WORKSPACE_LIMIT && (
       <button
         type="button"
         className="nx-workspace-more"
         aria-expanded={expanded}
         onClick={() => setExpanded((value) => !value)}
       >
-        {expanded ? "Show fewer" : `Show all ${count} ${showAgents ? "agents" : "channels"}`}
+        {expanded ? "Show fewer" : `Show all ${count}`}
+        {expanded ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
       </button>
     );
 
@@ -992,9 +1039,50 @@ export function makeRailSection(ui: NexusUi) {
           }
         />}
         {showAgents && <div className="nx-rail-section-body">
+          {compact && featured.length > 0 && (
+            <div className="nx-ws-people">
+              {featured.map((member) => renderMember(member, true))}
+            </div>
+          )}
+          {compact && railGroups.local.length > WORKSPACE_FEATURED && (
+            <label className="nx-ws-find">
+              <Search aria-hidden="true" />
+              <input
+                type="search"
+                aria-label="Search agents"
+                placeholder="Search agents"
+                value={agentQuery}
+                onChange={(event) => setAgentQuery(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape" && agentQuery) {
+                    event.preventDefault();
+                    setAgentQuery("");
+                  }
+                }}
+              />
+              {agentQuery && (
+                <button type="button" aria-label="Clear search" onClick={() => setAgentQuery("")}>
+                  <X aria-hidden="true" />
+                </button>
+              )}
+            </label>
+          )}
           <div className="nx-rail-scroll">
-            {railGroups.local.slice(0, limit).map((member) => renderMember(member))}
-            {overflow}
+            {roster.slice(0, rosterLimit).map((member) => renderMember(member))}
+            {query && roster.length === 0 ? <div className="nx-rail-empty">No matching agents</div> : null}
+            {compact ? (
+              <div className="nx-ws-roster-end">
+                {overflow || <span />}
+                <button
+                  type="button"
+                  className="nx-workspace-more"
+                  onClick={() => ui.ctx.nav.openSurface("nexus", { view: "agents" }, { title: "Nexus" })}
+                >
+                  <Users aria-hidden="true" />
+                  Manage agents
+                </button>
+              </div>
+            ) : overflow}
             {railGroups.groups.map((group) => {
               const groupId = `nx-rail-remote-${encodeURIComponent(group.node)}`;
               return (
@@ -1046,7 +1134,7 @@ export function makeRailSection(ui: NexusUi) {
                 </div>
               );
             })}
-            {filteredMembers.length === 0 || (compact && !count && !railGroups.groups.length) ? (
+            {!query && (filteredMembers.length === 0 || (compact && !count && !railGroups.groups.length)) ? (
               <div className="nx-rail-empty">{compact ? "No visible agents." : "No agents match this filter."}</div>
             ) : null}
           </div>
@@ -1097,6 +1185,7 @@ export function makeRailSection(ui: NexusUi) {
                     <ChannelRow
                       key={thread.name}
                       name={thread.name}
+                      active={selection?.mode === "thread" && selection.target === thread.name}
                       peekScope={peekScope}
                       memberCount={thread.members.length}
                       unreadMark={threadUnread}
@@ -1505,11 +1594,15 @@ function WorkspaceRole({ jobRole }: { jobRole: string }) {
 }
 
 type AgentRowProps = {
-  /** v5 peek: View profile on the exact agent. */
+  /** peek: View profile on the exact agent. */
   onOpenProfile?: (member: NexusMember) => void;
-  /** v5 peek: the pending-question store, read while the peek is open. */
+  /** peek: the pending-question store, read while the peek is open. */
   questions?: NexusUi["hookRequests"];
   compact: boolean;
+  /** The row's conversation is the one open in main (Workspace rail). */
+  selected?: boolean;
+  /** Workspace featured agent: the same row, drawn as a tile. */
+  tile?: boolean;
   member: NexusMember;
   runtime?: NexusRuntime | null;
   avatarSeed?: string;
@@ -1551,7 +1644,7 @@ type AgentRowProps = {
   onRenameValue: (member: NexusMember, value: string) => void;
   onRenameKeyDown: KeyboardEventHandler<HTMLInputElement>;
   onRenameBlur: () => void;
-  /** T-960: a remote agent's row can hide it from the rail (only the rail). */
+  /** a remote agent's row can hide it from the rail (only the rail). */
   onHideFromRail?: (member: NexusMember) => void;
 };
 
@@ -1612,6 +1705,8 @@ function sameSubagents(
 function areAgentRowPropsEqual(prev: AgentRowProps, next: AgentRowProps): boolean {
   return (
     prev.compact === next.compact &&
+    prev.selected === next.selected &&
+    prev.tile === next.tile &&
     prev.store === next.store &&
     prev.member === next.member &&
     prev.runtime === next.runtime &&
@@ -1660,6 +1755,8 @@ function areAgentRowPropsEqual(prev: AgentRowProps, next: AgentRowProps): boolea
 
 const AgentRow = memo(function AgentRow({
   compact,
+  selected = false,
+  tile = false,
   store = null,
   member: initialMember,
   runtime: initialRuntime = null,
@@ -1795,7 +1892,7 @@ const AgentRow = memo(function AgentRow({
     stopped,
   });
   const unreachable = isUnreachablePresence(member.presence);
-  // T-198: the shared mapping's sign-in state (its dot tone is "sign-in").
+  // the shared mapping's sign-in state (its dot tone is "sign-in").
   const signIn = resolvedActivity.laneState.id === "sign_in" && !operatorStopped;
   const inactiveVeto = resolvedActivity.inactiveVeto;
   const working = resolvedActivity.working;
@@ -1811,6 +1908,8 @@ const AgentRow = memo(function AgentRow({
     : waitingOnYou ? "Waiting on you"
     : working ? "Working" : "Online";
   const presenceTitle = harness && harness !== "other" ? `${formatHarnessLabel(harness)} · ${status}` : status;
+  const tileState = readOnly ? "Unavailable" : working ? "Working" : inactiveVeto ? "Offline" : "Idle";
+  const tileDetail = !readOnly && member.currentWork?.trim() ? agentActivityLine(member) : tileState;
   if (isRenamingMember(renaming, member)) {
     return (
       <div className="nx-sess-row">
@@ -1854,9 +1953,9 @@ const AgentRow = memo(function AgentRow({
   };
 
   return (
-    <div className="nx-sess-row">
+    <div className={tile ? "nx-ws-person-slot" : "nx-sess-row"} data-selected={selected || undefined}>
       <ContextMenu onOpenChange={setMenuOpen}>
-        {/* T-638: Hovering a rail agent shows a details-only peek, never the mention chat peek. */}
+        {/* Hovering a rail agent shows a details-only peek, never the mention chat peek. */}
         <AgentDetailsPeek
           member={member}
           runtime={runtime}
@@ -1887,7 +1986,9 @@ const AgentRow = memo(function AgentRow({
             ref={triggerBtnRef}
             {...gesture}
             type="button"
-            className="nx-sess-open nx-agent-card-row"
+            className={tile ? "nx-ws-person nx-agent-card-row" : "nx-sess-open nx-agent-card-row"}
+            title={tile ? `${member.name} · ${tileDetail}` : undefined}
+            aria-current={selected ? "page" : undefined}
             aria-description={presenceTitle}
             data-unreachable={!readOnly && unreachable ? "true" : undefined}
             data-sign-in={!readOnly && signIn ? "true" : undefined}
@@ -1920,6 +2021,23 @@ const AgentRow = memo(function AgentRow({
                 </span>
               ) : null}
             </span>
+            {tile ? (
+              <>
+                <span className="nx-ws-person-name">{remoteNode ? memberShortName(member) : member.name}</span>
+                <em>
+                  <b className="nx-ws-dot" data-state={tileState.toLowerCase()} aria-hidden="true" />
+                  {tileState}
+                </em>
+                {!readOnly && unreadMark ? (
+                  <span
+                    className="nx-rail-unread-pill nx-ws-person-unread"
+                    aria-label={unreadMark.kind === "count" ? `${unreadMark.count} unread` : "Unread messages"}
+                  >
+                    {unreadMark.kind === "count" ? unreadMark.count : ""}
+                  </span>
+                ) : null}
+              </>
+            ) : (<>
             <span className="nx-sess-stack">
               <span className="nx-sess-title" title={member.name}>
                 <span className="nx-sess-title-name">
@@ -2017,6 +2135,7 @@ const AgentRow = memo(function AgentRow({
                 <span className="nx-rail-unread" aria-label="Unread messages" />
               )
             ) : null}
+            </>)}
             {waitingOnYou && <AgentWaitingMark count={waitingRequests} />}
           </button>
         </ContextMenuTrigger>
@@ -2061,7 +2180,7 @@ const AgentRow = memo(function AgentRow({
           />
         )}
       </ContextMenu>
-      {!readOnly && subagents.length > 0 ? (
+      {!tile && !readOnly && subagents.length > 0 ? (
         <SubagentListPopover
           items={subagents}
           compactCountOnly
@@ -2074,7 +2193,7 @@ const AgentRow = memo(function AgentRow({
           testId={`nexus-rail-subagents-${member.name}`}
         />
       ) : null}
-      {!readOnly ? (
+      {!tile && !readOnly ? (
         <button
           type="button"
           className="nx-row-kebab"
@@ -2094,6 +2213,8 @@ const AgentRow = memo(function AgentRow({
 
 type ChannelRowProps = {
   name: string;
+  /** The channel is the conversation open in main (Workspace rail). */
+  active?: boolean;
   /** The connected Gateway, so the row's peek reads this channel there. */
   peekScope?: ReferenceScopeValue | null;
   memberCount: number;
@@ -2114,6 +2235,7 @@ function areChannelRowPropsEqual(
 ): boolean {
   return (
     prev.name === next.name &&
+    prev.active === next.active &&
     prev.peekScope === next.peekScope &&
     prev.memberCount === next.memberCount &&
     sameUnreadMark(prev.unreadMark, next.unreadMark) &&
@@ -2130,6 +2252,7 @@ function areChannelRowPropsEqual(
 
 const ChannelRow = memo(function ChannelRow({
   name,
+  active = false,
   peekScope = null,
   memberCount,
   unreadMark = null,
@@ -2175,7 +2298,7 @@ const ChannelRow = memo(function ChannelRow({
       </div>
     );
   }
-  // Hovering a channel peeks at its latest messages (Owner: every chip peeks); click still opens it.
+  // Hovering a channel peeks at its latest messages (Operator: every chip peeks); click still opens it.
   // B-039: Unread dot when unseen; member count in the same trailing slot otherwise.
   return (
     <div className="nx-chan-item">
@@ -2184,6 +2307,8 @@ const ChannelRow = memo(function ChannelRow({
           type="button"
           className="nx-chan-row"
           data-nxv-ch={name}
+          data-active={active || undefined}
+          aria-current={active ? "page" : undefined}
           onClick={() => startTransition(() => onOpen(name))}
           onContextMenu={(event) => readOnly ? event.preventDefault() : onContextMenu(name, event)}
         >
@@ -2237,7 +2362,7 @@ function ChannelContextMenu({
   menu: Exclude<ChannelMenu, null>;
   onDismiss: () => void;
   onOpen: () => void;
-  /** T-910 r2.1: the same open as a deliberate tab beside main's one thing. */
+  /** the same open as a deliberate tab beside main's one thing. */
   onOpenAsTabInMain: () => void;
   onOpenInRail?: () => void;
   onRename: () => void;
@@ -2302,7 +2427,7 @@ function ChannelContextMenu({
       >
         Open channel
       </button>
-      {/* T-910 r2 (Owner): the same open, tabbed in beside main's one thing. */}
+      {/* (Operator): the same open, tabbed in beside main's one thing. */}
       <button
         type="button"
         className="nx-menu-item nx-menu-item-l"
@@ -2358,7 +2483,7 @@ function ChannelContextMenu({
   );
 }
 
-/** T-960: a node's header in the Agents list; the chevron folds its rows. */
+/** a node's header in the Agents list; the chevron folds its rows. */
 function RemoteGroupHead({
   label: nodeLabel,
   count,
@@ -2373,7 +2498,7 @@ function RemoteGroupHead({
   open: boolean;
   controlsId: string;
   onToggle: () => void;
-  /** v5: ⋯ opens the linked machine actions sheet. */
+  /** ⋯ opens the linked machine actions sheet. */
   onOpenMenu: (x: number, y: number, triggerEl: HTMLElement | null) => void;
   /** Right-click keeps the rail's hide menu. */
   onContextMenu?: (x: number, y: number, triggerEl: HTMLElement | null) => void;

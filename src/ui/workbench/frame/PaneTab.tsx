@@ -1,8 +1,8 @@
 /**
  * One pane tab: the open thing's kind icon, its title, what the surface marks
- * for its tab (a chat's presence dot, T-910 story 2), a pin when it is kept
- * open, and its own close after the title (v23, B-076). Moved here from
- * AppHeader (HeaderPaneTab) in T-910 story 1 so the right-rail strip and
+ * for its tab (a chat's presence dot, story 2), a pin when it is kept
+ * open, and its own close after the title (B-076). Moved here from
+ * AppHeader (HeaderPaneTab) in the prior implementation story 1 so the right-rail strip and
  * every work-area pane strip draw the same tab; a strip adds its own extras
  * (drag, jump flash, drop marks) through the button props.
  */
@@ -44,7 +44,7 @@ export const PaneTab = forwardRef<HTMLButtonElement, PaneTabProps>(function Pane
   const keepOpen = useRailTabKeepOpen(surface, port);
   const decl = useSurfaceHeaderDeclaration(surface?.id ?? "");
   const kept = decl?.keepOpen?.kept === true;
-  // T-910 story 2: what the surface marks for its tab (a chat's presence dot),
+  // story 2: what the surface marks for its tab (a chat's presence dot),
   // drawn exactly as its own row draws it.
   const tabItems = decl?.items?.filter((item) => item.tab) ?? [];
   return (

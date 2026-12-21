@@ -23,7 +23,7 @@ function layout(width: number) {
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(() => new DOMRect(0, 0, width, 0));
 }
 
-// The Overview widget is a list only (Owner 2026-11-25, v4 screen 17): no
+// The Overview widget is a list only (revision 4 screen 17): no
 // Board or Calendar switch at any width; the tab keeps them.
 it.each([320, 480, 720, 1200])("is a list with no view switch in a %i px container", (width) => {
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(() => width);

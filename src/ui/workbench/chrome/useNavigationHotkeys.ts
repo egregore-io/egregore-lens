@@ -3,7 +3,7 @@ import { editorScopeOf } from "@/ui/workbench/overlays/afterEditorKeyHandled";
 import { workbenchShortcutOwner } from "@/ui/workbench/overlays/workbenchShortcutOwner";
 
 /**
- * v23 B-002 / B-003: Alt+Left goes Back and Alt+Right goes Forward through the
+ * B-002 / B-003: Alt+Left goes Back and Alt+Right goes Forward through the
  * navigation history, workbench-wide. Text fields and editors keep the chord
  * (Alt+arrows move by word there), a dialog, the palette or a terminal that
  * owns the keyboard keeps it, and a handled key elsewhere is left alone.

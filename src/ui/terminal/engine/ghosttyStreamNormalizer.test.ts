@@ -11,7 +11,7 @@ type MuxHostVersion = "v1-adopted" | "v2";
 
 /**
  * Build a realistic Nexus `MuxScreen::serialize_snapshot(2_000)` payload matching
- * either an adopted v1 mux-host (`5e55298f`) or a v2 mux-host (`main`, with
+ * either an adopted revision 1 mux-host (`5e55298f`) or a revision 2 mux-host (`main`, with
  * pending right-margin `needs_wrap` cursor restoration).
  */
 function buildMuxSnapshot(
@@ -41,10 +41,10 @@ function buildMuxSnapshot(
   }
   out += "\x1b[0m\x1b[?2004h\x1b[?1l\x1b[?7h";
   if (version === "v2") {
-    // v2 restores right-margin pending-wrap state by rewriting the last cell with its SGR.
+    // revision 2 restores right-margin pending-wrap state by rewriting the last cell with its SGR.
     out += `\x1b[${rows};${cols}H\x1b[0;38;2;250;120;40m!\x1b[0m`;
   } else {
-    // v1 restores cursor position directly without pending-wrap cell rewrite.
+    // revision 1 restores cursor position directly without pending-wrap cell rewrite.
     out += `\x1b[${rows};1H`;
   }
   out += "\x1b[?25h";
@@ -119,7 +119,7 @@ describe("GhosttyStreamNormalizer", () => {
     async (version) => {
       const snapshot = buildMuxSnapshot(version);
 
-      // Control proof: unnormalized snapshot crashes real ghostty-vt.wasm with the exact T-664 error.
+      // Control proof: unnormalized snapshot crashes real ghostty-vt.wasm with the exact error.
       const rawResult = await runRealGhostty(100, 24, [snapshot]);
       expect(rawResult.error).not.toBeNull();
       expect(

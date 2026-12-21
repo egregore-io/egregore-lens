@@ -6,13 +6,13 @@ describe("buildTitlebarContract", () => {
   it("uses session identity only when no surface is active", () => {
     const contract = build({
       activeSurface: null,
-      sessionTitle: "  Owner session  ",
+      sessionTitle: "  Host session  ",
       sessionCycle: 11,
     });
 
     expect(contract.breadcrumbs.primary).toEqual({
       kind: "session",
-      label: "Owner session",
+      label: "Host session",
       cycle: 11,
       action: {
         kind: "open-context-explorer",
@@ -141,7 +141,7 @@ describe("buildTitlebarContract", () => {
   it("derives optional profile and cwd breadcrumbs plus fixed window control order", () => {
     const contract = build({
       activeProfileName: "Haiku test",
-      cwd: "/home/developer/Projects/egregore-lens",
+      cwd: "/home/operator/Projects/egregore-lens",
       leftOpen: false,
       rightOpen: false,
     });
@@ -150,7 +150,7 @@ describe("buildTitlebarContract", () => {
     expect(contract.breadcrumbs.profile).toEqual({ label: "Haiku test" });
     expect(contract.breadcrumbs.cwd).toEqual({
       label: "~/Projects/egregore-lens",
-      title: "/home/developer/Projects/egregore-lens",
+      title: "/home/operator/Projects/egregore-lens",
     });
     expect(contract.windowControls).toEqual(["minimize", "maximize", "close"]);
   });

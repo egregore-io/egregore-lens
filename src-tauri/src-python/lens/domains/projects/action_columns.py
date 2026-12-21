@@ -9,7 +9,7 @@ recolour, delete or re-kind columns.
   stores them and the scope's fallback in the same transaction.
 - Every check runs inside the write transaction; any refusal writes nothing
   and emits nothing. Each write stages its change on
-  ``lens.action-board/items`` inside its own transaction (T-1170 B3) with
+  ``lens.action-board/items`` inside its own transaction (B3) with
   ``{kind: "column", change, projectScope, columnId?, ...}`` (C38); tickets
   the write rewrote carry the event's seq as their ``last_seq``.
 - Deleting a column moves its tickets, atomically, to a validated column of

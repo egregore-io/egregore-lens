@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// The ticket in the surface frame (surface header v2, screens 1, 3 and 8):
+// The ticket in the surface frame (surface header revision 2, screens 1, 3 and 8):
 // number, status ring, assignee chip, priority and Edit as the ticket's own
 // items; pop out is the frame's control; closing the pop-out puts the ticket
 // back in the rail tab it came from.
@@ -40,7 +40,7 @@ const ticket = {
   title: "Direct chat prompt dispatch latency and busy-agent 30s -32011 hang",
   status: "in_review",
   priority: "urgent",
-  assignee: { type: "agent", id: "nimbus" },
+  assignee: { type: "agent", id: "navigator" },
   egregoreProjectId: "",
 } as unknown as ActionItem;
 
@@ -56,7 +56,7 @@ describe("the ticket's header items", () => {
     expect(ids).toEqual(["assignee", "priority", "edit"]);
     expect(decl.items!.some((item) => item.label === ticket.title)).toBe(false);
     const assignee = decl.items!.find((item) => item.id === "assignee")!;
-    expect(assignee).toMatchObject({ label: "nimbus", display: "chip" });
+    expect(assignee).toMatchObject({ label: "navigator", display: "chip" });
     expect(decl.items!.find((item) => item.id === "priority")).toMatchObject({ label: "Urgent", tone: "danger" });
     const edit = decl.items!.find((item) => item.id === "edit")!;
     expect(edit.kind).toBe("tool");
@@ -168,7 +168,7 @@ import { OverlayHost } from "@/ui/workbench/overlays/OverlayHost";
 import { registerTicketPopupOverlay } from "./ActionBoardTicketPopup";
 
 describe("the pop-up", () => {
-  // v27 (C-119) draws "Dock in right rail" on the ticket dialog; it replaces the earlier "no Dock" rule.
+  // (C-119) draws "Dock in right rail" on the ticket dialog; it replaces the earlier "no Dock" rule.
   it("has the frame's close and Dock in right rail; close returns it to the rail it came from", async () => {
     registerTicketPopupOverlay();
     render(<OverlayHost />);

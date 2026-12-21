@@ -1,4 +1,4 @@
-// v5 agent cards: identity, role, status, current work, activity history
+// agent cards: identity, role, status, current work, activity history
 // (42 hourly bars from the Gateway), harness and project. The whole card opens the profile.
 import { useCallback, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { ArrowUpRight, LogIn, Mail } from "lucide-react";
@@ -13,7 +13,7 @@ import {
   memberShortName,
   SIGN_IN_REQUIRED_LABEL,
   remoteNodeOf,
-  visibleMembers,
+  agentMembers,
 } from "../model";
 import {
   resolveJobRole,
@@ -69,7 +69,7 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
   const [signInTarget, setSignInTarget] = useState<SignInTarget | null>(null);
   const signInHost = useMemo(() => signInHostFromUi(ui), [ui]);
   const search = query.trim().toLowerCase();
-  const members = visibleMembers(snapshot.members);
+  const members = agentMembers(snapshot.members, snapshot.runtimes);
   const matching = search ? members.filter((member) =>
     [member.name, member.agent, harnessLabel(member.agent ?? ""), resolveJobRole(jobRoles, member.jobRole)?.label]
       .some((value) => value?.toLowerCase().includes(search)),
@@ -130,7 +130,7 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
             : 0;
         const resolvedJobRole = resolveJobRole(jobRoles, member.jobRole);
         const status = agentStatus(member.presence, offline);
-        // T-198: a sign-in-required card opens the agent's lane, where its
+        // a sign-in-required card opens the agent's lane, where its
         // sign-in alert and terminal are (the Needs-you action), not the profile.
         const signIn = !offline && isSignInRequiredPresence(member.presence);
         const canOpen = Boolean(member.agentId && snapshot.status?.gatewayUrl && !offline);

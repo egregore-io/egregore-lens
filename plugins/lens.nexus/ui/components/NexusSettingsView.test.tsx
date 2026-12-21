@@ -13,8 +13,8 @@ import { AgentMemoryView } from "./AgentMemoryPage";
 const AGENT_MEMORY_PAGE = {
   view: "agent-memory",
   gatewayUrl: "http://127.0.0.1:4551",
-  agentId: "a_alpha",
-  sessionId: "s_alpha",
+  agentId: "a_sender",
+  sessionId: "s_sender",
 };
 
 afterEach(() => {
@@ -53,22 +53,22 @@ function makeSnapshot(): NexusSnapshot {
       gatewayUrl: "http://127.0.0.1:4551",
     },
     threads: [
-      { name: "engineering", members: ["Alpha", "Bravo"], lastAt: null },
+      { name: "engineering", members: ["Sender", "Implementer"], lastAt: null },
     ],
     members: [
       {
-        agentId: "a_alpha",
-        name: "Alpha",
-        sessionId: "s_alpha",
+        agentId: "a_sender",
+        name: "Sender",
+        sessionId: "s_sender",
         agent: "claude",
         role: "lead",
         presence: "online",
         currentWork: "Reviewing Jobs UI",
       },
       {
-        agentId: "a_bravo",
-        name: "Bravo",
-        sessionId: "s_bravo",
+        agentId: "a_implementer",
+        name: "Implementer",
+        sessionId: "s_implementer",
         agent: "codex",
         role: "reviewer",
         presence: "online",
@@ -77,16 +77,16 @@ function makeSnapshot(): NexusSnapshot {
     ],
     runtimes: [
       {
-        agentId: "a_alpha",
-        runtimeId: "s_alpha",
+        agentId: "a_sender",
+        runtimeId: "s_sender",
         active: true,
         presence: "online",
         harness: "claude",
         transport: "pty",
       },
       {
-        agentId: "a_bravo",
-        runtimeId: "s_bravo",
+        agentId: "a_implementer",
+        runtimeId: "s_implementer",
         active: true,
         presence: "online",
         harness: "codex",
@@ -118,13 +118,13 @@ function makeUi(
             id: "job_1",
             name: "Daily triage",
             kind: "reminder",
-            target: "Alpha",
+            target: "Sender",
             delivery: "quiet",
             schedule: "Every 1h",
             command: "Summarize open PRs",
             project: null,
             scheduler: "in-process",
-            made_by: "Owner",
+            made_by: "Principal",
             origin: "managed",
             unit: null,
             enabled: true,
@@ -316,14 +316,14 @@ describe("Iteration 8 — Nexus Dashboard, Nexus Settings & Agent memory page", 
       expect(screen.getByText("Daily triage")).toBeTruthy();
     });
 
-    // v5 home: jobs are rows that open Jobs; enabling and pausing live there.
+    // home: jobs are rows that open Jobs; enabling and pausing live there.
     expect(screen.queryByRole("switch")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /Daily triage/ }));
     expect(ui.ctx.nav.openSurface).toHaveBeenCalledWith("nexus", { view: "loops" }, { title: "Nexus" });
     expect(invoke).not.toHaveBeenCalledWith("loops_set_enabled", expect.anything());
 
     // Connected agents list shows honest state without role pills or fake memory numbers
-    expect(screen.getByText("Alpha")).toBeTruthy();
+    expect(screen.getByText("Sender")).toBeTruthy();
     expect(screen.queryByText("lead")).toBeNull();
     expect(screen.queryByText("reviewer")).toBeNull();
     expect(screen.queryByText(/GB/i)).toBeNull();
@@ -365,7 +365,7 @@ describe("Iteration 8 — Nexus Dashboard, Nexus Settings & Agent memory page", 
     expect(screen.queryByText("lead")).toBeNull();
     expect(screen.queryByText("reviewer")).toBeNull();
 
-    // T-661 default limits and Antigravity cap load and save
+    // default limits and Antigravity cap load and save
     const slowDown = await screen.findByLabelText("Slow down at (GB)") as HTMLInputElement;
     const stopAt = screen.getByLabelText("Stop at (GB)") as HTMLInputElement;
     expect(slowDown.value).toBe("2");
@@ -409,7 +409,7 @@ describe("Iteration 8 — Nexus Dashboard, Nexus Settings & Agent memory page", 
     // Clicking Restart opens the focused review; nothing restarts until confirmed
     const restartButtons = screen.getAllByRole("button", { name: "Restart" });
     fireEvent.click(restartButtons[0]!);
-    expect(screen.getByRole("dialog", { name: "Restart Alpha?" })).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "Restart Sender?" })).toBeTruthy();
     expect(screen.getByText("Memory in use is not available yet · 4 GB limit.")).toBeTruthy();
     expect(runAgentLifecycleAction).not.toHaveBeenCalled();
 
@@ -427,7 +427,7 @@ describe("Iteration 8 — Nexus Dashboard, Nexus Settings & Agent memory page", 
     render(<AgentMemoryView ui={ui} params={AGENT_MEMORY_PAGE} />);
 
     const page = screen.getByTestId("nexus-agent-memory");
-    expect(within(page).getByText("Alpha · This session")).toBeTruthy();
+    expect(within(page).getByText("Sender · This session")).toBeTruthy();
     expect(within(page).getByText("Memory readings are not available yet.")).toBeTruthy();
     expect(within(page).getByText("Restart history is not available yet.")).toBeTruthy();
     expect(within(page).queryByText(/Swap/i)).toBeNull();
@@ -448,7 +448,7 @@ describe("Iteration 8 — Nexus Dashboard, Nexus Settings & Agent memory page", 
         "agent_memory_settings_set",
         expect.objectContaining({
           agents: expect.objectContaining({
-            a_ada: { memoryHigh: "4G", memoryMax: "6G" },
+            a_sender: { memoryHigh: "4G", memoryMax: "6G" },
           }),
         }),
       );
@@ -505,11 +505,11 @@ describe("Iteration 8 — Nexus Dashboard, Nexus Settings & Agent memory page", 
     const snapshot = makeSnapshot();
     const operations: ReturnType<NexusUi["getAgentLifecycleSnapshot"]> = new Map([
       [
-        agentLifecycleTargetKey(snapshot.status!.gatewayUrl!, "a_alpha", "s_alpha"),
+        agentLifecycleTargetKey(snapshot.status!.gatewayUrl!, "a_sender", "s_sender"),
         {
           gatewayUrl: snapshot.status!.gatewayUrl!,
-          agentId: "a_alpha",
-          sessionId: "s_alpha",
+          agentId: "a_sender",
+          sessionId: "s_sender",
           action: "restart",
           phase: "failed",
           reason: null,
@@ -577,17 +577,17 @@ describe("Iteration 8 — Nexus Dashboard, Nexus Settings & Agent memory page", 
         onSetGateway={vi.fn()}
       />,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Inspect Alpha" }));
+    fireEvent.click(screen.getByRole("button", { name: "Inspect Sender" }));
     expect(ui.ctx.nav.openSurface).toHaveBeenCalledWith(
       "nexus",
-      { view: "agent-memory", gatewayUrl: "http://127.0.0.1:4551", agentId: "a_alpha", sessionId: "s_alpha" },
+      { view: "agent-memory", gatewayUrl: "http://127.0.0.1:4551", agentId: "a_sender", sessionId: "s_sender" },
       { title: "Nexus" },
     );
   });
 });
 
 describe("Nexus settings section routing", () => {
-  // Owner, Lens 7.2: a 'Pair' click landed on Memory & restarts because any section the view
+  // Operator, Lens 7.2: a 'Pair' click landed on Memory & restarts because any section the view
   // does not know fell back to memory. Only a missing section defaults to memory; an unknown
   // one shows a plain "not available" page instead of silently opening a different section.
   it("defaults only a missing section to memory and never maps an unknown one onto it", () => {
@@ -623,10 +623,10 @@ describe("memory in use and restart history", () => {
       { at: new Date().toISOString(), bytes: 6.8 * GB },
     ] },
     agents: [
-      { agentId: "a_alpha", name: "Alpha", state: "running", currentBytes: 2.8 * GB, peakBytes: 3.1 * GB, limitBytes: 6 * GB },
-      { agentId: "a_bravo", name: "Bravo", state: "idle", currentBytes: 0.9 * GB, peakBytes: 1.2 * GB, limitBytes: 6 * GB },
+      { agentId: "a_sender", name: "Sender", state: "running", currentBytes: 2.8 * GB, peakBytes: 3.1 * GB, limitBytes: 6 * GB },
+      { agentId: "a_implementer", name: "Implementer", state: "idle", currentBytes: 0.9 * GB, peakBytes: 1.2 * GB, limitBytes: 6 * GB },
     ],
-    restarts: [{ agentId: "a_alpha", at: new Date().toISOString(), trigger: "manual", reason: "user", actor: "Owner" }],
+    restarts: [{ agentId: "a_sender", at: new Date().toISOString(), trigger: "manual", reason: "user", actor: "Principal" }],
   };
   const withUsage = (snapshot: NexusSnapshot, reply: unknown = usage) => {
     const made = makeUi(snapshot);
@@ -656,7 +656,7 @@ describe("memory in use and restart history", () => {
     const page = screen.getByTestId("nexus-agent-memory");
     expect((await within(page).findByTestId("nexus-agent-memory-reading")).textContent).toBe("2.8 GB");
     expect(within(page).getByText("3.1 GB")).toBeTruthy();
-    expect(within(page).getByText("Restarted by Owner")).toBeTruthy();
+    expect(within(page).getByText("Restarted by Principal")).toBeTruthy();
   });
 
   it("keeps the not-available state when the Gateway refuses the memory route", async () => {

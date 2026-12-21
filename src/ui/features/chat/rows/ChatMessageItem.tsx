@@ -1,5 +1,5 @@
 // THE chat item primitive — the one composable unit every message row kind
-// builds from (Owner's ruling: its absence was the architecture gap; row kinds
+// builds from (Operator's ruling: its absence was the architecture gap; row kinds
 // were each hand-assembling byline/body/actions).
 //
 // A chat item = optional author header (blessed metadata.author shape) +

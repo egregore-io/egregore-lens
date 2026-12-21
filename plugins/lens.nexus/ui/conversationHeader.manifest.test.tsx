@@ -78,7 +78,7 @@ const THREAD_PANE = {
 } as unknown as WorkbenchPane;
 
 beforeEach(async () => {
-  // Plugin interop reaches the host through the Lens runtime contract (T-568).
+  // Plugin interop reaches the host through the Lens runtime contract.
   installLensRuntime(createTestRuntime({ plugins: { invokeInterop: (wire: string) => fake.reply(wire) } }));
   __resetPluginActivations();
   await unregisterExtension("lens.nexus");

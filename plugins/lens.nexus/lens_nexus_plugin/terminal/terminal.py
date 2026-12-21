@@ -376,12 +376,12 @@ class TerminalAttach(_DeferredReader):
             pass
 
 
-# -- subprocess-hosted terminal (per-harness policy, Owner 2026-07-11) ---------
+# -- subprocess-hosted terminal (per-harness policy) ---------
 
 #: Agent-identity env that must NOT leak into a hosted CLI: `nexus attach` is
 #: operator/self-gated, and an inherited agent key (e.g. a bus session's
 #: NEXUS_CLIENT_KEY) makes the CLI auth as that agent and get refused — bit
-#: us live 2026-07-10 probing attach as "remy".
+#: us live probing attach as "implementer".
 _AGENT_IDENTITY_ENV = ("NEXUS_CLIENT_KEY", "NEXUS_NAME", "NEXUS_AGENT", "NEXUS_PROJECT")
 
 

@@ -39,10 +39,10 @@ function nexusTarget(label: string, memberKind: "agent" | "human"): CommentDeliv
 
 describe("PageNoteReview two-section recipient & @-mention pickers", () => {
   it("keeps unassigned note at Choose recipient..., lists PM coordinator first under In this project, and enables 2-section @-mentions", async () => {
-    const analyst = projectTarget("kernel");
+    const analyst = projectTarget("keeper");
     const coordinator = projectTarget("triage");
-    const reviewer = nexusTarget("rover", "agent");
-    const operator = nexusTarget("Owner", "human");
+    const reviewer = nexusTarget("scout", "agent");
+    const operator = nexusTarget("Host", "human");
     const path = "/tmp/proj-lens/reports/bus.md";
     const source = "# Report\n\nSummary body line.";
     const port = {
@@ -89,10 +89,10 @@ describe("PageNoteReview two-section recipient & @-mention pickers", () => {
     const nexusGroup = screen.getByRole("group", { name: "Everyone on Nexus" });
     expect(
       within(projectGroup).getAllByRole("option").map((el) => el.querySelector(".lens-comments-mention-name")?.textContent),
-    ).toEqual(["@triage", "@kernel"]);
+    ).toEqual(["@triage", "@keeper"]);
     expect(
       within(nexusGroup).getAllByRole("option").map((el) => el.querySelector(".lens-comments-mention-name")?.textContent),
-    ).toEqual(["@Owner", "@rover"]);
+    ).toEqual(["@Host", "@scout"]);
     fireEvent.click(within(projectGroup).getAllByRole("option")[0]!);
     expect(recipientBtn.textContent).toContain("@triage");
 

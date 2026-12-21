@@ -1,6 +1,6 @@
 """Synthetic file ownership storage and the read-only list of a file's unsent comments.
 
-Ownership rules (per Owner's ruling):
+Ownership rules (per Operator's ruling):
 - File ownership is synthetic metadata indicating which agent should answer
   comments on a file. It lives strictly in Lens SQLite (``file_owners``), keyed
   by absolute file path, and NEVER writes to, renames, or chmods any file on disk.
@@ -12,8 +12,8 @@ Ownership rules (per Owner's ruling):
 ``comments.file_unsent_list`` enumerates every open ``local_user`` note or ask on a
 file that no recipient has accepted yet (no ``accepted_by_bus`` receipt on any of its
 recipient rows, ever): a saved comment not yet sent, or one whose every send Nexus
-refused. Sending is the renderer's plain per-recipient Nexus send (T-981, Owner 12-10);
-the T-660 durable batch verbs are gone.
+refused. Sending is the renderer's plain per-recipient Nexus send;
+the durable batch verbs are gone.
 """
 from __future__ import annotations
 
@@ -52,7 +52,7 @@ FILE_OWNER_RECIPIENT_PREFIX = "file-owner:"
 _ENDPOINT_TOKEN = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 _UNSENT_LIMIT_MAX = 200
 _LAST_WRITER_EVENT_LIMIT = 500
-# T-947 (Triage m_dceeffbc): gate automatic file-owner auto-pick OFF until the
+# (Manager m_dceeffbc): gate automatic file-owner auto-pick OFF until the
 # exact-identity matching follow-up slice lands; manual owner picking stays on.
 _AUTO_PICK_LAST_WRITER_ENABLED = False
 _WRITE_TOOL_NAMES = frozenset({
@@ -144,8 +144,8 @@ def _read_page_author(path: str) -> str | None:
 
 
 def _owner_from_handle(handle: str) -> CommentFileOwner:
-    if handle.lower() == "earl":
-        return CommentFileOwner(kind="human", id="earl", label="Earl", recipient=None)
+    if handle.lower() == "operator":
+        return CommentFileOwner(kind="human", id="operator", label="Operator", recipient=None)
     return CommentFileOwner(kind="agent", id=handle, label=handle, recipient=None)
 
 

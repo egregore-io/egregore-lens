@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /**
- * T-1170 audit step 1, defect 1 (D4): profile, agent, scaffold, instruction,
+ * audit step 1, defect 1 (D4): profile, agent, scaffold, instruction,
  * agent-setting and display-shape changes arrive on Lens core's lanes
  * (lens.core/settings, lens.core/sessions) and become the window events that
  * `subscribe(channel)` / `useSubscribe(channel)` listen to. Before, those
@@ -22,6 +22,7 @@ import {
   LENS_COMMENT_THREADS_REFRESH_EVENT,
   LENS_NEEDS_YOU_NOTIFY_EVENT,
   LENS_NEEDS_YOU_REFRESH_EVENT,
+  LENS_PROJECTS_NEEDS_BADGE_EVENT,
 } from "@/lib/protocol";
 import {
   CHANNEL_WINDOW_EVENTS,
@@ -258,6 +259,46 @@ describe("core notice lanes -> window events", () => {
       stop();
       window.removeEventListener(LENS_NEEDS_YOU_REFRESH_EVENT, onRefresh);
       window.removeEventListener(LENS_NEEDS_YOU_NOTIFY_EVENT, onNotify);
+    }
+  });
+
+  it("routes needs_badge.changed to LENS_PROJECTS_NEEDS_BADGE_EVENT without triggering needs-you queue refetches", async () => {
+    const handlers: Record<string, Handler> = {};
+    const gaps: Record<string, (reason: string) => void> = {};
+    const close = vi.fn();
+    subscribeLane.mockImplementation(async (lane: string, handler: Handler, options: { pluginId: string; onGap: (r: string) => void }) => {
+      handlers[lane] = handler;
+      gaps[lane] = options.onGap;
+      return { channelId: lane, ack: { ok: true }, close };
+    });
+    const refreshes: unknown[] = [];
+    const notifies: unknown[] = [];
+    const badges: unknown[] = [];
+    const onRefresh = (event: Event) => refreshes.push((event as CustomEvent).detail);
+    const onNotify = (event: Event) => notifies.push((event as CustomEvent).detail);
+    const onBadge = (event: Event) => badges.push((event as CustomEvent).detail);
+    window.addEventListener(LENS_NEEDS_YOU_REFRESH_EVENT, onRefresh);
+    window.addEventListener(LENS_NEEDS_YOU_NOTIFY_EVENT, onNotify);
+    window.addEventListener(LENS_PROJECTS_NEEDS_BADGE_EVENT, onBadge);
+    const stop = subscribeCoreNoticeLanes();
+    try {
+      await flush();
+      const badgePayload = { id: "projects", count: 4, decisions: 1, tickets: 3, revision: 7 };
+      handlers[NEEDS_YOU_LANE]({ type: "needs_badge.changed", seq: 1, payload: badgePayload });
+      expect(badges).toEqual([badgePayload]);
+      expect(refreshes).toEqual([]);
+      expect(notifies).toEqual([]);
+
+      badges.length = 0;
+      refreshes.length = 0;
+      gaps[NEEDS_YOU_LANE]("reset");
+      expect(badges).toEqual([{ resync: true, reason: "reset" }]);
+      expect(refreshes).toEqual([{ resync: true, reason: "reset" }]);
+    } finally {
+      stop();
+      window.removeEventListener(LENS_NEEDS_YOU_REFRESH_EVENT, onRefresh);
+      window.removeEventListener(LENS_NEEDS_YOU_NOTIFY_EVENT, onNotify);
+      window.removeEventListener(LENS_PROJECTS_NEEDS_BADGE_EVENT, onBadge);
     }
   });
 });

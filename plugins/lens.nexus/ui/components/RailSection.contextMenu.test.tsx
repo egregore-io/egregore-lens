@@ -24,9 +24,9 @@ const snapshot: NexusSnapshot = {
   threads: [],
   members: [
     {
-      agentId: "a_dexter",
-      name: "dexter",
-      sessionId: "s_dexter0001",
+      agentId: "a_drafter",
+      name: "drafter",
+      sessionId: "s_drafter0001",
       agent: "codex",
       role: "review",
       presence: "online",
@@ -74,7 +74,7 @@ function makeUi({
 }
 
 function agentButton() {
-  return screen.getByRole("button", { name: /dexter/i });
+  return screen.getByRole("button", { name: /drafter/i });
 }
 
 async function chooseRename() {
@@ -86,7 +86,7 @@ async function chooseRename() {
 describe("Nexus agent context actions", () => {
   it("reserves a phone hold for the exact live sheet, leaving one tap and the More menu independent", async () => {
     const gatewayUrl = "https://example.test";
-    const scope = { gatewayUrl, sessionId: "s_dexter0001", agentId: "a_dexter" };
+    const scope = { gatewayUrl, sessionId: "s_drafter0001", agentId: "a_drafter" };
     const open = vi.fn();
     function Lane({ epoch, node }: { epoch: number; node?: string }) {
       useAgentSheetIntent({ ...scope, node }, epoch, open);
@@ -121,7 +121,7 @@ describe("Nexus agent context actions", () => {
       act(() => vi.advanceTimersByTime(800));
       fireEvent.pointerUp(row);
       fireEvent.click(row);
-      expect(openAgentSession).toHaveBeenCalledExactlyOnceWith("dexter", scope);
+      expect(openAgentSession).toHaveBeenCalledExactlyOnceWith("drafter", scope);
       const lane = render(<Lane epoch={2} />);
       lane.rerender(<Lane epoch={3} node="remote" />);
       expect(open).not.toHaveBeenCalled();
@@ -176,12 +176,12 @@ describe("Nexus agent context actions", () => {
     render(<Rail />);
 
     await chooseRename();
-    const input = screen.getByRole("textbox", { name: "Rename dexter" });
+    const input = screen.getByRole("textbox", { name: "Rename drafter" });
     fireEvent.change(input, { target: { value: "apollo" } });
     fireEvent.keyDown(input, { key: "Enter" });
 
     await vi.waitFor(() => {
-      expect(renameAgent).toHaveBeenCalledWith("a_dexter", "dexter", "apollo");
+      expect(renameAgent).toHaveBeenCalledWith("a_drafter", "drafter", "apollo");
     });
   });
 
@@ -194,14 +194,14 @@ describe("Nexus agent context actions", () => {
     render(<Rail />);
 
     await chooseRename();
-    const input = screen.getByRole("textbox", { name: "Rename dexter" });
+    const input = screen.getByRole("textbox", { name: "Rename drafter" });
     fireEvent.change(input, { target: { value: "apollo" } });
     fireEvent.keyDown(input, { key: "Enter" });
 
     expect((await screen.findByRole("alert")).textContent).toContain(
       "name already bound",
     );
-    expect(screen.getByRole("textbox", { name: "Rename dexter" })).toBeTruthy();
+    expect(screen.getByRole("textbox", { name: "Rename drafter" })).toBeTruthy();
   });
 
   it("cancels inline rename with Escape", async () => {
@@ -210,12 +210,12 @@ describe("Nexus agent context actions", () => {
     render(<Rail />);
 
     await chooseRename();
-    const input = screen.getByRole("textbox", { name: "Rename dexter" });
+    const input = screen.getByRole("textbox", { name: "Rename drafter" });
     fireEvent.change(input, { target: { value: "apollo" } });
     fireEvent.keyDown(input, { key: "Escape" });
 
     expect(renameAgent).not.toHaveBeenCalled();
-    expect(screen.queryByRole("textbox", { name: "Rename dexter" })).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "Rename drafter" })).toBeNull();
     expect(agentButton()).toBeTruthy();
   });
 
@@ -230,11 +230,11 @@ describe("Nexus agent context actions", () => {
     );
     expect(killAgent).not.toHaveBeenCalled();
     expect(
-      screen.getByRole("dialog", { name: "Kill dexter's runtime?" }),
+      screen.getByRole("dialog", { name: "Kill drafter's runtime?" }),
     ).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Kill runtime" }));
 
-    await vi.waitFor(() => expect(killAgent).toHaveBeenCalledWith("a_dexter"));
+    await vi.waitFor(() => expect(killAgent).toHaveBeenCalledWith("a_drafter"));
     expect(openAgentSession).not.toHaveBeenCalled();
   });
 
@@ -272,7 +272,7 @@ describe("Nexus agent context actions", () => {
       await screen.findByRole("menuitem", { name: "Delete agent…" }),
     );
     expect(deleteAgent).not.toHaveBeenCalled();
-    expect(screen.getByRole("dialog", { name: "Delete dexter?" })).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "Delete drafter?" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(deleteAgent).not.toHaveBeenCalled();
 
@@ -283,7 +283,7 @@ describe("Nexus agent context actions", () => {
     fireEvent.click(screen.getByRole("button", { name: "Delete agent" }));
 
     await vi.waitFor(() =>
-      expect(deleteAgent).toHaveBeenCalledWith("a_dexter", "dexter"),
+      expect(deleteAgent).toHaveBeenCalledWith("a_drafter", "drafter"),
     );
   });
 
@@ -301,7 +301,7 @@ describe("Nexus agent context actions", () => {
 
     expect(await screen.findByText(/runtime is locked/)).toBeTruthy();
     expect(
-      screen.getByRole("dialog", { name: "Kill dexter's runtime?" }),
+      screen.getByRole("dialog", { name: "Kill drafter's runtime?" }),
     ).toBeTruthy();
   });
 
@@ -319,7 +319,7 @@ describe("Nexus agent context actions", () => {
               connected: true,
               gatewayUrl: "http://g",
               writeAuthenticated: true,
-              localOperatorName: "owner",
+              localOperatorName: "principal",
               localOperatorProject: "default",
               sourceGeneration,
             };
@@ -361,7 +361,7 @@ describe("Nexus agent context actions", () => {
     fireEvent.click(
       await screen.findByRole("menuitem", { name: "Delete agent…" }),
     );
-    expect(screen.getByRole("dialog", { name: "Delete dexter?" })).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "Delete drafter?" })).toBeTruthy();
     const confirmBtn = screen.getByRole("button", { name: "Delete agent" });
 
     // Simulate a same-Gateway explicit sign-in rotating sourceGeneration with
@@ -377,7 +377,7 @@ describe("Nexus agent context actions", () => {
     expect(deleteAgent).not.toHaveBeenCalled();
     expect(deleteAgentConfirmed).not.toHaveBeenCalled();
     await vi.waitFor(() => {
-      expect(screen.queryByRole("dialog", { name: "Delete dexter?" })).toBeNull();
+      expect(screen.queryByRole("dialog", { name: "Delete drafter?" })).toBeNull();
     });
   });
 
@@ -398,7 +398,7 @@ describe("Nexus agent context actions", () => {
     const reviewerOption = await screen.findByRole("menuitem", { name: "Reviewer" });
     fireEvent.click(reviewerOption);
     await vi.waitFor(() => {
-      expect(setAgentJobRole).toHaveBeenCalledWith("a_dexter", "reviewer", undefined);
+      expect(setAgentJobRole).toHaveBeenCalledWith("a_drafter", "reviewer", undefined);
     });
   });
 
@@ -409,8 +409,8 @@ describe("Nexus agent context actions", () => {
       members: [
         {
           agentId: undefined,
-          name: "dexter",
-          sessionId: "s_dexter0001",
+          name: "drafter",
+          sessionId: "s_drafter0001",
           agent: "codex",
           role: "review",
           presence: "online",

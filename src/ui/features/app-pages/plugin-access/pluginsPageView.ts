@@ -5,10 +5,10 @@ import {
   requestWorkbenchViewDeactivation,
 } from "@/ui/workbench/routing";
 
-/** T-1771: plugin access lives on the Plugins marketplace page (app page "extensions"). */
+/** plugin access lives on the Plugins marketplace page (app page "extensions"). */
 export const PLUGINS_PAGE_VIEW: ViewRef = { kind: "app-page", page: "extensions" };
 
-/** Settings > Plugins page id before T-1771; old links to it redirect to the Plugins page. */
+/** Settings > Plugins page id before; old links to it redirect to the Plugins page. */
 export const LEGACY_PLUGINS_SETTINGS_PAGE = "plugins";
 
 /** Whether the Plugins page is already the main view (a review then needs no Back target). */

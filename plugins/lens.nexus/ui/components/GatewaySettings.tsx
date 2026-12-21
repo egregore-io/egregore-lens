@@ -1,4 +1,4 @@
-// Settings · Gateway connection (v5): where Lens connects, a test that does
+// Settings · Gateway connection: where Lens connects, a test that does
 // not save, and the related connection pages.
 import { AccessLead, NodeDiagram, InsetBox } from "./access/AccessKit";
 import { FormField } from "@/ui/design/patterns/forms";

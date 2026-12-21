@@ -1,7 +1,11 @@
 // @vitest-environment jsdom
-import { act, fireEvent, render, screen } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { buildSessionWedgeEvidence, WedgeCheckStrip } from "./components/WedgeCheckStrip";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  buildSessionWedgeEvidence,
+  SessionWedgeCheckBand,
+  WedgeCheckStrip,
+} from "./components/WedgeCheckStrip";
 import {
   _resetAttachedTerminalSnapshotsForTest,
   createNexusTerminalProvider,
@@ -14,6 +18,7 @@ import {
 import {
   evaluateHarnessWedgeCheck,
   resolveWedgeHarnessKind,
+  type AgentDoctorSnapshot,
   type WedgeEvidence,
 } from "./wedgeCheck";
 
@@ -45,6 +50,10 @@ function baseEvidence(overrides: Partial<WedgeEvidence> = {}): WedgeEvidence {
 describe("per-harness wedge checks in Lens Nexus plugin", () => {
   beforeEach(() => {
     _resetAttachedTerminalSnapshotsForTest();
+  });
+
+  afterEach(() => {
+    cleanup();
   });
 
   it("1. Silence alone NEVER labels any of the 7 harnesses as wedged (shows plain facts only)", () => {
@@ -123,7 +132,7 @@ describe("per-harness wedge checks in Lens Nexus plugin", () => {
         oldestPendingQueueAgeSecs: 120,
         terminal: {
           attached: true,
-          attachId: "att_rover",
+          attachId: "att_scout",
           screenTail: "Queued (2) · Press Enter to send",
           lastOutputAtMs: NOW_MS - 180_000,
           deliveryHeld: false,
@@ -311,14 +320,14 @@ describe("per-harness wedge checks in Lens Nexus plugin", () => {
     });
 
     // Before any terminal attaches: returns { attached: false } with ZERO terminal_attach IPC calls!
-    expect(readAttachedTerminalScreenSnapshot("s_rover")).toEqual({ attached: false });
+    expect(readAttachedTerminalScreenSnapshot("s_scout")).toEqual({ attached: false });
     expect(invoke).not.toHaveBeenCalled();
-    expect(await redrawAttachedTerminal("s_rover")).toBe(false);
-    expect(await sendAttachedTerminalKey("s_rover", "\r")).toBe(false);
+    expect(await redrawAttachedTerminal("s_scout")).toBe(false);
+    expect(await sendAttachedTerminalKey("s_scout", "\r")).toBe(false);
     expect(invoke).not.toHaveBeenCalled();
 
     // Once user attaches a terminal, passive screen buffer tracks ANSI-stripped tail bounded to 4096 chars.
-    const endpointId = `session:${JSON.stringify(["http://127.0.0.1:4100", "a_rover", "s_rover"])}`;
+    const endpointId = `session:${JSON.stringify(["http://127.0.0.1:4100", "a_scout", "s_scout"])}`;
     const conn = await provider.connect({ providerId: "nexus", endpointId });
     emitTerminal({ attachId: "att_1", seq: 1, kind: "resize", cols: 120, rows: 40 });
     const noisyAnsi = `\x1b[32m${"A".repeat(5000)}\x1b[0m\r\nQueued (1) · Press Enter to send`;
@@ -329,7 +338,11 @@ describe("per-harness wedge checks in Lens Nexus plugin", () => {
       chunk: btoa(noisyAnsi),
     });
 
-    const snap = readAttachedTerminalScreenSnapshot("s_rover");
+    await waitFor(() => {
+      const s = readAttachedTerminalScreenSnapshot("s_scout");
+      expect(s.attached && s.screenTail.includes("Queued (1)")).toBe(true);
+    });
+    const snap = readAttachedTerminalScreenSnapshot("s_scout");
     expect(snap.attached).toBe(true);
     if (snap.attached) {
       expect(snap.screenTail.length).toBeLessThanOrEqual(4096);
@@ -340,8 +353,8 @@ describe("per-harness wedge checks in Lens Nexus plugin", () => {
     }
 
     // Operator-clicked redraw + Enter nudge operate on the existing attachment without re-attaching.
-    expect(await redrawAttachedTerminal("s_rover", { sendCtrlL: true })).toBe(true);
-    expect(await sendAttachedTerminalKey("s_rover", "\r")).toBe(true);
+    expect(await redrawAttachedTerminal("s_scout", { sendCtrlL: true })).toBe(true);
+    expect(await sendAttachedTerminalKey("s_scout", "\r")).toBe(true);
     expect(invoke).toHaveBeenCalledWith("terminal_resize", { attachId: "att_1", cols: 119, rows: 40 });
     expect(invoke).toHaveBeenCalledWith("terminal_resize", { attachId: "att_1", cols: 120, rows: 40 });
     expect(invoke).toHaveBeenCalledWith("terminal_input", { attachId: "att_1", data: btoa("\x0c") });
@@ -349,7 +362,7 @@ describe("per-harness wedge checks in Lens Nexus plugin", () => {
 
     // Closing detaches cleanly and restores { attached: false }.
     conn.close();
-    expect(readAttachedTerminalScreenSnapshot("s_rover")).toEqual({ attached: false });
+    expect(readAttachedTerminalScreenSnapshot("s_scout")).toEqual({ attached: false });
     expect(stripAnsiForScreenTail("\x1b]0;Title\x07\x1b[1mHello\x1b[0m")).toBe("Hello");
   });
 
@@ -570,5 +583,327 @@ describe("per-harness wedge checks in Lens Nexus plugin", () => {
       expect(emptyAfterAttach.facts).toContain("terminal: attached (awaiting output)");
       expect(emptyAfterAttach.headline.toLowerCase()).not.toContain("wedged");
     }
+  });
+
+  it("9. healthy live agent.doctor suppresses false 'No output for 84h' and stale client 'queued: 3' on an agy ACP agent", () => {
+    expect(resolveWedgeHarnessKind("agy", "acp")).toBe("agy_acp");
+    const healthyDoctor: AgentDoctorSnapshot = {
+      sessionId: "s_runner",
+      agentId: "a_runner",
+      name: "runner",
+      harness: "agy",
+      transport: "acp",
+      healthy: true,
+      registryActive: true,
+      registryPresence: "busy",
+      observedPidAlive: true,
+      backendBound: true,
+      acpLive: true,
+      acpPhase: "Ready",
+      activeTurn: true,
+      inputHealth: "healthy",
+      promptReadiness: "ready",
+      promptReady: true,
+      quotaExhausted: false,
+      pendingDeliveries: 0,
+      injectingDeliveries: 0,
+      deliveryStalled: false,
+      discrepancies: [],
+    };
+    const staleCommands = new Map([
+      ["c1", { commandId: "c1", state: "queued", createdAt: NOW_MS - 300_000 } as never],
+      ["c2", { commandId: "c2", state: "queued", createdAt: NOW_MS - 240_000 } as never],
+      ["c3", { commandId: "c3", state: "queued", createdAt: NOW_MS - 180_000 } as never],
+    ]);
+    const evidence = buildSessionWedgeEvidence({
+      sessionId: "s_runner",
+      laneMember: { agent: "agy", presence: "busy", backgroundTasks: 0 },
+      runtime: {
+        harness: "agy",
+        transport: "acp",
+        presence: "busy",
+        active: true,
+        startedAt: NOW_MS - 84 * 3600 * 1000, // 84 hours ago!
+      },
+      streamSnapshot: {
+        rows: new Map(),
+        queueCommands: staleCommands,
+        deliveryEvents: new Map(),
+      },
+      liveSubagentsCount: 0,
+      pendingHitlCount: 0,
+      terminalSnapshot: NOT_ATTACHED,
+      nowMs: NOW_MS,
+      doctor: healthyDoctor,
+    });
+    expect(evidence).not.toBeNull();
+    expect(evaluateHarnessWedgeCheck(evidence!)).toEqual({ kind: "active" });
+  });
+
+  it("10. unhealthy live agent.doctor maps real discrepancies accurately (and never uses stale client queue or PTY terminal actions for agy ACP)", () => {
+    const stalledDoctor: AgentDoctorSnapshot = {
+      sessionId: "s_runner",
+      harness: "agy",
+      transport: "acp",
+      healthy: false,
+      registryActive: true,
+      registryPresence: "busy",
+      observedPidAlive: true,
+      acpLive: true,
+      acpPhase: "Ready",
+      activeTurn: false,
+      inputHealth: "healthy",
+      promptReadiness: "ready",
+      promptReady: true,
+      pendingDeliveries: 2,
+      injectingDeliveries: 0,
+      oldestPendingAgeMs: 95_000,
+      deliveryStalled: true,
+      discrepancies: ["delivery_stalled"],
+    };
+    const stalled = evaluateHarnessWedgeCheck(
+      baseEvidence({
+        harness: "agy",
+        transport: "acp",
+        lastActivityAtMs: NOW_MS - 84 * 3600 * 1000,
+        pendingQueueCount: 99, // stale client count must be overridden by doctor's live 2!
+        doctor: stalledDoctor,
+      }),
+    );
+    expect(stalled.kind).toBe("confirmed_wedged");
+    if (stalled.kind === "confirmed_wedged") {
+      expect(stalled.harnessKind).toBe("agy_acp");
+      expect(stalled.reason).toContain("Message delivery stalled (2 queued)");
+      expect(stalled.facts).toContain("queued: 2 (oldest 1 min)");
+      expect(stalled.facts).toContain("transport: headless ACP");
+      expect(stalled.facts).not.toContain("terminal: not attached");
+      expect(stalled.facts.join(" ")).not.toContain("84h");
+      expect(stalled.actions.map((a) => a.id)).toEqual(["reconcile_queue", "interrupt", "resume"]);
+    }
+
+    // Unknown prompt readiness stays plain_fact (never over-claims Wedged).
+    const unknownPrompt = evaluateHarnessWedgeCheck(
+      baseEvidence({
+        harness: "agy",
+        transport: "acp",
+        doctor: {
+          ...stalledDoctor,
+          pendingDeliveries: 0,
+          deliveryStalled: false,
+          promptReady: false,
+          promptReadiness: "unknown:screen_unreadable",
+          discrepancies: ["prompt_readiness_unknown:screen_unreadable"],
+        },
+      }),
+    );
+    expect(unknownPrompt.kind).toBe("plain_fact");
+    if (unknownPrompt.kind === "plain_fact") {
+      expect(unknownPrompt.facts).toContain("doctor: prompt_readiness_unknown:screen_unreadable");
+    }
+
+    // Dead ACP backend confirms wedged with Resume action.
+    const deadAcp = evaluateHarnessWedgeCheck(
+      baseEvidence({
+        harness: "agy",
+        transport: "acp",
+        doctor: {
+          ...stalledDoctor,
+          observedPidAlive: false,
+          acpLive: false,
+          inputHealth: "dead",
+          pendingDeliveries: 0,
+          deliveryStalled: false,
+          discrepancies: ["active_with_dead_backend"],
+        },
+      }),
+    );
+    expect(deadAcp.kind).toBe("confirmed_wedged");
+    if (deadAcp.kind === "confirmed_wedged") {
+      expect(deadAcp.actions.map((a) => a.id)).toEqual(["resume"]);
+    }
+  });
+
+  it("11. modelReport telemetry observedAt counts as real activity when doctor is unavailable (remote agent), while lastHeartbeat stays ignored", () => {
+    const withFreshTelemetry = buildSessionWedgeEvidence({
+      sessionId: "s_remote_runner",
+      laneMember: { agent: "agy", presence: "busy", backgroundTasks: 0 },
+      runtime: {
+        harness: "agy",
+        transport: "acp",
+        presence: "busy",
+        active: true,
+        startedAt: NOW_MS - 84 * 3600 * 1000,
+        lastHeartbeat: NOW_MS - 5_000,
+        modelReport: {
+          telemetry: {
+            context: {
+              observation: {
+                metadata: { observedAt: NOW_MS - 10_000 },
+              },
+            },
+          },
+        },
+      },
+      streamSnapshot: { rows: new Map(), queueCommands: new Map(), deliveryEvents: new Map() },
+      liveSubagentsCount: 0,
+      pendingHitlCount: 0,
+      terminalSnapshot: NOT_ATTACHED,
+      nowMs: NOW_MS,
+      doctor: null,
+    });
+    expect(withFreshTelemetry?.lastActivityAtMs).toBe(NOW_MS - 10_000);
+    expect(evaluateHarnessWedgeCheck(withFreshTelemetry!)).toEqual({ kind: "active" });
+  });
+
+  it("12. SessionWedgeCheckBand queries agent_doctor event-driven (zero polling), suppresses false banner while healthy, and surfaces live doctor faults", async () => {
+    let doctorResponse: Record<string, unknown> = {
+      available: true,
+      checkedAtMs: NOW_MS,
+      healthy: true,
+      agent: {
+        sessionId: "s_runner_live",
+        agentId: "a_runner",
+        name: "runner",
+        harness: "agy",
+        transport: "acp",
+        healthy: true,
+        registryActive: true,
+        registryPresence: "busy",
+        observedPidAlive: true,
+        backendBound: true,
+        acpLive: true,
+        acpPhase: "Ready",
+        activeTurn: true,
+        inputHealth: "healthy",
+        promptReadiness: "ready",
+        promptReady: true,
+        pendingDeliveries: 0,
+        injectingDeliveries: 0,
+        deliveryStalled: false,
+        discrepancies: [],
+      },
+    };
+    const invoke = vi.fn(async (verb: string) => {
+      if (verb === "agent_doctor") return doctorResponse;
+      return { ok: true };
+    });
+    const fakeUi = {
+      ctx: { backend: { invoke } },
+      refreshQueueProjection: vi.fn(async () => {}),
+      createSessionMessageId: () => "cm_1",
+      interruptSession: vi.fn(async () => {}),
+      runAgentLifecycleAction: vi.fn(async () => {}),
+    } as never;
+
+    const staleStream = {
+      rows: new Map(),
+      queueCommands: new Map([
+        ["q1", { commandId: "q1", state: "queued", createdAt: NOW_MS - 400_000 } as never],
+      ]),
+      deliveryEvents: new Map(),
+      turnActive: true,
+    } as never;
+
+    const view = render(
+      <SessionWedgeCheckBand
+        ui={fakeUi}
+        target="runner"
+        sessionAuthority={{
+          agentId: "a_runner",
+          sessionId: "s_runner_live",
+          gatewayUrl: "http://127.0.0.1:4100",
+        }}
+        laneMember={{
+          agentId: "a_runner",
+          name: "runner",
+          sessionId: "s_runner_live",
+          agent: "agy",
+          presence: "busy",
+        } as never}
+        runtime={{
+          harness: "agy",
+          transport: "acp",
+          presence: "busy",
+          active: true,
+          startedAt: NOW_MS - 84 * 3600 * 1000,
+        }}
+        streamSnapshot={staleStream}
+        liveSubagentsCount={0}
+        pendingHitlCount={0}
+        active={true}
+      />,
+    );
+
+    await waitFor(() => expect(invoke).toHaveBeenCalledTimes(1));
+    expect(invoke).toHaveBeenCalledWith(
+      "agent_doctor",
+      { sessionId: "s_runner_live", agentId: "a_runner", expectedGatewayUrl: "http://127.0.0.1:4100" },
+      { read: true },
+    );
+    // Zero false "No output for 84h" banner while healthy!
+    expect(screen.queryByTestId("wedge-check-strip")).toBeNull();
+
+    // When a pushed runtime state change lands and doctor reports an actual fault, banner appears with live truth.
+    doctorResponse = {
+      available: true,
+      checkedAtMs: NOW_MS + 5_000,
+      healthy: false,
+      agent: {
+        sessionId: "s_runner_live",
+        agentId: "a_runner",
+        name: "runner",
+        harness: "agy",
+        transport: "acp",
+        healthy: false,
+        registryActive: true,
+        registryPresence: "not_responding",
+        observedPidAlive: true,
+        acpLive: true,
+        acpPhase: "Ready",
+        activeTurn: false,
+        inputHealth: "unresponsive:socket_closed",
+        promptReadiness: "not_ready:socket_closed",
+        promptReady: false,
+        pendingDeliveries: 1,
+        injectingDeliveries: 0,
+        oldestPendingAgeMs: 75_000,
+        deliveryStalled: true,
+        discrepancies: ["input_unresponsive:socket_closed", "delivery_stalled"],
+      },
+    };
+    view.rerender(
+      <SessionWedgeCheckBand
+        ui={fakeUi}
+        target="runner"
+        sessionAuthority={{
+          agentId: "a_runner",
+          sessionId: "s_runner_live",
+          gatewayUrl: "http://127.0.0.1:4100",
+        }}
+        laneMember={{
+          agentId: "a_runner",
+          name: "runner",
+          sessionId: "s_runner_live",
+          agent: "agy",
+          presence: "not_responding",
+        } as never}
+        runtime={{
+          harness: "agy",
+          transport: "acp",
+          presence: "not_responding",
+          active: true,
+          startedAt: NOW_MS - 84 * 3600 * 1000,
+        }}
+        streamSnapshot={staleStream}
+        liveSubagentsCount={0}
+        pendingHitlCount={0}
+        active={true}
+      />,
+    );
+
+    await waitFor(() => expect(screen.getByTestId("wedge-check-strip")).toBeTruthy());
+    expect(screen.getByTestId("wedge-check-strip").getAttribute("data-verdict")).toBe("confirmed_wedged");
+    expect(screen.getByTestId("wedge-check-strip").textContent).toContain("Message delivery stalled (1 queued)");
+    expect(screen.getByTestId("wedge-check-strip").textContent).not.toContain("84h");
   });
 });

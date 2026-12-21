@@ -1,5 +1,5 @@
 @layer lens-features {
-  /* --- Nerve Center tab (v23 C-004) ---------------------------------- */
+  /* --- Nerve Center tab (C-004) ---------------------------------- */
 
   .lens-nerve-tab {
     display: flex;
@@ -56,7 +56,7 @@
     border-bottom: 1px solid var(--lens-border-subtle);
   }
 
-  /* --- Overview's Metrics section (ruling 8, v27) -------------------- */
+  /* --- Overview's Metrics section (ruling 8) -------------------- */
 
   .lens-projects-metrics-section {
     border: 1px solid var(--lens-border-subtle);
@@ -129,7 +129,7 @@
     }
   }
 
-  /* --- Overview at a glance, v27 order (C-011 to C-014) --------------- */
+  /* --- Overview at a glance, order (C-011 to C-014) --------------- */
 
   .lens-glance-page {
     display: grid;
@@ -457,7 +457,7 @@
     font-size: var(--lens-text-xs);
   }
 
-  /* --- Threads tab (v27 C-010) ------------------------------------- */
+  /* --- Threads tab (C-010) ------------------------------------- */
 
   .lens-threads-tab {
     display: grid;

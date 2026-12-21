@@ -11,7 +11,7 @@
   --lens-rail-primary-bg: #ffffff;
   --lens-rail-primary-ink: #0a0a0a;
   --lens-row-selected: color-mix(in srgb, #82a6e8 10%, transparent);
-  /* Idle session-dot ring rides the lane color (Owner: per-theme dots). */
+  /* Idle session-dot ring rides the lane color (Operator: per-theme dots). */
   --lens-rail-dot: color-mix(in srgb, #82a6e8 55%, transparent);
 
   /* Nocturne finalist palette — the wire's cool-spectrum 12-role map. */

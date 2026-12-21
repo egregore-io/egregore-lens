@@ -52,11 +52,11 @@ type Submission = {
   anchors: readonly string[];
   status: NonNullable<NexusConversationRow["outgoingStatus"]>;
   waitingState?: "busy" | "compacting" | "harness_queued";
-  /** True once Nexus proved the prompt entered the harness's own TUI queue (T-1897). */
+  /** True once Nexus proved the prompt entered the harness's own TUI queue. */
   harnessQueued?: boolean;
-  /** Set when a runtime restart discarded an unsettled/harness-queued item (T-1897). */
+  /** Set when a runtime restart discarded an unsettled/harness-queued item. */
   restartedFromSessionId?: string;
-  /** True once a newer live assistant/agent output arrived in this lane after send (T-1651). */
+  /** True once a newer live assistant/agent output arrived in this lane after send. */
   liveReplyObserved?: boolean;
   tier?: OutgoingDeliveryTier;
   reason?: string;
@@ -67,9 +67,9 @@ type Submission = {
   settleTimer?: ReturnType<typeof setTimeout>;
   /** Only an explicit pre-dispatch or post-send failure allows this action. */
   retry?: (clientId: string) => Promise<void>;
-  /** Explicit post-restart one-click Resend callback targeting the current live session (T-1897). */
+  /** Explicit post-restart one-click Resend callback targeting the current live session. */
   retryAfterRestart?: (clientId: string) => Promise<void>;
-  /** T-1840 pre-retry delivery guard: checks Nexus delivery status, live transcript, and PACT by clientMessageId. */
+  /** pre-retry delivery guard: checks Nexus delivery status, live transcript, and PACT by clientMessageId. */
   checkDelivered?: (
     clientMessageIds: readonly string[],
     context?: OutgoingDeliveryCheckContext,
@@ -235,7 +235,7 @@ export class SessionOutgoingRows {
     row.settleTimer = setTimeout(() => {
       row.settleTimer = undefined;
       if (row.status !== "sent" || row.liveReplyObserved || row.harnessQueued) return;
-      // T-1594: while the agent is actively compacting or busy on a turn,
+      // while the agent is actively compacting or busy on a turn,
       // PACT cannot record the queued prompt yet — defer the watchdog and
       // show a neutral waiting state instead of falsely failing the message.
       let activity: "idle" | "busy" | "compacting" = "idle";
@@ -411,7 +411,7 @@ export class SessionOutgoingRows {
     return false;
   }
 
-  /** Explicitly dismiss a failed or unconfirmed local outgoing bubble (T-1595). */
+  /** Explicitly dismiss a failed or unconfirmed local outgoing bubble. */
   dismiss(lane: string, rowId: string): boolean {
     for (const [key, item] of this.rows.entries()) {
       if (
@@ -493,7 +493,7 @@ export class SessionOutgoingRows {
     }
   }
 
-  /** Repair a local outgoing row whose delivery was already proven elsewhere (T-1840). */
+  /** Repair a local outgoing row whose delivery was already proven elsewhere. */
   repairDelivered(
     lane: string,
     clientMessageId: string,
@@ -507,7 +507,7 @@ export class SessionOutgoingRows {
     return true;
   }
 
-  /** T-1897 Section 11 #5: items admitted into a harness's own queue are lost when
+  /** Section 11 #5: items admitted into a harness's own queue are lost when
    * the runtime restarts. Mark matching pre-restart rows failed with one-click Resend
    * and never auto-redeliver or touch newer sends created after the restart. */
   markRuntimeRestarted(
@@ -583,10 +583,10 @@ export class SessionOutgoingRows {
     this.clearTimer(row);
     this.change();
     try {
-      // T-1840 pre-retry delivery guard: before resending, verify by clientMessageId
+      // pre-retry delivery guard: before resending, verify by clientMessageId
       // (current and any retired prior attempts) whether Nexus delivery status,
       // live transcript, in-flight queue, or PACT already recorded it.
-      // Skip checking the dead pre-restart session when explicitly resending after restart (T-1897).
+      // Skip checking the dead pre-restart session when explicitly resending after restart.
       if (!isRestartedRetry && row.checkDelivered) {
         const candidateIds = [row.clientMessageId, ...row.retiredClients];
         let proof: OutgoingDeliveryCheckResult = { delivered: false };
@@ -670,7 +670,7 @@ export class SessionOutgoingRows {
         }
         const role = (row.role ?? "").trim().toLowerCase();
         // Track live assistant/agent/tool outputs so a sent message does not stay
-        // stuck on "Waiting for agent…" after the live runtime has already replied (T-1651).
+        // stuck on "Waiting for agent…" after the live runtime has already replied.
         if (
           (role === "assistant" || role === "agent" || role === "tool") &&
           ((typeof row.text === "string" && row.text.trim().length > 0) || Boolean(row.tool)) &&
@@ -721,7 +721,7 @@ export class SessionOutgoingRows {
           continue;
         }
 
-        // T-1786 / T-1897: One unified Nexus delivery-confirmation rule across all adapters.
+        // One unified Nexus delivery-confirmation rule across all adapters.
         // Exact clientMessageId confirmations always settle immediately; unkeyed session-wide
         // `__turn_latest__` failures only apply when the command is not still queued/dispatching.
         const isPendingDispatch =
@@ -822,9 +822,9 @@ export class SessionOutgoingRows {
           }
         }
 
-        // T-1625: Do NOT fail a `sent` message immediately when `turnEndRevision`
+        // Do NOT fail a `sent` message immediately when `turnEndRevision`
         // advances. PACT recording is the final authority; the 30s settle watchdog
-        // (with T-1594 busy/compacting deferral) remains the bounded fallback.
+        // (with busy/compacting deferral) remains the bounded fallback.
 
         const confirmed = isNexusDeliveryConfirmed(exactEvent);
         const uncertain = !confirmed && !row.harnessQueued && Boolean(exact?.deliveryEvidence);
@@ -855,7 +855,7 @@ export class SessionOutgoingRows {
           changed = true;
         }
 
-        // T-1651: if the live runtime has already delivered a post-send assistant/agent
+        // if the live runtime has already delivered a post-send assistant/agent
         // reply in this lane (not one of the pre-send anchor rows), clear any stale
         // "Waiting for agent…" indicator and suppress the 30s failure timeout while
         // still letting PACT promote the row to `in_context` once recording catches up.
@@ -901,7 +901,7 @@ export class SessionOutgoingRows {
 
   /** Pending (`sending`) outgoing rows for this lane that are not yet represented in
    * the server queue projection, so they appear in the composer aux bar instead of the
-   * transcript until confirmed `sent` (T-1513). */
+   * transcript until confirmed `sent`. */
   pendingAuxMessages(
     lane: string,
     existingClientIds?: ReadonlySet<string>,
@@ -1010,7 +1010,7 @@ export class SessionOutgoingRows {
             placed.add(localRecorded);
             // Preserve the optimistic bubble's stable React key across PACT arrival, and
             // keep the proxy/transcript primary order key alongside PACT coordinates so
-            // PACT never overrides proxy/transcript order and disagreements are audited (T-1803).
+            // PACT never overrides proxy/transcript order and disagreements are audited.
             const pact = pactOrderOf(row);
             const resolvedOrder =
               localRecorded.orderKey && row.order?.kind !== "proxy" && row.order?.kind !== "transcript"

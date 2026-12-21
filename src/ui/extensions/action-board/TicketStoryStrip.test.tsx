@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// The story strip above a subtask (v27, C-120): "Subtask of <story>", the
+// The story strip above a subtask (C-120): "Subtask of <story>", the
 // story's progress, and this ticket's place among the story's subtasks.
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";

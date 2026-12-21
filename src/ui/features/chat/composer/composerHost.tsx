@@ -9,13 +9,13 @@ import {
 import { useWidthFoldLevel } from "@/ui/workbench/frame/widthFoldLevel";
 
 /**
- * T-969 / T-910 story 2 (a tab owns its chat): every chat tab wears the full
+ * story 2 (a tab owns its chat): every chat tab wears the full
  * composer wherever it sits (main, bottom pane, side, pop-out): terminal door
  * (or runtime mode), Brief, context ring and project picker. Nothing is
  * dropped by placement.
  *
  * Only the host's own width folds anything, and only into the composer's
- * More menu (approved narrow-v4):
+ * More menu (approved narrow design):
  *   level 1: the project picker (and its working folder) moves into More;
  *   level 2: the terminal door (or runtime mode) and Commands move too.
  * The Brief, the context ring and Send never fold. The width is the host's

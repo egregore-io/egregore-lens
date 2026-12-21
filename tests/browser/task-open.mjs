@@ -1,7 +1,7 @@
 // Chromium layout check for the open-task card, bundled with the app's
 // shipped CSS (fixtures/task-open). No application, backend or network.
 //
-// Where a ticket opens (Owner 2026-11-25): a click on a row or card of the
+// Where a ticket opens: a click on a row or card of the
 // Overview's Action Board widget or the project tab (List and Board) opens it
 // in the RIGHT RAIL (the door is recorded here: there is no workbench); the
 // row or card stays as it is, outlined, and nothing expands in place. Ctrl+click
@@ -57,7 +57,7 @@ const ORIGIN = "http://fixture.invalid";
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml",
   ".woff2": "font/woff2", ".woff": "font/woff", ".ttf": "font/ttf", ".json": "application/json" };
 const TITLE = "Hooks redesign: write events down first; observers read from the record, and nothing an observer does can hold up a send";
-/** The story's row or card: "Open T-209 <title>". */
+/** The story's row or card: "Open <title>". */
 const OPEN = new RegExp(`^Open (T-\\d+ )?${TITLE.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`);
 const shot = process.env.LENS_SHOT || "";
 
@@ -422,8 +422,8 @@ try {
 
     // Edit in place: Cancel stays visible beside Save, untouched and dirty, on
     // every surface that edits a task in place, also with a description taller
-    // than the window; Escape asks before it throws text away (Owner
-    // 2026-11-25: "I don't have a cancel button").
+    // than the window; Escape asks before it throws text away (Operator
+    // "I don't have a cancel button").
     for (const [surface, view, width, nested] of [
       ["widget", "list", 360, false], ["widget", "list", 630, false], ["tab", "list", 630, false],
       ["tab", "board", 630, false], ["companion", "list", 480, false], ["widget", "list", 630, true],

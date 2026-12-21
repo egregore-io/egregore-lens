@@ -1,4 +1,4 @@
-// T-1730: Desktop-only verification that cross-feature overrides moved out of
+// Desktop-only verification that cross-feature overrides moved out of
 // src/app/styles/projects.css and shell-base.css into component-owned
 // @layer lens-features variants without !important, preserving themes, widths,
 // text scales, necessary shell constraints, and plugin identity.

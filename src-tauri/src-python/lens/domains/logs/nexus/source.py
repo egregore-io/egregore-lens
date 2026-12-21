@@ -1,4 +1,4 @@
-"""Nexus unified logs.db SQLite reader & Lens <-> Nexus JSONL log source (T-1414, D-98)."""
+"""Nexus unified logs.db SQLite reader & Lens <-> Nexus JSONL log source (D-98)."""
 
 from __future__ import annotations
 

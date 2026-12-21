@@ -1,4 +1,4 @@
-"""``comments.entry_address`` (T-981, Owner 12-10): "just a parser: check how many are mentioned,
+"""``comments.entry_address``: "just a parser: check how many are mentioned,
 send them all in Nexus".
 
 The renderer resolves the owner and every @mention to a live identity at Send and hands the
@@ -98,26 +98,26 @@ def link_id(db: Any, target: str) -> str:
 
 def linked_scenario() -> dict[str, Any]:
     proj = project("Nexus")
-    for target in ("a_owner", "a_bravo", "a_carol"):
+    for target in ("a_owner", "a_builder", "a_carol"):
         link(proj.id, target)
     work = task(proj.id, title="Fix the login redirect")
     thread = open_thread(work.id)
-    entry = append(thread.id, "@owner please check, @bravo and @carol too", kind="note")
+    entry = append(thread.id, "@owner please check, @builder and @carol too", kind="note")
     return {"project": proj, "thread": thread, "entry": entry}
 
 
 def test_records_owner_then_mentions_in_request_order_deduplicated_with_one_envelope_each(store):
     s = linked_scenario()
     pid = s["project"].id
-    owner, bravo, carol = identity(pid, "a_owner"), identity(pid, "a_bravo"), identity(pid, "a_carol")
+    owner, bob, carol = identity(pid, "a_owner"), identity(pid, "a_builder"), identity(pid, "a_carol")
     result = address(
         s["entry"].id,
-        (owner, "owner", "a_owner"), (bravo, "bravo", "a_bravo"), (owner, "owner again", "a_owner"),
-        (carol, "carol", "a_carol"), (bravo, "bravo", "a_bravo"),
+        (owner, "owner", "a_owner"), (bob, "builder", "a_builder"), (owner, "owner again", "a_owner"),
+        (carol, "carol", "a_carol"), (bob, "builder", "a_builder"),
     )
     assert (result.entry_id, result.entry_ref) == (s["entry"].id, "TH-1#1")
-    assert [r.recipient.target_id for r in result.recipients] == ["a_owner", "a_bravo", "a_carol"]
-    assert [r.label for r in result.recipients] == ["owner", "bravo", "carol"]
+    assert [r.recipient.target_id for r in result.recipients] == ["a_owner", "a_builder", "a_carol"]
+    assert [r.label for r in result.recipients] == ["owner", "builder", "carol"]
     assert all(r.delivery_state is None for r in result.recipients)
     for r in result.recipients:
         envelope = json.loads(r.message)
@@ -128,10 +128,10 @@ def test_records_owner_then_mentions_in_request_order_deduplicated_with_one_enve
         )
         assert "reply" in payload  # first comment to each recipient carries the reply command
     stored = rows(store["db"])
-    assert [row[3] for row in stored] == ["a_owner", "a_bravo", "a_carol"]
+    assert [row[3] for row in stored] == ["a_owner", "a_builder", "a_carol"]
     # origin 'thread', no thread recipient, admission version 2, the label as sent
     assert {(row[5], row[6], row[9]) for row in stored} == {("thread", "", 2)}
-    assert [row[8] for row in stored] == ["owner", "bravo", "carol"]
+    assert [row[8] for row in stored] == ["owner", "builder", "carol"]
     # Nothing of the removed machinery is written.
     for table in ("comment_entry_admissions", "comment_dispatch_claims", "comment_file_owner_envelopes",
                   "comment_reply_capabilities", "comment_thread_recipients"):
@@ -142,18 +142,18 @@ def test_records_owner_then_mentions_in_request_order_deduplicated_with_one_enve
 def test_a_second_send_with_a_different_set_is_not_refused_and_reuses_rows_already_addressed(store):
     s = linked_scenario()
     pid = s["project"].id
-    owner, bravo, carol = identity(pid, "a_owner"), identity(pid, "a_bravo"), identity(pid, "a_carol")
-    first = address(s["entry"].id, (owner, "owner", "a_owner"), (bravo, "bravo", "a_bravo"))
-    accept(first.recipients[1].snapshot_id, "m_bravo_1")
-    # The person edits nothing but presses Send again after @bravo became someone else: no freeze.
-    second = address(s["entry"].id, (owner, "owner", "a_owner"), (carol, "carol", "a_carol"), (bravo, "bravo", "a_bravo"))
+    owner, bob, carol = identity(pid, "a_owner"), identity(pid, "a_builder"), identity(pid, "a_carol")
+    first = address(s["entry"].id, (owner, "owner", "a_owner"), (bob, "builder", "a_builder"))
+    accept(first.recipients[1].snapshot_id, "m_builder_1")
+    # The person edits nothing but presses Send again after @reviewer became someone else: no freeze.
+    second = address(s["entry"].id, (owner, "owner", "a_owner"), (carol, "carol", "a_carol"), (bob, "builder", "a_builder"))
     by_target = {r.recipient.target_id: r for r in second.recipients}
-    assert [r.recipient.target_id for r in second.recipients] == ["a_owner", "a_carol", "a_bravo"]
+    assert [r.recipient.target_id for r in second.recipients] == ["a_owner", "a_carol", "a_builder"]
     assert by_target["a_owner"].snapshot_id == first.recipients[0].snapshot_id
-    assert by_target["a_bravo"].snapshot_id == first.recipients[1].snapshot_id
-    assert by_target["a_bravo"].delivery_state == "accepted_by_bus"  # data, not a refusal
+    assert by_target["a_builder"].snapshot_id == first.recipients[1].snapshot_id
+    assert by_target["a_builder"].delivery_state == "accepted_by_bus"  # data, not a refusal
     assert by_target["a_carol"].snapshot_id not in {r.snapshot_id for r in first.recipients}
-    assert [row[3] for row in rows(store["db"])] == ["a_owner", "a_bravo", "a_carol"]
+    assert [row[3] for row in rows(store["db"])] == ["a_owner", "a_builder", "a_carol"]
 
 
 def test_linked_identity_records_its_current_link_and_direct_identity_none(store):
@@ -177,13 +177,13 @@ def test_linked_identity_records_its_current_link_and_direct_identity_none(store
 def test_no_name_matching_identity_and_label_are_stored_verbatim(store):
     s = linked_scenario()
     pid = s["project"].id
-    # The body says @bravo, the identity is carol's and the label is anything: stored as given.
-    result = address(s["entry"].id, (identity(pid, "a_carol"), "Not Bravo At All", "a_carol"))
+    # The body says @reviewer, the identity is carol's and the label is anything: stored as given.
+    result = address(s["entry"].id, (identity(pid, "a_carol"), "Not Builder At All", "a_carol"))
     (row,) = rows(store["db"])
     assert (row[0], row[1], row[2], row[3], row[4], row[8]) == (
-        pid, "nexus-agent", GATEWAY, "a_carol", "a_carol", "Not Bravo At All",
+        pid, "nexus-agent", GATEWAY, "a_carol", "a_carol", "Not Builder At All",
     )
-    assert result.recipients[0].label == "Not Bravo At All"
+    assert result.recipients[0].label == "Not Builder At All"
 
 
 def test_refuses_only_a_missing_entry_a_non_local_entry_or_a_closed_thread(store):
@@ -217,8 +217,8 @@ def test_an_agent_reply_files_after_its_accepted_send_linked_and_direct(store):
     accept(dora_row.snapshot_id, "m_dora")
     assert receive("a_owner", body, "r_owner")
     assert receive("a_dora", reply_to("T-1/TH-1", "Looks fine."), "r_dora")
-    # bravo is linked to the project but this comment was never addressed to him.
-    assert not receive("a_bravo", reply_to("T-1/TH-1", "Me too"), "r_bravo")
+    # reviewer is linked to the project but this comment was never addressed to him.
+    assert not receive("a_builder", reply_to("T-1/TH-1", "Me too"), "r_builder")
     replies = [(e.author.id, e.author.label, e.body) for e in entries(s["thread"].id) if e.kind == "reply"]
     assert replies == [("a_owner", "owner", "On it."), ("a_dora", "dora", "Looks fine.")]
 

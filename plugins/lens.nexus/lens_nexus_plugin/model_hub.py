@@ -509,7 +509,7 @@ class ModelHub:
 
 def dictation_hint(session, model) -> str | None:
     if managed(model) and isinstance(session.route, Dictation):
-        return ("Egregore, Lens, Nexus, Action Board, Bob, vega, kalman, rudy, trisha, "
+        return ("Egregore, Lens, Nexus, Action Board, operator, reviewer, assignee, "
                 "ticket IDs like T-1311. " + session.route.recent)[-1024:]
     return None
 

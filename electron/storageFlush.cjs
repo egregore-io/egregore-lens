@@ -3,7 +3,7 @@
 /**
  * A renderer's localStorage write is synchronous for the page, but Chromium
  * commits it to disk seconds later, so a quick quit can lose it (a Board
- * fold choice, 2026-11-25). The renderer asks for a flush right after a
+ * fold choice). The renderer asks for a flush right after a
  * write that must survive a restart (`lens:flush-storage`), and every
  * session's storage is flushed before quitting.
  */

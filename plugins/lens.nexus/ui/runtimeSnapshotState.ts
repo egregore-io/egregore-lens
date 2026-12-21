@@ -12,7 +12,7 @@ export type RuntimeSnapshotState = {
   /** Monotonic epoch of the most recent non-live/outage transition; vetoes older cached compaction starts after ready recovery. */
   compactionInvalidatedEpoch?: number;
   /**
-   * T-562: Separately tracked fail-closed health observation for a valid, source-fenced
+   * Separately tracked fail-closed health observation for a valid, source-fenced
    * snapshot whose model report was rejected (e.g. regressed revision or omitted report).
    * Prevents retained positive roster state from hiding new `needs_setup`/`not_responding`
    * evidence or leaving model switching open until a fresh accepted ready frame arrives.
@@ -87,7 +87,7 @@ export function createRuntimeSnapshotState(binding: RuntimeReportBinding): Runti
 
 /**
  * A consumer's state when its watch is replaced after the reader closed
- * (T-910 r2.3): the connection coordinates reset so the new watch's first
+ *: the connection coordinates reset so the new watch's first
  * `connecting` is accepted, while the report high-water mark, the last
  * accepted roster and the recovery latch are kept. The mounted hook and the
  * shared watch hub both use this, so a late consumer keeps exactly what an

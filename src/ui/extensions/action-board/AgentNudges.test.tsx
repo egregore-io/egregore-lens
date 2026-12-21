@@ -13,7 +13,7 @@ vi.mock("./actionBoardStore", () => ({
   isBoardVisitCurrent: () => true,
 }));
 afterEach(() => { cleanup(); vi.resetAllMocks(); });
-const state = { agentId: "bravo", paused: false, untilMs: null };
+const state = { agentId: "bot", paused: false, untilMs: null };
 
 it("does not overwrite a confirmed agent pause with a late focus refresh", async () => {
   let release!: () => void;
@@ -21,22 +21,22 @@ it("does not overwrite a confirmed agent pause with a late focus refresh", async
     release = () => resolve(state);
   }));
   api.setNudgePause.mockResolvedValue({ ...state, ok: true, paused: true });
-  await act(async () => { render(<AgentNudges agentId="bravo" />); });
+  await act(async () => { render(<AgentNudges agentId="bot" />); });
   fireEvent.focus(window);
   fireEvent.click(screen.getByRole("button"));
-  await screen.findByText("Resume idle nudges for bravo");
+  await screen.findByText("Resume idle nudges for bot");
   await act(async () => release());
-  expect(screen.getByText("Resume idle nudges for bravo")).toBeTruthy();
-  expect(api.setNudgePause).toHaveBeenCalledExactlyOnceWith({ agentId: "bravo", paused: true });
+  expect(screen.getByText("Resume idle nudges for bot")).toBeTruthy();
+  expect(api.setNudgePause).toHaveBeenCalledExactlyOnceWith({ agentId: "bot", paused: true });
 });
 
 it("leaves a refusal visible until retry", async () => {
   api.getNudgePause.mockResolvedValue(state);
   api.setNudgePause.mockResolvedValue({ ok: false });
-  await act(async () => { render(<AgentNudges agentId="bravo" />); });
+  await act(async () => { render(<AgentNudges agentId="bot" />); });
   fireEvent.click(screen.getByRole("button"));
   await screen.findByRole("alert");
   expect(api.getNudgePause).toHaveBeenCalledTimes(1);
   fireEvent.click(screen.getByText("Retry"));
-  await screen.findByText("Pause idle nudges for bravo");
+  await screen.findByText("Pause idle nudges for bot");
 });

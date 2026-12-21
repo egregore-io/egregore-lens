@@ -25,6 +25,7 @@ import {
   type ProjectRolesState,
   type RoleAgentConfigReadResult,
   type RoleAgentConfigSetScopeInput,
+  type RoleMcpGrantEffectiveResult,
 } from "@/ui/extensions/host";
 import type { LucideIcon } from "lucide-react";
 import { useProjectLinkedFleetAndLinks } from "../useProjectLinkedFleet";
@@ -300,7 +301,7 @@ function avatarSeed(agent: RolesAgent): string {
   return agent.avatar?.seed ?? agent.name;
 }
 
-/** The member's T-1615 avatar: their image, else their identicon. */
+/** The member's avatar: their image, else their identicon. */
 function MemberAvatar({ agent }: { agent: RolesAgent }) {
   return agent.avatar?.kind === "image"
     ? <img className="tm-idc" src={agent.avatar.dataUrl} alt="" />
@@ -354,9 +355,15 @@ function Panel({ icon: Icon, title, count, label, children }: { icon: LucideIcon
   );
 }
 
-function itemsFor(read: Read, rolesState: ProjectRolesState, role: JobRoleDefinition | null, library: TeamConfigLibrary) {
+function itemsFor(
+  read: Read,
+  rolesState: ProjectRolesState,
+  role: JobRoleDefinition | null,
+  library: TeamConfigLibrary,
+  liveEffective?: RoleMcpGrantEffectiveResult | null,
+) {
   const r = read.state === "ready" ? read.read : null;
-  return { skills: teamSkills(rolesState, role?.id ?? null, r, library), tools: teamTools(r, library) };
+  return { skills: teamSkills(rolesState, role?.id ?? null, r, library), tools: teamTools(r, library, liveEffective) };
 }
 
 // --- list -----------------------------------------------------------------------
@@ -474,6 +481,8 @@ type MemberDialog = "identity" | "roles" | "edit" | "history" | null;
 function MemberPage(props: MemberProps) {
   const { member, role, projectId, projectName, driver, read, library, tab } = props;
   const [access, setAccess] = useState<TeamAccessSummary | null | "unavailable">(null);
+  const [hubEffective, setHubEffective] = useState<RoleMcpGrantEffectiveResult | null>(null);
+  const [hubTick, setHubTick] = useState(0);
   const [ask, setAsk] = useState<SwitchAsk | null>(null);
   const [dialog, setDialog] = useState<MemberDialog>(null);
   const [busy, setBusy] = useState(false);
@@ -487,11 +496,29 @@ function MemberPage(props: MemberProps) {
     return () => { live = false; };
   }, [driver, member.agentId, member.gatewayUrl, member.harness, projectId]);
 
-  const { skills, tools } = itemsFor(read, props.rolesState, role, library);
+  useEffect(() => {
+    if (!driver?.subscribeMcpHubChanged) return;
+    return driver.subscribeMcpHubChanged(() => setHubTick((n) => n + 1));
+  }, [driver]);
+
+  useEffect(() => {
+    let live = true;
+    if (!driver?.readMcpGrantsEffective || !member.agentId) {
+      setHubEffective(null);
+      return;
+    }
+    void driver
+      .readMcpGrantsEffective(member.agentId, { expectedGatewayUrl: member.gatewayUrl ?? undefined })
+      .then((res) => { if (live) setHubEffective(res); })
+      .catch(() => { if (live) setHubEffective(null); });
+    return () => { live = false; };
+  }, [driver, member.agentId, member.gatewayUrl, hubTick]);
+
+  const { skills, tools } = itemsFor(read, props.rolesState, role, library, hubEffective);
   const changes = changedHere([...skills, ...tools], read.state === "ready" ? read.read : null);
   const openTickets = memberTickets(props.tickets, member).filter((t) => workState(t.status) !== "done");
 
-  /** One write to the member-in-project scope; resolves true when it landed. */
+  /** One write to the member-in-project scope (skills, custom MCP, instructions); resolves true when it landed. */
   async function write(input: RoleAgentConfigSetScopeInput): Promise<boolean> {
     if (!driver?.setAgentConfigScope || busy) return false;
     setBusy(true);
@@ -504,6 +531,32 @@ function MemberPage(props: MemberProps) {
     } catch (error) {
       setWriteError(errorText(error));
       setConflict(isInstructionsConflict(error));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /** Live MCP Hub grant/revoke for a Hub provider (never writes agentConfig). */
+  async function writeHubGrant(target: string, turnOn: boolean): Promise<boolean> {
+    if (!driver || busy) return false;
+    const fn = turnOn ? driver.grantMcpAccess : driver.revokeMcpAccess;
+    if (!fn) return false;
+    setBusy(true);
+    setWriteError(null);
+    setConflict(false);
+    try {
+      await fn({
+        agent: member.agentId,
+        target,
+        expectedRevision: hubEffective?.revision,
+        expectedGatewayUrl: member.gatewayUrl ?? undefined,
+      });
+      setHubTick((n) => n + 1);
+      return true;
+    } catch (error) {
+      setWriteError(errorText(error));
+      setHubTick((n) => n + 1);
       return false;
     } finally {
       setBusy(false);
@@ -561,7 +614,16 @@ function MemberPage(props: MemberProps) {
       </nav>
       {tab === "role" ? (
         <RoleTab {...props} skills={skills} tools={tools} changes={changes} busy={busy} writeError={dialog === "edit" ? null : writeError}
-          onWrite={(item) => void write(flipWrite(projectId, member.agentId, item))} onApply={(input) => void write(input)}
+          onWrite={(item) => {
+            if (item.channel === "hubGrants") {
+              void writeHubGrant(item.name, !item.on);
+              return;
+            }
+            const patch = flipWrite(projectId, member.agentId, item);
+            if (patch) void write(patch);
+          }}
+          onApply={(input) => void write(input)}
+          onHubGrant={(target) => void writeHubGrant(target, true)}
           onEdit={() => setDialog("edit")} onHistory={() => setDialog("history")} />
       ) : tab === "access" ? (
         <AccessTab access={access} member={member} role={role} projectName={projectName} />
@@ -630,6 +692,7 @@ function RoleTab(props: MemberProps & {
   writeError: string | null;
   onWrite: (item: TeamItem) => void;
   onApply: (input: RoleAgentConfigSetScopeInput) => void;
+  onHubGrant: (target: string) => void;
   onEdit: () => void;
   onHistory: () => void;
 }) {
@@ -638,14 +701,31 @@ function RoleTab(props: MemberProps & {
   const [onOnly, setOnOnly] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const canWrite = Boolean(props.driver?.setAgentConfigScope) && props.read.state === "ready";
+  const canWriteHub = Boolean(props.driver?.grantMcpAccess && props.driver?.revokeMcpAccess);
   const warnings = toolWarnings(props.read.state === "ready" ? props.read.read : null, skills, tools, library, props.projectId, member.agentId);
   const visible = (items: TeamItem[]) => items.filter((item) =>
     item.name.toLowerCase().includes(filter.trim().toLowerCase()) && (!onOnly || item.on));
   const row = (item: TeamItem) => (
-    <ItemRow key={`${item.channel}:${item.name}`} item={item} role={role} disabled={!canWrite || busy} onFlip={() => props.onWrite(item)} />
+    <ItemRow
+      key={`${item.channel}:${item.name}`}
+      item={item}
+      role={role}
+      disabled={(item.channel === "hubGrants" ? !canWriteHub : !canWrite) || busy}
+      onFlip={() => props.onWrite(item)}
+    />
   );
   const warningRow = (w: ToolWarning) => (
-    <WarningRow key={`w:${w.skill}:${w.tool}`} warning={w} disabled={!canWrite || busy} onTurnOn={() => w.write && props.onApply(w.write)} />
+    <WarningRow
+      key={`w:${w.skill}:${w.tool}`}
+      warning={w}
+      disabled={
+        (w.hubGrantTarget ? !canWriteHub || w.canGrantForAgent === false : !canWrite) || busy
+      }
+      onTurnOn={() => {
+        if (w.hubGrantTarget) props.onHubGrant(w.hubGrantTarget);
+        else if (w.write) props.onApply(w.write);
+      }}
+    />
   );
   const skillList = skillsShown(visible(skills), expanded, filter.trim() !== "" || onOnly);
   const hiddenWarnings = warnings.filter((w) => skillList.hidden.some((s) => s.name === w.skill));
@@ -759,16 +839,17 @@ function ItemRow({ item, role, disabled, onFlip }: { item: TeamItem; role: JobRo
 }
 
 function WarningRow({ warning, disabled, onTurnOn }: { warning: ToolWarning; disabled: boolean; onTurnOn: () => void }) {
+  const hasAction = Boolean(warning.hubGrantTarget || warning.write);
   return (
     <div className="tm-note" role="note" data-testid={`team-warning-${warning.skill}-${warning.tool}`}>
       <Plug size={15} aria-hidden="true" />
-      <span className="tm-grow">{warning.skill} uses {warning.tool}.{warning.write ? "" : ` ${warning.tool} is not installed.`}</span>
-      {warning.write ? <button type="button" className="tm-button" disabled={disabled} onClick={onTurnOn}>Turn on</button> : null}
+      <span className="tm-grow">{warning.skill} uses {warning.tool}.{hasAction ? "" : ` ${warning.tool} is not installed.`}</span>
+      {hasAction ? <button type="button" className="tm-button" disabled={disabled} onClick={onTurnOn}>Turn on</button> : null}
     </div>
   );
 }
 
-// --- Extra instructions (T-1614) -----------------------------------------------------
+// --- Extra instructions -----------------------------------------------------
 
 function ExtraInstructions(props: MemberProps & { busy: boolean; onEdit: () => void; onHistory: () => void }) {
   const { member, role, projectName, read } = props;
@@ -823,7 +904,7 @@ function EditInstructions(props: MemberProps & {
   const original = (read.state === "ready" ? memberInstructions(read.read) : null) ?? "";
   const meta = read.state === "ready" ? instructionsMeta(read.read) : undefined;
   const [draft, setDraft] = useState(original);
-  // A T-1643 backend gets the version this edit replaces, so a change made
+  // A backend gets the version this edit replaces, so a change made
   // elsewhere meanwhile is refused instead of overwritten.
   const guard = meta === undefined ? undefined : { expected: meta?.versionId ?? null, ...(props.by ? { author: props.by } : {}) };
   const input = instructionsWrite(props.projectId, member.agentId, original, draft, guard);
@@ -856,7 +937,7 @@ function EditInstructions(props: MemberProps & {
 }
 
 /** Every saved version of the member's extra instructions, newest first and
- *  open, as team-v7 draws it. Read only: v7 draws no restore. */
+ * open, as team design draws it. Read only: draws no restore. */
 function InstructionsHistory({ member, projectName, read, onClose }: { member: RolesAgent; projectName: string; read: Read; onClose: () => void }) {
   const versions = read.state === "ready" ? instructionsHistory(read.read) : [];
   return (

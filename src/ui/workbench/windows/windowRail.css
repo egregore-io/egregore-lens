@@ -1,4 +1,4 @@
-/* A pop-out's slim rail (T-1806, re-ported from T-910 story 4, popout-v5 frame B). Tokens only. */
+/* A pop-out's slim rail (shared window handling, popout design frame B). Tokens only. */
 .lens-window-rail {
   flex: none;
   width: 188px;

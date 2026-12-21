@@ -1,6 +1,6 @@
 import type { PendingMessage } from "./types";
 
-// T-969: the frontend send queue is SESSION state. One store per runtime host
+// the frontend send queue is SESSION state. One store per runtime host
 // holds every session's queue under its exact session id; the pane reads and
 // writes only the queue of the session it shows, navigation never clears or
 // moves a queue, and a drain settles its rows in the queue of the session it

@@ -575,7 +575,7 @@ describe("file comment panel", () => {
   });
 
   it("(Operator 12-10): the file owner leads the composer as its chip, with no draft owner pill or picker, and Save works in both new & reply composers for code and markdown files", async () => {
-    const PY_PATH = "/home/developer/Downloads/temp/python-refresher.py";
+    const PY_PATH = "/home/operator/Downloads/temp/python-refresher.py";
     const PY_CONTENTS = "def greet():\n    return 'hi'\n";
     const existing = await domain.openCommentThread({
       kind: "file",
@@ -709,7 +709,7 @@ describe("file comment panel", () => {
     await waitFor(() => expect(screen.getByText("New code line draft")).toBeTruthy());
 
     // Also verify Save in both new & reply composers works cleanly on a non-project Markdown file
-    const MD_PATH = "/home/developer/Downloads/temp/notes.md";
+    const MD_PATH = "/home/operator/Downloads/temp/notes.md";
     const mdThread = await domain.openCommentThread({
       kind: "file",
       v: 1,

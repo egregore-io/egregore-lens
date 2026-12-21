@@ -1,4 +1,4 @@
-// Board successor 4 (Bravo 2026-11-24): every write of the plan-comment sync
+// Board successor 4: every write of the plan-comment sync
 // asserts the project it was made for, through the store's expected-project
 // precondition (checked inside the update transaction): a ticket moved
 // between the read and the write is refused there, never patched.

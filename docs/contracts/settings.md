@@ -203,7 +203,7 @@ the page, section and project, and reveals the row.
 the runtime projects list; it defaults to the first project and remembers the
 last one). Plugin surfaces get `contract.params.projectId`; native pages get
 the `projectId` prop. The page keeps a separate last section per project.
-Team rules and Board sync stay global for now (triage's working default (b));
+Team rules and Board sync stay global for now (manager's working default (b));
 job roles are per project since T-1769 (see below).
 
 A deep link that names a project (`?project=<id>`) selects that project before

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-// Integration: Timber's T-1785 Projects preferences page, registered by the real
-// bundled lens.projects extension, driven through the T-1768 Settings shell.
+// Integration: Sender's Projects preferences page, registered by the real
+// bundled lens.projects extension, driven through the Settings shell.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_APPEARANCE } from "@/lib/appearance";

@@ -12,7 +12,7 @@ from lens.project_document_feedback import feedback
 from lens.project_document_watch import PageChecks
 
 BAD = "# Plan\n\n| Field | Value |\n| --- | --- |\n| Agent |\n"
-GOOD = BAD.replace("| Agent |", "| Agent | Timber |")
+GOOD = BAD.replace("| Agent |", "| Agent | Tester |")
 PAGE = "plans/identities.md"
 
 
@@ -61,7 +61,7 @@ def test_cli_update_deduplication_and_correction(home):
         return result.stdout
 
     context = "@@\n # Plan\n \n | Field | Value |\n | --- | --- |\n"
-    event = _update(home, context + "-| Agent | Timber |\n+| Agent |\n*** End of File")
+    event = _update(home, context + "-| Agent | Tester |\n+| Agent |\n*** End of File")
     output = json.loads(run(event))["hookSpecificOutput"]
     assert output["hookEventName"] == "PostToolUse"
     record = json.loads(output["additionalContext"].split("\n", 1)[1])
@@ -73,7 +73,7 @@ def test_cli_update_deduplication_and_correction(home):
     assert run(_event(home)) == ""  # Same revision delivered through Add File.
 
     (home / PAGE).write_text(GOOD)
-    correction = _update(home, context + "-| Agent |\n+| Agent | Timber |")
+    correction = _update(home, context + "-| Agent |\n+| Agent | Tester |")
     correction["tool_use_id"] = "fix-call"
     assert run(correction) == ""
     assert run(event) == ""
@@ -83,7 +83,7 @@ def test_cli_update_deduplication_and_correction(home):
 
 
 @pytest.mark.parametrize("hunk", [
-    "@@\n-| Agent | Timber |\n+| Agent |\n*** End of File",
+    "@@\n-| Agent | Tester |\n+| Agent |\n*** End of File",
     "@@\n # Plan\n-\n+",
     "@@\n # Plan\n \n | Field | Value |\n | --- | --- |\n | Agent |",
     "@@\n # Plan\n \n@@\n | Field | Value |\n | --- | --- |\n+| Agent |",

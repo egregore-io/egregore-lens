@@ -1,4 +1,4 @@
-"""T-1615 tests: optional custom avatar metadata on static Nexus agent identity (D-118a)."""
+"""tests: optional custom avatar metadata on static Nexus agent identity (D-118a)."""
 
 from __future__ import annotations
 
@@ -50,8 +50,8 @@ def _sample_png_b64() -> str:
 def test_validate_agent_avatar_identicon_and_bounded_raster_images() -> None:
     assert validate_agent_avatar(None) is None
     assert validate_agent_avatar(
-        {"kind": "identicon", "seed": "  vector-42  ", "palette": "Cobalt"}
-    ) == {"kind": "identicon", "seed": "vector-42", "palette": "cobalt"}
+        {"kind": "identicon", "seed": "  auditor-42  ", "palette": "Cobalt"}
+    ) == {"kind": "identicon", "seed": "auditor-42", "palette": "cobalt"}
 
     png_b64 = _sample_png_b64()
     assert validate_agent_avatar(
@@ -106,8 +106,8 @@ def test_set_agent_avatar_rpc_and_member_enrichment(monkeypatch) -> None:
     res = asyncio.run(
         backend.set_agent_avatar(
             NexusSetAgentAvatarArgs(
-                agentRef="a_vector",
-                avatar=NexusAgentAvatar(kind="identicon", seed="vector-v2", palette="indigo"),
+                agentRef="a_auditor",
+                avatar=NexusAgentAvatar(kind="identicon", seed="auditor-v2", palette="indigo"),
                 expectedGatewayUrl="http://127.0.0.1:7777",
             ),
             None,  # type: ignore[arg-type]
@@ -115,8 +115,8 @@ def test_set_agent_avatar_rpc_and_member_enrichment(monkeypatch) -> None:
     )
     assert res.ok is True
     assert patched[-1] == (
-        "/api/v1/agents/a_vector/metadata",
-        {"metadata": {"avatar": {"kind": "identicon", "seed": "vector-v2", "palette": "indigo"}}},
+        "/api/v1/agents/a_auditor/metadata",
+        {"metadata": {"avatar": {"kind": "identicon", "seed": "auditor-v2", "palette": "indigo"}}},
     )
 
     # 2. Invalid image magic bytes refused BEFORE any Gateway HTTP patch
@@ -126,7 +126,7 @@ def test_set_agent_avatar_rpc_and_member_enrichment(monkeypatch) -> None:
         asyncio.run(
             backend.set_agent_avatar(
                 NexusSetAgentAvatarArgs(
-                    agentRef="a_vector",
+                    agentRef="a_auditor",
                     avatar=NexusAgentAvatar(kind="image", mime="image/png", data=bad_b64),
                 ),
                 None,  # type: ignore[arg-type]
@@ -137,13 +137,13 @@ def test_set_agent_avatar_rpc_and_member_enrichment(monkeypatch) -> None:
     # 3. Reset clears metadata.avatar to None
     cleared = asyncio.run(
         backend.set_agent_avatar(
-            NexusSetAgentAvatarArgs(agentRef="a_vector", avatar=None),
+            NexusSetAgentAvatarArgs(agentRef="a_auditor", avatar=None),
             None,  # type: ignore[arg-type]
         )
     )
     assert cleared.avatar is None
     assert patched[-1] == (
-        "/api/v1/agents/a_vector/metadata",
+        "/api/v1/agents/a_auditor/metadata",
         {"metadata": {"avatar": None}},
     )
 
@@ -160,10 +160,10 @@ def test_set_agent_avatar_rpc_and_member_enrichment(monkeypatch) -> None:
 
     monkeypatch.setattr(backend, "_get", _fake_get)
     member = NexusMember(
-        agentId="a_vector",
+        agentId="a_auditor",
         kind="agent",
-        name="vector",
-        sessionId="s_vector",
+        name="auditor",
+        sessionId="s_auditor",
         presence="online",
     )
     asyncio.run(backend._enrich_member_affordances(member))

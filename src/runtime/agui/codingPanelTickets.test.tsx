@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // The coding panel's Tasks read tickets from the official Action Board
 // integration source. Ported from the review witness
-// /tmp/bravo-action-cce140a-review/regression.test.tsx (tests 1 and 2),
+// /tmp/reviewer-action-cce140a-review/regression.test.tsx (tests 1 and 2),
 // inverted to the corrected behaviour: a failed backend read keeps the last
 // loaded tickets but says so, and a failing source never takes down the
 // coding panel. The store, host storage and runtime functions are real; the

@@ -16,7 +16,7 @@ import {
 import "./actionBoardSettings.css";
 
 /**
- * T-1768 (v9): Settings > Action Board, a plugin page with three host-drawn
+ * Settings > Action Board, a plugin page with three host-drawn
  * sections: Ticket views (this device), Jira (board-level connections) and
  * Sync (the Board's sync, moved here from the old project settings).
  */

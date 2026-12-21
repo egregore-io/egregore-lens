@@ -755,7 +755,7 @@ describe("useFileEditing", () => {
   it("edits and saves a file outside any project-linked folder and clears dirty state", async () => {
     const outsideFile: WorkspaceFileReadResult = {
       ...file,
-      path: "/home/owner/Downloads/outside.md",
+      path: "/home/operator/Downloads/outside.md",
       contents: "original\n",
     };
     const saveFile = vi.fn(async (_binding: FileEditBinding, contents: string) => ({
@@ -782,7 +782,7 @@ describe("useFileEditing", () => {
     expect(saveFile).toHaveBeenCalledTimes(1);
     expect(saveFile.mock.calls[0]?.[0]).toMatchObject({
       writer: "workspace",
-      path: "/home/owner/Downloads/outside.md",
+      path: "/home/operator/Downloads/outside.md",
     });
     expect(result.current.editing).toBe(false);
     expect(result.current.dirty).toBe(false);

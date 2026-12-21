@@ -1,14 +1,15 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { useState } from "react";
 import type { LayoutPort } from "@/ports";
+import { useWorkspaceSectionCount } from "@/plugin/workspaceSectionDoor";
 import {
   CompanionContent,
   MainRailOwner,
   RailCompanions,
 } from "@/ui/workbench/RailCompanion";
-import { WorkspaceRail } from "./WorkspaceRail";
+import { WorkspaceRail, type WorkspaceProjects } from "./WorkspaceRail";
 
 vi.mock("@/plugin/workspaceTicketsDoor", () => ({
   WorkspaceTicketsSlot: () => null,
@@ -19,42 +20,94 @@ vi.mock("@/stores/extensions", () => ({
   }),
 }));
 const focusSurface = vi.fn();
+const closeSurface = vi.fn();
+const openProject = vi.fn();
+
+/** A stand-in for the Nexus section: one row per name, marked when it is open in main. */
+function CompactSection({
+  section,
+  active,
+}: {
+  section: string;
+  active?: Record<string, string>;
+}) {
+  const names = section === "agents" ? ["alpha", "beta"] : ["design"];
+  useWorkspaceSectionCount(names.length);
+  return (
+    <>
+      {names.map((name) => (
+        <button
+          key={name}
+          aria-current={active?.activeTarget === name ? "page" : undefined}
+        >
+          {name}
+        </button>
+      ))}
+    </>
+  );
+}
+
+const surfaces = {
+  a: {
+    extensionId: "test",
+    extensionSurfaceId: "available",
+    title: "First",
+  },
+  b: {
+    extensionId: "test",
+    extensionSurfaceId: "follow",
+    title: "Second",
+  },
+  c: { title: "Third" },
+  d: { title: "Fourth" },
+  e: { title: "Fifth" },
+  doc: { kind: "files", title: "File" },
+  alpha: {
+    kind: "extension",
+    extensionId: "lens.nexus",
+    extensionSurfaceId: "nexus-conversation",
+    title: "alpha",
+    params: { mode: "session", target: "alpha", agentId: "a1", sessionId: "s1" },
+  },
+  beta: {
+    kind: "extension",
+    extensionId: "lens.nexus",
+    extensionSurfaceId: "nexus-conversation",
+    title: "beta",
+    params: { mode: "session", target: "beta", agentId: "b1", sessionId: "s2" },
+  },
+};
+
 function Fixture({
   current,
   focused = current,
   drawer,
+  sections = false,
+  projects,
 }: {
   current: string;
   focused?: string;
   drawer?: { close(): void; settings(): void; search(): void };
+  sections?: boolean;
+  projects?: WorkspaceProjects;
 }) {
   const [manual, select] = useState("workspace");
   const layout = {
     focusSurface,
+    closeSurface,
     state: {
       activeSurfaceId: focused,
-      surfaces: {
-        a: {
-          extensionId: "test",
-          extensionSurfaceId: "available",
-          title: "First",
-        },
-        b: {
-          extensionId: "test",
-          extensionSurfaceId: "follow",
-          title: "Second",
-        },
-        c: { title: "Third" },
-        d: { title: "Fourth" },
-        e: { title: "Fifth" },
-        doc: { kind: "files", title: "File" },
-      },
+      surfaces,
       regions: {
         main: {
+          // A split with tabs on both sides: the rail must never close any of them.
           tree: {
-            type: "leaf",
-            surfaceId: "a",
-            tabSurfaceIds: drawer ? ["a", "b", "c", "d", "e"] : ["a", "b"],
+            type: "split",
+            direction: "row",
+            children: [
+              { type: "leaf", surfaceId: "a", tabSurfaceIds: ["a", "b", "alpha"] },
+              { type: "leaf", surfaceId: "c", tabSurfaceIds: ["c", "d", "e", "beta"] },
+            ],
           },
           activeSurfaceId: current,
         },
@@ -73,12 +126,19 @@ function Fixture({
             ["other", { label: "Other", content: "Other tools" }],
           ])
         }
+        compact={
+          sections
+            ? (section, active) => <CompactSection section={section} active={active} />
+            : undefined
+        }
+        projects={projects}
         manual={manual}
         select={select}
         board={false}
         finish={() => {}}
-        launcher={null}
+        launcher={<button>Launch something</button>}
         footer={null}
+        bottomAction={drawer ? undefined : <button>Settings</button>}
       />
       <MainRailOwner.Provider value="doc">
         <CompanionContent kind="files">
@@ -91,13 +151,27 @@ function Fixture({
 afterEach(() => {
   cleanup();
   localStorage.clear();
+  focusSurface.mockClear();
+  closeSurface.mockClear();
+  openProject.mockClear();
 });
 const click = (name: string) =>
   fireEvent.click(screen.getByRole("button", { name }));
+const projectList = (activeId: string | null = null): WorkspaceProjects => ({
+  items: [
+    { id: "p1", name: "Egregore Lens" },
+    { id: "p2", name: "Field notes" },
+  ],
+  activeId,
+  open: openProject,
+});
+const sectionOrder = () =>
+  Array.from(document.querySelectorAll(".lens-ws-section")).map((section) =>
+    section.getAttribute("data-section"),
+  );
+
 it("uses Main only and returns to the manual selection when leaving a companion", () => {
   const view = render(<Fixture current="a" focused="doc" />);
-  click("Second");
-  expect(focusSurface).toHaveBeenCalledWith("b");
   click("Other");
   view.rerender(<Fixture current="b" />);
   expect(screen.getByText("Test tools")).toBeTruthy();
@@ -108,34 +182,148 @@ it("uses Main only and returns to the manual selection when leaving a companion"
   expect(screen.getByText("Other tools")).toBeTruthy();
   expect(screen.queryByText("File tree")).toBeNull();
 });
+
 it("keeps manual overrides across side focus and saves per-surface follow preferences", () => {
-  const view = render(<Fixture current="b" />);
+  const view = render(<Fixture current="b" sections />);
   click("Other");
-  view.rerender(<Fixture current="b" focused="a" />);
+  view.rerender(<Fixture current="b" focused="a" sections />);
   expect(screen.getByText("Other tools")).toBeTruthy();
   click("More tabs");
   click("Automatically follow Test");
   view.unmount();
-  render(<Fixture current="b" />);
-  expect(screen.getByText("Open tabs")).toBeTruthy();
+  render(<Fixture current="b" sections />);
+  expect(screen.getByRole("region", { name: "Agents" })).toBeTruthy();
 });
-it("combines the phone header and keeps the active tab in the compact list", () => {
+
+it("drops Open tabs without closing or refocusing any pane, and keeps the launcher off Workspace", () => {
+  const view = render(<Fixture current="alpha" sections projects={projectList()} />);
+  expect(screen.queryByText("Open tabs")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Open a tab" })).toBeNull();
+  for (const title of ["First", "Second", "Third", "Fourth", "Fifth"])
+    expect(screen.queryByText(title)).toBeNull();
+  expect(sectionOrder()).toEqual(["agents", "channels", "projects"]);
+  // Switching tabs, including across the split, only re-renders the rail.
+  for (const current of ["beta", "c", "a", "alpha"])
+    view.rerender(<Fixture current={current} sections projects={projectList()} />);
+  expect(closeSurface).not.toHaveBeenCalled();
+  expect(focusSurface).not.toHaveBeenCalled();
+  // Other rail tabs keep their launcher, so nothing the old section offered is lost.
+  click("Other");
+  click("Open a tab");
+  expect(screen.getByRole("button", { name: "Launch something" })).toBeTruthy();
+});
+
+it("moves the selected row with the active pane", () => {
+  const view = render(<Fixture current="alpha" sections projects={projectList("p1")} />);
+  const agents = () => within(screen.getByRole("region", { name: "Agents" }));
+  expect(agents().getByRole("button", { name: "alpha" }).getAttribute("aria-current")).toBe("page");
+  expect(agents().getByRole("button", { name: "beta" }).getAttribute("aria-current")).toBeNull();
+  view.rerender(<Fixture current="beta" sections projects={projectList("p1")} />);
+  expect(agents().getByRole("button", { name: "alpha" }).getAttribute("aria-current")).toBeNull();
+  expect(agents().getByRole("button", { name: "beta" }).getAttribute("aria-current")).toBe("page");
+  view.rerender(<Fixture current="c" sections projects={projectList("p2")} />);
+  expect(screen.queryAllByRole("button", { current: "page" }).map((b) => b.textContent)).toEqual([
+    "Field notes",
+  ]);
+  click("Egregore Lens");
+  expect(openProject).toHaveBeenCalledWith("p1");
+});
+
+it("pairs Channels with Projects and shows each section's count in its heading", () => {
+  render(<Fixture current="a" sections projects={projectList()} />);
+  const channels = screen.getByRole("region", { name: "Channels" });
+  const projects = screen.getByRole("region", { name: "Projects" });
+  expect(channels.hasAttribute("data-half")).toBe(true);
+  expect(projects.hasAttribute("data-half")).toBe(true);
+  expect(screen.getByRole("region", { name: "Agents" }).hasAttribute("data-half")).toBe(false);
+  expect(within(screen.getByRole("region", { name: "Agents" })).getByLabelText("2 Agents").textContent).toBe("2");
+  expect(within(projects).getByLabelText("2 Projects")).toBeTruthy();
+  // Collapsing keeps the count visible.
+  fireEvent.click(within(projects).getByRole("button", { name: "Projects" }));
+  expect(within(projects).getByLabelText("2 Projects")).toBeTruthy();
+  expect(within(projects).queryByRole("button", { name: "Field notes" })).toBeNull();
+});
+
+it("puts Edit beside Settings as a named pencil with a tooltip, and Edit save and cancel work", () => {
+  const view = render(<Fixture current="a" sections projects={projectList()} />);
+  const footer = document.querySelector(".lens-ws-utilities") as HTMLElement;
+  const edit = within(footer).getByRole("button", { name: "Edit workspace" });
+  expect(within(footer).getByRole("button", { name: "Settings" })).toBeTruthy();
+  expect(edit.getAttribute("title")).toBe("Edit workspace");
+  expect(edit.querySelector("svg.lucide-pencil")).toBeTruthy();
+  expect(edit.textContent).toBe("");
+  expect(document.querySelector(".lens-ws-title")?.querySelector("button")).toBeNull();
+  edit.focus();
+  expect(document.activeElement).toBe(edit);
+  fireEvent.click(edit);
+  // Focus stays on the toggle, now Done.
+  expect(document.activeElement?.getAttribute("aria-label")).toBe("Done");
+  const editor = within(screen.getByRole("group", { name: "Edit workspace" }));
+  fireEvent.click(editor.getByRole("button", { name: "Move Projects up" }));
+  fireEvent.click(editor.getByRole("button", { name: "Hide Agents" }));
+  // Cancel restores the prior layout.
+  click("Cancel");
+  expect(sectionOrder()).toEqual(["agents", "channels", "projects"]);
+  // Done saves, and the saved layout survives a relaunch.
+  click("Edit workspace");
+  fireEvent.click(screen.getByRole("button", { name: "Move Projects up" }));
+  fireEvent.click(screen.getByRole("button", { name: "Hide Agents" }));
+  click("Done");
+  expect(sectionOrder()).toEqual(["projects", "channels"]);
+  view.unmount();
+  render(<Fixture current="a" sections projects={projectList()} />);
+  expect(sectionOrder()).toEqual(["projects", "channels"]);
+  click("Edit workspace");
+  fireEvent.click(screen.getByRole("button", { name: "Add Agents" }));
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(sectionOrder()).toEqual(["projects", "channels"]);
+});
+
+it("loads a saved layout that still names Open tabs, keeping the rest of it", () => {
+  localStorage.setItem(
+    "lens.workspace-rail.v1",
+    JSON.stringify({
+      tabs: { visible: ["workspace", "other", "test"], hidden: [] },
+      sections: { visible: ["open", "channels", "agents"], hidden: ["projects"] },
+    }),
+  );
+  render(<Fixture current="a" sections projects={projectList()} />);
+  expect(screen.queryByText("Open tabs")).toBeNull();
+  expect(sectionOrder()).toEqual(["channels", "agents"]);
+  const dock = within(screen.getByRole("toolbar", { name: "Rail tabs" }));
+  expect(dock.getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual([
+    "Workspace",
+    "Other",
+    "Test",
+    "More tabs",
+  ]);
+  // Saving again drops the retired id.
+  click("Edit workspace");
+  click("Done");
+  const saved = JSON.parse(localStorage.getItem("lens.workspace-rail.v1") ?? "{}");
+  expect(saved.sections.visible).not.toContain("open");
+  expect(saved.sections.hidden).not.toContain("open");
+});
+
+it("does not offer a section whose plugin is missing and never fills it with sample rows", () => {
+  render(<Fixture current="a" projects={projectList()} />);
+  expect(sectionOrder()).toEqual(["projects"]);
+  expect(screen.queryByRole("region", { name: "Agents" })).toBeNull();
+  click("Edit workspace");
+  const editor = within(screen.getByRole("group", { name: "Edit workspace" }));
+  expect(editor.queryByText("Agents")).toBeNull();
+  expect(editor.queryByText("Channels")).toBeNull();
+});
+
+it("keeps the phone drawer header and puts Edit there on Workspace", () => {
   const drawer = { close: vi.fn(), search: vi.fn(), settings: vi.fn() };
-  const view = render(<Fixture current="e" drawer={drawer} />);
+  render(<Fixture current="e" drawer={drawer} sections projects={projectList()} />);
   expect(screen.queryByText("Lens")).toBeNull();
   expect(screen.queryByText("More")).toBeNull();
   expect(screen.getByText("Workspace")).toBeTruthy();
-  expect(
-    screen.getByRole("button", { name: "Fifth" }).getAttribute("aria-current"),
-  ).toBe("page");
-  expect(screen.queryByText("Third")).toBeNull();
-  click("Show all 5 tabs");
-  click("Third");
-  expect(focusSurface).toHaveBeenCalledWith("c");
-  click("Show fewer tabs");
-  view.rerender(<Fixture current="d" drawer={drawer} />);
-  expect(screen.queryByText("Fifth")).toBeNull();
-  expect(screen.getByText("Fourth")).toBeTruthy();
+  expect(screen.queryByText("Open tabs")).toBeNull();
+  const edit = screen.getByRole("button", { name: "Edit workspace" });
+  expect(edit.getAttribute("title")).toBe("Edit workspace");
   click("Search");
   click("More tabs");
   click("Settings");

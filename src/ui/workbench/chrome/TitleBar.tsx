@@ -215,7 +215,7 @@ export function TitleBar({
         </DropdownMenuContent>
       </DropdownMenu>
 
-      {/* v23: rail toggle, Back and Forward (portaled from the app header). */}
+      {/* rail toggle, Back and Forward (portaled from the app header). */}
       <div
         className="lens-shell-titlebar-slot"
         data-titlebar-slot="start"
@@ -251,7 +251,7 @@ export function TitleBar({
 
       <div className="u-flex-1" data-tauri-drag-region />
 
-      {/* v23: the side-panel toggle (portaled from the app header). */}
+      {/* the side-panel toggle (portaled from the app header). */}
       <div
         className="lens-shell-titlebar-slot"
         data-titlebar-slot="end"

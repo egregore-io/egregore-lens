@@ -1,4 +1,4 @@
-// LP1-LP16 visible-control drivers (Prism m_c657afb7/m_53c37663/m_d3f2397a).
+// LP1-LP16 visible-control drivers (Maintainer m_c657afb7/m_53c37663/m_d3f2397a).
 // Every driver exercises the REAL plugin UI via CDP mouse/keyboard against
 // the candidate gateway selected through the visible manual Gateway
 // affordance and authenticated through the visible Wizard. evaluate() is
@@ -22,7 +22,7 @@ export function labHumanCredentials(runId) {
   };
 }
 
-/** Canonical stable id (Prism m_ee44da61): live HUMAN member rows carry no
+/** Canonical stable id (Maintainer m_ee44da61): live HUMAN member rows carry no
  * agentId — the session id is the durable principal id. Never emit empty. */
 export function stableMemberId(member) {
   const id = member?.agentId ?? member?.identity ?? member?.sessionId;
@@ -33,7 +33,7 @@ export function stableMemberId(member) {
 }
 
 /** Canonical agents.json entries: producer writes .agents as an OBJECT keyed
- * codex/claude/offline; legacy array accepted (Prism m_162d9702). */
+ * codex/claude/offline; legacy array accepted (Maintainer m_162d9702). */
 export function agentsManifestEntries(doc) {
   const raw = Array.isArray(doc) ? doc : doc?.agents;
   const entries = Array.isArray(raw)
@@ -61,7 +61,7 @@ export class Driver {
   async shot(name) {
     // Diagnostics live OUTSIDE the canonical run tree — the final validator
     // enforces exact declared inventory and no gate owns these images
-    // (Prism m_ee44da61 gap 6).
+    // (Maintainer m_ee44da61 gap 6).
     const dir = path.join(process.env.NEXUS_LAB_ROOT ?? this.cfg.evidenceDir, "lab", "live-plugin");
     fs.mkdirSync(dir, { recursive: true });
     const file = path.join(dir, `${name}.jpg`);
@@ -156,7 +156,7 @@ export function restProvenanceRows() {
     .map((line) => JSON.parse(line));
 }
 
-/** Snapshot-then-wait (Prism m_9e074404): accept ONLY rows appended after
+/** Snapshot-then-wait (Maintainer m_9e074404): accept ONLY rows appended after
  * index0 that are authenticated:true and carry this run's binding.
  * Anonymous/view-as and foreign-run rows are refused (never accepted), and
  * the bounded timeout names the missing product refresh — the driver never
@@ -212,7 +212,7 @@ export function combineRoster(whoami, members) {
   };
 }
 
-/** Durable sender resolution (Prism m_757a65ac): /members holds agents ONLY,
+/** Durable sender resolution (Maintainer m_757a65ac): /members holds agents ONLY,
  * so the human principal can NEVER be resolved from the member roster. A
  * history row from the human resolves via the canonical identities.human;
  * anything else resolves via exact-kind agent member lookup. */
@@ -231,7 +231,7 @@ export function resolveDurableSender(row, identities) {
   return agent;
 }
 
-/** Streamed reply proof (Bravo m_555cc1d2 #3): a single final paint or a
+/** Streamed reply proof (Reviewer m_555cc1d2 #3): a single final paint or a
  * flat repaint is NOT a progressive stream — require >= 2 strict growths. */
 export function assertProgressiveGrowth(samples) {
   let growths = 0;
@@ -278,7 +278,7 @@ export function readProvenance(session) {
  * completion REJECTS (painted-only can never pass), and any foreign-run row
  * REJECTS the whole correlate. */
 export function provenanceDelta(before, after, { runId, readinessSha256 }) {
-  // Prism m_4f5f9c89: correlation without a valid expected readiness — or
+  // Maintainer m_4f5f9c89: correlation without a valid expected readiness — or
   // against a fresh row missing its readiness binding — is unbound evidence
   // (exactly the preserved-lab process shape). Require a valid 64-hex
   // expected sha up front and EXACT row equality; missing/mismatch reject.
@@ -318,7 +318,7 @@ export function assertManifestBinding(doc, cfg) {
 
 /** Pick the LP target agent: HEALTHY (live presence) and bound in the lab's
  * agents.json with a MATCHING sessionId — never the first-alphabetical row
- * (Prism m_0edfbe9b: O9 binds an intentionally-offline fixture agent before
+ * (Maintainer m_0edfbe9b: O9 binds an intentionally-offline fixture agent before
  * LP runs, and stale/stray roster rows must never become the target).
  * Deterministic among the healthy bound set: first by name. */
 export function chooseTargetAgent(members, boundEntries) {
@@ -335,7 +335,7 @@ export function chooseTargetAgent(members, boundEntries) {
         (m.presence === "online" || m.presence === "busy") &&
         bound.has(m.name) &&
         bound.get(m.name).sessionId === m.sessionId &&
-        // Full identity triple (Bravo m_555cc1d2 #2): the manifest must bind
+        // Full identity triple (Reviewer m_555cc1d2 #2): the manifest must bind
         // the agentId as well — name+sessionId alone can alias a stub row.
         typeof bound.get(m.name).agentId === "string" &&
         bound.get(m.name).agentId === m.agentId,
@@ -350,7 +350,7 @@ export function chooseTargetAgent(members, boundEntries) {
 }
 
 /** Discover the sole lab human + the target agent from the CANDIDATE bus.
- * Never invent identity (Prism m_2715439a): the run's human must already
+ * Never invent identity (Maintainer m_2715439a): the run's human must already
  * exist (ws-acceptance created it) and its name must match the derivation.
  * The target agent must be healthy AND bound in the lab agents.json. */
 export async function discoverIdentities(cfg, runId, index0) {
@@ -359,7 +359,7 @@ export async function discoverIdentities(cfg, runId, index0) {
       "discoverIdentities requires the identity snapshot index captured BEFORE visible sign-in",
     );
   }
-  // Revised (Prism m_9e074404): never an anonymous driver fetch. The plugin's
+  // Revised (Maintainer m_9e074404): never an anonymous driver fetch. The plugin's
   // OWN visible reads (whoami on sign-in, members rail refresh) write the
   // lab-gated rows; the driver only consumes them. Human identity comes from
   // canonical whoami — authenticated /members holds agents ONLY.
@@ -487,7 +487,7 @@ export async function signIn(driver, runId) {
   await driver.waitFor(`!!document.querySelector("#nx-wizard-name")`, 5000, "wizard");
   await driver.click("#nx-wizard-name");
   // Clear the bus-prefilled name with REAL keyboard select-all, then type —
-  // evaluate never mutates focus/selection (Prism, dm m_41e67781).
+  // evaluate never mutates focus/selection (Maintainer, dm m_41e67781).
   await driver.page.selectAll();
   await driver.type(name);
   await driver.click("#nx-wizard-password");
@@ -595,7 +595,7 @@ async function composerQueue(driver, text) {
   await driver.page.pressEnter({ ctrl: true, shift: true });
 }
 
-/** Durable attribution (Prism m_ee44da61 gap 2, revised m_9e074404): thread/DM
+/** Durable attribution (Maintainer m_ee44da61 gap 2, revised m_9e074404): thread/DM
  * rows are consumed from the plugin's OWN history refresh (rest-provenance
  * rows — never an anonymous driver fetch) by unique marker, and the REAL
  * sender stable id is asserted + stored — never synthesized from the
@@ -636,7 +636,7 @@ async function durableRow(cfg, lane, target, markerText, identities, expect, ind
   return senderId;
 }
 
-/** LP3 canonical durable attribution (Prism m_f1d3508d): the bus appends
+/** LP3 canonical durable attribution (Maintainer m_f1d3508d): the bus appends
  * EXACTLY ONE action=thread.create developer-event row per thread, carrying
  * from=<caller name> + session_id; a human caller has NO agent id (an agent
  * caller carries both). Entries come from the gateway history evidence read. */
@@ -668,7 +668,7 @@ export function threadCreateAttribution(entries, identities) {
   return sessionId;
 }
 
-/** LP8-LP12 canonical caller identity (Prism m_f1d3508d / m_647f2264): the
+/** LP8-LP12 canonical caller identity (Maintainer m_f1d3508d / m_647f2264): the
  * agent-session WebSocket is OWNED by the Python ObserveReader — renderer
  * CDP is structurally blind to it, so the ONLY honest source is the
  * backend's evidence JSONL. The persisted caller comes from a NEW
@@ -744,11 +744,11 @@ export function sentCommandId(rows, { name }) {
 
 /** Bounded wait for the canonical receipt (the durable projection races the
  * paint) — re-reads the provenance delta, never the app. */
-async function awaitReceiptAttribution(session, provenanceBefore, opts, ms = 60_000) {
+async function awaitReceiptAttribution(session, prov0, opts, ms = 60_000) {
   const end = Date.now() + ms;
   for (;;) {
     try {
-      return receiptAttribution(readProvenance(session).slice(provenanceBefore.length), opts);
+      return receiptAttribution(readProvenance(session).slice(prov0.length), opts);
     } catch (err) {
       if (Date.now() > end) throw err;
       await sleep(500);
@@ -757,7 +757,7 @@ async function awaitReceiptAttribution(session, provenanceBefore, opts, ms = 60_
 }
 
 export function humanRow(identities, surface, callerId) {
-  // NO fallback synthesis (Bravo m_555cc1d2 #1): the caller id must come from
+  // NO fallback synthesis (Reviewer m_555cc1d2 #1): the caller id must come from
   // a canonical persisted correlate (history row, audit event, or receipt).
   if (typeof callerId !== "string" || callerId.length === 0) {
     throw new Error(`${surface}: attribution requires a durable caller id`);
@@ -980,13 +980,13 @@ export const SURFACE_DRIVERS = Object.freeze({
     await waitEchoWithGrowth(driver, text, 180000);
     await driver.shot("lp8-session-stream");
     driver.lp8Marker = text;
-    // Canonical persisted correlate (Bravo m_555cc1d2): new run-bound observe
+    // Canonical persisted correlate (Reviewer m_555cc1d2): new run-bound observe
     // frames INCLUDING our lens:nexus input receipt must exist backend-side.
     const delta = provenanceDelta(provenanceBefore, readProvenance(identities.agent.name), driver.cfg);
     if (delta.inputReceipts < 1) {
       throw new Error("no persisted lens:nexus input receipt for the session prompt");
     }
-    // Caller identity from the durable receipt itself (Prism m_f1d3508d):
+    // Caller identity from the durable receipt itself (Maintainer m_f1d3508d):
     // the recorded send boundary yields the exact clientMessageId; the NEW
     // completed harness.prompt receipt row must name the human caller.
     const cid = sentClientMessageId(
@@ -1156,7 +1156,7 @@ export const SURFACE_DRIVERS = Object.freeze({
     // Bind to OUR visible Compact: exactly one sent compact command envelope
     // in the delta yields the exact clientCommandId the completed receipt's
     // clientId must equal — an unrelated fresh compact receipt can never
-    // satisfy this (Bravo via Prism m_8d4c1813).
+    // satisfy this (Reviewer via Maintainer m_8d4c1813).
     const cid = sentCommandId(
       readProvenance(identities.agent.name).slice(provenanceBefore.length),
       { name: "compact" },
@@ -1185,7 +1185,7 @@ export const SURFACE_DRIVERS = Object.freeze({
     // Gateway restart: the typed down-state must be OBSERVED, not assumed —
     // watch concurrently with the restart so a fast bounce cannot slip the
     // window; require the SPECIFIC typed state, then its retirement plus a
-    // healthy gateway (Prism m_ee44da61 gap 4).
+    // healthy gateway (Maintainer m_ee44da61 gap 4).
     const DOWN = `!!document.querySelector('[data-testid="queue-authority-banner"]')
       || document.body.textContent.includes("gateway unreachable")
       || document.body.textContent.includes("not connected")`;

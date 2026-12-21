@@ -43,8 +43,8 @@ describe("tiered delivery confirmation", () => {
       retry: async () => {},
     });
 
-    // T-1513: starts in `sending` in the aux bar ONLY, never as a transcript bubble
-    let projected = outgoing.project(LANE, [makeCanonicalRow()], "Owner");
+    // starts in `sending` in the aux bar ONLY, never as a transcript bubble
+    let projected = outgoing.project(LANE, [makeCanonicalRow()], "Supervisor");
     expect(projected).toHaveLength(1);
     expect(outgoing.pendingAuxMessages(LANE)).toHaveLength(1);
     expect(outgoing.pendingAuxMessages(LANE)[0]?.clientMessageId).toBe("cmsg_1");
@@ -66,18 +66,18 @@ describe("tiered delivery confirmation", () => {
       },
     ]);
     outgoing.observe(stream);
-    projected = outgoing.project(LANE, [makeCanonicalRow()], "Owner");
+    projected = outgoing.project(LANE, [makeCanonicalRow()], "Supervisor");
     expect(projected[1]?.outgoingStatus).toBe("sent");
     expect(projected[1]?.outgoingTier).toBe("proxy");
 
     // Tier 2 hook cannot downgrade Tier 1 proxy
     outgoing.confirmTier(LANE, "cmsg_1", "hook");
-    projected = outgoing.project(LANE, [makeCanonicalRow()], "Owner");
+    projected = outgoing.project(LANE, [makeCanonicalRow()], "Supervisor");
     expect(projected[1]?.outgoingTier).toBe("proxy");
 
     // Tier 3 PACT recording -> in_context (final authority)
     outgoing.confirmRecorded(LANE, "cmsg_1", "hello agent");
-    projected = outgoing.project(LANE, [makeCanonicalRow()], "Owner");
+    projected = outgoing.project(LANE, [makeCanonicalRow()], "Supervisor");
     expect(projected[1]?.outgoingStatus).toBe("in_context");
     expect(projected[1]?.outgoingTier).toBe("pact");
 
@@ -89,7 +89,7 @@ describe("tiered delivery confirmation", () => {
       errorKind: "rate_limit",
     });
     expect(overwritten).toBe(false);
-    projected = outgoing.project(LANE, [makeCanonicalRow()], "Owner");
+    projected = outgoing.project(LANE, [makeCanonicalRow()], "Supervisor");
     expect(projected[1]?.outgoingStatus).toBe("in_context");
   });
 
@@ -108,20 +108,20 @@ describe("tiered delivery confirmation", () => {
     });
 
     outgoing.confirmTier(LANE, "cmsg_timeout", "proxy");
-    expect(outgoing.project(LANE, [makeCanonicalRow()], "Owner")[1]?.outgoingStatus).toBe("sent");
+    expect(outgoing.project(LANE, [makeCanonicalRow()], "Supervisor")[1]?.outgoingStatus).toBe("sent");
 
     vi.advanceTimersByTime(29_999);
-    expect(outgoing.project(LANE, [makeCanonicalRow()], "Owner")[1]?.outgoingStatus).toBe("sent");
+    expect(outgoing.project(LANE, [makeCanonicalRow()], "Supervisor")[1]?.outgoingStatus).toBe("sent");
 
     vi.advanceTimersByTime(1);
-    const failed = outgoing.project(LANE, [makeCanonicalRow()], "Owner")[1];
+    const failed = outgoing.project(LANE, [makeCanonicalRow()], "Supervisor")[1];
     expect(failed?.outgoingStatus).toBe("failed");
     expect(failed?.outgoingRetryable).toBe(true);
     expect(failed?.outgoingReason).toContain("30s");
 
     // Late PACT confirmation heals failed -> in_context
     outgoing.confirmRecorded(LANE, "cmsg_timeout", "check status");
-    const healed = outgoing.project(LANE, [makeCanonicalRow()], "Owner")[1];
+    const healed = outgoing.project(LANE, [makeCanonicalRow()], "Supervisor")[1];
     expect(healed?.outgoingStatus).toBe("in_context");
     expect(healed?.outgoingTier).toBe("pact");
     expect(healed?.outgoingRetryable).toBe(false);
@@ -162,7 +162,7 @@ describe("tiered delivery confirmation", () => {
       },
     ]);
     outgoing.observe(stream);
-    const failed = outgoing.project(LANE, [makeCanonicalRow()], "Owner")[1];
+    const failed = outgoing.project(LANE, [makeCanonicalRow()], "Supervisor")[1];
     expect(failed?.outgoingStatus).toBe("failed");
     expect(failed?.outgoingReason).toBe("anthropic rate limited (429); retry in 15s");
     expect(failed?.outgoingRetryAfterMs).toBe(15_000);
@@ -170,7 +170,7 @@ describe("tiered delivery confirmation", () => {
 
     // Harness auto-retried and PACT recorded the input -> PACT wins
     outgoing.confirmRecorded(LANE, "cmsg_429", "run build");
-    const healed = outgoing.project(LANE, [makeCanonicalRow()], "Owner")[1];
+    const healed = outgoing.project(LANE, [makeCanonicalRow()], "Supervisor")[1];
     expect(healed?.outgoingStatus).toBe("in_context");
     expect(healed?.outgoingTier).toBe("pact");
   });
@@ -180,7 +180,7 @@ describe("tiered delivery confirmation", () => {
       const msg = toChatMessage(
         makeCanonicalRow({
           key: `outgoing:${outgoingStatus}`,
-          author: "Owner",
+          author: "Supervisor",
           authorKind: "human",
           mine: true,
           body: "hi",
@@ -270,19 +270,19 @@ describe("tiered delivery confirmation", () => {
       },
     ]);
     outgoing.observe(stream);
-    // T-1513: while still queued/sending, stays out of transcript and in aux bar only
-    expect(outgoing.project(LANE, [makeCanonicalRow()], "Owner")).toHaveLength(1);
+    // while still queued/sending, stays out of transcript and in aux bar only
+    expect(outgoing.project(LANE, [makeCanonicalRow()], "Supervisor")).toHaveLength(1);
     expect(outgoing.pendingAuxMessages(LANE)).toHaveLength(1);
 
     // Prior turn ends before Message 2 is dispatched -> MUST NOT flip Message 2 to failed
     stream.applyBatch([{ session: LANE, op: "turn_active", turnActive: false }]);
     outgoing.observe(stream);
-    expect(outgoing.project(LANE, [makeCanonicalRow()], "Owner")).toHaveLength(1);
+    expect(outgoing.project(LANE, [makeCanonicalRow()], "Supervisor")).toHaveLength(1);
     expect(outgoing.pendingAuxMessages(LANE)).toHaveLength(1);
 
     // Even after 35s while still queued, 30s settle timer was never armed -> stays sending in aux bar
     vi.advanceTimersByTime(35_000);
-    expect(outgoing.project(LANE, [makeCanonicalRow()], "Owner")).toHaveLength(1);
+    expect(outgoing.project(LANE, [makeCanonicalRow()], "Supervisor")).toHaveLength(1);
     expect(outgoing.pendingAuxMessages(LANE)).toHaveLength(1);
   });
 
@@ -351,7 +351,7 @@ describe("tiered delivery confirmation", () => {
       isCurrent: () => true,
       retry: async () => {},
     });
-    expect(outgoing.project(LANE, [makeCanonicalRow()], "Owner")).toHaveLength(1);
+    expect(outgoing.project(LANE, [makeCanonicalRow()], "Supervisor")).toHaveLength(1);
     expect(outgoing.pendingAuxMessages(LANE)).toHaveLength(1);
 
     // Another request in the session does not prove this message was received.
@@ -406,7 +406,7 @@ describe("tiered delivery confirmation", () => {
       },
     ]);
     outgoing.observe(stream);
-    expect(outgoing.project(LANE, [makeCanonicalRow()], "Owner")[1]?.outgoingStatus).toBe("failed");
+    expect(outgoing.project(LANE, [makeCanonicalRow()], "Supervisor")[1]?.outgoingStatus).toBe("failed");
 
     // Single-loop PACT recorder emits pact_recorded -> immediately heals failed -> in_context
     stream.applyBatch([
@@ -424,7 +424,7 @@ describe("tiered delivery confirmation", () => {
       },
     ]);
     outgoing.observe(stream);
-    const settled = outgoing.project(LANE, [makeCanonicalRow()], "Owner")[1];
+    const settled = outgoing.project(LANE, [makeCanonicalRow()], "Supervisor")[1];
     expect(settled?.outgoingStatus).toBe("in_context");
     expect(settled?.outgoingTier).toBe("pact");
 
@@ -452,8 +452,8 @@ describe("tiered delivery confirmation", () => {
     const codexContract = buildNexusChatContract({
       chatPlane,
       mode: "session",
-      target: "timber",
-      operatorName: "Owner",
+      target: "drafter",
+      operatorName: "Supervisor",
       rows: [],
       inFlight: true,
       redirectMode: "native_steer",
@@ -465,8 +465,8 @@ describe("tiered delivery confirmation", () => {
     const nonSteerContract = buildNexusChatContract({
       chatPlane,
       mode: "session",
-      target: "harbor",
-      operatorName: "Owner",
+      target: "integrator",
+      operatorName: "Supervisor",
       rows: [],
       inFlight: true,
       redirectMode: "none",

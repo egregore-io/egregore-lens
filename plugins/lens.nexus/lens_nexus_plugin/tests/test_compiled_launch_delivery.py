@@ -1,4 +1,4 @@
-"""T-1614 tests: end-to-end v2 compiled launchConfig v1 delivery into Nexus launch,
+"""tests: end-to-end revision 2 compiled launchConfig revision 1 delivery into Nexus launch,
 resume, restart, durable role skills cascade, and multi-project role assignment."""
 
 from __future__ import annotations
@@ -52,7 +52,7 @@ def test_durable_role_skills_participate_in_cascade_provenance_and_project_delta
 ) -> None:
     storage = _MemStorage()
     store = AgentConfigStore(storage, data_home=tmp_path)
-    store.set_project_member("proj-lens", "a-kernel", role_id="builder", set_default_project=True)
+    store.set_project_member("proj-lens", "a-bystander", role_id="builder", set_default_project=True)
 
     _write_json(
         tmp_path / "role-defaults.json",
@@ -83,10 +83,10 @@ def test_durable_role_skills_participate_in_cascade_provenance_and_project_delta
     )
 
     # Agent globally turns off `crit` (role default)
-    store.set_scope("agent:a-kernel", skills={"crit": {"enabled": False}})
-    # Project re-enables `crit` for Kernel here, and disables `lens-qa` here
+    store.set_scope("agent:a-bystander", skills={"crit": {"enabled": False}})
+    # Project re-enables `crit` for Reviewer here, and disables `lens-qa` here
     store.set_scope(
-        "project:proj-lens/agent:a-kernel",
+        "project:proj-lens/agent:a-bystander",
         skills={
             "crit": {"enabled": True},
             "lens-qa": {"enabled": False},
@@ -94,7 +94,7 @@ def test_durable_role_skills_participate_in_cascade_provenance_and_project_delta
     )
 
     eff = store.resolve_effective_view(
-        harness="claude", project="proj-lens", agent_id="a-kernel"
+        harness="claude", project="proj-lens", agent_id="a-bystander"
     )
     skills_prov = eff["provenance"]["skills"]
     assert skills_prov["crit"]["state"] == "added_here"
@@ -149,23 +149,21 @@ def test_agent_launch_delivers_compiled_launch_config_and_registers_project_memb
     monkeypatch.setattr(backend, "_standing_instructions_data_home", lambda: data_home)
 
     store = backend._require_agent_config_store()
-    # Pre-stage agent-level tombstone + per-member project override for named launch `kernel`
+    # Pre-stage agent-level custom MCP tombstone + per-member project override for named launch `reviewer`
     store.set_scope(
-        "agent:kernel",
-        hub_grants={"playwright": "deny"},
+        "agent:bystander",
         mcp_servers={"github": {"enabled": False}},
     )
     store.set_scope(
-        "project:proj-lens/agent:kernel",
-        hub_grants={"playwright": "allow"},
-        instructions="Member addendum for kernel in proj-lens.",
+        "project:proj-lens/agent:bystander",
+        instructions="Member addendum for bystander in proj-lens.",
     )
 
     captured_spawn: dict[str, Any] = {}
 
     async def _fake_launch_ingress(spawn_request, **kwargs):
         captured_spawn.update(spawn_request)
-        return {"sessionId": "s_kernel_1", "agentId": "a_kernel_1", "name": "kernel"}
+        return {"sessionId": "s_bystander_1", "agentId": "a_bystander_1", "name": "bystander"}
 
     async def _fake_patch_affordances(*args, **kwargs):
         return None
@@ -177,15 +175,15 @@ def test_agent_launch_delivers_compiled_launch_config_and_registers_project_memb
         backend.agent_launch(
             NexusAgentLaunchArgs(
                 kind="claude",
-                name="kernel",
+                name="bystander",
                 project="proj-lens",
                 role="builder",
             ),
             None,  # type: ignore[arg-type]
         )
     )
-    assert res.name == "kernel"
-    assert res.session_id == "s_kernel_1"
+    assert res.name == "bystander"
+    assert res.session_id == "s_bystander_1"
 
     lc = captured_spawn["launchConfig"]
     assert lc["version"] == 1
@@ -193,24 +191,23 @@ def test_agent_launch_delivers_compiled_launch_config_and_registers_project_memb
     assert lc["settings"]["promptSuggestionEnabled"] is False
     # Agent tombstoned github, not re-enabled in project -> absent from wire mcpServers
     assert "mcpServers" not in lc
-    # Agent denied playwright, project/agent re-enabled playwright -> allow wins!
-    grants_map = {g["target"]: g["effect"] for g in lc["hubGrants"]}
-    assert grants_map == {"memory": "allow", "playwright": "allow"}
+    # Nexus MCP Hub is the sole grant authority: launchConfig must never carry hubGrants.
+    assert "hubGrants" not in lc
     # Standing instructions compiled from disk + member addendum
     inst_text = lc["instructions"]["text"]
     assert "Global team rule." in inst_text
     assert "Project lens instructions." in inst_text
     assert "Builder role brief." in inst_text
-    assert "Member addendum for kernel in proj-lens." in inst_text
+    assert "Member addendum for bystander in proj-lens." in inst_text
     assert lc["instructions"]["roleId"] == "builder"
     assert lc["instructions"]["projectId"] == "proj-lens"
 
     # Launched agent registered in multi-project `projectMembers` + `agentDefaultProject`
     snap = store.snapshot()
-    member_rec = snap["projectMembers"]["proj-lens"]["a_kernel_1"]
+    member_rec = snap["projectMembers"]["proj-lens"]["a_bystander_1"]
     assert member_rec["roleId"] == "builder"
     assert isinstance(member_rec.get("joinedAt"), int) and member_rec["joinedAt"] > 0
-    assert snap["agentDefaultProject"]["a_kernel_1"] == "proj-lens"
+    assert snap["agentDefaultProject"]["a_bystander_1"] == "proj-lens"
 
 
 def test_agent_lifecycle_submit_delivers_launch_config_without_extra_show_round_trip(
@@ -240,14 +237,13 @@ def test_agent_lifecycle_submit_delivers_launch_config_without_extra_show_round_
     monkeypatch.setattr(backend, "_standing_instructions_data_home", lambda: data_home)
 
     store = backend._require_agent_config_store()
-    store.set_project_member("proj-a", "a_runner", role_id="reviewer", set_default_project=True)
+    store.set_project_member("proj-a", "a_tester", role_id="reviewer", set_default_project=True)
     store.set_scope(
-        "agent:a_runner",
+        "agent:a_tester",
         settings={"claude": {"verbose": True}},
     )
     store.set_scope(
-        "project:proj-a/agent:a_runner",
-        hub_grants={"playwright": "allow"},
+        "project:proj-a/agent:a_tester",
         instructions="Proj-a reviewer override.",
     )
 
@@ -298,8 +294,8 @@ def test_agent_lifecycle_submit_delivers_launch_config_without_extra_show_round_
         asyncio.run(
             backend.agent_lifecycle_submit(
                 NexusAgentLifecycleSubmitArgs(
-                    agentId="a_runner",
-                    sessionId="s_runner_live",
+                    agentId="a_tester",
+                    sessionId="s_tester_live",
                     harness="claude",
                     action=action,  # type: ignore[arg-type]
                 ),
@@ -319,8 +315,7 @@ def test_agent_lifecycle_submit_delivers_launch_config_without_extra_show_round_
         assert lc["instructions"]["roleId"] == "reviewer"
         assert "Reviewer instructions for proj-a." in lc["instructions"]["text"]
         assert "Proj-a reviewer override." in lc["instructions"]["text"]
-        grants_map = {g["target"]: g["effect"] for g in lc["hubGrants"]}
-        assert grants_map == {"memory": "allow", "playwright": "allow"}
+        assert "hubGrants" not in lc
 
 
 def test_set_agent_job_role_with_project_updates_only_that_project_member(
@@ -330,8 +325,8 @@ def test_set_agent_job_role_with_project_updates_only_that_project_member(
     host = _FakeHost(storage)
     backend = backend_module.NexusBackend(host)
     store = backend._require_agent_config_store()
-    store.set_project_member("proj-a", "a_vector", role_id="builder", set_default_project=True)
-    store.set_project_member("proj-b", "a_vector", role_id="reviewer")
+    store.set_project_member("proj-a", "a_auditor", role_id="builder", set_default_project=True)
+    store.set_project_member("proj-b", "a_auditor", role_id="reviewer")
 
     class _FakeClient:
         configured_gateway = "http://127.0.0.1:7777"
@@ -349,7 +344,7 @@ def test_set_agent_job_role_with_project_updates_only_that_project_member(
     asyncio.run(
         backend.set_agent_job_role(
             NexusSetAgentJobRoleArgs(
-                agentRef="a_vector",
+                agentRef="a_auditor",
                 jobRole="pm",
                 project="proj-b",
             ),
@@ -358,26 +353,26 @@ def test_set_agent_job_role_with_project_updates_only_that_project_member(
     )
 
     snap = store.snapshot()
-    assert snap["projectMembers"]["proj-a"]["a_vector"]["roleId"] == "builder"
-    assert snap["projectMembers"]["proj-b"]["a_vector"]["roleId"] == "pm"
-    assert isinstance(snap["projectMembers"]["proj-b"]["a_vector"].get("joinedAt"), int)
-    assert snap["agentDefaultProject"]["a_vector"] == "proj-a"
+    assert snap["projectMembers"]["proj-a"]["a_auditor"]["roleId"] == "builder"
+    assert snap["projectMembers"]["proj-b"]["a_auditor"]["roleId"] == "pm"
+    assert isinstance(snap["projectMembers"]["proj-b"]["a_auditor"].get("joinedAt"), int)
+    assert snap["agentDefaultProject"]["a_auditor"] == "proj-a"
 
-    # Per-member extra instructions surface on effective.memberInstructions (Project Team v7 / T-1628)
+    # Per-member extra instructions surface on effective.memberInstructions (Project Team)
     store.set_scope(
-        "project:proj-b/agent:a_vector",
+        "project:proj-b/agent:a_auditor",
         instructions="Always coordinate release notes with PM before tagging.",
     )
     eff_with = store.resolve_effective_view(
-        harness="claude", project="proj-b", agent_id="a_vector"
+        harness="claude", project="proj-b", agent_id="a_auditor"
     )
     assert eff_with["memberInstructions"] == "Always coordinate release notes with PM before tagging."
     assert eff_with["provenance"]["instructions"]["hasMemberInstructions"] is True
     assert "Always coordinate release notes with PM before tagging." in eff_with["launchConfig"]["instructions"]["text"]
 
-    store.set_scope("project:proj-b/agent:a_vector", clear_instructions=True)
+    store.set_scope("project:proj-b/agent:a_auditor", clear_instructions=True)
     eff_cleared = store.resolve_effective_view(
-        harness="claude", project="proj-b", agent_id="a_vector"
+        harness="claude", project="proj-b", agent_id="a_auditor"
     )
     assert eff_cleared["memberInstructions"] is None
     assert eff_cleared["provenance"]["instructions"]["hasMemberInstructions"] is False

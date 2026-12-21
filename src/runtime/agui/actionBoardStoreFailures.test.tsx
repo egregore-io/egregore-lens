@@ -6,7 +6,7 @@
 // is still pending (every later refresh would be dropped until reload), must
 // not skip the backend write, and must not turn a successful backend write
 // into a rejected one. Ported from the review witness
-// /tmp/bravo-action-cce140a-review/regression.test.tsx (test 3), inverted.
+// /tmp/reviewer-action-cce140a-review/regression.test.tsx (test 3), inverted.
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useEffect, useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

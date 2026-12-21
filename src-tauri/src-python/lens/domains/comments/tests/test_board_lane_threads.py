@@ -1,4 +1,4 @@
-"""T-1170 B3: ticket and decision discussions change on the board lane.
+"""B3: ticket and decision discussions change on the board lane.
 
 A comment-thread write whose subject is a ticket or decision queues one
 ``thread.changed`` event on ``lens.action-board/items`` inside its own write
@@ -84,7 +84,7 @@ def _entry_count(tmp_path: Path, thread_id: str) -> int:
 
 
 def test_ticket_thread_writes_queue_thread_changed_and_send_no_notice(board):
-    task, linked = _linked("prism")
+    task, linked = _linked("planner")
     thread = _open_task(task.id)
     key = {"threadId": thread.id, "subjectKind": "task", "subjectKey": task.id}
     entry = _append(thread.id)

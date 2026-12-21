@@ -20,9 +20,12 @@ type Channel = {
   foreground: boolean;
 };
 type SendTrace = { command: string; traceId: string; tapAt: number; socketAt: number };
+type Resend = { command: string; frame: Record<string, unknown>; resent: boolean };
 type Pending = {
   ticketSlot?: string;
   trace?: SendTrace;
+  /** A session prompt that may be resent once, unchanged, after a proved reconnect. */
+  resend?: Resend;
   timer: ReturnType<typeof setTimeout>;
   resolve: (reply: LensInvokeEnvelope) => void;
   reject: (reason: Error) => void;
@@ -40,9 +43,41 @@ const KEEPALIVE_INTERVAL_MS = 5 * 60_000;
 const sendCommands = new Set([...admission.sendCommands, ...admission.sendControls]);
 const tracedCommands = new Set(admission.sendCommands);
 const pendingSends = new Map<string, Pending>();
+/** A session prompt carries its clientMessageId end to end, and the plugin
+ * backend's submission journal and Gateway's harness.prompt ingress are both
+ * idempotent on it, so it alone is resent: once, with the same frame, after a
+ * proved reconnect. Every other send (DMs, posts, steers, commands, uploads,
+ * stop) stays never-replayed. */
+const RESENDABLE_SENDS = new Set(["nexus.prompt"]);
+/** In-flight prompts the drop interrupted, waiting for a proved reconnect. */
+const heldResends = new Map<string, Pending>();
+/** the rule: Lens never holds a send. A session prompt made while the link
+ * is down, or while an earlier prompt waits for its resend, has not left the
+ * phone: it waits here, in order, and goes out once after the held resends on
+ * the next proved reconnect. A refusal fails it as unsent. */
+type Outbound = {
+  /** Put this prompt on the wire now. False: it could not leave (the link is
+   *  gone, the socket is backed up, or every send slot is taken) and stays at
+   *  the head of the outbox. */
+  send: () => boolean;
+  reject: (reason: Error) => void;
+};
+const outbox: Outbound[] = [];
+function queuesBehind() {
+  return !peer || peer.readyState !== WebSocket.OPEN || status !== "connected" ||
+    heldResends.size > 0 || outbox.length > 0;
+}
+/** One at a time, oldest first; the first that cannot leave stops the flush,
+ * so nothing behind it overtakes it. A later reply or reconnect resumes. */
+function flushOutbox() {
+  while (outbox.length > 0 && heldResends.size === 0) {
+    if (!outbox[0]!.send()) return;
+    outbox.shift();
+  }
+}
 let interruptedSend = false;
 export function hasInterruptedSend() { return interruptedSend; }
-/** T-1810: exponential reconnect backoff, 1s doubling to a 30s cap, with
+/** exponential reconnect backoff, 1s doubling to a 30s cap, with
  * +/-20% jitter so many phones do not retry in lockstep. Reset on success. */
 export const MOBILE_RETRY_BASE_MS = 1000;
 export const MOBILE_RETRY_CAP_MS = 30_000;
@@ -225,6 +260,39 @@ async function wireRequest<T>(type: "invoke" | "desktop", command: string, args:
     const { traceId, tapAt } = takeSendTrace(args);
     trace = { command, traceId, tapAt, socketAt: Date.now() };
   }
+  const queueable = sending && type === "invoke" && RESENDABLE_SENDS.has(command) &&
+    typeof args.clientMessageId === "string" && Boolean(args.clientMessageId.trim());
+  if (queueable && !refused && queuesBehind()) {
+    if (pendingSends.size + heldResends.size + outbox.length >= admission.maxSends) {
+      if (trace) socketLog(trace, "socket.rejected");
+      return {
+        __lensInvokeResult: false, code: "NOT_ADMITTED", label: command,
+        message: SEND_LIMIT_MESSAGE,
+      } satisfies LensInvokeEnvelope<T>;
+    }
+    if (trace) socketLog(trace, "socket.queued");
+    return new Promise<LensInvokeEnvelope<T>>((resolve, reject) => {
+      outbox.push({ reject, send: () => {
+        if (!peer || peer.readyState !== WebSocket.OPEN || pendingSends.size >= admission.maxSends) return false;
+        if (trace) trace.socketAt = Date.now();
+        let wired = false;
+        const reply = transmit<T>(type, command, args, replica, timeoutMs, sending, trace, () => { wired = true; });
+        if (!wired) {
+          void reply.catch(() => {});
+          return false;
+        }
+        reply.then(resolve, reject);
+        return true;
+      } });
+    });
+  }
+  return transmit<T>(type, command, args, replica, timeoutMs, sending, trace);
+}
+
+async function transmit<T>(
+  type: "invoke" | "desktop", command: string, args: Record<string, unknown>, replica: ReplicaRequest | undefined,
+  timeoutMs: number, sending: boolean, trace: SendTrace | undefined, onWire?: () => void,
+): Promise<LensInvokeEnvelope<T>> {
   if (!peer || peer.readyState !== WebSocket.OPEN) {
     if (trace) socketLog(trace, "socket.rejected");
     throw new MobileDisconnect();
@@ -257,17 +325,27 @@ async function wireRequest<T>(type: "invoke" | "desktop", command: string, args:
     } satisfies LensInvokeEnvelope<T>;
   }
   const id = String(++sequence);
+  let frame: Record<string, unknown>;
   if (trace) {
     // Gateway can read this fixed prefix without decoding the payload.
     const { traceId, tapAt, socketAt } = trace;
+    frame = { type, id, command, traceId, tapAt, socketAt, args };
     try {
-      send({ type, id, command, traceId, tapAt, socketAt, args });
+      send(frame);
     } catch (error) {
       socketLog(trace, "socket.rejected");
       throw error;
     }
     socketLog(trace, "socket.send");
-  } else send({ type, id, command, args, ...(replica && { replica }) });
+  } else {
+    frame = { type, id, command, args, ...(replica && { replica }) };
+    send(frame);
+  }
+  onWire?.();
+  const resend: Resend | undefined = sending && type === "invoke" && RESENDABLE_SENDS.has(command) &&
+    typeof args.clientMessageId === "string" && args.clientMessageId.trim()
+    ? { command, frame, resent: false }
+    : undefined;
   return new Promise<LensInvokeEnvelope<T>>((resolve, reject) => {
     if (ticketSlot) ticketSlots.add(ticketSlot);
     const timer = setTimeout(() => {
@@ -277,8 +355,53 @@ async function wireRequest<T>(type: "invoke" | "desktop", command: string, args:
       if (trace) socketLog(trace, "socket.timeout");
       reject(new BackendTimeoutError(command, timeoutMs));
     }, timeoutMs);
-    calls.set(id, { timer, trace, ticketSlot, resolve: reply => resolve(reply as LensInvokeEnvelope<T>), reject });
+    calls.set(id, {
+      timer, trace, ticketSlot, ...(resend && { resend }),
+      resolve: reply => resolve(reply as LensInvokeEnvelope<T>), reject,
+    });
   });
+}
+
+/** A held prompt whose resend cannot happen or failed: its outcome is unknown. */
+function failResend(entry: Pending) {
+  clearTimeout(entry.timer);
+  interruptedSend = true;
+  entry.reject(new MobileDisconnect(true));
+  publish(status, true);
+}
+
+function holdForResend(id: string, entry: Pending) {
+  // Bounded: no proved reconnect within a request's lifetime means Check delivery.
+  entry.timer = setTimeout(() => {
+    if (heldResends.get(id) !== entry) return;
+    heldResends.delete(id);
+    failResend(entry);
+  }, REQUEST_TIMEOUT);
+  heldResends.set(id, entry);
+}
+
+/** After a proved reconnect, each held prompt goes out once more with its
+ * original frame (same clientMessageId). A second loss is Check delivery. */
+function resendHeld() {
+  for (const [id, entry] of [...heldResends]) {
+    heldResends.delete(id);
+    clearTimeout(entry.timer);
+    const resend = entry.resend!;
+    resend.resent = true;
+    try {
+      send(resend.frame);
+    } catch {
+      failResend(entry);
+      continue;
+    }
+    if (entry.trace) socketLog(entry.trace, "socket.resend");
+    entry.timer = setTimeout(() => {
+      pendingSends.delete(id);
+      if (entry.trace) socketLog(entry.trace, "socket.timeout");
+      entry.reject(new BackendTimeoutError(resend.command, REQUEST_TIMEOUT));
+    }, REQUEST_TIMEOUT);
+    pendingSends.set(id, entry);
+  }
 }
 
 function value<T>(reply: LensInvokeEnvelope<T>): T {
@@ -293,7 +416,8 @@ const bootstrapReads = new Set([
 const loading = new Map<string, Promise<LensInvokeEnvelope>>();
 
 // A bounded, shared retry only for these argument-free bootstrap snapshots.
-// Operator actions and other calls still fail immediately and are never replayed.
+// Operator actions and other calls still fail immediately and are never replayed
+// (the one exception: an in-flight session prompt, resent once; see resendHeld).
 async function bootstrap(command: string) {
   const deadline = Date.now() + REQUEST_TIMEOUT;
   for (;;) {
@@ -416,7 +540,7 @@ function restoreChannel(current: WebSocket, event: string, channel: Channel) {
 }
 
 function markReady(current: WebSocket) {
-  // T-1810: a proved, restored connection is success; the next drop starts at 1s.
+  // a proved, restored connection is success; the next drop starts at 1s.
   attempts = 0;
   clearInterval(keepalive);
   keepalive = setInterval(() => {
@@ -425,6 +549,10 @@ function markReady(current: WebSocket) {
     catch { /* Disconnect handler owns recovery. */ }
   }, KEEPALIVE_INTERVAL_MS);
   interruptedSend = false;
+  // Held resends, then queued prompts, go out before anyone hears "connected":
+  // a listener's own send must not overtake them or take their send slots.
+  resendHeld();
+  flushOutbox();
   publish("connected");
   connected();
   if (typeof document !== "undefined" && document.documentElement?.dataset?.lensMobile) tracePhoneBoot("rpc_ready");
@@ -532,6 +660,7 @@ function receive(data: unknown) {
   clearTimeout(entry.timer);
   if (entry.ticketSlot) ticketSlots.delete(entry.ticketSlot);
   if (calls === pending) drainReads();
+  else if (outbox.length > 0 && status === "connected") flushOutbox();
   const reply = frame.envelope;
   if (entry.trace) socketLog(entry.trace, reply?.__lensInvokeResult === true ? "socket.reply" : "socket.rejected");
   if (reply?.__lensInvokeResult === true || (reply?.__lensInvokeResult === false &&
@@ -567,11 +696,17 @@ function disconnect(code: number, cause: CloseCause = "socket", wasClean = false
   for (const channel of channels.values()) channel.interrupted = true;
   ticketSlots.clear();
   for (const resume of deferredReads) resume();
-  interruptedSend ||= pendingSends.size > 0;
   for (const calls of [pendingSends, pending]) {
-    for (const entry of calls.values()) {
+    for (const [id, entry] of calls) {
       clearTimeout(entry.timer);
       if (entry.trace) socketLog(entry.trace, "socket.disconnect");
+      // A prompt not yet resent waits for the reconnect; any other send, or a
+      // prompt already resent once, has an unknown outcome.
+      if (calls === pendingSends && entry.resend && !entry.resend.resent) {
+        holdForResend(id, entry);
+        continue;
+      }
+      if (calls === pendingSends) interruptedSend = true;
       entry.reject(new MobileDisconnect(true));
     }
     calls.clear();
@@ -584,6 +719,11 @@ function disconnect(code: number, cause: CloseCause = "socket", wasClean = false
     void wipePhoneCache();
   }
   if (refused) {
+    // No automatic reconnect follows a refusal: nothing held can be resent,
+    // and a queued prompt that never left the phone fails as unsent.
+    for (const entry of heldResends.values()) failResend(entry);
+    heldResends.clear();
+    for (const entry of outbox.splice(0)) entry.reject(new MobileDisconnect(false));
     reportRendererFailure(
       "mobile.socket.disconnected",
       "lens.runtime.mobile",

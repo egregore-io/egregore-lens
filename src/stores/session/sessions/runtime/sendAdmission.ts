@@ -1,4 +1,4 @@
-// T-969: what a failed send proves about delivery.
+// what a failed send proves about delivery.
 //
 // The backend creates the turn (send_message) or enqueues the runtime message
 // (inject_message) before it returns, and the transport can lose the reply

@@ -34,7 +34,7 @@ import "./plates.css";
 
 // Publish only DOM-derived live measurements. Contract builders consume these
 // CSS variables by name; layout state stays structural.
-// T-648: Batch all DOM reads before :root style writes and coalesce observer
+// Batch all DOM reads before:root style writes and coalesce observer
 // callbacks to one frame so resizing never forces an interleaved read-write-read reflow.
 function usePublishRegionWidths(
   railRef: React.RefObject<HTMLDivElement | null>,
@@ -50,7 +50,7 @@ function usePublishRegionWidths(
     let lastSide: string | null = null;
     let cachedGap: number | null = null;
     const write = () => {
-      // v23 plates: the header's edge slots must reach the CENTRE plate, so
+      // plates: the header's edge slots must reach the CENTRE plate, so
       // publish the distance from the workbench edge to the inner edge of the
       // gap beside each rail (stage padding + plate + gap), not the plate's
       // own width. Without plates the two are the same number.
@@ -146,7 +146,7 @@ function useSettingsNavCompact(enabled: boolean): boolean {
     let timer: ReturnType<typeof setTimeout> | null = null;
     const onChange = () => {
       // Yield one macrotask after matchMedia change so phoneViewport's
-      // attribute toggle settles before React remounts layout chrome (T-1909).
+      // attribute toggle settles before React remounts layout chrome.
       if (timer !== null) clearTimeout(timer);
       timer = setTimeout(() => {
         timer = null;
@@ -315,8 +315,16 @@ export function TiledLayout({
   }, [rightStashed]);
   useEffect(() => () => setNarrowRightRailStashed(false), []);
   const showRight = rightVisible || rightHasMaximized;
+  // While a pane is expanded, the regions it covers stay mounted (drafts,
+  // editors and terminals survive) but are hidden and inert as a whole, so
+  // nothing in them (a Files toolbar with its own z-index, the regions being
+  // position: static while expanded) paints over or takes input from the
+  // expanded pane. Phone pages have their own expand handling.
+  const mainBehindMaximized = !phone && hasMaximized && !mainHasMaximized;
+  const rightBehindMaximized = !phone && hasMaximized && !rightHasMaximized;
+  const bottomBehindMaximized = !phone && hasMaximized && !bottomHasMaximized;
 
-  // v23 rail split (B-080): two rail panes side by side need room, so the
+  // rail split (B-080): two rail panes side by side need room, so the
   // rail widens while its root is a row split (1.75x, at most 58% of the
   // content row). Visual only: the saved rail size is unchanged, and it
   // returns to that size when the pair closes.
@@ -399,7 +407,7 @@ export function TiledLayout({
     if (!revealed || revealed.surfaceId !== activeSurfaceId) return;
     // Expand leaves the region frame mounted under a second, visible copy.
     // Run in passive useEffect so focusing the revealed frame never forces a
-    // synchronous UpdateLayoutTree inside a chat-switch click commit (T-1909).
+    // synchronous UpdateLayoutTree inside a chat-switch click commit.
     const root = revealed.surfaceId === maximizedSurfaceId
       ? rootRef.current?.querySelector(".lens-tile-maximized-layer")
       : rootRef.current;
@@ -468,7 +476,7 @@ export function TiledLayout({
             style={{
               flex: spineOnly || leftOverlay ? "0 0 auto" : `0 0 ${left.size * 100}%`,
             }}
-            // T-910: the left rail is navigation, not a pane. A dragged tab
+            // the left rail is navigation, not a pane. A dragged tab
             // never lands in it: its drag events stop here, before any rail
             // row's own drop handling, and the drop is refused.
             onDragOverCapture={refusePaneTabDrop}
@@ -492,7 +500,8 @@ export function TiledLayout({
       >
         <div className="lens-tiled-content-row">
           <div className="lens-tiled-main" hidden={hideMain}
-            ref={node => { if (node) node.inert = filesDrawer; }}
+            data-behind-maximized={mainBehindMaximized || undefined}
+            ref={node => { if (node) node.inert = filesDrawer || mainBehindMaximized; }}
             style={hideMain ? { display: "none" } : { flex: "1 1 0%" }}>
             <RegionFrame
               chrome={mainChrome}
@@ -547,7 +556,7 @@ export function TiledLayout({
                 ref={(node) => {
                   sideRef.current = node;
                   sideOverlayRef.current = rightOverlay ? node : null;
-                  if (node) node.inert = rightStashed;
+                  if (node) node.inert = rightStashed || rightBehindMaximized;
                 }}
                 className={phone ? "lens-tiled-main" : "lens-tiled-side"}
                 data-lens-slot="side"
@@ -557,6 +566,7 @@ export function TiledLayout({
                 aria-label={filesDrawer ? drawerTitle + " drawer" : undefined}
                 data-narrow-overlay={rightOverlay && !phone ? "true" : undefined}
                 data-narrow-stashed={rightStashed ? "true" : undefined}
+                data-behind-maximized={rightBehindMaximized || undefined}
                 data-rail-pair={rightPairedSideBySide ? "row" : undefined}
                 hidden={rightStashed || undefined}
                 aria-hidden={rightStashed || undefined}
@@ -602,6 +612,8 @@ export function TiledLayout({
             <div
               className="lens-tiled-dock"
               data-region="bottom-wrap"
+              data-behind-maximized={bottomBehindMaximized || undefined}
+              ref={(node) => { if (node) node.inert = bottomBehindMaximized; }}
               style={{ flex: `0 0 ${bottom.size * 100}%` }}
             >
               <RegionFrame

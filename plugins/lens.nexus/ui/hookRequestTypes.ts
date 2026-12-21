@@ -1,4 +1,4 @@
-// Volatile, source-bound projection of the Gateway's T-118 ACP requests.
+// Volatile, source-bound projection of the Gateway's ACP requests.
 import type { ExactAgentIdentity } from "./exactAgentSideChat";
 import { lateAnswerForm } from "./requestFormSchema";
 
@@ -87,7 +87,7 @@ export type LaneHookRequest = ExactAgentIdentity &
     error?: HookDeliveryError;
     nativeEvidence?: NativeEvidence;
     approvalRuleId?: string;
-    /** T-1170 B2: rebuilt from the asks table after a reload, not seen settling now. */
+    /** B2: rebuilt from the asks table after a reload, not seen settling now. */
     restored?: boolean;
     submitting: boolean;
   };

@@ -243,7 +243,7 @@ export function ProjectsRailSections({
       onOpenProjectDashboard={rowFocus.openFromRow} />;
   }
 
-  // v27 merged default rail (B-051..B-062): one collapsible "Agent sessions"
+  // merged default rail (B-051..B-062): one collapsible "Agent sessions"
   // band folded by default, carrying total count + "N live" hint, quick New
   // session (+), Search sessions, View toggle, and full session tree/groups
   // (running + pinned + recent/by-provider) when expanded.

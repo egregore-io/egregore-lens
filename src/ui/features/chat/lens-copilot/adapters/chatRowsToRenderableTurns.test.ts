@@ -25,7 +25,23 @@ describe("chatRowsToRenderableTurns", () => {
     expect(turns[0].items.map((item) => item.kind)).toEqual(["message", "tool-call-group"]);
   });
 
-  it("adds a thinking row while running before live output appears", () => {
+  it("attaches a thinking row after a user prompt while running before live output appears", () => {
+    const turns = chatRowsToRenderableTurns({
+      bootError: null,
+      inFlight: true,
+      ready: true,
+      rows: [
+        { id: "u1", kind: "message", role: "user", content: "Status?", timestamp: 1 },
+      ],
+    });
+
+    expect(turns).toHaveLength(1);
+    expect(turns[0]?.kind).toBe("turn");
+    if (turns[0]?.kind !== "turn") throw new Error("expected turn");
+    expect(turns[0].items.map((item) => item.kind)).toEqual(["message", "thinking"]);
+  });
+
+  it("does not emit an orphaned thinking row on an empty stream", () => {
     const turns = chatRowsToRenderableTurns({
       bootError: null,
       inFlight: true,
@@ -33,9 +49,6 @@ describe("chatRowsToRenderableTurns", () => {
       rows: [],
     });
 
-    expect(turns).toHaveLength(1);
-    expect(turns[0]?.kind).toBe("turn");
-    if (turns[0]?.kind !== "turn") throw new Error("expected turn");
-    expect(turns[0].items[0]?.kind).toBe("thinking");
+    expect(turns).toHaveLength(0);
   });
 });

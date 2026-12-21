@@ -1,4 +1,4 @@
-// T-1758: the Silence menu on a status banner and the silenced-banner dot in
+// the Silence menu on a status banner and the silenced-banner dot in
 // the chat header (desktop frame row and phone head).
 import { useMemo, useState } from "react";
 import {

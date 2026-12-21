@@ -26,7 +26,7 @@ vi.mock("@/runtime/implementations/tauriDomains", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/runtime/implementations/tauriDomains")>();
   return {
     ...actual,
-    // Sentinel: the concrete Tauri reader must never be reached (T-1721).
+    // Sentinel: the concrete Tauri reader must never be reached.
     readProjectDoc: tauriReadProjectDocMock,
   };
 });
@@ -82,7 +82,7 @@ import {
 const PROJECT_ID = "a1e99d5f62ff425297dff6ae99a220c3";
 const SLUG = "egregore-lens-screen-inventory";
 const CANONICAL = `lens://project/${PROJECT_ID}/reports/${SLUG}`;
-const REPRO_PATH = `/home/developer/.local/state/lens-projects-dev/projects/${PROJECT_ID}/reports/${SLUG}.md`;
+const REPRO_PATH = `/home/operator/.local/state/lens-projects-dev/projects/${PROJECT_ID}/reports/${SLUG}.md`;
 const REPRO_FILE_URL = `file://${REPRO_PATH}`;
 
 const REPRO_DOC = {
@@ -172,7 +172,7 @@ describe("projectPageLink parsing and resolution", () => {
 
     // Unrelated repo folder that happens to match /projects/<id>/reports/<slug>.md fails closed.
     readProjectDocMock.mockResolvedValueOnce(REPRO_DOC);
-    const unrelated = `/home/developer/code/projects/${PROJECT_ID}/reports/${SLUG}.md`;
+    const unrelated = `/home/operator/code/projects/${PROJECT_ID}/reports/${SLUG}.md`;
     await expect(resolveProjectPageFromFilePath(unrelated, { readDoc: readProjectDocMock })).resolves.toBeNull();
   });
 });
@@ -260,7 +260,7 @@ describe("chat routing for canonical and raw file:// Nerve Center links", () => 
 
   it("falls back to Files when a /projects/... file:// path is not owned by the project", async () => {
     readProjectDocMock.mockRejectedValueOnce(new Error("project not found"));
-    const unrelatedUrl = "file:///home/developer/code/projects/not-a-lens-project/reports/notes.md";
+    const unrelatedUrl = "file:///home/operator/code/projects/not-a-lens-project/reports/notes.md";
     const view = render(
       <ChatFileOpenContext.Provider value={true}>
         <StreamdownMarkdown mode="static" content={`See [notes](${unrelatedUrl}).`} />
@@ -271,7 +271,7 @@ describe("chat routing for canonical and raw file:// Nerve Center links", () => 
     fireEvent.click(link!);
     await waitFor(() => {
       expect(openChatFileInRailMock).toHaveBeenCalledWith(
-        "/home/developer/code/projects/not-a-lens-project/reports/notes.md",
+        "/home/operator/code/projects/not-a-lens-project/reports/notes.md",
         { sourceAgent: null },
       );
     });
@@ -286,21 +286,21 @@ describe("chat routing for canonical and raw file:// Nerve Center links", () => 
       id: "q-canon",
       rowId: "r-canon",
       text: `Inventory ready: [Egregore Lens — Complete Screen Inventory](${CANONICAL})`,
-      author: "Timber",
+      author: "Tech",
       authorKind: "agent",
       timestamp: Date.UTC(2026, 11, 15, 3, 10),
       messageId: "m_1",
-      where: { kind: "dm", peer: "Timber" },
+      where: { kind: "dm", peer: "Tech" },
     };
     const fileQuote: ChatQuote = {
       id: "q-file",
       rowId: "r-file",
       text: `The link I sent was ${REPRO_FILE_URL} .`,
-      author: "Timber",
+      author: "Tech",
       authorKind: "agent",
       timestamp: Date.UTC(2026, 11, 15, 3, 11),
       messageId: "m_2",
-      where: { kind: "dm", peer: "Timber" },
+      where: { kind: "dm", peer: "Tech" },
     };
 
     const view = render(
@@ -313,7 +313,7 @@ describe("chat routing for canonical and raw file:// Nerve Center links", () => 
       </ChatFileOpenContext.Provider>,
     );
 
-    // Quoted words render through the lazy Markdown renderer (T-1798).
+    // Quoted words render through the lazy Markdown renderer.
     const canonicalLink = await waitFor(() => {
       const found = view.container.querySelector<HTMLAnchorElement>(
         `blockquote.lens-chat-quote-text a[data-lens-project-page-link="${CANONICAL}"]`,
@@ -354,10 +354,10 @@ describe("chat routing for canonical and raw file:// Nerve Center links", () => 
       kind: "docs",
       slug: "review-brief",
       section: "briefs",
-      path: `/home/developer/.local/state/lens-projects-dev/projects/${PROJECT_ID}/docs/review-brief.md`,
+      path: `/home/operator/.local/state/lens-projects-dev/projects/${PROJECT_ID}/docs/review-brief.md`,
     });
     const opened = await openProjectPageFromFilePath(
-      `file:///home/developer/.local/state/lens-projects-dev/projects/${PROJECT_ID}/docs/review-brief.md`,
+      `file:///home/operator/.local/state/lens-projects-dev/projects/${PROJECT_ID}/docs/review-brief.md`,
       { navigation: { to: navigationToMock }, readDoc: readProjectDocMock },
     );
     expect(opened).toBe(true);

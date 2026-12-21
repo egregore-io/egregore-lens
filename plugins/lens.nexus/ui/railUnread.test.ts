@@ -1,4 +1,4 @@
-// Unread marks for the project rail (Owner 2026-11-24/25: "so that I can see
+// Unread marks for the project rail (/25: "so that I can see
 // if there are new messages on channels" ... "read receipts on the left
 // rail"). The tracker asks the backend for the linked conversations it is
 // told to track, shows only what the backend proved (a count, or a dot), and
@@ -14,7 +14,7 @@ const A = "http://127.0.0.1:4100";
 const B = "http://127.0.0.1:4200";
 const NEXUS: RailConversation = { kind: "thread", name: "Nexus" };
 const TEAM: RailConversation = { kind: "thread", name: "nexus-team" };
-const AGENT_CONVERSATION: RailConversation = { kind: "agent", agentId: "a_triage", sessionId: "s_1" };
+const AGENT_CONVERSATION: RailConversation = { kind: "agent", agentId: "a_planner", sessionId: "s_1" };
 
 type Deferred<T> = { promise: Promise<T>; resolve(value: T): void; reject(error: unknown): void };
 function deferred<T>(): Deferred<T> {
@@ -25,17 +25,17 @@ function deferred<T>(): Deferred<T> {
 }
 
 function snapshot(patch: Partial<NexusSnapshot> & { operator?: string | null; gateway?: string } = {}): NexusSnapshot {
-  const { operator = "Operator", gateway = A, ...rest } = patch;
+  const { operator = "Human Supervisor", gateway = A, ...rest } = patch;
   return {
     status: {
       configured: true, connected: true, gatewayUrl: gateway, writeAuthenticated: true,
       localOperatorName: operator, localOperatorProject: operator ? "default" : null,
     },
     threads: [
-      { name: "Nexus", members: ["Operator", "triage"], lastAt: 10 },
-      { name: "nexus-team", members: ["Operator"], lastAt: 20 },
+      { name: "Nexus", members: ["Human Supervisor", "planner"], lastAt: 10 },
+      { name: "nexus-team", members: ["Human Supervisor"], lastAt: 20 },
     ] as NexusThread[],
-    members: [{ name: "triage", agentId: "a_triage", sessionId: "s_1", presence: "online" }] as NexusMember[],
+    members: [{ name: "planner", agentId: "a_planner", sessionId: "s_1", presence: "online" }] as NexusMember[],
     runtimes: [],
     avatars: new Map(),
     conversationRevisions: {},
@@ -108,14 +108,14 @@ describe("rail unread marks", () => {
     await settle();
     expect(unreadCalls(h.invoke)).toEqual([{
       expectedGatewayUrl: A, threads: ["Nexus", "nexus-team"],
-      agents: [{ agentId: "a_triage", sessionId: "s_1" }],
+      agents: [{ agentId: "a_planner", sessionId: "s_1" }],
     }]);
     h.answers[0]!.resolve({
       gatewayUrl: A,
       marks: [
         { kind: "thread", name: "Nexus", state: "unread", count: 3 },
         { kind: "thread", name: "nexus-team", state: "unread", count: null, atLeast: 50 },
-        { kind: "agent", agentId: "a_triage", sessionId: "s_1", state: "unread", count: null },
+        { kind: "agent", agentId: "a_planner", sessionId: "s_1", state: "unread", count: null },
       ],
     });
     await settle();
@@ -136,7 +136,7 @@ describe("rail unread marks", () => {
       marks: [
         { kind: "thread", name: "Nexus", state: "unknown", reason: "not opened in Lens yet" },
         { kind: "thread", name: "nexus-team", state: "unread", count: 0 },
-        { kind: "agent", agentId: "a_triage", sessionId: "s_1", state: "read" },
+        { kind: "agent", agentId: "a_planner", sessionId: "s_1", state: "read" },
       ],
     });
     await settle();
@@ -152,7 +152,7 @@ describe("rail unread marks", () => {
     const h = harness();
     h.tracker.track(A, [NEXUS]);
     await settle();
-    h.setSnapshot(snapshot({ operator: "Ray" }));
+    h.setSnapshot(snapshot({ operator: "Linker" }));
     h.answers[0]!.resolve({ gatewayUrl: A, marks: [{ kind: "thread", name: "Nexus", state: "unread", count: 3 }] });
     await settle();
     expect(h.tracker.mark(A, NEXUS)).toBeNull();
@@ -202,23 +202,23 @@ describe("rail unread marks", () => {
     h.tracker.seen(A, { kind: "thread", name: "Nexus", messageId: "m_9", when: 90 });
     h.tracker.seen(A, { kind: "thread", name: "Nexus", messageId: "m_7", when: 70 });
     h.tracker.seen(B, { kind: "thread", name: "Nexus", messageId: "m_1", when: 10 });
-    h.tracker.seen(A, { kind: "agent", agentId: "a_triage", sessionId: "s_1", rootId: "root", revision: 4 });
+    h.tracker.seen(A, { kind: "agent", agentId: "a_planner", sessionId: "s_1", rootId: "root", revision: 4 });
     await settle();
     expect(seenCalls(h.invoke)).toEqual([
       { expectedGatewayUrl: A, kind: "thread", name: "Nexus", messageId: "m_9", when: 90 },
-      { expectedGatewayUrl: A, kind: "agent", agentId: "a_triage", sessionId: "s_1", rootId: "root", revision: 4 },
+      { expectedGatewayUrl: A, kind: "agent", agentId: "a_planner", sessionId: "s_1", rootId: "root", revision: 4 },
     ]);
   });
 
   it("records the saved-history head when the operator leaves an agent chat, on its own Gateway", async () => {
     const h = harness();
-    h.tracker.seen(A, { kind: "agent", agentId: "a_triage", sessionId: "s_1", rootId: "root", revision: 4 });
+    h.tracker.seen(A, { kind: "agent", agentId: "a_planner", sessionId: "s_1", rootId: "root", revision: 4 });
     h.tracker.seenAtHead(A, AGENT_CONVERSATION);
     h.tracker.seenAtHead(B, AGENT_CONVERSATION);
     h.tracker.seenAtHead(A, NEXUS);
     await settle();
     expect(seenCalls(h.invoke)).toEqual([
-      { expectedGatewayUrl: A, kind: "agent", agentId: "a_triage", sessionId: "s_1", atHead: true },
+      { expectedGatewayUrl: A, kind: "agent", agentId: "a_planner", sessionId: "s_1", atHead: true },
     ]);
   });
 
@@ -260,7 +260,7 @@ describe("rail unread marks", () => {
   it("does not record a mark captured before the source changed", async () => {
     const h = harness();
     h.tracker.seen(A, { kind: "thread", name: "Nexus", messageId: "m_9", when: 90 });
-    h.setSnapshot(snapshot({ operator: "Ray", sourceEpoch: 2 }));
+    h.setSnapshot(snapshot({ operator: "Linker", sourceEpoch: 2 }));
     await settle();
     expect(seenCalls(h.invoke)).toEqual([]);
   });
@@ -313,15 +313,15 @@ describe("rail unread marks", () => {
     await settle();
     h.answers[0]!.resolve({ gatewayUrl: A, marks: [] });
     await settle();
-    h.setSnapshot({ ...h.snapshot, members: [{ name: "triage", agentId: "a_triage", sessionId: "s_1", presence: "busy" }] as NexusMember[] });
+    h.setSnapshot({ ...h.snapshot, members: [{ name: "planner", agentId: "a_planner", sessionId: "s_1", presence: "busy" }] as NexusMember[] });
     await settle();
     expect(unreadCalls(h.invoke)).toHaveLength(1);
-    h.setSnapshot({ ...h.snapshot, members: [{ name: "triage", agentId: "a_triage", sessionId: "s_1", presence: "online" }] as NexusMember[] });
+    h.setSnapshot({ ...h.snapshot, members: [{ name: "planner", agentId: "a_planner", sessionId: "s_1", presence: "online" }] as NexusMember[] });
     await settle();
     expect(unreadCalls(h.invoke)).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(2_500);
     expect(unreadCalls(h.invoke)[1]).toEqual({
-      expectedGatewayUrl: A, threads: [], agents: [{ agentId: "a_triage", sessionId: "s_1" }],
+      expectedGatewayUrl: A, threads: [], agents: [{ agentId: "a_planner", sessionId: "s_1" }],
     });
   });
 
@@ -333,7 +333,7 @@ describe("rail unread marks", () => {
       gatewayUrl: A,
       marks: [
         { kind: "thread", name: "Nexus", state: "unread", count: 2 },
-        { kind: "agent", agentId: "a_triage", sessionId: "s_1", state: "unread", count: null },
+        { kind: "agent", agentId: "a_planner", sessionId: "s_1", state: "unread", count: null },
       ],
     });
     await settle();
@@ -367,7 +367,7 @@ describe("rail unread marks", () => {
   });
 });
 
-// Owner 2026-11-25 flicker report: the conversation on screen never shows a
+// flicker report: the conversation on screen never shows a
 // mark, so it is not asked about (each ask re-read the channel list and its
 // newest page on every message), and a rail view re-tracking the same
 // conversations in one commit keeps their marks instead of dropping them.
@@ -409,7 +409,7 @@ describe("rail unread marks without redraws", () => {
     expect(h.tracker.mark(A, NEXUS)).toEqual({ kind: "count", count: 3 });
     // Only the newly tracked conversation is asked about.
     expect(unreadCalls(h.invoke)[1]).toEqual({
-      expectedGatewayUrl: A, threads: [], agents: [{ agentId: "a_triage", sessionId: "s_1" }],
+      expectedGatewayUrl: A, threads: [], agents: [{ agentId: "a_planner", sessionId: "s_1" }],
     });
   });
 
@@ -433,7 +433,7 @@ describe("rail unread marks without redraws", () => {
         gatewayUrl: A,
         marks: [
           { kind: "thread", name: "Nexus", state: "read" },
-          { kind: "agent", agentId: "a_triage", sessionId: "s_1", state: "read" },
+          { kind: "agent", agentId: "a_planner", sessionId: "s_1", state: "read" },
         ],
       });
       await settle();

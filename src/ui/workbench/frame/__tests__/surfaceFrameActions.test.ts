@@ -1,6 +1,6 @@
 /**
  * The general header's ONE action list, by placement policy
- * (docs/contracts/surface-frame.md; Owner 2026-11-25, surface header v2).
+ * (docs/contracts/surface-frame.md;, surface header revision 2).
  */
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -71,7 +71,7 @@ describe("one action list, placements differ only by policy", () => {
     }
     expect(menuIds("rail")).toContain("move-to-main");
     expect(menuIds("rail")).toContain("keep-open");
-    // T-910 r2 (Owner): every tab menu offers both moves; where the tab
+    // (Operator): every tab menu offers both moves; where the tab
     // already is, its own move is listed disabled (surfaceFrameLayout reasons).
     expect(menuIds("rail")).toContain("move-to-right");
     expect(menuIds("main")).toContain("move-to-main");

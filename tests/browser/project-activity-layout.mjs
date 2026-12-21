@@ -1,4 +1,4 @@
-// Real Chromium layout check for T-306 (Project Overview Activity Feed:
+// Real Chromium layout check for (Project Overview Activity Feed:
 // Working now with Nexus-linked agents + Recent activity stream) at 360px, 630px, 1400px.
 //
 // Run: node tests/browser/project-activity-layout.mjs

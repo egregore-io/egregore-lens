@@ -14,7 +14,7 @@ import {
 } from "../pageSlots";
 import { tightRange, type PageCommentBlock } from "./pageCommentBlocks";
 
-// T-1875: Keep PageComments (and the ~286 kB comments/ feature tree) out of
+// Keep PageComments (and the ~286 kB comments/ feature tree) out of
 // the cold-boot main-*.js chunk until a Nerve Center page actually mounts.
 const LazyPageCommentsProvider = lazy(() =>
   import("./PageComments").then((m) => ({ default: m.PageCommentsProvider })),

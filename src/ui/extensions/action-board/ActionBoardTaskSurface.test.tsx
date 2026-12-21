@@ -209,7 +209,7 @@ it("opens a task named by reference (T-12 in a document) with no thread selected
   const { updateParams } = taskTab(undefined);
 
   expect(await screen.findByRole("heading", { name: task.title })).toBeTruthy();
-  // The ticket's own rail tab: its number and a short title (hand check 2026-11-25).
+  // The ticket's own rail tab: its number and a short title (hand check).
   expect(updateParams).toHaveBeenCalledWith({}, { title: "T-12 · Verify deployment" });
   expect(screen.queryByRole("alert")).toBeNull();
 });
@@ -231,7 +231,7 @@ it("opens the independent right surface at its task and thread, with its title, 
   expect(await screen.findByRole("heading", { name: task.title })).toBeTruthy();
   expect(screen.getByText(task.description)).toBeTruthy();
   expect(screen.getByRole("button", { name: /Blocked/ })).toBeTruthy();
-  // The ticket's own rail tab: its number and a short title (hand check 2026-11-25).
+  // The ticket's own rail tab: its number and a short title (hand check).
   expect(updateParams).toHaveBeenCalledWith({}, { title: "T-12 · Verify deployment" });
   // Adapted (task card mock-up): the requested thread is the one on the card; the other is one click away.
   const discussion = await screen.findByRole("article", { name: "Comment thread TH-2" });
@@ -274,7 +274,7 @@ it("finds the requested alias beyond the first page and selects it for replies",
   expect(within(discussion).getByRole("textbox", { name: "Comment on " + chosen.ref })).toBeTruthy();
 });
 
-// Hand check 2026-11-25: a chip opened another ticket in the right rail but the
+// Hand check a chip opened another ticket in the right rail but the
 // tab title stayed on the previous ticket. The title follows the ticket the
 // tab shows (its number) at once, also when the ticket is still loading or is
 // not on this board.
@@ -298,12 +298,12 @@ it("a tab that shows another ticket than its title names is re-titled to that ti
 });
 
 it("keeps frame controls, status in the header, owner byline and ticket details", async () => {
-  backend.table.set(task.id, { ...task, priority: "urgent", assignee: { type: "user", id: "nimbus" }, labels: ["type:bug"] });
+  backend.table.set(task.id, { ...task, priority: "urgent", assignee: { type: "user", id: "navigator" }, labels: ["type:bug"] });
   taskTab(undefined, undefined, true);
   await screen.findByRole("heading", { name: task.title });
   const row = within(document.querySelector<HTMLElement>("[data-surface-frame-row]")!);
   const body = within(screen.getByRole("group", { name: "Task details" }));
-  expect(body.getByText("nimbus")).toBeTruthy();
+  expect(body.getByText("navigator")).toBeTruthy();
   expect(body.queryByText("Urgent")).toBeNull();
   expect(body.queryByTitle(/Updated/)).toBeNull();
   const details = within(screen.getByRole("complementary", { name: "Ticket details" }));
@@ -313,7 +313,7 @@ it("keeps frame controls, status in the header, owner byline and ticket details"
   expect(header.getByRole("button", { name: /Change status/ })).toBeTruthy();
   expect(row.getByText("Urgent")).toBeTruthy();
   expect(row.getByTitle(/Updated/)).toBeTruthy();
-  fireEvent.keyDown(row.getByRole("button", { name: "Change owner: nimbus" }), { key: "ArrowDown" });
+  fireEvent.keyDown(row.getByRole("button", { name: "Change owner: navigator" }), { key: "ArrowDown" });
   expect(await screen.findByRole("menuitem", { name: "No owner" })).toBeTruthy();
   fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
   fireEvent.click(row.getByRole("button", { name: "Edit ticket" }));

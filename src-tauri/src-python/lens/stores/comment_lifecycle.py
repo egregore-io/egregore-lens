@@ -1,4 +1,4 @@
-"""Discussions follow their subject's lifecycle (Owner 2026-11-25).
+"""Discussions follow their subject's lifecycle.
 
 "Threads should be considered closed when a ticket is done ... a new thread
 can only be registered if opened again from done." The rules, for every

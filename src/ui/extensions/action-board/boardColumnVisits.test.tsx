@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
-// Board split (a), columns (Bravo 2026-11-24): columns are new, so their read,
+// Board split (a), columns: columns are new, so their read,
 // pending write, confirmation and refresh belong to the visit (one runtime
 // installation) that started them. A to B to the same A, with the same
 // project and column ids and no board call between: an old answer publishes
 // nothing and starts no read or write; a confirmation, a menu or a form
 // opened on A never acts on B; a fresh B action does.
-// Bravo's two column probes (bravoNotificationProbe) come first; adapted only by
+// The two column notification probes come first; adapted only by
 // dropping their BoardSession assertions (no session object in (a)).
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

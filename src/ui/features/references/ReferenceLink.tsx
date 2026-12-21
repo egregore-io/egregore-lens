@@ -236,7 +236,7 @@ const ScopedReferenceLink = memo(function ScopedReferenceLink({
   children: ReactNode;
 }) {
   const scope = useReferenceScope();
-  // T-1154: Subscribe to this single reference's resolved entry rather than
+  // Subscribe to this single reference's resolved entry rather than
   // the raw global scopedRevision counter so unrelated reference updates
   // (e.g. a channel/message lookup or another agent spawning) do not re-render
   // unchanged chips.
@@ -451,7 +451,7 @@ function scanExtraProjectLinks(segment: string, projectId: string | null, limit:
       raw.push({ start, end: start + written.length, href: projectPageRefHref(target), label: written });
     }
   }
-  // An absolute path names a file on this machine with or without a project (T-1665).
+  // An absolute path names a file on this machine with or without a project.
   if (segment.includes("/")) {
     for (const match of segment.matchAll(ABSOLUTE_PATH_IN_TEXT)) {
       const [written] = splitTrailingPathPunctuation(match[0]);
@@ -461,7 +461,7 @@ function scanExtraProjectLinks(segment: string, projectId: string | null, limit:
       raw.push({ start, end: start + written.length, href: written, label: written });
     }
   }
-  // A bare http(s) address is chat's web link (T-1665 r2).
+  // A bare http(s) address is chat's web link.
   if (/https?:\/\//i.test(segment)) {
     for (const match of segment.matchAll(WEB_URL_IN_TEXT)) {
       const [written] = splitTrailingPathPunctuation(match[0]);
@@ -569,7 +569,7 @@ export function ReferenceText({
         const resolved = !mdSymbol.projectId && projectId ? { ...mdSymbol, projectId } : mdSymbol;
         parts.push(<MarkdownPathLink key={`m${start}`} href={symbolRefHref(resolved)}>{mdMatch[1]!.trim()}</MarkdownPathLink>);
       } else if (mdMatch && openableMarkdownTarget(mdMatch[2]!, mdMatch[1]!)) {
-        // T-1665: `[label](/abs/path)` or `[label](https://…)` in plain ticket text:
+        // `[label](/abs/path)` or `[label](https://…)` in plain ticket text:
         // what chat draws for the same link, labelled with the author's label.
         left -= 1;
         parts.push(<MarkdownPathLink key={`m${start}`} href={mdMatch[2]!}>{mdMatch[1]!.trim()}</MarkdownPathLink>);

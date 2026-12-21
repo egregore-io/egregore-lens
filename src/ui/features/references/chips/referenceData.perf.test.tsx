@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Lens reviewer P1 (performance), 2026-11-25: every chip subscribed to one
+// Lens reviewer P1 (performance), every chip subscribed to one
 // global revision, so 40 chips rendered 1,640 times (each answer re-rendered
 // all of them): quadratic. A chip re-renders only when ITS entry changes,
 // so total renders rise linearly with the number of chips; and the cache is

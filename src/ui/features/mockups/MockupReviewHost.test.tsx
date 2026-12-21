@@ -29,7 +29,7 @@ const fixture = vi.hoisted(() => {
     getFileOwner: vi.fn(),
     setFileOwner: vi.fn(),
     listRecipients: vi.fn(async () => []),
-    // T-981 (Operator 12-10): Send records who a comment goes to, then one Nexus send each.
+    // Send records who a comment goes to, then one Nexus send each.
     addressEntry: vi.fn(),
     recordReceipt: vi.fn(),
   };
@@ -65,7 +65,7 @@ vi.mock("@/ui/features/explorer/useFileReaderComments", () => ({
   fileCommentProjectId: ({ fileProjectId, activeProjectId }: { fileProjectId: string | null; activeProjectId: string | null }) =>
     fileProjectId ?? activeProjectId,
 }));
-// T-1128 step 2: a test can mount the real canvas, so it sees the marks a screenshot shows.
+// step 2: a test can mount the real canvas, so it sees the marks a screenshot shows.
 vi.mock("./MockupCanvas", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./MockupCanvas")>();
   function FakeCanvas(p: MockupCanvasProps) {
@@ -201,7 +201,7 @@ it("saves a picked element as a review note with its key, quote and rect", async
 });
 
 it("keeps Send off and says why when no agent can receive the notes", async () => {
-  // T-1035 slice 1: the one Send is the page's island; it shows while a note waits.
+  // slice 1: the one Send is the page's island; it shows while a note waits.
   fixture.review.open.mockResolvedValue(doc([makeMark("t1", 1, "open")]));
   render(<MockupReviewHost name="notify-settings" path={PATH} />);
   await screen.findByTestId("served");
@@ -351,7 +351,7 @@ function makeMark(id: string, number: number, state: "open" | "closed"): ReviewM
         thread_id: id,
         kind: "note",
         source: "local_user",
-        author: { type: "user", id: "op", label: "Operator" },
+        author: { type: "user", id: "op", label: "Director" },
         body: `Note ${number}`,
         created_at: 1,
         recipients: [],
@@ -375,7 +375,7 @@ it("inSurfaceFrame hides toolbar and rail at rest, publishes header state, and t
     ...doc([makeMark("t-open", 1, "open"), makeMark("t-closed", 2, "closed")]),
     versions: [
       { number: 1, hash: "h1", source_hash: "h1", author: "File", created_at: 1, edits: [], texts: {} },
-      { number: 2, hash: "h2", source_hash: "h2", author: "Operator", created_at: 2, edits: [], texts: {} },
+      { number: 2, hash: "h2", source_hash: "h2", author: "Director", created_at: 2, edits: [], texts: {} },
     ],
   });
   let header: MockupHeaderState | null = null;
@@ -406,7 +406,7 @@ it("inSurfaceFrame hides toolbar and rail at rest, publishes header state, and t
   const floating = container.querySelector(".review-floating-notes");
   expect(floating).not.toBeNull();
   const rail = within(floating as HTMLElement).getByRole("complementary", { name: "Notes" });
-  // T-1035 slice 1: the Notes panel has no Send; with nothing waiting, no Send shows at all.
+  // slice 1: the Notes panel has no Send; with nothing waiting, no Send shows at all.
   expect(within(rail).queryByRole("button", { name: /^Send/ })).toBeNull();
   expect(within(rail).queryByRole("group", { name: "Send waiting notes" })).toBeNull();
 
@@ -491,7 +491,7 @@ it("header version change closes an open draft and Edit text from an older versi
     ...doc(),
     versions: [
       { number: 1, hash: "h1", source_hash: "s1", author: "File", created_at: 1, edits: [], texts: { "element:0.3": "v1" } },
-      { number: 2, hash: "h2", source_hash: "s2", author: "Operator", created_at: 2, edits: [], texts: { "element:0.3": "v2" } },
+      { number: 2, hash: "h2", source_hash: "s2", author: "Director", created_at: 2, edits: [], texts: { "element:0.3": "v2" } },
     ],
   });
   let header: MockupHeaderState | null = null;
@@ -540,7 +540,7 @@ it("opens a second token for stored-version Compare, closes it on Escape and tog
     ...doc(),
     versions: [
       { number: 1, hash: "h1", source_hash: "s1", author: "File", created_at: 1, edits: [], texts: { "element:0.3": "Old" } },
-      { number: 2, hash: "h2", source_hash: "s2", author: "Operator", created_at: 2, edits: [], texts: { "element:0.3": "New" } },
+      { number: 2, hash: "h2", source_hash: "s2", author: "Director", created_at: 2, edits: [], texts: { "element:0.3": "New" } },
     ],
   });
 
@@ -687,7 +687,7 @@ it("keeps left and right Compare pane selectors independent across 3+ stored ver
     ...doc(),
     versions: [
       { number: 1, hash: "h1", source_hash: "s1", author: "File", created_at: 1, edits: [], texts: { k: "a" } },
-      { number: 2, hash: "h2", source_hash: "s2", author: "Operator", created_at: 2, edits: [], texts: { k: "b" } },
+      { number: 2, hash: "h2", source_hash: "s2", author: "Director", created_at: 2, edits: [], texts: { k: "b" } },
       { number: 3, hash: "h3", source_hash: "s3", author: "Box", created_at: 3, edits: [], texts: { k: "c" } },
     ],
   });
@@ -899,19 +899,19 @@ it("offers @mention autocomplete in draft and reply, inserts @name + chip, keeps
     loading: false,
     targets: [
       {
-        linkId: "link-coordinator",
-        label: "coordinator",
-        recipient: { projectId: "p", kind: "nexus-agent", source: "http://127.0.0.1:4100", targetId: "coordinator" },
+        linkId: "link-translator",
+        label: "translator",
+        recipient: { projectId: "p", kind: "nexus-agent", source: "http://127.0.0.1:4100", targetId: "translator" },
         state: "online",
       },
       {
-        linkId: "link-bravo",
-        label: "bravo",
-        recipient: { projectId: "p", kind: "nexus-agent", source: "http://127.0.0.1:4100", targetId: "bravo" },
+        linkId: "link-clerk",
+        label: "clerk",
+        recipient: { projectId: "p", kind: "nexus-agent", source: "http://127.0.0.1:4100", targetId: "clerk" },
         state: "online",
       },
     ],
-    projectManagerLinkId: "link-coordinator",
+    projectManagerLinkId: "link-translator",
     ownerLinkId: null,
     unavailableReason: null,
     storedRecipientLabel: () => null,
@@ -933,22 +933,22 @@ it("offers @mention autocomplete in draft and reply, inserts @name + chip, keeps
   draftField.focus();
   fireEvent.change(draftField, { target: { value: "@tr", selectionStart: 3 } });
 
-  await screen.findByRole("option", { name: /coordinator/i });
+  await screen.findByRole("option", { name: /translator/i });
   // Escape closes mention popover without closing the note card
   fireEvent.keyDown(draftField, { key: "Escape" });
-  expect(screen.queryByRole("option", { name: /coordinator/i })).toBeNull();
+  expect(screen.queryByRole("option", { name: /translator/i })).toBeNull();
   expect(screen.getByRole("textbox", { name: /what should change/i })).toBeTruthy();
 
-  // Reopen via @ button and pick coordinator
+  // Reopen via @ button and pick manager
   fireEvent.click(screen.getByRole("button", { name: "Mention an agent" }));
-  fireEvent.click(await screen.findByRole("option", { name: /coordinator/i }));
-  expect(draftField.value).toContain("@coordinator ");
-  // T-981 slice 3: the mention is the agent chip INSIDE the field (no chip row above it).
+  fireEvent.click(await screen.findByRole("option", { name: /translator/i }));
+  expect(draftField.value).toContain("@translator ");
+  // slice 3: the mention is the agent chip INSIDE the field (no chip row above it).
   const inField = (field: HTMLElement) =>
     [...field.closest(".lens-comments-mention-field")!.querySelectorAll(".lens-comments-mention-ink .lens-comments-mention-chip")]
       .map((chip) => chip.textContent);
   expect(screen.queryByRole("group", { name: "Mentions" })).toBeNull();
-  expect(inField(draftField)).toEqual(["@coordinator"]);
+  expect(inField(draftField)).toEqual(["@translator"]);
   expect(draftField.closest(".lens-comments-mention-field")!.textContent).not.toContain("mockup delivery lands next");
 
   // Reply @mention flow on an existing note
@@ -956,38 +956,38 @@ it("offers @mention autocomplete in draft and reply, inserts @name + chip, keeps
   fireEvent.click(within(rail).getByRole("button", { name: /Note 1/ }));
   const replyField = screen.getByRole("textbox", { name: "Reply" }) as HTMLInputElement;
   replyField.focus();
-  fireEvent.change(replyField, { target: { value: "Ask @b", selectionStart: 6 } });
-  const workerOption = await screen.findByRole("option", { name: /bob/i });
+  fireEvent.change(replyField, { target: { value: "Ask @c", selectionStart: 6 } });
+  const workerOption = await screen.findByRole("option", { name: /clerk/i });
   fireEvent.click(workerOption);
-  expect(replyField.value).toContain("@bravo ");
-  expect(inField(replyField)).toEqual(["@bravo"]);
+  expect(replyField.value).toContain("@clerk ");
+  expect(inField(replyField)).toEqual(["@clerk"]);
 });
 
 it("s1: shows mention chips on @mentioned notes and Not sent yet on every saved note still waiting", async () => {
   const mentionedMark = makeMark("t-mention", 1, "open");
-  mentionedMark.entries[0]!.body = "Please ask @coordinator to tighten spacing";
+  mentionedMark.entries[0]!.body = "Please ask @translator to tighten spacing";
   const plainMark = makeMark("t-plain", 2, "open");
   plainMark.entries[0]!.body = "Personal reminder about contrast";
 
   fixture.review.open.mockResolvedValue(doc([mentionedMark, plainMark]));
-  // T-981: a chip is an agent resolved from the roster; give the project one named coordinator.
-  fixture.delivery = rosterDelivery([rosterTarget("coordinator")]) as unknown as Record<string, unknown>;
+  // a chip is an agent resolved from the roster; give the project one named manager.
+  fixture.delivery = rosterDelivery([rosterTarget("translator")]) as unknown as Record<string, unknown>;
   render(<MockupReviewHost name="notify-settings" path={PATH} />);
   await screen.findByTestId("served");
 
   const rail = screen.getByRole("complementary", { name: "Notes" });
-  const mentionRow = within(rail).getByRole("button", { name: /Please ask @coordinator/ });
+  const mentionRow = within(rail).getByRole("button", { name: /Please ask @translator/ });
   const plainRow = within(rail).getByRole("button", { name: /Personal reminder/ });
 
-  expect(within(mentionRow).getByText("@coordinator")).toBeTruthy();
+  expect(within(mentionRow).getByText("@translator")).toBeTruthy();
   // Save never sends, so both rows carry the waiting dot.
   expect(within(mentionRow).getByTitle("Not sent yet")).toBeTruthy();
   expect(within(plainRow).getByTitle("Not sent yet")).toBeTruthy();
 
-  // Opening the mentioned note shows @coordinator chip + Not sent yet in the card too
+  // Opening the mentioned note shows @translator chip + Not sent yet in the card too
   fireEvent.click(mentionRow);
   const mentionedPanel = within(rail).getByRole("region", { name: "Note 1" });
-  expect(within(mentionedPanel).getByText("@coordinator")).toBeTruthy();
+  expect(within(mentionedPanel).getByText("@translator")).toBeTruthy();
   expect(within(mentionedPanel).getByText("Not sent yet")).toBeTruthy();
 
   // Opening the plain note: no @mention chip, and it waits like any saved note.
@@ -999,7 +999,7 @@ it("s1: shows mention chips on @mentioned notes and Not sent yet on every saved 
 
 it("keeps qualified namesake @worker.ops@agent-box as plain text without @worker.ops or Not sent yet promotion across delayed roster load", async () => {
   const qualifiedMark = makeMark("t-qualified", 1, "open");
-  qualifiedMark.entries[0]!.body = "Ask @bravo.ops@agent-box about this";
+  qualifiedMark.entries[0]!.body = "Ask @clerk.ops@agent-box about this";
   fixture.review.open.mockResolvedValue(doc([qualifiedMark]));
   // Delayed roster: starts empty/loading
   fixture.delivery = {
@@ -1016,22 +1016,22 @@ it("keeps qualified namesake @worker.ops@agent-box as plain text without @worker
   await screen.findByTestId("served");
 
   const rail = screen.getByRole("complementary", { name: "Notes" });
-  const row = within(rail).getByRole("button", { name: /Ask @bob\.ops@agent-box about this/ });
-  expect(within(row).queryByText("@bravo.ops")).toBeNull();
+  const row = within(rail).getByRole("button", { name: /Ask @clerk\.ops@agent-box about this/ });
+  expect(within(row).queryByText("@clerk.ops")).toBeNull();
   expect(within(row).queryByText("Not sent yet")).toBeNull();
 
-  // Delayed roster resolves with local agent bravo.ops
+  // Delayed roster resolves with local agent reviewer.ops
   fixture.delivery = {
     loading: false,
     targets: [
       {
-        linkId: "link-bravo-ops",
-        label: "bravo.ops",
-        recipient: { projectId: "p", kind: "nexus-agent", source: "http://127.0.0.1:4100", targetId: "bravo.ops" },
+        linkId: "link-clerk-ops",
+        label: "clerk.ops",
+        recipient: { projectId: "p", kind: "nexus-agent", source: "http://127.0.0.1:4100", targetId: "clerk.ops" },
         state: "online",
       },
     ],
-    projectManagerLinkId: "link-bravo-ops",
+    projectManagerLinkId: "link-clerk-ops",
     ownerLinkId: null,
     unavailableReason: null,
     storedRecipientLabel: () => null,
@@ -1040,20 +1040,20 @@ it("keeps qualified namesake @worker.ops@agent-box as plain text without @worker
   rerender(<MockupReviewHost name="notify-settings" path={PATH} />);
 
   const updatedRail = screen.getByRole("complementary", { name: "Notes" });
-  const updatedRow = within(updatedRail).getByRole("button", { name: /Ask @bob\.ops@agent-box about this/ });
-  expect(within(updatedRow).queryByText("@bravo.ops")).toBeNull();
+  const updatedRow = within(updatedRail).getByRole("button", { name: /Ask @clerk\.ops@agent-box about this/ });
+  expect(within(updatedRow).queryByText("@clerk.ops")).toBeNull();
   expect(within(updatedRow).queryByText("Not sent yet")).toBeNull();
 
   fireEvent.click(updatedRow);
   const card = within(updatedRail).getByRole("region", { name: "Note 1" });
-  expect(within(card).getByText("Ask @bravo.ops@agent-box about this")).toBeTruthy();
-  expect(within(card).queryByText("@bravo.ops")).toBeNull();
-  // T-1035 slice 1: every waiting note says Not sent yet; the qualified handle is still no mention.
+  expect(within(card).getByText("Ask @clerk.ops@agent-box about this")).toBeTruthy();
+  expect(within(card).queryByText("@clerk.ops")).toBeNull();
+  // slice 1: every waiting note says Not sent yet; the qualified handle is still no mention.
   expect(card.querySelector(".review-note-mentions")).toBeNull();
 });
 
 it("displays operator name + human avatar for user notes when proved, falls back to You when unproved, keeps Identicon for agents, and never stamps author on write", async () => {
-  fixture.operator = { name: "Operator" };
+  fixture.operator = { name: "Director" };
   const mark: ReviewMark = {
     number: 1,
     thread: { id: "t1", state: "open", project_id: "p" },
@@ -1075,7 +1075,7 @@ it("displays operator name + human avatar for user notes when proved, falls back
         thread_id: "t1",
         kind: "note",
         source: "agent",
-        author: { type: "agent", id: "coordinator", label: "Coordinator" },
+        author: { type: "agent", id: "translator", label: "Translator" },
         body: "Updated in v2",
         created_at: 2,
         recipients: [],
@@ -1102,14 +1102,14 @@ it("displays operator name + human avatar for user notes when proved, falls back
 
   const rail = screen.getByRole("complementary", { name: "Notes" });
   const row = within(rail).getByRole("button", { name: /Needs more contrast/ });
-  expect(row.querySelector('[data-avatar="human"]')?.textContent).toBe("E");
+  expect(row.querySelector('[data-avatar="human"]')?.textContent).toBe("D");
 
   fireEvent.click(row);
   const threadCard = within(rail).getByRole("region", { name: "Note 1" });
-  expect(within(threadCard).getByText("Operator")).toBeTruthy();
+  expect(within(threadCard).getByText("Director")).toBeTruthy();
   expect(within(threadCard).queryByText("User")).toBeNull();
   const articles = threadCard.querySelectorAll("article.review-entry");
-  expect(articles[0]!.querySelector('[data-avatar="human"]')?.textContent).toBe("E");
+  expect(articles[0]!.querySelector('[data-avatar="human"]')?.textContent).toBe("D");
   expect(articles[1]!.querySelector('[data-avatar="human"]')).toBeNull();
   expect(articles[1]!.querySelector(".review-avatar svg")).toBeTruthy();
 
@@ -1139,12 +1139,12 @@ it("displays operator name + human avatar for user notes when proved, falls back
   fireEvent.click(within(updatedRail).getByRole("button", { name: /Needs more contrast/ }));
   const unprovedCard = within(updatedRail).getByRole("region", { name: "Note 1" });
   expect(within(unprovedCard).getByText("You")).toBeTruthy();
-  expect(within(unprovedCard).queryByText("Operator")).toBeNull();
+  expect(within(unprovedCard).queryByText("Director")).toBeNull();
 });
 
 it("passes file projectId null (not activeProjectId) to operator attribution for projectless mock-ups so user notes render You", async () => {
   fixture.activeProjectId = "p";
-  fixture.operator = { name: "Operator" };
+  fixture.operator = { name: "Director" };
   const projectlessMark: ReviewMark = {
     number: 1,
     thread: { id: "t-projectless", state: "open", project_id: null },
@@ -1187,10 +1187,10 @@ it("passes file projectId null (not activeProjectId) to operator attribution for
   fireEvent.click(row);
   const card = within(rail).getByRole("region", { name: "Note 1" });
   expect(within(card).getByText("You")).toBeTruthy();
-  expect(within(card).queryByText("Operator")).toBeNull();
+  expect(within(card).queryByText("Director")).toBeNull();
 });
 
-// T-1172: notes reach the agent who owns the mock-up, inside or outside a project.
+// notes reach the agent who owns the mock-up, inside or outside a project.
 
 const GATEWAY = "http://127.0.0.1:4100";
 
@@ -1240,14 +1240,14 @@ function showCanvas(container: HTMLElement) {
     .mockReturnValue(new DOMRect(0, 0, 900, 700));
   vi.spyOn(container.querySelector<HTMLElement>(".mockups-artboard")!, "getBoundingClientRect")
     .mockReturnValue(new DOMRect(20, 20, 860, 1200));
-  // T-1128 step 2: a screenshot needs each sent note's pin on the visible canvas.
+  // step 2: a screenshot needs each sent note's pin on the visible canvas.
   container.querySelectorAll<HTMLElement>("[data-review-pin]").forEach((pin, index) => {
     vi.spyOn(pin, "getBoundingClientRect").mockReturnValue(new DOMRect(100, 100 + index * 40, 19, 19));
   });
 }
 
 /**
- * T-981 (Operator 12-10): the comments store for a send. `review_send_entry` picks each note's entry;
+ * the comments store for a send. `review_send_entry` picks each note's entry;
  * `addressEntry` gives every recipient the note's own text; an accepted receipt makes the note
  * read as sent, as the store computes it. The capture bridge is stubbed so a test can prove no
  * screenshot is taken.
@@ -1283,108 +1283,108 @@ const sendsOf = (delivery: CommentDelivery) =>
     [(to as CommentDeliveryTarget).label, (message as { text: string }).text]);
 
 it("defaults the owner of a mock-up outside any project to the agent whose chat message opened it", async () => {
-  const coordinator = rosterTarget("coordinator");
-  fixture.crossDelivery = rosterDelivery([coordinator, rosterTarget("bravo")]) as unknown as Record<string, unknown>;
+  const coordinator = rosterTarget("translator");
+  fixture.crossDelivery = rosterDelivery([coordinator, rosterTarget("clerk")]) as unknown as Record<string, unknown>;
   fixture.review.open.mockResolvedValue({ ...doc(), project_id: null });
-  render(<MockupReviewHost name="notify-settings" path={PATH} sourceAgent="coordinator" />);
+  render(<MockupReviewHost name="notify-settings" path={PATH} sourceAgent="translator" />);
   await waitFor(() =>
     expect(fixture.port.setFileOwner).toHaveBeenCalledWith(PATH, {
       kind: "agent",
-      id: "coordinator",
-      label: "coordinator",
+      id: "translator",
+      label: "translator",
       direct: coordinator.direct,
     }),
   );
-  expect(await screen.findByRole("button", { name: "File owner: @coordinator" })).toBeTruthy();
+  expect(await screen.findByRole("button", { name: "File owner: @translator" })).toBeTruthy();
 });
 
 it("falls back to the folder's .mockup-owner for a mock-up outside any project", async () => {
-  const worker = rosterTarget("bravo");
-  fixture.crossDelivery = rosterDelivery([rosterTarget("coordinator"), worker]) as unknown as Record<string, unknown>;
+  const worker = rosterTarget("clerk");
+  fixture.crossDelivery = rosterDelivery([rosterTarget("translator"), worker]) as unknown as Record<string, unknown>;
   fixture.review.open.mockResolvedValue({ ...doc(), project_id: null });
   fixture.port.getFileOwner.mockResolvedValue({
     path: PATH,
     storageKind: "record",
-    owner: { kind: "agent", id: "bravo", label: "bravo", recipient: null },
+    owner: { kind: "agent", id: "clerk", label: "clerk", recipient: null },
     source: "mockup_owner",
     projectId: null,
   });
   render(<MockupReviewHost name="notify-settings" path={PATH} />);
   await waitFor(() =>
-    expect(fixture.port.setFileOwner).toHaveBeenCalledWith(PATH, { kind: "agent", id: "bravo", label: "bravo", direct: worker.direct }),
+    expect(fixture.port.setFileOwner).toHaveBeenCalledWith(PATH, { kind: "agent", id: "clerk", label: "clerk", direct: worker.direct }),
   );
-  expect(await screen.findByRole("button", { name: "File owner: @bravo" })).toBeTruthy();
+  expect(await screen.findByRole("button", { name: "File owner: @clerk" })).toBeTruthy();
 });
 
 it("the maker in.mockup-owner outranks the agent whose chat opened the mock-up", async () => {
-  const scribe = rosterTarget("scribe");
-  fixture.crossDelivery = rosterDelivery([rosterTarget("coordinator"), scribe]) as unknown as Record<string, unknown>;
+  const scribe = rosterTarget("philologist");
+  fixture.crossDelivery = rosterDelivery([rosterTarget("translator"), scribe]) as unknown as Record<string, unknown>;
   fixture.review.open.mockResolvedValue({ ...doc(), project_id: null });
   fixture.port.getFileOwner.mockResolvedValue({
     path: PATH,
     storageKind: "record",
-    owner: { kind: "agent", id: "Scribe", label: "Scribe", recipient: null },
+    owner: { kind: "agent", id: "Philologist", label: "Philologist", recipient: null },
     source: "mockup_owner",
     projectId: null,
   });
-  render(<MockupReviewHost name="notify-settings" path={PATH} sourceAgent="coordinator" />);
+  render(<MockupReviewHost name="notify-settings" path={PATH} sourceAgent="translator" />);
   await waitFor(() =>
     expect(fixture.port.setFileOwner).toHaveBeenCalledWith(PATH, {
       kind: "agent",
-      id: "scribe",
-      label: "scribe",
+      id: "philologist",
+      label: "philologist",
       direct: scribe.direct,
     }),
   );
   expect(fixture.port.setFileOwner).toHaveBeenCalledTimes(1);
-  expect(await screen.findByRole("button", { name: "File owner: @scribe" })).toBeTruthy();
+  expect(await screen.findByRole("button", { name: "File owner: @philologist" })).toBeTruthy();
 });
 
 it("never saves the chat agent over a.mockup-owner it cannot reach", async () => {
-  fixture.crossDelivery = rosterDelivery([rosterTarget("coordinator")]) as unknown as Record<string, unknown>;
+  fixture.crossDelivery = rosterDelivery([rosterTarget("translator")]) as unknown as Record<string, unknown>;
   fixture.review.open.mockResolvedValue({ ...doc(), project_id: null });
   fixture.port.getFileOwner.mockResolvedValue({
     path: PATH,
     storageKind: "record",
-    owner: { kind: "agent", id: "Scribe", label: "Scribe", recipient: null },
+    owner: { kind: "agent", id: "Philologist", label: "Philologist", recipient: null },
     source: "mockup_owner",
     projectId: null,
   });
-  render(<MockupReviewHost name="notify-settings" path={PATH} sourceAgent="coordinator" />);
-  expect(await screen.findByRole("button", { name: "File owner: @Scribe" })).toBeTruthy();
+  render(<MockupReviewHost name="notify-settings" path={PATH} sourceAgent="translator" />);
+  expect(await screen.findByRole("button", { name: "File owner: @Philologist" })).toBeTruthy();
   await act(async () => undefined);
   expect(fixture.port.setFileOwner).not.toHaveBeenCalled();
 });
 
 it("never saves the chat agent over a.mockup-owner naming Operator", async () => {
-  fixture.crossDelivery = rosterDelivery([rosterTarget("coordinator")]) as unknown as Record<string, unknown>;
+  fixture.crossDelivery = rosterDelivery([rosterTarget("translator")]) as unknown as Record<string, unknown>;
   fixture.review.open.mockResolvedValue({ ...doc(), project_id: null });
   fixture.port.getFileOwner.mockResolvedValue({
     path: PATH,
     storageKind: "record",
-    owner: { kind: "human", id: "operator", label: "Operator", recipient: null },
+    owner: { kind: "human", id: "director", label: "Director", recipient: null },
     source: "mockup_owner",
     projectId: null,
   });
-  render(<MockupReviewHost name="notify-settings" path={PATH} sourceAgent="coordinator" />);
-  expect(await screen.findByRole("button", { name: "File owner: Operator" })).toBeTruthy();
+  render(<MockupReviewHost name="notify-settings" path={PATH} sourceAgent="translator" />);
+  expect(await screen.findByRole("button", { name: "File owner: Director" })).toBeTruthy();
   await act(async () => undefined);
   expect(fixture.port.setFileOwner).not.toHaveBeenCalled();
 });
 
 it("keeps an owner already stored in Lens over the chat it was opened from", async () => {
-  const worker = rosterTarget("bravo");
-  fixture.crossDelivery = rosterDelivery([rosterTarget("coordinator"), worker]) as unknown as Record<string, unknown>;
+  const worker = rosterTarget("clerk");
+  fixture.crossDelivery = rosterDelivery([rosterTarget("translator"), worker]) as unknown as Record<string, unknown>;
   fixture.review.open.mockResolvedValue({ ...doc(), project_id: null });
   fixture.port.getFileOwner.mockResolvedValue(storedOwner(worker));
-  render(<MockupReviewHost name="notify-settings" path={PATH} sourceAgent="coordinator" />);
-  expect(await screen.findByRole("button", { name: "File owner: @bravo" })).toBeTruthy();
+  render(<MockupReviewHost name="notify-settings" path={PATH} sourceAgent="translator" />);
+  expect(await screen.findByRole("button", { name: "File owner: @clerk" })).toBeTruthy();
   await act(async () => undefined);
   expect(fixture.port.setFileOwner).not.toHaveBeenCalled();
 });
 
 it("puts the owner chip in the pane header when hosted in the surface frame", async () => {
-  const coordinator = rosterTarget("coordinator");
+  const coordinator = rosterTarget("translator");
   fixture.crossDelivery = rosterDelivery([coordinator]) as unknown as Record<string, unknown>;
   fixture.review.open.mockResolvedValue({ ...doc(), project_id: null });
   fixture.port.getFileOwner.mockResolvedValue(storedOwner(coordinator));
@@ -1395,14 +1395,14 @@ it("puts the owner chip in the pane header when hosted in the surface frame", as
   await screen.findByTestId("served");
   await waitFor(() => expect(header?.ownerControl).toBeTruthy());
   render(<>{header!.ownerControl}</>);
-  expect(await screen.findByRole("button", { name: "File owner: @coordinator" })).toBeTruthy();
+  expect(await screen.findByRole("button", { name: "File owner: @translator" })).toBeTruthy();
 });
 
 it("the Send island sends every waiting note to the owner, one Nexus send per note with its own text, no screenshot", async () => {
-  const coordinator = rosterTarget("coordinator");
+  const coordinator = rosterTarget("translator");
   const delivery = rosterDelivery([coordinator]);
   fixture.crossDelivery = delivery as unknown as Record<string, unknown>;
-  const marks = [looseMark("t1", 1, "@coordinator Tighten header"), looseMark("t2", 2, "@coordinator Bigger button")];
+  const marks = [looseMark("t1", 1, "@translator Tighten header"), looseMark("t2", 2, "@translator Bigger button")];
   fixture.review.open.mockResolvedValue({ ...doc(marks), project_id: null });
   fixture.port.getFileOwner.mockResolvedValue(storedOwner(coordinator));
   const capture = wireSend(marks);
@@ -1410,25 +1410,25 @@ it("the Send island sends every waiting note to the owner, one Nexus send per no
   await screen.findByTestId("served");
   showCanvas(container);
   const bar = await screen.findByRole("group", { name: "Send waiting notes" });
-  const send = within(bar).getByRole("button", { name: "Send 2 to coordinator" });
+  const send = within(bar).getByRole("button", { name: "Send 2 to translator" });
   await waitFor(() => expect((send as HTMLButtonElement).disabled).toBe(false));
   expect(within(bar).queryByRole("button", { name: "Include screenshot" })).toBeNull();
   fireEvent.click(send);
   await waitFor(() => expect(delivery.send).toHaveBeenCalledTimes(2));
-  expect(sendsOf(delivery)).toEqual([["coordinator", "@coordinator Tighten header"], ["coordinator", "@coordinator Bigger button"]]);
+  expect(sendsOf(delivery)).toEqual([["translator", "@translator Tighten header"], ["translator", "@translator Bigger button"]]);
   expect(fixture.review.sendEntry.mock.calls).toEqual([[PATH, "t1", 1], [PATH, "t2", 1]]);
-  expect(fixture.port.recordReceipt).toHaveBeenCalledWith("e-t1:coordinator", {
+  expect(fixture.port.recordReceipt).toHaveBeenCalledWith("e-t1:translator", {
     state: "accepted_by_bus", providerId: "lens.nexus", messageId: "m1",
   });
   expect(capture).not.toHaveBeenCalled();
-  expect(within(await sentIsland()).getByRole("status").textContent).toBe("Sent to @coordinator");
+  expect(within(await sentIsland()).getByRole("status").textContent).toBe("Sent to @translator");
 });
 
 it.each(["desktop", "phone"])("%s: Save keeps the mentioned note and Send delivers it", async (device) => {
-  const coordinator = rosterTarget("coordinator");
-  const delivery = rosterDelivery([coordinator, rosterTarget("bravo")]);
+  const coordinator = rosterTarget("translator");
+  const delivery = rosterDelivery([coordinator, rosterTarget("clerk")]);
   fixture.crossDelivery = delivery as unknown as Record<string, unknown>;
-  const created = looseMark("t-new", 1, "@coordinator tighten this");
+  const created = looseMark("t-new", 1, "@translator tighten this");
   let current: ReviewFile = { ...doc(), project_id: null };
   fixture.review.open.mockImplementation(async () => current);
   fixture.review.note.mockImplementation(async () => {
@@ -1464,47 +1464,47 @@ it.each(["desktop", "phone"])("%s: Save keeps the mentioned note and Send delive
   const field = screen.getByRole("textbox", { name: /what should change/i }) as HTMLTextAreaElement;
   field.focus();
   fireEvent.change(field, { target: { value: "@tr", selectionStart: 3 } });
-  fireEvent.click(await screen.findByRole("option", { name: /coordinator/i }));
-  expect(field.value).toContain("@coordinator ");
-  fireEvent.change(field, { target: { value: "@coordinator tighten this" } });
+  fireEvent.click(await screen.findByRole("option", { name: /translator/i }));
+  expect(field.value).toContain("@translator ");
+  fireEvent.change(field, { target: { value: "@translator tighten this" } });
   fireEvent.click(screen.getByText("Save"));
   // Save never sends: the mention only says who gets the note.
   const bar = await screen.findByRole("group", { name: "Send waiting notes" });
   expect(delivery.send).not.toHaveBeenCalled();
-  fireEvent.click(within(bar).getByRole("button", { name: "Send 1 to coordinator" }));
+  fireEvent.click(within(bar).getByRole("button", { name: "Send 1 to translator" }));
 
   await waitFor(() => expect(delivery.send).toHaveBeenCalledTimes(1));
   expect(fixture.review.sendEntry).toHaveBeenCalledWith(PATH, "t-new", 1);
   expect(fixture.port.addressEntry).toHaveBeenCalledExactlyOnceWith("e-t-new", [
-    expect.objectContaining({ label: "coordinator", agentId: "a_triage" }),
+    expect.objectContaining({ label: "translator", agentId: "a_translator" }),
   ]);
   expect((delivery.send as ReturnType<typeof vi.fn>).mock.calls[0]![0]).toEqual(coordinator);
-  expect(sendsOf(delivery)).toEqual([["coordinator", "@coordinator tighten this"]]);
-  // T-981: a send never captures the page.
+  expect(sendsOf(delivery)).toEqual([["translator", "@translator tighten this"]]);
+  // a send never captures the page.
   expect(capture).not.toHaveBeenCalled();
 });
 
 it("a standalone mock-up sends to its owner and each mentioned live agent; a name two live agents share is not sent and says so", async () => {
-  // Operator's case: discussion owns the mock-up (no project). Maintainer is live on the roster and also linked
+  // the case: peer owns the mock-up (no project). Author is live on the roster and also linked
   // into a project under an older session id that still reads as present, so two live agents are
-  // named Maintainer. T-981 (Operator 12-10): a name that is not exactly one live agent is not sent; the
-  // island says so. The owner and @coordinator still get it.
-  const names = ["Maintainer", "Orst", "nel", "discussion", "integrator", "Tester", "coordinator"];
+  // named Author. a name that is not exactly one live agent is not sent; the
+  // island says so. The owner and @translator still get it.
+  const names = ["Orator", "Orst", "mentor", "moderator", "validator", "Steward", "translator"];
   const live = Object.fromEntries(names.map((name) => [name, rosterTarget(name)]));
   const staleIntegratorLink: CommentDeliveryTarget = {
-    linkId: "link-egregore-lens-maintainer", label: "Maintainer", state: "online",
-    recipient: { projectId: "egregore-lens", kind: "nexus-agent", source: GATEWAY, targetId: "a_s_old_orbit_session" },
+    linkId: "link-egregore-lens-orator", label: "Orator", state: "online",
+    recipient: { projectId: "egregore-lens", kind: "nexus-agent", source: GATEWAY, targetId: "a_s_old_orator_session" },
   };
   const delivery = rosterDelivery([...names.map((name) => live[name]!), staleIntegratorLink]);
   fixture.crossDelivery = delivery as unknown as Record<string, unknown>;
-  fixture.port.getFileOwner.mockResolvedValue(storedOwner(live.discussion!));
-  const body = "trying to add someone else like @Maintainer however Maintainer doesnt resolve @coordinator";
-  const created = looseMark("t-maintainer", 1, `@discussion ${body}`);
+  fixture.port.getFileOwner.mockResolvedValue(storedOwner(live.moderator!));
+  const body = "trying to add someone else like @Orator however Orator doesnt resolve @translator";
+  const created = looseMark("t-orator", 1, `@moderator ${body}`);
   let current: ReviewFile = { ...doc(), project_id: null };
   fixture.review.open.mockImplementation(async () => current);
   fixture.review.note.mockImplementation(async () => {
     current = { ...doc([created]), project_id: null };
-    return { ...current, created_thread_id: "t-maintainer" };
+    return { ...current, created_thread_id: "t-orator" };
   });
   const capture = wireSend([created]);
   const { container } = render(<MockupReviewHost name="compact-composer-mockups" path={PATH} />);
@@ -1515,23 +1515,23 @@ it("a standalone mock-up sends to its owner and each mentioned live agent; a nam
   const field = screen.getByRole("textbox", { name: /what should change/i }) as HTMLTextAreaElement;
   field.focus();
   fireEvent.change(field, { target: { value: "@Or", selectionStart: 3 } });
-  expect(await screen.findByRole("option", { name: /Maintainer/ })).toBeTruthy();
+  expect(await screen.findByRole("option", { name: /Orator/ })).toBeTruthy();
   fireEvent.change(field, { target: { value: body } });
   fireEvent.click(screen.getByText("Save"));
-  await waitFor(() => expect(fixture.review.note).toHaveBeenCalledWith(expect.objectContaining({ body: `@discussion ${body}` })));
+  await waitFor(() => expect(fixture.review.note).toHaveBeenCalledWith(expect.objectContaining({ body: `@moderator ${body}` })));
   const bar = await screen.findByRole("group", { name: "Send waiting notes" });
-  fireEvent.click(within(bar).getByRole("button", { name: "Send 1 to discussion, coordinator" }));
+  fireEvent.click(within(bar).getByRole("button", { name: "Send 1 to moderator, translator" }));
 
   await waitFor(() => expect(delivery.send).toHaveBeenCalledTimes(2));
-  expect((delivery.send as ReturnType<typeof vi.fn>).mock.calls.map(([to]) => to)).toEqual([live.discussion, live.coordinator]);
+  expect((delivery.send as ReturnType<typeof vi.fn>).mock.calls.map(([to]) => to)).toEqual([live.moderator, live.translator]);
   expect(fixture.port.addressEntry).toHaveBeenCalledTimes(1);
   expect(capture).not.toHaveBeenCalled();
   const result = await screen.findByRole("group", { name: "Send waiting notes" });
-  await waitFor(() => expect(within(result).getByRole("status").textContent).toBe("Sent to @discussion @coordinator"));
-  expect(within(result).getByRole("alert").textContent).toBe("@Maintainer matches more than one live agent; it was not sent to them.");
+  await waitFor(() => expect(within(result).getByRole("status").textContent).toBe("Sent to @moderator @translator"));
+  expect(within(result).getByRole("alert").textContent).toBe("@Orator matches more than one live agent; it was not sent to them.");
 });
 
-// T-1035c's comment box camera is out of T-981 (Operator 12-10): no Mockups comment box offers a
+// No Mockups comment box offers a
 // screenshot, in any layout, and a send never captures the canvas.
 
 type MockupLayout = "rail" | "floating card" | "floating notes";
@@ -1576,7 +1576,7 @@ function pinsAt(rect: DOMRect) {
 it.each(["rail", "floating card", "floating notes"] as const)(
   "the Mockups comment box (%s) has no camera; Save is its only control beside the field",
   async (layout) => {
-    fixture.crossDelivery = rosterDelivery([rosterTarget("coordinator")]) as unknown as Record<string, unknown>;
+    fixture.crossDelivery = rosterDelivery([rosterTarget("translator")]) as unknown as Record<string, unknown>;
     fixture.review.open.mockResolvedValue({ ...doc(), project_id: null });
     const { box } = await openMockupCommentBox(layout);
     expect(within(box).queryByRole("button", { name: "Include screenshot" })).toBeNull();
@@ -1584,9 +1584,9 @@ it.each(["rail", "floating card", "floating notes"] as const)(
   },
 );
 
-// T-1035 / T-981 slice 1 (Operator 12-09, TH-544): Save never sends, even with an @mention. A saved
+// slice 1 (Operator 12-09, TH-544): Save never sends, even with an @mention. A saved
 // note waits; ONE Send island at the bottom right of the page sends every waiting note to its
-// owner plus the agents it mentions (T-981, Operator 12-10). The Notes footer has no Send.
+// owner plus the agents it mentions. The Notes footer has no Send.
 
 function island() {
   return screen.findByRole("group", { name: "Send waiting notes" });
@@ -1602,8 +1602,8 @@ async function sentIsland() {
 }
 
 function initialFixture(marks: ReviewMark[] = [], versions?: ReviewFile["versions"]) {
-  const coordinator = rosterTarget("coordinator");
-  const worker = rosterTarget("bravo");
+  const coordinator = rosterTarget("translator");
+  const worker = rosterTarget("clerk");
   const delivery = rosterDelivery([coordinator, worker]);
   fixture.crossDelivery = delivery as unknown as Record<string, unknown>;
   let current: ReviewFile = { ...doc(marks), project_id: null, ...(versions ? { versions } : {}) };
@@ -1612,12 +1612,12 @@ function initialFixture(marks: ReviewMark[] = [], versions?: ReviewFile["version
   const setCurrent = (next: ReviewFile) => {
     current = next;
   };
-  return { coordinator, bob, delivery, setCurrent, current: () => current };
+  return { coordinator, worker, delivery, setCurrent, current: () => current };
 }
 
 it("s1: Save never sends, even when the note @mentions an agent; it waits on the one Send island", async () => {
   const { delivery, setCurrent } = initialFixture();
-  const created = looseMark("t-new", 1, "@bravo tighten this");
+  const created = looseMark("t-new", 1, "@clerk tighten this");
   fixture.review.note.mockImplementation(async () => {
     setCurrent({ ...doc([created]), project_id: null });
     return { ...doc([created]), project_id: null, created_thread_id: "t-new" };
@@ -1629,12 +1629,12 @@ it("s1: Save never sends, even when the note @mentions an agent; it waits on the
   expect(screen.queryByRole("group", { name: "Send waiting notes" })).toBeNull();
   fireEvent.click(screen.getByText("Pick element"));
   const field = screen.getByRole("textbox", { name: /what should change/i });
-  fireEvent.change(field, { target: { value: "@bravo tighten this" } });
+  fireEvent.change(field, { target: { value: "@clerk tighten this" } });
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
   const bar = await island();
-  // Operator 2026-12-10: it waits for the owner (coordinator) and for bravo, whom it mentions.
-  expect(within(bar).getByRole("button", { name: "Send 1 to coordinator, bravo" })).toBeTruthy();
+  //: it waits for the owner (manager) and for reviewer, whom it mentions.
+  expect(within(bar).getByRole("button", { name: "Send 1 to translator, clerk" })).toBeTruthy();
   expect(fixture.review.sendEntry).not.toHaveBeenCalled();
   expect(fixture.port.addressEntry).not.toHaveBeenCalled();
   expect(delivery.send).not.toHaveBeenCalled();
@@ -1645,65 +1645,65 @@ it("s1: Save never sends, even when the note @mentions an agent; it waits on the
 
 it("s1: with no explicit @mention, Save leads the note with the owner's mention", async () => {
   const { setCurrent } = initialFixture();
-  const created = looseMark("t-new", 1, "@coordinator tighten this");
+  const created = looseMark("t-new", 1, "@translator tighten this");
   fixture.review.note.mockImplementation(async () => {
     setCurrent({ ...doc([created]), project_id: null });
     return { ...doc([created]), project_id: null, created_thread_id: "t-new" };
   });
   render(<MockupReviewHost name="notify-settings" path={PATH} />);
   await screen.findByTestId("served");
-  await waitFor(() => expect(screen.getByRole("button", { name: /File owner: @?coordinator/ })).toBeTruthy());
+  await waitFor(() => expect(screen.getByRole("button", { name: /File owner: @?translator/ })).toBeTruthy());
   fireEvent.click(screen.getByText("Pick element"));
   fireEvent.change(screen.getByRole("textbox", { name: /what should change/i }), { target: { value: "tighten this" } });
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(fixture.review.note).toHaveBeenCalledOnce());
-  expect(fixture.review.note).toHaveBeenCalledWith(expect.objectContaining({ body: "@coordinator tighten this" }));
+  expect(fixture.review.note).toHaveBeenCalledWith(expect.objectContaining({ body: "@translator tighten this" }));
 });
 
 it("Send sends a note to the owner then to the @worker it mentions, one Nexus send each with the note's text; a note naming the owner reaches it once; nothing is captured or attached", async () => {
-  const marks = [looseMark("t1", 1, "@coordinator @bravo tighten this"), looseMark("t2", 2, "@coordinator bigger, thanks @coordinator")];
+  const marks = [looseMark("t1", 1, "@translator @clerk tighten this"), looseMark("t2", 2, "@translator bigger, thanks @translator")];
   const { delivery } = initialFixture(marks);
   const capture = wireSend(marks);
   const { container } = render(<MockupReviewHost name="notify-settings" path={PATH} />);
   await screen.findByTestId("served");
   showCanvas(container);
   const bar = await island();
-  const send = within(bar).getByRole<HTMLButtonElement>("button", { name: "Send 2 to coordinator, bravo" });
+  const send = within(bar).getByRole<HTMLButtonElement>("button", { name: "Send 2 to translator, clerk" });
   await waitFor(() => expect(send.disabled).toBe(false));
   expect(within(bar).queryByRole("button", { name: "Include screenshot" })).toBeNull();
   fireEvent.click(send);
   await waitFor(() => expect(delivery.send).toHaveBeenCalledTimes(3));
   expect(sendsOf(delivery)).toEqual([
-    ["coordinator", "@coordinator @bravo tighten this"],
-    ["bravo", "@coordinator @bravo tighten this"],
-    ["coordinator", "@coordinator bigger, thanks @coordinator"],
+    ["translator", "@translator @clerk tighten this"],
+    ["clerk", "@translator @clerk tighten this"],
+    ["translator", "@translator bigger, thanks @translator"],
   ]);
   expect(fixture.port.addressEntry.mock.calls.map(([entryId, asked]) =>
     [entryId, (asked as { label: string }[]).map((row) => row.label)])).toEqual([
-    ["e-t1", ["coordinator", "bravo"]],
-    ["e-t2", ["coordinator"]],
+    ["e-t1", ["translator", "clerk"]],
+    ["e-t2", ["translator"]],
   ]);
   expect(capture).not.toHaveBeenCalled();
   for (const [, text] of sendsOf(delivery)) expect(text).not.toMatch(/Attachments|snapshot|\.png/i);
-  expect(within(await sentIsland()).getByRole("status").textContent).toBe("Sent to @coordinator @bravo");
+  expect(within(await sentIsland()).getByRole("status").textContent).toBe("Sent to @translator @clerk");
 });
 
 it("a Nexus error for one recipient is shown in Nexus's words, the other is still sent, and there is no Retry", async () => {
-  const marks = [looseMark("t1", 1, "@coordinator @bravo tighten this")];
-  const { coordinator, bob } = initialFixture(marks);
-  const nexus = nexusSend({ worker: "Gateway refused: session closed" });
+  const marks = [looseMark("t1", 1, "@translator @clerk tighten this")];
+  const { coordinator, worker } = initialFixture(marks);
+  const nexus = nexusSend({ clerk: "Gateway refused: session closed" });
   const delivery = rosterDelivery([coordinator, worker], nexus.send);
   fixture.crossDelivery = delivery as unknown as Record<string, unknown>;
   wireSend(marks);
   render(<MockupReviewHost name="notify-settings" path={PATH} />);
   await screen.findByTestId("served");
-  const send = within(await island()).getByRole<HTMLButtonElement>("button", { name: "Send 1 to coordinator, bravo" });
+  const send = within(await island()).getByRole<HTMLButtonElement>("button", { name: "Send 1 to translator, clerk" });
   await waitFor(() => expect(send.disabled).toBe(false));
   fireEvent.click(send);
   const done = await sentIsland();
-  expect(within(done).getByRole("status").textContent).toBe("Sent to @coordinator");
-  expect(within(done).getByRole("alert").textContent).toBe("Not sent to @bravo: Gateway refused: session closed");
-  expect(nexus.calls.map(([label]) => label)).toEqual(["coordinator", "bravo"]);
+  expect(within(done).getByRole("status").textContent).toBe("Sent to @translator");
+  expect(within(done).getByRole("alert").textContent).toBe("Not sent to @clerk: Gateway refused: session closed");
+  expect(nexus.calls.map(([label]) => label)).toEqual(["translator", "clerk"]);
   expect(screen.queryByRole("button", { name: /retry/i })).toBeNull();
   // Nothing sends again by itself.
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)); });
@@ -1711,21 +1711,21 @@ it("a Nexus error for one recipient is shown in Nexus's words, the other is stil
 });
 
 it("an owner id that is not a live agent gets nothing and the island says so; the mentioned agent still gets it, and an unknown @name is named", async () => {
-  const marks = [looseMark("t1", 1, "@bravo fix the label, cc @zed")];
-  const { bob } = initialFixture(marks);
-  const away = { ...rosterTarget("coordinator"), state: "unavailable" as const };
+  const marks = [looseMark("t1", 1, "@clerk fix the label, cc @zed")];
+  const { worker } = initialFixture(marks);
+  const away = { ...rosterTarget("translator"), state: "unavailable" as const };
   const delivery = rosterDelivery([away, worker]);
   fixture.crossDelivery = delivery as unknown as Record<string, unknown>;
   wireSend(marks);
   render(<MockupReviewHost name="notify-settings" path={PATH} />);
   await screen.findByTestId("served");
-  const send = within(await island()).getByRole<HTMLButtonElement>("button", { name: "Send 1 to bravo" });
+  const send = within(await island()).getByRole<HTMLButtonElement>("button", { name: "Send 1 to clerk" });
   await waitFor(() => expect(send.disabled).toBe(false));
   fireEvent.click(send);
   await waitFor(() => expect(delivery.send).toHaveBeenCalledTimes(1));
-  expect(sendsOf(delivery)).toEqual([["bravo", "@bravo fix the label, cc @zed"]]);
+  expect(sendsOf(delivery)).toEqual([["clerk", "@clerk fix the label, cc @zed"]]);
   const done = await sentIsland();
-  expect(within(done).getByRole("status").textContent).toBe("Sent to @bravo");
+  expect(within(done).getByRole("status").textContent).toBe("Sent to @clerk");
   const problems = within(done).getAllByRole("alert").map((line) => line.textContent);
   expect(problems).toHaveLength(2);
   expect(problems[0]).toMatch(/^The owner \S+ isn't a live agent, so it was not sent to them\.$/);
@@ -1733,8 +1733,8 @@ it("an owner id that is not a live agent gets nothing and the island says so; th
 });
 
 it("Send resolves @worker at the click: worker replaced by another agent named worker after Save, the send reaches the live worker", async () => {
-  const { coordinator, bob, setCurrent } = initialFixture();
-  const created = looseMark("t-new", 1, "@coordinator @bravo tighten this");
+  const { coordinator, worker, setCurrent } = initialFixture();
+  const created = looseMark("t-new", 1, "@translator @clerk tighten this");
   fixture.review.note.mockImplementation(async () => {
     setCurrent({ ...doc([created]), project_id: null });
     return { ...doc([created]), project_id: null, created_thread_id: "t-new" };
@@ -1743,26 +1743,26 @@ it("Send resolves @worker at the click: worker replaced by another agent named w
   const view = render(<MockupReviewHost name="notify-settings" path={PATH} />);
   await screen.findByTestId("served");
   fireEvent.click(screen.getByText("Pick element"));
-  fireEvent.change(screen.getByRole("textbox", { name: /what should change/i }), { target: { value: "@bravo tighten this" } });
+  fireEvent.change(screen.getByRole("textbox", { name: /what should change/i }), { target: { value: "@clerk tighten this" } });
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await island();
-  // After Save, the old bravo leaves and a different agent named bravo is live.
+  // After Save, the old reviewer leaves and a different agent named reviewer is live.
   const newWorker: CommentDeliveryTarget = {
-    ...rosterTarget("bravo"),
-    linkId: "roster:bravo-2",
-    direct: { providerId: "lens.nexus", gatewayUrl: GATEWAY, agentId: "a_bravo_2", node: null },
+    ...rosterTarget("clerk"),
+    linkId: "roster:clerk-2",
+    direct: { providerId: "lens.nexus", gatewayUrl: GATEWAY, agentId: "a_clerk_2", node: null },
   };
   newWorker.recipient = fileOwnerRecipient(newWorker.direct!);
   const after = rosterDelivery([coordinator, newWorker]);
   fixture.crossDelivery = after as unknown as Record<string, unknown>;
   view.rerender(<MockupReviewHost name="notify-settings" path={PATH} />);
-  const send = within(await island()).getByRole<HTMLButtonElement>("button", { name: "Send 1 to coordinator, bravo" });
+  const send = within(await island()).getByRole<HTMLButtonElement>("button", { name: "Send 1 to translator, clerk" });
   await waitFor(() => expect(send.disabled).toBe(false));
   fireEvent.click(send);
   await waitFor(() => expect(after.send).toHaveBeenCalledTimes(2));
   expect((after.send as ReturnType<typeof vi.fn>).mock.calls.map(([to]) => (to as CommentDeliveryTarget).direct?.agentId))
-    .toEqual(["a_triage", "a_bravo_2"]);
-  expect(worker.direct?.agentId).toBe("a_bravo");
+    .toEqual(["a_translator", "a_clerk_2"]);
+  expect(worker.direct?.agentId).toBe("a_clerk");
 });
 
 it("s1: the Notes footer has no Send and no camera; the island is the one Send", async () => {
@@ -1780,7 +1780,7 @@ it("s1: the Notes footer has no Send and no camera; the island is the one Send",
 it("s1: notes on a page that is not the newest version cannot be sent; the island says why", async () => {
   const versions = [
     { number: 1, hash: "h1", source_hash: "h1", author: "File", created_at: 1, edits: [], texts: {} },
-    { number: 2, hash: "h2", source_hash: "h2", author: "coordinator", created_at: 2, edits: [], texts: {} },
+    { number: 2, hash: "h2", source_hash: "h2", author: "translator", created_at: 2, edits: [], texts: {} },
   ];
   let header: MockupHeaderState | null = null;
   initialFixture([looseMark("t1", 1, "Tighten header")], versions);
@@ -1794,22 +1794,22 @@ it("s1: notes on a page that is not the newest version cannot be sent; the islan
 });
 
 it("an unaddressed draft does not block a different note's mentions", async () => {
-  const marks = [looseMark("t1", 1, "Tighten header"), looseMark("t2", 2, "Ask (@bravo)")];
-  const delivery = rosterDelivery([rosterTarget("coordinator"), rosterTarget("bravo")]);
+  const marks = [looseMark("t1", 1, "Tighten header"), looseMark("t2", 2, "Ask (@clerk)")];
+  const delivery = rosterDelivery([rosterTarget("translator"), rosterTarget("clerk")]);
   fixture.crossDelivery = delivery as unknown as Record<string, unknown>;
   fixture.review.open.mockResolvedValue({ ...doc(marks), project_id: null });
   wireSend(marks);
   render(<MockupReviewHost name="notify-settings" path={PATH} />);
   await screen.findByTestId("served");
   const bar = await island();
-  fireEvent.click(within(bar).getByRole("button", { name: "Send 2 to bravo" }));
+  fireEvent.click(within(bar).getByRole("button", { name: "Send 2 to clerk" }));
   await waitFor(() => expect(delivery.send).toHaveBeenCalledOnce());
-  expect(sendsOf(delivery)).toEqual([["bravo", expect.stringContaining("Ask (@bravo)")]]);
+  expect(sendsOf(delivery)).toEqual([["clerk", expect.stringContaining("Ask (@clerk)")]]);
   expect(await screen.findByText(/Note 1 has no owner and mentions no agent/)).toBeTruthy();
 });
 
 it("s1: with no owner, a note without a mention cannot be sent and the island asks for a file owner", async () => {
-  fixture.crossDelivery = rosterDelivery([rosterTarget("coordinator"), rosterTarget("bravo")]) as unknown as Record<string, unknown>;
+  fixture.crossDelivery = rosterDelivery([rosterTarget("translator"), rosterTarget("clerk")]) as unknown as Record<string, unknown>;
   fixture.review.open.mockResolvedValue({ ...doc([looseMark("t1", 1, "Tighten header")]), project_id: null });
   render(<MockupReviewHost name="notify-settings" path={PATH} />);
   await screen.findByTestId("served");
@@ -1819,9 +1819,9 @@ it("s1: with no owner, a note without a mention cannot be sent and the island as
 });
 
 it("s1: a reply is saved, not sent, and waits on the island", async () => {
-  const sentMark = { ...looseMark("t1", 1, "@bravo tighten"), sent: true } as unknown as ReviewMark;
+  const sentMark = { ...looseMark("t1", 1, "@clerk tighten"), sent: true } as unknown as ReviewMark;
   const { delivery, setCurrent } = initialFixture([sentMark]);
-  const reply = { ...sentMark.entries[0]!, id: "e-r", number: 2, body: "@bravo and match the radius", recipients: [] };
+  const reply = { ...sentMark.entries[0]!, id: "e-r", number: 2, body: "@clerk and match the radius", recipients: [] };
   fixture.port.appendComment.mockImplementation(async () => {
     // As the store computes it: the latest user entry is unsent, so the mark is no longer sent.
     setCurrent({ ...doc([{ ...sentMark, sent: false, entries: [sentMark.entries[0]!, reply] } as unknown as ReviewMark]), project_id: null });
@@ -1829,70 +1829,70 @@ it("s1: a reply is saved, not sent, and waits on the island", async () => {
   });
   // The first entry was delivered already.
   (sentMark.entries[0] as unknown as { recipients: unknown[] }).recipients = [
-    { id: "r1", delivery: { state: "accepted_by_bus" }, recipient: { project_id: null, kind: "nexus-agent", source: GATEWAY, target_id: "a_bravo" } },
+    { id: "r1", delivery: { state: "accepted_by_bus" }, recipient: { project_id: null, kind: "nexus-agent", source: GATEWAY, target_id: "a_clerk" } },
   ];
   render(<MockupReviewHost name="notify-settings" path={PATH} />);
   await screen.findByTestId("served");
   expect(screen.queryByRole("group", { name: "Send waiting notes" })).toBeNull();
   const rail = screen.getByRole("complementary", { name: "Notes" });
   fireEvent.click(within(rail).getByRole("button", { name: /tighten/ }));
-  fireEvent.change(screen.getByRole("textbox", { name: "Reply" }), { target: { value: "@bravo and match the radius" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "Reply" }), { target: { value: "@clerk and match the radius" } });
   fireEvent.click(screen.getByRole("button", { name: "Save reply" }));
-  // T-981 r2 (C47 N1): the saved reply is led by the owner (coordinator), as a new note is.
-  await waitFor(() => expect(fixture.port.appendComment).toHaveBeenCalledWith("t1", "@coordinator @bravo and match the radius"));
+  // (C47 N1): the saved reply is led by the owner (manager), as a new note is.
+  await waitFor(() => expect(fixture.port.appendComment).toHaveBeenCalledWith("t1", "@translator @clerk and match the radius"));
   const bar = await island();
-  // Operator 2026-12-10: the reply waits for the owner (coordinator) and for bravo, whom it mentions.
-  expect(within(bar).getByRole("button", { name: "Send 1 to coordinator, bravo" })).toBeTruthy();
+  //: the reply waits for the owner (manager) and for reviewer, whom it mentions.
+  expect(within(bar).getByRole("button", { name: "Send 1 to translator, clerk" })).toBeTruthy();
   expect(fixture.review.sendEntry).not.toHaveBeenCalled();
   expect(delivery.send).not.toHaveBeenCalled();
 });
 
-// T-981 r2 (Tester S3): C47 N1: a saved reply keeps the owner-leading text, as a new note does.
+// (Sender S3): C47 N1: a saved reply keeps the owner-leading text, as a new note does.
 it("a reply saved under the owner is led by the owner's @name, Save only", async () => {
-  const sentMark = { ...looseMark("t1", 1, "@coordinator tighten"), sent: true } as unknown as ReviewMark;
+  const sentMark = { ...looseMark("t1", 1, "@translator tighten"), sent: true } as unknown as ReviewMark;
   const { delivery } = initialFixture([sentMark]);
   fixture.port.appendComment.mockImplementation(async (_id: string, body: string) => ({ ...sentMark.entries[0]!, id: "e-r", number: 2, body, recipients: [] }));
   render(<MockupReviewHost name="notify-settings" path={PATH} />);
   await screen.findByTestId("served");
-  await waitFor(() => expect(screen.getByRole("button", { name: /File owner: @?coordinator/ })).toBeTruthy());
+  await waitFor(() => expect(screen.getByRole("button", { name: /File owner: @?translator/ })).toBeTruthy());
   const rail = screen.getByRole("complementary", { name: "Notes" });
   fireEvent.click(within(rail).getByRole("button", { name: /tighten/ }));
   fireEvent.change(screen.getByRole("textbox", { name: "Reply" }), { target: { value: "match the radius" } });
   fireEvent.click(screen.getByRole("button", { name: "Save reply" }));
   await waitFor(() => expect(fixture.port.appendComment).toHaveBeenCalledOnce());
-  expect(fixture.port.appendComment).toHaveBeenCalledWith("t1", "@coordinator match the radius");
+  expect(fixture.port.appendComment).toHaveBeenCalledWith("t1", "@translator match the radius");
   expect(fixture.review.sendEntry).not.toHaveBeenCalled();
   expect(fixture.port.addressEntry).not.toHaveBeenCalled();
   expect(delivery.send).not.toHaveBeenCalled();
 });
 
-// Operator 2026-12-10: a note goes to the agents it @mentions plus the owner, the owner first.
+//: a note goes to the agents it @mentions plus the owner, the owner first.
 it("the island sends a note that mentions @worker to the owner and to worker, counting the note once", async () => {
-  const marks = [looseMark("t1", 1, "@coordinator @bravo tighten this")];
+  const marks = [looseMark("t1", 1, "@translator @clerk tighten this")];
   const { delivery } = initialFixture(marks);
   wireSend(marks);
   const { container } = render(<MockupReviewHost name="notify-settings" path={PATH} />);
   await screen.findByTestId("served");
   showCanvas(container);
   const bar = await island();
-  const send = within(bar).getByRole("button", { name: "Send 1 to coordinator, bravo" });
+  const send = within(bar).getByRole("button", { name: "Send 1 to translator, clerk" });
   await waitFor(() => expect((send as HTMLButtonElement).disabled).toBe(false));
-  expect(within(bar).getByTitle("coordinator: note 1")).toBeTruthy();
-  expect(within(bar).getByTitle("bravo: note 1")).toBeTruthy();
+  expect(within(bar).getByTitle("translator: note 1")).toBeTruthy();
+  expect(within(bar).getByTitle("clerk: note 1")).toBeTruthy();
   fireEvent.click(send);
 
   await waitFor(() => expect(delivery.send).toHaveBeenCalledTimes(2));
   const sentTo = (delivery.send as ReturnType<typeof vi.fn>).mock.calls.map(([to]) => (to as CommentDeliveryTarget).label);
-  expect(sentTo).toEqual(["coordinator", "bravo"]);
-  // T-981: one record of who it goes to, then one Nexus send each.
+  expect(sentTo).toEqual(["translator", "clerk"]);
+  // one record of who it goes to, then one Nexus send each.
   expect(fixture.port.addressEntry).toHaveBeenCalledExactlyOnceWith("e-t1", [
-    expect.objectContaining({ label: "coordinator", agentId: "a_triage" }),
-    expect.objectContaining({ label: "bravo", agentId: "a_bravo" }),
+    expect.objectContaining({ label: "translator", agentId: "a_translator" }),
+    expect.objectContaining({ label: "clerk", agentId: "a_clerk" }),
   ]);
-  expect(within(await sentIsland()).getByRole("status").textContent).toBe("Sent to @coordinator @bravo");
+  expect(within(await sentIsland()).getByRole("status").textContent).toBe("Sent to @translator @clerk");
 });
 
-// Tester r1.2 (policy, not a defect): the Send island belongs to the FILE under review, by path.
+// Sender r1.2 (policy, not a defect): the Send island belongs to the FILE under review, by path.
 // MockupReviewHost keys its visit by path, so re-selecting the same mock-up keeps its review
 // (island, camera, the in-flight send), and that send completes it. Another path is another
 // review: its island starts idle and an earlier file's send, whenever it settles, never changes
@@ -1911,7 +1911,7 @@ it.each(["accepted", "refused"] as const)(
   "re-selecting the same mock-up while its send is pending keeps the island; that send completes it (%s)",
   async (outcome) => {
     const marks = [looseMark("t1", 1, "Tighten header")];
-    const { coordinator, bob } = initialFixture(marks);
+    const { coordinator, worker } = initialFixture(marks);
     // As review.py computes it, only an accepted receipt makes a note read as sent; a refused
     // send's receipt is recorded as failed and the note keeps waiting.
     wireSend(marks);
@@ -1921,7 +1921,7 @@ it.each(["accepted", "refused"] as const)(
     await screen.findByTestId("served");
     showCanvas(view.container);
     const bar = await island();
-    const send = within(bar).getByRole<HTMLButtonElement>("button", { name: "Send 1 to coordinator" });
+    const send = within(bar).getByRole<HTMLButtonElement>("button", { name: "Send 1 to translator" });
     await waitFor(() => expect(send.disabled).toBe(false));
     fireEvent.click(send);
     await waitFor(() => expect(held.send).toHaveBeenCalledOnce());
@@ -1931,20 +1931,20 @@ it.each(["accepted", "refused"] as const)(
     view.rerender(<MockupReviewHost name="notify-settings" path={PATH} />);
     const again = await island();
     expect(again.getAttribute("data-state")).toBe("sending");
-    expect(within(again).getByRole("button", { name: "Sending 1 to coordinator" })).toBeTruthy();
+    expect(within(again).getByRole("button", { name: "Sending 1 to translator" })).toBeTruthy();
 
     // The pending send settles on this island.
     await act(async () => held.settle(answerFor(outcome)));
-    await waitFor(() => expect(fixture.port.recordReceipt).toHaveBeenCalledWith("e-t1:coordinator", expect.anything()));
+    await waitFor(() => expect(fixture.port.recordReceipt).toHaveBeenCalledWith("e-t1:translator", expect.anything()));
     if (outcome === "accepted") {
       const done = await sentIsland();
-      expect(within(done).getByRole("status").textContent).toBe("Sent to @coordinator");
+      expect(within(done).getByRole("status").textContent).toBe("Sent to @translator");
     } else {
       // Nexus's answer is said; the note still waits for the ordinary Send. No Retry.
-      expect(await screen.findByText("Not sent to @coordinator: The provider refused the send.")).toBeTruthy();
+      expect(await screen.findByText("Not sent to @translator: The provider refused the send.")).toBeTruthy();
       const ready = await island();
       await waitFor(() => expect(ready.getAttribute("data-state")).toBe("ready"));
-      expect(within(ready).getByRole<HTMLButtonElement>("button", { name: "Send 1 to coordinator" }).disabled).toBe(false);
+      expect(within(ready).getByRole<HTMLButtonElement>("button", { name: "Send 1 to translator" }).disabled).toBe(false);
       expect(screen.queryByRole("button", { name: /retry/i })).toBeNull();
       expect(held.send).toHaveBeenCalledOnce();
     }
@@ -1957,7 +1957,7 @@ it.each(["accepted", "refused"] as const)(
     const PATH_B = "/work/topic-mockups/other-settings.html";
     const markA = looseMark("t1", 1, "Tighten header");
     const markB = looseMark("tb1", 1, "Note on B");
-    const { coordinator, bob } = initialFixture([markA]);
+    const { coordinator, worker } = initialFixture([markA]);
     fixture.review.open.mockImplementation(async (p: string) =>
       ({ ...doc(p === PATH_B ? [markB] : [markA]), path: p, project_id: null }));
     fixture.port.getFileOwner.mockImplementation(async (p: string) => ({ ...storedOwner(coordinator), path: p }));
@@ -1970,7 +1970,7 @@ it.each(["accepted", "refused"] as const)(
     await screen.findByTestId("served");
     showCanvas(view.container);
     const barA = await island();
-    const sendA = within(barA).getByRole<HTMLButtonElement>("button", { name: "Send 1 to coordinator" });
+    const sendA = within(barA).getByRole<HTMLButtonElement>("button", { name: "Send 1 to translator" });
     await waitFor(() => expect(sendA.disabled).toBe(false));
     fireEvent.click(sendA);
     await waitFor(() => expect(held.send).toHaveBeenCalledOnce());
@@ -1979,17 +1979,17 @@ it.each(["accepted", "refused"] as const)(
     // Another path: B's own review, idle.
     view.rerender(<MockupReviewHost name="other-settings" path={PATH_B} />);
     await waitFor(() => expect(within(screen.getByRole("group", { name: "Send waiting notes" }))
-      .getByRole("button", { name: "Send 1 to coordinator" })).toBeTruthy());
+      .getByRole("button", { name: "Send 1 to translator" })).toBeTruthy());
     const barB = await island();
     expect(barB.getAttribute("data-state")).toBe("ready");
 
     // A settles: its receipt is recorded for A; B's island and page do not change.
     await act(async () => held.settle(answerFor(outcome)));
-    await waitFor(() => expect(fixture.port.recordReceipt).toHaveBeenCalledWith("e-t1:coordinator", expect.anything()));
+    await waitFor(() => expect(fixture.port.recordReceipt).toHaveBeenCalledWith("e-t1:translator", expect.anything()));
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
     const after = await island();
     expect(after.getAttribute("data-state")).toBe("ready");
-    expect(within(after).getByRole<HTMLButtonElement>("button", { name: "Send 1 to coordinator" }).disabled).toBe(false);
+    expect(within(after).getByRole<HTMLButtonElement>("button", { name: "Send 1 to translator" }).disabled).toBe(false);
     expect(screen.queryByText(/The provider refused the send/)).toBeNull();
     expect(held.send).toHaveBeenCalledOnce();
   },

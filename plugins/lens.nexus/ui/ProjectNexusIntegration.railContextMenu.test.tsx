@@ -161,19 +161,19 @@ function makeHarness({
 
 describe("project rail CHANNELS + and AGENTS context menu", () => {
   it("shows + on CHANNELS heading, limits member choices to the project's agents, creates and links the channel immediately", async () => {
-    const firstAgent = makeMember({ name: "alpha", agentId: "a_alpha", sessionId: "s_alpha" });
-    const lifecycleAgent = makeMember({ name: "rover", agentId: "a_rover", sessionId: "s_rover" });
+    const firstAgent = makeMember({ name: "sender", agentId: "a_sender", sessionId: "s_sender" });
+    const secondAgent = makeMember({ name: "reviewer", agentId: "a_reviewer", sessionId: "s_reviewer" });
     const outsider = makeMember({ name: "outsider", agentId: "a_out", sessionId: "s_out" });
 
     const harness = makeHarness({
-      members: [firstAgent, lifecycleAgent, outsider],
-      threads: [{ name: "general", members: ["alpha"], lastAt: null }],
+      members: [firstAgent, secondAgent, outsider],
+      threads: [{ name: "general", members: ["sender"], lastAt: null }],
     });
 
     let currentLinks: ProjectIntegrationRuntimeLink[] = [
       makeLink(NEXUS_THREAD_LINK_KIND, "general"),
-      makeLink(NEXUS_AGENT_LINK_KIND, "a_alpha", "alpha"),
-      makeLink(NEXUS_AGENT_LINK_KIND, "a_rover", "rover"),
+      makeLink(NEXUS_AGENT_LINK_KIND, "a_sender", "sender"),
+      makeLink(NEXUS_AGENT_LINK_KIND, "a_reviewer", "reviewer"),
     ];
 
     let rerenderView: () => void = () => {};
@@ -226,18 +226,18 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
 
     const dialog = await screen.findByRole("dialog", { name: "New channel" });
     // Only project agents are selectable; unrelated gateway agents are excluded.
-    expect(within(dialog).getByRole("option", { name: /ada/i })).toBeTruthy();
-    expect(within(dialog).getByRole("option", { name: /rook/i })).toBeTruthy();
+    expect(within(dialog).getByRole("option", { name: /sender/i })).toBeTruthy();
+    expect(within(dialog).getByRole("option", { name: /reviewer/i })).toBeTruthy();
     expect(within(dialog).queryByRole("option", { name: /outsider/i })).toBeNull();
 
     fireEvent.change(within(dialog).getByLabelText("Channel name"), {
       target: { value: "sprint-sync" },
     });
-    fireEvent.click(within(dialog).getByRole("option", { name: /rook/i }));
+    fireEvent.click(within(dialog).getByRole("option", { name: /reviewer/i }));
     fireEvent.click(within(dialog).getByRole("button", { name: "Create channel" }));
 
     await waitFor(() => {
-      expect(harness.createThread).toHaveBeenCalledWith("sprint-sync", ["rover"], {
+      expect(harness.createThread).toHaveBeenCalledWith("sprint-sync", ["reviewer"], {
         expectedGatewayUrl: GATEWAY,
         open: false,
       });
@@ -256,7 +256,7 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
   });
 
   it("does not link a channel when gateway creation fails", async () => {
-    const firstAgent = makeMember({ name: "alpha", agentId: "a_alpha", sessionId: "s_alpha" });
+    const firstAgent = makeMember({ name: "sender", agentId: "a_sender", sessionId: "s_sender" });
     const harness = makeHarness({ members: [firstAgent], threads: [] });
     harness.createThread.mockRejectedValueOnce(new Error("channel already exists"));
 
@@ -269,7 +269,7 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
       <ProjectNexusIntegrationView
         mode="summary"
         projectId="proj-1"
-        runtimeLinks={[makeLink(NEXUS_AGENT_LINK_KIND, "a_alpha", "alpha")]}
+        runtimeLinks={[makeLink(NEXUS_AGENT_LINK_KIND, "a_sender", "sender")]}
         selectedId={null}
         onSelect={vi.fn()}
         runtimeLinkActions={actions}
@@ -290,7 +290,7 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
   });
 
   it("surfaces Electron-wrapped 409 name_taken inline next to the name field in Project Channels + without leaking IPC/thread_id and clears on edit", async () => {
-    const firstAgent = makeMember({ name: "alpha", agentId: "a_alpha", sessionId: "s_alpha" });
+    const firstAgent = makeMember({ name: "sender", agentId: "a_sender", sessionId: "s_sender" });
     const harness = makeHarness({ members: [firstAgent], threads: [] });
     const wrappedActive = new Error(
       `Error invoking remote method 'plugin:invoke': Error: nexus gateway 409 on /api/v1/threads: ${JSON.stringify({
@@ -323,7 +323,7 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
       <ProjectNexusIntegrationView
         mode="summary"
         projectId="proj-1"
-        runtimeLinks={[makeLink(NEXUS_AGENT_LINK_KIND, "a_alpha", "alpha")]}
+        runtimeLinks={[makeLink(NEXUS_AGENT_LINK_KIND, "a_sender", "sender")]}
         selectedId={null}
         onSelect={vi.fn()}
         runtimeLinkActions={actions}
@@ -357,35 +357,35 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
   });
 
   it("floats the linked session even when an unrelated agent has the same name", async () => {
-    const lifecycleAgent = makeMember({ name: "rover", agentId: "a_rover", sessionId: "s_rover" });
+    const secondAgent = makeMember({ name: "reviewer", agentId: "a_reviewer", sessionId: "s_reviewer" });
     const harness = makeHarness({ members: [
-      makeMember({ name: "rover", agentId: "another", sessionId: "elsewhere" }), lifecycleAgent,
+      makeMember({ name: "reviewer", agentId: "another", sessionId: "elsewhere" }), secondAgent,
     ] });
     render(<ProjectNexusIntegrationView mode="summary" projectId="proj-1"
-      runtimeLinks={[makeLink(NEXUS_AGENT_LINK_KIND, "a_rover", "rover")]}
+      runtimeLinks={[makeLink(NEXUS_AGENT_LINK_KIND, "a_reviewer", "reviewer")]}
       selectedId={null} onSelect={vi.fn()} ui={harness.ui} />);
-    fireEvent.contextMenu(screen.getByRole("button", { name: /^rook,/i }));
+    fireEvent.contextMenu(screen.getByRole("button", { name: /^reviewer,/i }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Float" }));
-    expect(harness.openAgentSessionInRail).toHaveBeenCalledWith("rover",
-      { agentId: "a_rover", sessionId: "s_rover", gatewayUrl: GATEWAY }, "float");
+    expect(harness.openAgentSessionInRail).toHaveBeenCalledWith("reviewer",
+      { agentId: "a_reviewer", sessionId: "s_reviewer", gatewayUrl: GATEWAY }, "float");
   });
 
   it("opens the existing agent context menu (exact actions and order) on right-click in AGENTS and runs rename/kill/delete", async () => {
-    const lifecycleAgent = makeMember({ name: "rover", agentId: "a_rover", sessionId: "s_rover" });
-    const harness = makeHarness({ members: [lifecycleAgent], threads: [] });
+    const secondAgent = makeMember({ name: "reviewer", agentId: "a_reviewer", sessionId: "s_reviewer" });
+    const harness = makeHarness({ members: [secondAgent], threads: [] });
 
     render(
       <ProjectNexusIntegrationView
         mode="summary"
         projectId="proj-1"
-        runtimeLinks={[makeLink(NEXUS_AGENT_LINK_KIND, "a_rover", "rover")]}
+        runtimeLinks={[makeLink(NEXUS_AGENT_LINK_KIND, "a_reviewer", "reviewer")]}
         selectedId={null}
         onSelect={vi.fn()}
         ui={harness.ui}
       />,
     );
 
-    const row = screen.getByRole("button", { name: /^rook,/i });
+    const row = screen.getByRole("button", { name: /^reviewer,/i });
     fireEvent.contextMenu(row);
 
     const items = await screen.findAllByRole("menuitem");
@@ -402,34 +402,34 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
 
     // 1. Rename agent
     fireEvent.click(items[4]!);
-    const input = await screen.findByLabelText("Rename rover");
-    fireEvent.change(input, { target: { value: "rover-2" } });
+    const input = await screen.findByLabelText("Rename reviewer");
+    fireEvent.change(input, { target: { value: "reviewer-2" } });
     fireEvent.keyDown(input, { key: "Enter" });
     await waitFor(() => {
-      expect(harness.renameAgent).toHaveBeenCalledWith("a_rover", "rover", "rover-2");
+      expect(harness.renameAgent).toHaveBeenCalledWith("a_reviewer", "reviewer", "reviewer-2");
     });
 
     // 2. Kill runtime
-    fireEvent.contextMenu(screen.getByRole("button", { name: /^rook,/i }));
+    fireEvent.contextMenu(screen.getByRole("button", { name: /^reviewer,/i }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Kill runtime" }));
     fireEvent.click(await screen.findByRole("button", { name: "Kill runtime" }));
     await waitFor(() => {
-      expect(harness.killAgent).toHaveBeenCalledWith("a_rover");
+      expect(harness.killAgent).toHaveBeenCalledWith("a_reviewer");
     });
 
     // 3. Delete agent…
-    fireEvent.contextMenu(screen.getByRole("button", { name: /^rook,/i }));
+    fireEvent.contextMenu(screen.getByRole("button", { name: /^reviewer,/i }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Delete agent…" }));
     fireEvent.click(await screen.findByRole("button", { name: "Delete agent" }));
     await waitFor(() => {
-      expect(harness.deleteAgent).toHaveBeenCalledWith("a_rover", "rover");
+      expect(harness.deleteAgent).toHaveBeenCalledWith("a_reviewer", "reviewer");
     });
   });
 
   it("does not open the agent context menu when the gateway is offline", () => {
-    const lifecycleAgent = makeMember({ name: "rover", agentId: "a_rover", sessionId: "s_rover" });
+    const secondAgent = makeMember({ name: "reviewer", agentId: "a_reviewer", sessionId: "s_reviewer" });
     const harness = makeHarness({
-      members: [lifecycleAgent],
+      members: [secondAgent],
       threads: [],
       connected: false,
       gatewayOffline: true,
@@ -439,21 +439,21 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
       <ProjectNexusIntegrationView
         mode="summary"
         projectId="proj-1"
-        runtimeLinks={[makeLink(NEXUS_AGENT_LINK_KIND, "a_rover", "rover")]}
+        runtimeLinks={[makeLink(NEXUS_AGENT_LINK_KIND, "a_reviewer", "reviewer")]}
         selectedId={null}
         onSelect={vi.fn()}
         ui={harness.ui}
       />,
     );
 
-    const row = screen.getByRole("button", { name: /^rook,/i });
+    const row = screen.getByRole("button", { name: /^reviewer,/i });
     fireEvent.contextMenu(row);
     expect(screen.queryByRole("menuitem", { name: "Rename agent" })).toBeNull();
   });
 
   it("retires an open New channel draft on connected A->B Gateway replacement (zero calls on B) and resets cleanly for fresh B", async () => {
     const GATEWAY_B = "http://127.0.0.1:4200";
-    const firstAgentOnA = makeMember({ name: "alpha", agentId: "a_alpha", sessionId: "s_alpha" });
+    const firstAgentOnA = makeMember({ name: "sender", agentId: "a_sender", sessionId: "s_sender" });
     const boB = makeMember({ name: "bo", agentId: "a_bo", sessionId: "s_bo" });
     const harness = makeHarness({ members: [firstAgentOnA], threads: [], gatewayUrl: GATEWAY, sourceEpoch: 1 });
     const actions: ProjectRuntimeLinkActions = {
@@ -472,7 +472,7 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
       remove: vi.fn(),
     };
 
-    const linkA = makeLink(NEXUS_AGENT_LINK_KIND, "a_alpha", "alpha");
+    const linkA = makeLink(NEXUS_AGENT_LINK_KIND, "a_sender", "sender");
     const linkB: ProjectIntegrationRuntimeLink = {
       ...makeLink(NEXUS_AGENT_LINK_KIND, "a_bo", "bo"),
       source: GATEWAY_B,
@@ -496,7 +496,7 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
     fireEvent.change(within(dialogA).getByLabelText("Channel name"), {
       target: { value: "draft-on-a" },
     });
-    fireEvent.click(within(dialogA).getByRole("option", { name: /ada/i }));
+    fireEvent.click(within(dialogA).getByRole("option", { name: /sender/i }));
 
     // Replace connected Gateway A -> connected Gateway B without going offline.
     harness.setSnapshot({
@@ -518,7 +518,7 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
     fireEvent.click(screen.getByTestId("project-channels-add"));
     const dialogB = await screen.findByRole("dialog", { name: "New channel" });
     expect((within(dialogB).getByLabelText("Channel name") as HTMLInputElement).value).toBe("");
-    expect(within(dialogB).queryByRole("option", { name: /ada/i })).toBeNull();
+    expect(within(dialogB).queryByRole("option", { name: /sender/i })).toBeNull();
     expect(within(dialogB).getByRole("option", { name: /bo/i })).toBeTruthy();
 
     fireEvent.change(within(dialogB).getByLabelText("Channel name"), {
@@ -543,9 +543,9 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
   });
 
   it("refuses submit when a selected agent was unlinked before submission", async () => {
-    const firstAgent = makeMember({ name: "alpha", agentId: "a_alpha", sessionId: "s_alpha" });
-    const lifecycleAgent = makeMember({ name: "rover", agentId: "a_rover", sessionId: "s_rover" });
-    const harness = makeHarness({ members: [firstAgent, lifecycleAgent], threads: [] });
+    const firstAgent = makeMember({ name: "sender", agentId: "a_sender", sessionId: "s_sender" });
+    const secondAgent = makeMember({ name: "reviewer", agentId: "a_reviewer", sessionId: "s_reviewer" });
+    const harness = makeHarness({ members: [firstAgent, secondAgent], threads: [] });
     const actions: ProjectRuntimeLinkActions = { add: vi.fn(), remove: vi.fn() };
 
     const view = render(
@@ -553,8 +553,8 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
         mode="summary"
         projectId="proj-1"
         runtimeLinks={[
-          makeLink(NEXUS_AGENT_LINK_KIND, "a_alpha", "alpha"),
-          makeLink(NEXUS_AGENT_LINK_KIND, "a_rover", "rover"),
+          makeLink(NEXUS_AGENT_LINK_KIND, "a_sender", "sender"),
+          makeLink(NEXUS_AGENT_LINK_KIND, "a_reviewer", "reviewer"),
         ]}
         selectedId={null}
         onSelect={vi.fn()}
@@ -568,14 +568,14 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
     fireEvent.change(within(dialog).getByLabelText("Channel name"), {
       target: { value: "stale-member" },
     });
-    fireEvent.click(within(dialog).getByRole("option", { name: /rook/i }));
+    fireEvent.click(within(dialog).getByRole("option", { name: /reviewer/i }));
 
-    // Unlink rover from the project while modal is still open.
+    // Unlink reviewer from the project while modal is still open.
     view.rerender(
       <ProjectNexusIntegrationView
         mode="summary"
         projectId="proj-1"
-        runtimeLinks={[makeLink(NEXUS_AGENT_LINK_KIND, "a_alpha", "alpha")]}
+        runtimeLinks={[makeLink(NEXUS_AGENT_LINK_KIND, "a_sender", "sender")]}
         selectedId={null}
         onSelect={vi.fn()}
         runtimeLinkActions={actions}
@@ -590,7 +590,7 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
   });
 
   it("distinguishes channel-created-link-failed and offers link-only recovery without a second create", async () => {
-    const firstAgent = makeMember({ name: "alpha", agentId: "a_alpha", sessionId: "s_alpha" });
+    const firstAgent = makeMember({ name: "sender", agentId: "a_sender", sessionId: "s_sender" });
     const harness = makeHarness({ members: [firstAgent], threads: [] });
     const add = vi
       .fn()
@@ -617,7 +617,7 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
       <ProjectNexusIntegrationView
         mode="summary"
         projectId="proj-1"
-        runtimeLinks={[makeLink(NEXUS_AGENT_LINK_KIND, "a_alpha", "alpha")]}
+        runtimeLinks={[makeLink(NEXUS_AGENT_LINK_KIND, "a_sender", "sender")]}
         selectedId={null}
         onSelect={vi.fn()}
         runtimeLinkActions={actions}
@@ -649,21 +649,21 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
   });
 
   it("retires held agent rename and lifecycle dialogs when Gateway source epoch changes", async () => {
-    const lifecycleAgent = makeMember({ name: "rover", agentId: "a_rover", sessionId: "s_rover" });
-    const harness = makeHarness({ members: [lifecycleAgent], threads: [], sourceEpoch: 1 });
+    const secondAgent = makeMember({ name: "reviewer", agentId: "a_reviewer", sessionId: "s_reviewer" });
+    const harness = makeHarness({ members: [secondAgent], threads: [], sourceEpoch: 1 });
 
     render(
       <ProjectNexusIntegrationView
         mode="summary"
         projectId="proj-1"
-        runtimeLinks={[makeLink(NEXUS_AGENT_LINK_KIND, "a_rover", "rover")]}
+        runtimeLinks={[makeLink(NEXUS_AGENT_LINK_KIND, "a_reviewer", "reviewer")]}
         selectedId={null}
         onSelect={vi.fn()}
         ui={harness.ui}
       />,
     );
 
-    fireEvent.contextMenu(screen.getByRole("button", { name: /^rook,/i }));
+    fireEvent.contextMenu(screen.getByRole("button", { name: /^reviewer,/i }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Kill runtime" }));
     expect(await screen.findByRole("button", { name: "Kill runtime" })).toBeTruthy();
 
@@ -676,8 +676,8 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
   });
 
   it("blocks new channel creates and agent actions during same-URL authority handoff until the replacement roster is current", async () => {
-    const firstAgent = makeMember({ name: "alpha", agentId: "a_alpha", sessionId: "s_alpha" });
-    const grace = makeMember({ name: "grace", agentId: "a_grace", sessionId: "s_grace" });
+    const firstAgent = makeMember({ name: "sender", agentId: "a_sender", sessionId: "s_sender" });
+    const greeter = makeMember({ name: "greeter", agentId: "a_greeter", sessionId: "s_greeter" });
     const harness = makeHarness({
       members: [firstAgent],
       threads: [],
@@ -704,7 +704,7 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
       <ProjectNexusIntegrationView
         mode="summary"
         projectId="proj-1"
-        runtimeLinks={[makeLink(NEXUS_AGENT_LINK_KIND, "a_alpha", "alpha")]}
+        runtimeLinks={[makeLink(NEXUS_AGENT_LINK_KIND, "a_sender", "sender")]}
         selectedId={null}
         onSelect={vi.fn()}
         runtimeLinkActions={actions}
@@ -725,17 +725,17 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
     expect(harness.createThread).not.toHaveBeenCalled();
 
     // Agent context menu is also withheld during authority handoff.
-    fireEvent.contextMenu(screen.getByRole("button", { name: /^ada,/i }));
+    fireEvent.contextMenu(screen.getByRole("button", { name: /^sender,/i }));
     expect(screen.queryByRole("menuitem", { name: "Rename agent" })).toBeNull();
     expect(screen.queryByRole("menuitem", { name: "Kill runtime" })).toBeNull();
 
     // Once replacement authority publishes its fresh roster (rosterEpoch === sourceEpoch), create works on the new roster.
-    harness.setSnapshot({ members: [grace], sourceEpoch: 2, rosterEpoch: 2 });
+    harness.setSnapshot({ members: [greeter], sourceEpoch: 2, rosterEpoch: 2 });
     rerender(
       <ProjectNexusIntegrationView
         mode="summary"
         projectId="proj-1"
-        runtimeLinks={[makeLink(NEXUS_AGENT_LINK_KIND, "a_grace", "grace")]}
+        runtimeLinks={[makeLink(NEXUS_AGENT_LINK_KIND, "a_greeter", "greeter")]}
         selectedId={null}
         onSelect={vi.fn()}
         runtimeLinkActions={actions}
@@ -748,16 +748,16 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
     });
     fireEvent.click(screen.getByTestId("project-channels-add"));
     const dialog = await screen.findByRole("dialog", { name: "New channel" });
-    expect(within(dialog).getByRole("option", { name: /grace/i })).toBeTruthy();
-    expect(within(dialog).queryByRole("option", { name: /ada/i })).toBeNull();
+    expect(within(dialog).getByRole("option", { name: /greeter/i })).toBeTruthy();
+    expect(within(dialog).queryByRole("option", { name: /sender/i })).toBeNull();
     fireEvent.change(within(dialog).getByLabelText("Channel name"), {
       target: { value: "fresh-roster" },
     });
-    fireEvent.click(within(dialog).getByRole("option", { name: /grace/i }));
+    fireEvent.click(within(dialog).getByRole("option", { name: /greeter/i }));
     fireEvent.click(within(dialog).getByRole("button", { name: "Create channel" }));
 
     await waitFor(() => {
-      expect(harness.createThread).toHaveBeenCalledWith("fresh-roster", ["grace"], {
+      expect(harness.createThread).toHaveBeenCalledWith("fresh-roster", ["greeter"], {
         expectedGatewayUrl: GATEWAY,
         open: false,
       });
@@ -765,7 +765,7 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
   });
 
   it("does not call runtimeLinkActions.add when a deferred createThread resolves after the rail unmounts", async () => {
-    const firstAgent = makeMember({ name: "alpha", agentId: "a_alpha", sessionId: "s_alpha" });
+    const firstAgent = makeMember({ name: "sender", agentId: "a_sender", sessionId: "s_sender" });
     const harness = makeHarness({ members: [firstAgent], threads: [] });
     let resolveCreate!: () => void;
     harness.createThread.mockImplementationOnce(
@@ -783,7 +783,7 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
       <ProjectNexusIntegrationView
         mode="summary"
         projectId="proj-1"
-        runtimeLinks={[makeLink(NEXUS_AGENT_LINK_KIND, "a_alpha", "alpha")]}
+        runtimeLinks={[makeLink(NEXUS_AGENT_LINK_KIND, "a_sender", "sender")]}
         selectedId={null}
         onSelect={vi.fn()}
         runtimeLinkActions={actions}
@@ -812,7 +812,7 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
   });
 
   it("refuses link-only recovery without linking or recreating when the channel was deleted or renamed on the same Gateway", async () => {
-    const firstAgent = makeMember({ name: "alpha", agentId: "a_alpha", sessionId: "s_alpha" });
+    const firstAgent = makeMember({ name: "sender", agentId: "a_sender", sessionId: "s_sender" });
     let removedOnGateway = false;
     const harness = makeHarness({
       members: [firstAgent],
@@ -834,7 +834,7 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
       <ProjectNexusIntegrationView
         mode="summary"
         projectId="proj-1"
-        runtimeLinks={[makeLink(NEXUS_AGENT_LINK_KIND, "a_alpha", "alpha")]}
+        runtimeLinks={[makeLink(NEXUS_AGENT_LINK_KIND, "a_sender", "sender")]}
         selectedId={null}
         onSelect={vi.fn()}
         runtimeLinkActions={actions}
@@ -869,7 +869,7 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
   });
 
   it("does not surface C35 retired(committed: true) as a definite link failure on retry", async () => {
-    const firstAgent = makeMember({ name: "alpha", agentId: "a_alpha", sessionId: "s_alpha" });
+    const firstAgent = makeMember({ name: "sender", agentId: "a_sender", sessionId: "s_sender" });
     const harness = makeHarness({ members: [firstAgent], threads: [] });
     const add = vi
       .fn()
@@ -890,7 +890,7 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
       <ProjectNexusIntegrationView
         mode="summary"
         projectId="proj-1"
-        runtimeLinks={[makeLink(NEXUS_AGENT_LINK_KIND, "a_alpha", "alpha")]}
+        runtimeLinks={[makeLink(NEXUS_AGENT_LINK_KIND, "a_sender", "sender")]}
         selectedId={null}
         onSelect={vi.fn()}
         runtimeLinkActions={actions}
@@ -922,13 +922,13 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
     vi.useFakeTimers();
     vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
     const firstAgent = makeMember({
-      name: "alpha",
-      agentId: "a_alpha",
-      sessionId: "s_alpha",
+      name: "sender",
+      agentId: "a_sender",
+      sessionId: "s_sender",
       presence: "busy",
     });
     const sessionStream = new NexusSessionStreamStore();
-    const laneKey = "alpha:a_alpha/s_alpha";
+    const laneKey = "sender:a_sender/s_sender";
     sessionStream.apply({
       session: laneKey,
       op: "compaction_state",
@@ -949,8 +949,8 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
       runtimes: [
         {
           ...telemetryFixture,
-          agentId: "a_alpha",
-          runtimeId: "s_alpha",
+          agentId: "a_sender",
+          runtimeId: "s_sender",
           active: true,
           presence: "busy",
         },
@@ -989,14 +989,14 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
       <ProjectNexusIntegrationView
         mode="summary"
         projectId="proj-1"
-        runtimeLinks={[makeLink(NEXUS_AGENT_LINK_KIND, "a_alpha", "alpha")]}
+        runtimeLinks={[makeLink(NEXUS_AGENT_LINK_KIND, "a_sender", "sender")]}
         selectedId={null}
         onSelect={vi.fn()}
         ui={ui}
       />,
     );
 
-    fireEvent.pointerEnter(screen.getByRole("button", { name: /^ada,/i }), {
+    fireEvent.pointerEnter(screen.getByRole("button", { name: /^sender,/i }), {
       pointerType: "mouse",
     });
     await act(async () => {
@@ -1009,7 +1009,7 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
       listener?.({
         watchId: watchIdCaptured,
         gatewayUrl: GATEWAY,
-        agentId: "a_alpha",
+        agentId: "a_sender",
         kind: "connecting",
         connectionGeneration: 1,
         subscriptionId: "sub-proj-1",
@@ -1017,20 +1017,20 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
       listener?.({
         watchId: watchIdCaptured,
         gatewayUrl: GATEWAY,
-        agentId: "a_alpha",
+        agentId: "a_sender",
         kind: "frame",
         connectionGeneration: 1,
         subscriptionId: "sub-proj-1",
         frame: {
           t: "runtime.snapshot",
           subscriptionId: "sub-proj-1",
-          agentId: "a_alpha",
+          agentId: "a_sender",
           sequence: 1,
           runtimes: [
             {
               ...telemetryFixture,
-              agentId: "a_alpha",
-              runtimeId: "s_alpha",
+              agentId: "a_sender",
+              runtimeId: "s_sender",
               active: true,
               presence: "busy",
             },
@@ -1045,7 +1045,7 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
       listener?.({
         watchId: watchIdCaptured,
         gatewayUrl: GATEWAY,
-        agentId: "a_alpha",
+        agentId: "a_sender",
         kind: "disconnected",
         connectionGeneration: 1,
         subscriptionId: "sub-proj-1",
@@ -1058,7 +1058,7 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
       listener?.({
         watchId: watchIdCaptured,
         gatewayUrl: GATEWAY,
-        agentId: "a_alpha",
+        agentId: "a_sender",
         kind: "connecting",
         connectionGeneration: 2,
         subscriptionId: "sub-proj-2",
@@ -1066,20 +1066,20 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
       listener?.({
         watchId: watchIdCaptured,
         gatewayUrl: GATEWAY,
-        agentId: "a_alpha",
+        agentId: "a_sender",
         kind: "frame",
         connectionGeneration: 2,
         subscriptionId: "sub-proj-2",
         frame: {
           t: "runtime.snapshot",
           subscriptionId: "sub-proj-2",
-          agentId: "a_alpha",
+          agentId: "a_sender",
           sequence: 1,
           runtimes: [
             {
               ...telemetryFixture,
-              agentId: "a_alpha",
-              runtimeId: "s_alpha",
+              agentId: "a_sender",
+              runtimeId: "s_sender",
               active: true,
               presence: "busy",
               modelReport: {
@@ -1112,26 +1112,26 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
   });
 
   it("keeps node-less persisted project links and picker local-only even when remote members share the same agentId", async () => {
-    const localMember = makeMember({ name: "bravo", agentId: "a_shared", sessionId: "s_shared" });
+    const localMember = makeMember({ name: "implementer", agentId: "a_shared", sessionId: "s_shared" });
     const remoteMember = makeMember({
-      name: "bravo@laptop",
+      name: "implementer@laptop",
       agentId: "a_shared",
       sessionId: "s_shared",
       remote: true,
       node: "laptop",
-      remoteName: "bravo",
+      remoteName: "implementer",
     });
     const remoteOnly = makeMember({
-      name: "eve@laptop",
+      name: "evaluator@laptop",
       agentId: "a_remote_only",
       sessionId: "s_remote_only",
       remote: true,
       node: "laptop",
-      remoteName: "eve",
+      remoteName: "evaluator",
     });
 
-    const linkShared = makeLink(NEXUS_AGENT_LINK_KIND, "a_shared", "bravo");
-    const linkRemoteOnly = makeLink(NEXUS_AGENT_LINK_KIND, "a_remote_only", "eve");
+    const linkShared = makeLink(NEXUS_AGENT_LINK_KIND, "a_shared", "implementer");
+    const linkRemoteOnly = makeLink(NEXUS_AGENT_LINK_KIND, "a_remote_only", "evaluator");
     const sharedSnapshot: NexusSnapshot = {
       status: { configured: true, connected: true, gatewayUrl: GATEWAY },
       gatewayOffline: false,
@@ -1146,7 +1146,7 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
       rosterEpoch: 1,
     };
 
-    // Local link resolves uniquely to localBravo even though remoteBravo shares a_shared.
+    // Local link resolves uniquely to localMember even though remoteMember shares a_shared.
     const resolvedShared = resolveNexusLink(linkShared, sharedSnapshot);
     expect(resolvedShared).toMatchObject({ state: "resolved", member: localMember });
     // Remote-only agentId never resolves onto a node-less persisted project link.
@@ -1154,7 +1154,7 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
       state: "unavailable",
       reason: "Not on this Gateway",
     });
-    // Even if localBravo goes away, a_shared must not attach to remoteBravo.
+    // Even if localMember goes away, a_shared must not attach to remoteMember.
     expect(
       resolveNexusLink(linkShared, {
         ...sharedSnapshot,
@@ -1190,17 +1190,17 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
       />,
     );
     fireEvent.click(screen.getByRole("button", { name: "Link an agent or channel" }));
-    expect(await screen.findByText("bravo")).toBeTruthy();
-    expect(screen.queryByText("bravo@laptop")).toBeNull();
-    expect(screen.queryByText("eve@laptop")).toBeNull();
+    expect(await screen.findByText("implementer")).toBeTruthy();
+    expect(screen.queryByText("implementer@laptop")).toBeNull();
+    expect(screen.queryByText("evaluator@laptop")).toBeNull();
   });
 
   it("shows visible lifecycle progress/wait-reason and pre-dispatch rejection on Projects-rail agent rows", async () => {
     const lifecycleAgent: NexusMember = {
-      agentId: "a_rover",
-      sessionId: "s_rover",
+      agentId: "a_reviewer",
+      sessionId: "s_reviewer",
       kind: "agent",
-      name: "rover",
+      name: "reviewer",
       agent: "claude",
       role: null,
       presence: "online",
@@ -1216,14 +1216,14 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
         gatewayUrl: GATEWAY,
         writeAuthenticated: true,
         agentLifecycleAuthorized: true,
-        localOperatorName: "Owner",
+        localOperatorName: "Principal",
         localOperatorProject: "egregore",
         sourceGeneration: "gen-1",
       },
       runtimes: [
         {
-          agentId: "a_rover",
-          runtimeId: "s_rover",
+          agentId: "a_reviewer",
+          runtimeId: "s_reviewer",
           active: true,
           presence: "online",
           harness: "claude",
@@ -1238,11 +1238,11 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
       .mockImplementationOnce(async () => {
         ops = new Map([
           [
-            agentLifecycleTargetKey(GATEWAY, "a_rover", "s_rover"),
+            agentLifecycleTargetKey(GATEWAY, "a_reviewer", "s_reviewer"),
             {
               gatewayUrl: GATEWAY,
-              agentId: "a_rover",
-              sessionId: "s_rover",
+              agentId: "a_reviewer",
+              sessionId: "s_reviewer",
               action: "restart",
               idempotencyKey: "k-proj-1",
               commandId: "cmd_proj_1",
@@ -1257,7 +1257,7 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
           ],
         ]);
         for (const fn of listeners) fn();
-        return ops.get(agentLifecycleTargetKey(GATEWAY, "a_rover", "s_rover")) ?? null;
+        return ops.get(agentLifecycleTargetKey(GATEWAY, "a_reviewer", "s_reviewer")) ?? null;
       });
     const ui = {
       ...harness.ui,
@@ -1277,7 +1277,7 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
       <ProjectNexusIntegrationView
         mode="summary"
         projectId="proj-1"
-        runtimeLinks={[makeLink(NEXUS_AGENT_LINK_KIND, "a_rover", "rover")]}
+        runtimeLinks={[makeLink(NEXUS_AGENT_LINK_KIND, "a_reviewer", "reviewer")]}
         selectedId={null}
         onSelect={vi.fn()}
         runtimeLinkActions={actions}
@@ -1286,21 +1286,21 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
     );
 
     // 1. Pre-dispatch rejection surfaces visibly on the Projects-rail row (never swallowed).
-    // Restart asks first (v5 "Restart rover?"); Restart now dispatches.
-    fireEvent.contextMenu(screen.getByRole("button", { name: /^rook/i }));
+    // Restart asks first ("Restart reviewer?"); Restart now dispatches.
+    fireEvent.contextMenu(screen.getByRole("button", { name: /^reviewer/i }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Restart agent" }));
     fireEvent.click(await screen.findByRole("button", { name: "Restart now" }));
-    const alertBadge = await screen.findByTestId("projects-fleet-lifecycle-a_rover");
+    const alertBadge = await screen.findByTestId("projects-fleet-lifecycle-a_reviewer");
     expect(alertBadge.getAttribute("role")).toBe("alert");
     expect(alertBadge.textContent).toContain("Roster is refreshing");
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 
     // 2. Active waiting_for_idle Restart renders visible progress + wait reason in the invoking row.
-    fireEvent.contextMenu(screen.getByRole("button", { name: /^rook/i }));
+    fireEvent.contextMenu(screen.getByRole("button", { name: /^reviewer/i }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Restart agent" }));
     fireEvent.click(await screen.findByRole("button", { name: "Restart now" }));
     await waitFor(() => {
-      const badge = screen.getByTestId("projects-fleet-lifecycle-a_rover");
+      const badge = screen.getByTestId("projects-fleet-lifecycle-a_reviewer");
       expect(badge.textContent).toBe("Restarting…");
       expect(badge.getAttribute("title")).toBe(
         "Restarting… waiting for idle (active turn in progress)",

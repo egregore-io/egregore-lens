@@ -6,14 +6,13 @@ It is not a chat wrapper. Lens gives agents a persistent workspace: shell, files
 
 The goal is to make agent work feel like a real coworking environment: durable, inspectable, steerable, and powerful enough to stand beside Codex and Claude Code, while exposing deeper control over context and runtime behavior.
 
-This `/docs` tree is the public-facing orientation layer for Lens. Internal handoffs and implementation notes remain under `internal/docs` and `internal/plans`.
+This `/docs` tree is the public-facing orientation layer for Lens.
 
 ## Start Here
 
 - [Egregore Primitives In Lens](egregore-primitives.md) explains the runtime substrate that makes Lens different: PACT, context history, provider threads, scaffolds, tools, profiles, auxiliaries, and forks.
 - [Architecture](architecture.md) explains the runtime layers and how control flows from UI to agent.
 - [Runtime Model](runtime-model.md) explains sessions, profiles, scaffolds, events, and persistence.
-- [Workbench And Chat Rebuild](migration/workbench-chat-rebuild/01-architecture-target.md) is the multi-document migration plan for the better chat interface, reusable UI kit, docked/floating window multiplexer, and extension architecture.
 - [Extensions](extensions.md) explains bundled extensions, extension surfaces, drawer/rail/header contributions, theming, and assistant patterns.
 - [Action Board Assistant](action-board-assistant.md) documents the aided capture assistant profile, JSON contract, and extension integration pattern.
 - [Development](development.md) explains setup, commands, data locations, and common debugging paths.

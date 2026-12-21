@@ -1,4 +1,4 @@
-"""T-1612 tests: `agent_config_library`, secret-free custom MCP summaries,
+"""tests: `agent_config_library`, secret-free custom MCP summaries,
 `allowed-tools` missing-MCP warnings (`D-120a`), and per-member project override lifecycle."""
 
 from __future__ import annotations
@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import pytest
 
 from lens_nexus_plugin import backend as backend_module
 from lens_nexus_plugin.agent_config import (
@@ -86,7 +87,7 @@ def test_skill_warnings_detect_disabled_hub_custom_and_unknown_servers_without_a
 ) -> None:
     storage = _MemStorage()
     store = AgentConfigStore(storage, data_home=tmp_path)
-    store.set_project_member("proj-1", "a-vector", role_id="builder", set_default_project=True)
+    store.set_project_member("proj-1", "a-auditor", role_id="builder", set_default_project=True)
 
     # Durable role grants playwright, custom server linear, and enables skills
     _write_json(
@@ -109,10 +110,11 @@ def test_skill_warnings_detect_disabled_hub_custom_and_unknown_servers_without_a
         },
     )
 
-    # Agent globally disables playwright (Hub) and linear (custom MCP)
+    # Agent globally disables linear (custom MCP); hubGrants writes are rejected (Hub-owned).
+    with pytest.raises(ValueError, match="Nexus MCP Hub"):
+        store.set_scope("agent:a-auditor", hub_grants={"playwright": "deny"})
     store.set_scope(
-        "agent:a-vector",
-        hub_grants={"playwright": "deny"},
+        "agent:a-auditor",
         mcp_servers={"linear": {"enabled": False}},
     )
 
@@ -143,34 +145,24 @@ def test_skill_warnings_detect_disabled_hub_custom_and_unknown_servers_without_a
     effective = store.resolve_effective_view(
         harness="claude",
         project="proj-1",
-        agent_id="a-vector",
+        agent_id="a-auditor",
         discovered_skills=discovered,
     )
     assert effective["hasMemberOverrides"] is False
 
     # Never auto-enabled silently
-    assert effective["provenance"]["hubGrants"]["playwright"]["effect"] == "deny"
     assert effective["provenance"]["mcpServers"]["linear"]["enabled"] is False
+    assert "hubGrants" not in (effective["launchConfig"] or {})
 
     warnings = { (w["skill"], w["server"]): w for w in effective["skillWarnings"] }
     # Locked nexus-bus never triggers a warning
     assert ("browser-qa", "nexus-bus") not in warnings
 
-    pw_warn = warnings[("browser-qa", "playwright")]
-    assert pw_warn["kind"] == "hub_provider"
-    assert pw_warn["reason"] == "denied_by_hub_grant"
-    assert pw_warn["action"] == {
-        "scope": "project:proj-1/agent:a-vector",
-        "field": "hubGrants",
-        "target": "playwright",
-        "value": "allow",
-    }
-
     lin_warn = warnings[("linear-triage", "linear")]
     assert lin_warn["kind"] == "custom_mcp"
     assert lin_warn["reason"] == "disabled_in_scope"
     assert lin_warn["action"] == {
-        "scope": "project:proj-1/agent:a-vector",
+        "scope": "project:proj-1/agent:a-auditor",
         "field": "mcpServers",
         "target": "linear",
         "value": {"enabled": True},
@@ -181,36 +173,35 @@ def test_skill_warnings_detect_disabled_hub_custom_and_unknown_servers_without_a
     assert unk_warn["reason"] == "not_configured"
     assert unk_warn["action"] is None
 
-    # Applying the one-click Turn on actions in project:proj-1/agent:a-vector resolves both warnings
+    # Applying the one-click Turn on action for custom MCP in project:proj-1/agent:a-worker resolves it
     store.set_scope(
-        "project:proj-1/agent:a-vector",
-        hub_grants={"playwright": "allow"},
+        "project:proj-1/agent:a-auditor",
         mcp_servers={"linear": {"enabled": True}},
     )
     after = store.resolve_effective_view(
         harness="claude",
         project="proj-1",
-        agent_id="a-vector",
+        agent_id="a-auditor",
         discovered_skills=discovered,
     )
     assert after["hasMemberOverrides"] is True
-    assert after["projectDelta"]["addedCount"] == 2
+    assert after["projectDelta"]["addedCount"] == 1
     assert [(w["skill"], w["server"]) for w in after["skillWarnings"]] == [
         ("unknown-tool-skill", "mystery")
     ]
 
-    # Resetting project:proj-1/agent:a-vector clears overrides and restores +0/-0
-    store.set_scope("project:proj-1/agent:a-vector", reset=True)
+    # Resetting project:proj-1/agent:a-worker clears overrides and restores +0/-0
+    store.set_scope("project:proj-1/agent:a-auditor", reset=True)
     reset_view = store.resolve_effective_view(
         harness="claude",
         project="proj-1",
-        agent_id="a-vector",
+        agent_id="a-auditor",
         discovered_skills=discovered,
     )
     assert reset_view["hasMemberOverrides"] is False
     assert reset_view["projectDelta"]["addedCount"] == 0
     assert reset_view["projectDelta"]["removedCount"] == 0
-    assert "project:proj-1/agent:a-vector" not in store.snapshot()["scopes"]
+    assert "project:proj-1/agent:a-auditor" not in store.snapshot()["scopes"]
 
 
 def test_agent_config_library_merges_skills_hub_providers_and_secret_free_custom_mcp(
@@ -263,7 +254,7 @@ def test_agent_config_library_merges_skills_hub_providers_and_secret_free_custom
 
     store = backend._require_agent_config_store()
     store.set_scope(
-        "agent:a-vector",
+        "agent:a-auditor",
         mcp_servers={
             "local-db": {
                 "enabled": True,
@@ -332,7 +323,7 @@ def test_agent_config_library_merges_skills_hub_providers_and_secret_free_custom
                 harness="claude",
                 cwd=str(cwd),
                 project="proj-1",
-                agentId="a-vector",
+                agentId="a-auditor",
                 expectedGatewayUrl="http://127.0.0.1:7777",
             ),
             None,  # type: ignore[arg-type]
@@ -378,7 +369,7 @@ def test_agent_config_library_merges_skills_hub_providers_and_secret_free_custom
         "name": "local-db",
         "type": "stdio",
         "summary": "uvx",
-        "definedInScopes": ["agent:a-vector"],
+        "definedInScopes": ["agent:a-auditor"],
         "locked": False,
         "tools": [],
     }
@@ -390,7 +381,7 @@ def test_agent_config_library_merges_skills_hub_providers_and_secret_free_custom
                 harness="claude",
                 cwd=str(cwd),
                 project="proj-1",
-                agentId="a-vector",
+                agentId="a-auditor",
                 expectedGatewayUrl="https://remote.example.com:8443",
             ),
             None,  # type: ignore[arg-type]
@@ -426,9 +417,8 @@ def test_agent_config_read_populates_skill_warnings_and_prunes_empty_member_scop
     asyncio.run(
         backend.agent_config_set_scope(
             NexusAgentConfigSetScopeArgs(
-                scope="project:proj-1/agent:a-vector",
+                scope="project:proj-1/agent:a-auditor",
                 skills={"browser-qa": {"enabled": True}},
-                hubGrants={"playwright": "deny"},
             ),
             None,  # type: ignore[arg-type]
         )
@@ -439,7 +429,7 @@ def test_agent_config_read_populates_skill_warnings_and_prunes_empty_member_scop
             NexusAgentConfigReadArgs(
                 harness="claude",
                 project="proj-1",
-                agentId="a-vector",
+                agentId="a-auditor",
                 cwd=str(cwd),
             ),
             None,  # type: ignore[arg-type]
@@ -449,22 +439,22 @@ def test_agent_config_read_populates_skill_warnings_and_prunes_empty_member_scop
     assert read_res["effective"]["hasMemberOverrides"] is True
     assert len(read_res["effective"]["skillWarnings"]) == 1
     assert read_res["effective"]["skillWarnings"][0]["server"] == "playwright"
+    assert read_res["effective"]["skillWarnings"][0]["action"] is None
 
-    # Clearing both keys individually prunes the empty non-default scope cleanly
+    # Clearing the key prunes the empty non-default scope cleanly
     mut = asyncio.run(
         backend.agent_config_set_scope(
             NexusAgentConfigSetScopeArgs(
-                scope="project:proj-1/agent:a-vector",
+                scope="project:proj-1/agent:a-auditor",
                 skills={"browser-qa": None},
-                hubGrants={"playwright": None},
             ),
             None,  # type: ignore[arg-type]
         )
     ).model_dump(by_alias=True)
-    assert "project:proj-1/agent:a-vector" not in mut["scopes"]
+    assert "project:proj-1/agent:a-auditor" not in mut["scopes"]
 
 
-def test_slash_scoped_hub_grants_never_create_phantom_providers_and_satisfy_skill_warnings(
+def test_slash_scoped_legacy_hub_grants_never_create_phantom_providers_and_writes_are_rejected(
     tmp_path: Path, monkeypatch
 ) -> None:
     home = tmp_path / "home"
@@ -479,7 +469,30 @@ def test_slash_scoped_hub_grants_never_create_phantom_providers_and_satisfy_skil
         "---\nname: browser-qa\ndescription: QA\nallowed-tools: mcp__playwright__browser_click\n---\n",
     )
 
-    storage = _MemStorage({"gatewayUrl": "http://127.0.0.1:7777"})
+    # Seed legacy storage.json with slash-scoped hubGrants to verify read-only tolerance.
+    storage = _MemStorage(
+        {
+            "gatewayUrl": "http://127.0.0.1:7777",
+            "agentConfig": {
+                "version": 2,
+                "multiGroupMode": False,
+                "groups": {},
+                "agentGroups": {},
+                "agentRoles": {},
+                "agentProjects": {},
+                "projectMembers": {},
+                "agentDefaultProject": {},
+                "migrations": {},
+                "scopes": {
+                    "defaults": {},
+                    "agent:a-auditor": {
+                        "skills": {"browser-qa": {"enabled": True}},
+                        "hubGrants": {"playwright/browser_click": "deny"},
+                    },
+                },
+            },
+        }
+    )
     host = _FakeHost(storage)
     backend = backend_module.NexusBackend(host)
     monkeypatch.setattr(backend, "_standing_instructions_data_home", lambda: data_home)
@@ -489,21 +502,22 @@ def test_slash_scoped_hub_grants_never_create_phantom_providers_and_satisfy_skil
 
     monkeypatch.setattr(backend, "_client", _offline_client)
 
-    # 1. Per-tool deny ("playwright/browser_click": "deny") must resolve provider "playwright"
-    #    (never creating a phantom "playwright/browser_click" provider) and flag skill warning.
-    asyncio.run(
-        backend.agent_config_set_scope(
-            NexusAgentConfigSetScopeArgs(
-                scope="agent:a-vector",
-                skills={"browser-qa": {"enabled": True}},
-                hubGrants={"playwright/browser_click": "deny"},
-            ),
-            None,  # type: ignore[arg-type]
+    # 1. Writing hubGrants via agent_config_set_scope is strictly rejected.
+    with pytest.raises(Exception, match="Nexus MCP Hub"):
+        asyncio.run(
+            backend.agent_config_set_scope(
+                NexusAgentConfigSetScopeArgs(
+                    scope="agent:a-auditor",
+                    hubGrants={"playwright/browser_click": "deny"},
+                ),
+                None,  # type: ignore[arg-type]
+            )
         )
-    )
+
+    # 2. Legacy slash-scoped hubGrants still never create a phantom provider and never emit hubGrants action.
     lib = asyncio.run(
         backend.agent_config_library(
-            NexusAgentConfigLibraryArgs(harness="claude", cwd=str(cwd), agentId="a-vector"),
+            NexusAgentConfigLibraryArgs(harness="claude", cwd=str(cwd), agentId="a-auditor"),
             None,  # type: ignore[arg-type]
         )
     ).model_dump(by_alias=True)
@@ -513,29 +527,13 @@ def test_slash_scoped_hub_grants_never_create_phantom_providers_and_satisfy_skil
 
     read_deny = asyncio.run(
         backend.agent_config_read(
-            NexusAgentConfigReadArgs(harness="claude", agentId="a-vector", cwd=str(cwd)),
+            NexusAgentConfigReadArgs(harness="claude", agentId="a-auditor", cwd=str(cwd)),
             None,  # type: ignore[arg-type]
         )
     ).model_dump(by_alias=True)
     assert len(read_deny["effective"]["skillWarnings"]) == 1
     assert read_deny["effective"]["skillWarnings"][0]["server"] == "playwright"
     assert read_deny["effective"]["skillWarnings"][0]["kind"] == "hub_provider"
-
-    # 2. Per-tool allow ("playwright/browser_click": "allow") satisfies playwright without false warning.
-    asyncio.run(
-        backend.agent_config_set_scope(
-            NexusAgentConfigSetScopeArgs(
-                scope="agent:a-vector",
-                hubGrants={"playwright/browser_click": "allow"},
-            ),
-            None,  # type: ignore[arg-type]
-        )
-    )
-    read_allow = asyncio.run(
-        backend.agent_config_read(
-            NexusAgentConfigReadArgs(harness="claude", agentId="a-vector", cwd=str(cwd)),
-            None,  # type: ignore[arg-type]
-        )
-    ).model_dump(by_alias=True)
-    assert read_allow["effective"]["skillWarnings"] == []
+    assert read_deny["effective"]["skillWarnings"][0]["action"] is None
+    assert "hubGrants" not in (read_deny["effective"]["launchConfig"] or {})
 

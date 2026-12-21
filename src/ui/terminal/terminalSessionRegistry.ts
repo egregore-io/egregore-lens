@@ -893,7 +893,7 @@ class TerminalView {
   private operatorFocusIntent: OperatorShellFocusIntent | null = null;
   private deferredResizeWhileUnfocused = false;
   private readonly inputClassifier = new TerminalInputActivityClassifier();
-  // T-1909: Yield large terminal output bursts in ~6 ms main-thread slices
+  // Yield large terminal output bursts in ~6 ms main-thread slices
   // with bounded byte backpressure so heavy PTY bursts never starve typing.
   private pendingOps: Array<
     | { kind: "write"; data: OutputChunk; history: boolean; bytes: number }
@@ -1569,7 +1569,7 @@ export function resetTerminalConnectionAfterPrepare(endpoint: TerminalEndpointRe
   for (const listener of entry.listeners) listener();
 }
 
-/** Explicitly retry an errored/disconnected terminal attachment (T-1067).
+/** Explicitly retry an errored/disconnected terminal attachment.
  * Disposes any cached session for the endpoint and remounts views with a fresh attach. */
 export function retryTerminalConnection(endpoint: TerminalEndpointRef): void {
   const key = terminalEndpointSessionKey(endpoint);

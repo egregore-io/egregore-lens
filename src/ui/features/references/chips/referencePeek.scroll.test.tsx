@@ -9,15 +9,15 @@ function fixture() {
   render(
     <>
       <div data-testid="feed" style={{ overflowY: "auto" }}>
-        <ReferencePeek label="quartz preview" target={{ kind: "person", name: "quartz" }} actions={{}}>
-          <button type="button">quill</button>
+        <ReferencePeek label="scribe preview" target={{ kind: "person", name: "scribe" }} actions={{}}>
+          <button type="button">scribe</button>
         </ReferencePeek>
         <div data-testid="next-row">Next row</div>
       </div>
       <div data-testid="other" style={{ overflowY: "auto" }}>Another pane</div>
     </>,
   );
-  return screen.getByRole("button", { name: "quartz" });
+  return screen.getByRole("button", { name: "scribe" });
 }
 
 const hover = (element: HTMLElement) => fireEvent.pointerEnter(element, { pointerType: "mouse" });

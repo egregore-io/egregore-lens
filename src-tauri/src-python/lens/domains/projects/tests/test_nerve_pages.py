@@ -1,4 +1,4 @@
-"""Iteration 6 (T-808) Nerve Center pages backend: search (C-029), sections and
+"""Iteration 6 Nerve Center pages backend: search (C-029), sections and
 templates (C-038, C-039), create a page (C-040), Mark read (C-043), the write
 guard (C-048) and decision backlinks (C-075).
 
@@ -152,10 +152,10 @@ def test_sections_count_pages_by_their_section(project) -> None:
 
 def test_add_rename_and_hide_a_section(project) -> None:
     added = _ok("projects.project_section_add", {
-        "project_id": project, "label": "Field notes", "template": "brief", "created_by": "Owner",
+        "project_id": project, "label": "Field notes", "template": "brief", "created_by": "Operator",
     })
     notes = added["sections"][-1]
-    assert notes["id"] == "field-notes" and notes["source"] == "project" and notes["created_by"] == "Owner"
+    assert notes["id"] == "field-notes" and notes["source"] == "project" and notes["created_by"] == "Operator"
     renamed = _ok("projects.project_section_update", {"project_id": project, "section_id": "field-notes", "label": "Notes"})
     assert renamed["sections"][-1]["label"] == "Notes" and renamed["sections"][-1]["id"] == "field-notes"
     hidden = _ok("projects.project_section_update", {"project_id": project, "section_id": "specs", "hidden": True})
@@ -268,10 +268,10 @@ def test_create_reports_defaults_to_findings_report_and_keeps_report_24h(project
 
 
 def test_create_a_blank_page_and_records_the_author(project) -> None:
-    result = page_templates.create_project_page(project, "plans", "Loose ends", template="", created_by="Owner")
+    result = page_templates.create_project_page(project, "plans", "Loose ends", template="", created_by="Operator")
     text = Path(result.page.path).read_text()
     assert result.template is None
-    assert text == "---\nsection: plans\ntitle: Loose ends\nauthor: Owner\n---\n\n# Loose ends\n"
+    assert text == "---\nsection: plans\ntitle: Loose ends\nauthor: Operator\n---\n\n# Loose ends\n"
 
 
 def test_create_refusals(project) -> None:
@@ -436,11 +436,11 @@ def test_page_summaries_name_the_file_owner_else_the_header_author(project) -> N
     from lens.domains.comments.service import CommentsService
 
     CommentsService()
-    owned = _write(project, "docs", "owned", "---\nauthor: Plank\n---\n\n# Owned\n")
-    _write(project, "docs", "authored", "---\nauthor: '@Plank'\n---\n\n# Authored\n")
-    cleared = _write(project, "docs", "cleared", "---\nauthor: Plank\n---\n\n# Cleared\n")
+    owned = _write(project, "docs", "owned", "---\nauthor: Recorder\n---\n\n# Owned\n")
+    _write(project, "docs", "authored", "---\nauthor: '@Recorder'\n---\n\n# Authored\n")
+    cleared = _write(project, "docs", "cleared", "---\nauthor: Recorder\n---\n\n# Cleared\n")
     _write(project, "docs", "nobody", "# Nobody\n")
-    _ok("comments.file_owner_set", {"path": owned["path"], "owner": {"kind": "agent", "id": "quartz", "label": "quartz"}})
+    _ok("comments.file_owner_set", {"path": owned["path"], "owner": {"kind": "agent", "id": "reporter", "label": "reporter"}})
     _ok("comments.file_owner_set", {"path": cleared["path"], "owner": None})
 
     docs_by_slug = {
@@ -448,19 +448,19 @@ def test_page_summaries_name_the_file_owner_else_the_header_author(project) -> N
         for doc in _ok("projects.project_docs_list", {"project_id": project, "kind": "docs"})["docs"]
     }
     assert docs_by_slug == {
-        "owned": ("quartz", "record"),
-        "authored": ("Plank", "page_author"),
+        "owned": ("reporter", "record"),
+        "authored": ("Recorder", "page_author"),
         "cleared": (None, "none"),
         "nobody": (None, "none"),
     }
 
     read = _ok("projects.project_doc_read", {"project_id": project, "kind": "docs", "slug": "owned"})
-    assert (read["page_owner"], read["page_owner_source"]) == ("quartz", "record")
+    assert (read["page_owner"], read["page_owner_source"]) == ("reporter", "record")
 
 
 def test_a_created_page_names_its_author_as_owner_until_one_is_set(project) -> None:
-    result = page_templates.create_project_page(project, "briefs", "Ship it", created_by="triage")
-    assert (result.page.page_owner, result.page.page_owner_source) == ("triage", "page_author")
+    result = page_templates.create_project_page(project, "briefs", "Ship it", created_by="triager")
+    assert (result.page.page_owner, result.page.page_owner_source) == ("triager", "page_author")
 
 
 # --- C-041 quick New brief: starter fields -----------------------------------
@@ -502,5 +502,5 @@ def test_create_refuses_a_starter_field_a_template_cannot_take(project) -> None:
 
 def test_starter_fields_fill_any_template_placeholder_and_unknown_ones_go_empty() -> None:
     text = "---\ntemplate: t\nowner: {{owner}}\nnote: [{{note}}]\n---\n\n# {{title}}\n\nFor {{owner}}: {{missing}}.\n"
-    filled = page_templates._fill_fields(text, {"owner": "quartz"})
-    assert filled == "---\ntemplate: t\nowner: quartz\n---\n\n# {{title}}\n\nFor quartz: .\n"
+    filled = page_templates._fill_fields(text, {"owner": "reporter"})
+    assert filled == "---\ntemplate: t\nowner: reporter\n---\n\n# {{title}}\n\nFor reporter: .\n"

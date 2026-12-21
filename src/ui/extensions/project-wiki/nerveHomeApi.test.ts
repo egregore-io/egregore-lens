@@ -56,12 +56,12 @@ describe("Nerve Center home API (C-038 to C-040)", () => {
         sectionsResult([
           hostSection({ id: "briefs", label: "Briefs", template: "brief", icon: "bookOpen", source: "seeded" }),
           hostSection({ id: "runbooks", label: "Runbooks", hidden: true, source: "seeded" }),
-          hostSection({ id: "research", label: "Research", template: null, created_by: "Plank" }),
+          hostSection({ id: "research", label: "Research", template: null, created_by: "Planner" }),
         ]),
     });
     expect(await api.listSections("p1")).toEqual([
       { id: "briefs", label: "Briefs", template: "brief", madeBy: null, storage: { kind: "nerve-center" }, icon: "bookOpen" },
-      { id: "research", label: "Research", template: null, madeBy: "Plank", storage: { kind: "nerve-center" }, icon: null },
+      { id: "research", label: "Research", template: null, madeBy: "Planner", storage: { kind: "nerve-center" }, icon: null },
     ]);
     expect(await createNerveHomeApi({ readProjectSections: async () => sectionsResult([]) }).listSections("p1")).toBe(SEEDED_SECTIONS);
     expect(await createNerveHomeApi({ readProjectSections: async () => { throw new Error("offline"); } }).listSections("p1")).toBe(SEEDED_SECTIONS);
@@ -142,7 +142,7 @@ describe("Nerve Center home API (C-038 to C-040)", () => {
 
   it("words origin, storage and template names plainly, with no paths", () => {
     expect(nerveOriginLabel(null)).toBe("ships with Lens");
-    expect(nerveOriginLabel("quartz")).toBe("made by quartz");
+    expect(nerveOriginLabel("scribe")).toBe("made by scribe");
     expect(templateOriginLabel("project")).toBe("made for this project");
     expect(nerveStorageLabel({ kind: "nerve-center" })).toBe("kept in the Nerve Center");
     expect(nerveStorageLabel({ kind: "repo", repo: "egregore-lens" })).toBe("kept in egregore-lens");

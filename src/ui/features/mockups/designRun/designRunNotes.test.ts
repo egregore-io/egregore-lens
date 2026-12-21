@@ -7,7 +7,7 @@ import { sampleRun } from "./designRunTestRun";
 const mark = (id: string, number: number, body: string, state = "open", replies: string[] = []) => ({
   number,
   thread: { id, state },
-  entries: [{ author: { type: "user", id: "user", label: "Operator" }, body }, ...replies.map((r) => ({ author: { type: "agent", id: "coordinator", label: "coordinator" }, body: r }))],
+  entries: [{ author: { type: "user", id: "user", label: "Director" }, body }, ...replies.map((r) => ({ author: { type: "agent", id: "translator", label: "translator" }, body: r }))],
   version: 1,
   page: 1,
   rect: [0.2, 0.3, 0.1, 0.05],
@@ -26,7 +26,7 @@ describe("run notes (5.1)", () => {
       ["t1", ["a1/agents/default/desktop", "a1/agents/default/phone"]],
       ["t2", ["c3/manager/empty/desktop", "c3/manager/empty/phone"]],
     ]);
-    expect(notes[0]).toMatchObject({ author: "Operator", body: "Bigger names", replies: [{ author: "coordinator", body: "On it" }], resolved: false });
+    expect(notes[0]).toMatchObject({ author: "Director", body: "Bigger names", replies: [{ author: "translator", body: "On it" }], resolved: false });
     expect(notes[1]!.resolved).toBe(true);
     const sel = { revision: "c3", screen: "agents", state: "default", viewport: "phone" };
     expect(noteLocation(run, notes[1]!, sel)).toBe("C3 / Accounts · Empty");

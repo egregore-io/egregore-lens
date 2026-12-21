@@ -1,4 +1,4 @@
-/* T-1768: Settings > Action Board (Ticket views, Sync). Rows reuse the native
+/* Settings > Action Board (Ticket views, Sync). Rows reuse the native
    settings row classes; these are the page's own notes and values. */
 .lens-board-settings .lens-board-settings-note {
   margin: var(--lens-space-3) 0 0;

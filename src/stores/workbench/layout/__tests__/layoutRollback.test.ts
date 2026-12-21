@@ -1,4 +1,4 @@
-// T-910 rollback safety (Owner: T-910 ships as its own build and must roll back
+// rollback safety (Operator: ships as its own build and must roll back
 // to d1b9f8d3 cleanly). Story 1 adds no persisted key and no new shape: the
 // layout it saves is the same schemaVersion-2 WorkbenchLayoutState (tiling.ts
 // and persistence.ts are unchanged from d1b9f8d3). This test builds a layout
@@ -28,13 +28,13 @@ import {
 import { deserializeLayout, serializeLayout } from "../persistence";
 
 // SurfaceInstance / TileLeaf / TileSplit / RegionLayout fields as defined at
-// d1b9f8d3 (src/ui/workbench/protocol/tiling.ts, unchanged by T-910).
+// d1b9f8d3 (src/ui/workbench/protocol/tiling.ts, unchanged by the prior implementation).
 const SURFACE_KEYS = new Set([
   "id", "kind", "title", "closePolicy", "regionAffinity", "cardinality", "regionClaim",
   "companionOf", "sessionId", "chatBinding", "paneContextBinding", "contextScopeBinding",
   "terminalBinding", "associations", "extensionId", "extensionSurfaceId", "params", "exit",
   "headerInset", "ownsHeader", "presentation", "detachable", "remappedFromSurfaceId",
-  // T-910 r2: deliberately tabbed in. An older build ignores the field (its
+  // deliberately tabbed in. An older build ignores the field (its
   // load path copies surfaces as they are and nothing there reads it).
   "tabbedIn",
 ]);
@@ -45,10 +45,10 @@ const chat: SurfaceOpenInput = {
   kind: "extension",
   extensionId: "lens.nexus",
   extensionSurfaceId: "nexus-conversation",
-  title: "Timber",
+  title: "Tech",
   chatBinding: {
     resolverId: "lens.nexus.conversation",
-    target: { mode: "session", gatewayUrl: "ws://gw", agentId: "a-timber", sessionId: "s-timber" },
+    target: { mode: "session", gatewayUrl: "ws://gw", agentId: "a-tech", sessionId: "s-tech" },
   },
 };
 const ticket = (taskRef: string): SurfaceOpenInput => ({
@@ -123,7 +123,7 @@ describe("rollback safety: the saved layout stays the d1b9f8d3 shape", () => {
   });
 });
 
-// T-910 r2 migration (Owner's 31-tab main): before r2 every open added a tab
+// migration (Operator's 31-tab main): before r2 every open added a tab
 // to main. A restored main pane keeps its shown tab plus the tabs that were
 // deliberately tabbed in (marked tabbedIn); unmarked ones leave the layout
 // (their chats stay reachable from the rail; a draft lives in memory only).
@@ -153,9 +153,9 @@ describe("restore: main keeps its shown tab and its deliberate tabs", () => {
   });
 });
 
-// T-910 r2.1 (item 6): once a tab is tabbed in deliberately, main's base item
+// (item 6): once a tab is tabbed in deliberately, main's base item
 // is part of the set the user built and survives a restore, on every
-// deliberate path. Owner's old non-deliberate pile still prunes.
+// deliberate path. Operator's old non-deliberate pile still prunes.
 describe("main's base item survives once a tab is tabbed in deliberately", () => {
   const page = (name: string): SurfaceOpenInput => ({ kind: "page", title: name, params: { contributionId: `p-${name}` } });
   const restoredMain = (state: WorkbenchLayoutState) => leafTabIds(mainPaneLeaf(deserializeLayout(serializeLayout(state))!)!);
@@ -188,7 +188,7 @@ describe("main's base item survives once a tab is tabbed in deliberately", () =>
     let state = createDefaultLayout(ids);
     const a = openTab(state, page("A"), ids);
     state = a.state;
-    // T-910 railfix: Files defaults to the rail; brought into main by name it joins as
+    // railfix: Files defaults to the rail; brought into main by name it joins as
     // a tab (was: the default open).
     const files = openTab(state, { kind: "files", title: "Editor" }, ids, { target: "main" });
     state = files.state;
@@ -217,7 +217,7 @@ describe("main's base item survives once a tab is tabbed in deliberately", () =>
   });
 });
 
-// T-910 r2.1 (item 4, Timber): the static Files tab behaves the same whichever
+// (item 4, Sender): the static Files tab behaves the same whichever
 // path brings it into main. Moved from the rail it is still a static tab:
 // the next ordinary open does not replace it.
 describe("Files moved from the rail into main stays a static tab", () => {
@@ -236,7 +236,7 @@ describe("Files moved from the rail into main stays a static tab", () => {
   });
 });
 
-// T-910 r2.2 (Timber): a legacy lone, unmarked Files tab in main. A plain open
+// (Sender): a legacy lone, unmarked Files tab in main. A plain open
 // of X has nothing to replace (Files is never replaced), so X joins beside
 // Files; the pair must survive a restore whichever of them is shown.
 describe("a plain open beside a lone legacy Files tab survives a restore", () => {

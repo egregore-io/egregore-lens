@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// TH-9's case (Bravo's Pin A control), under T-981 (Owner 2026-12-10): a file comment saved
+// TH-9's case (Reviewer's Pin A control), under a file comment saved
 // with no project and no recipient stays a saved, unsent comment; Lens has no later send,
 // retry or resend for it (delivery is Nexus's job, and only a Send hands a comment to Nexus).
 // The next comment that @mentions an agent goes to that live agent once, from the live data
@@ -35,7 +35,7 @@ function agent(name: string): CommentDeliveryTarget {
   };
 }
 const COORDINATOR = agent("triage");
-const WORKER = agent("bravo");
+const WORKER = agent("bot");
 
 function Bridge({ children }: { children?: ReactNode }) {
   useGlobalAguiBridge();
@@ -68,7 +68,7 @@ it("a saved project-less comment offers no later send; the next comment's @worke
     kind: "file", v: 1, path: PATH, startLine: 3, endLine: 3, block: "paragraph", anchor: ANCHOR,
   });
   expect(thread.project_id).toBeNull();
-  await appendComment(thread.id, { kind: "note", body: "@bravo is the gate the right place?" });
+  await appendComment(thread.id, { kind: "note", body: "@bot is the gate the right place?" });
   const send = vi.fn(async (_target: CommentDeliveryTarget, _message: { text: string; key: string }) =>
     ({ status: "accepted" as const, providerId: "lens.nexus", messageId: "m_7" }));
   const delivery: CommentDelivery = {
@@ -82,13 +82,13 @@ it("a saved project-less comment offers no later send; the next comment's @worke
   expect(screen.queryByRole("button", { name: /^(Change recipient|Thread recipients)/ })).toBeNull();
 
   const field = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Comment on TH-1" });
-  fireEvent.change(field, { target: { value: "@bravo please check" } });
-  const sendWorker = await screen.findByRole("button", { name: "Send to bravo" });
+  fireEvent.change(field, { target: { value: "@bot please check" } });
+  const sendWorker = await screen.findByRole("button", { name: "Send to bot" });
   expect(sendWorker.getAttribute("title") ?? "").not.toMatch(/later comments|joins/i);
   fireEvent.click(sendWorker);
 
   const row = await screen.findByRole("listitem", { name: "Comment TH-1#2" });
-  await within(row).findByText(/Sent to @bob/);
+  await within(row).findByText(/Sent to @bot/);
   expect(send).toHaveBeenCalledTimes(1);
   expect(send.mock.calls[0]![0]).toBe(WORKER);
   expect(wire("comments.recipient_add")).toEqual([]);

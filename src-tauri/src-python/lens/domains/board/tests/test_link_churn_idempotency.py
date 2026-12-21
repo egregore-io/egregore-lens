@@ -46,9 +46,9 @@ def test_add_link_is_idempotent_when_unchanged_for_auto_and_manual(isolated_boar
         from_id=item_id,
         kind="implemented_in",
         to_type="branch",
-        to_ref="feat/t1999-test-rover",
-        metadata={"agentName": "rover", "source": "pact.recording"},
-        actor="rover",
+        to_ref="feat/t43-test-researcher",
+        metadata={"agentName": "researcher", "source": "pact.recording"},
+        actor="researcher",
         origin="auto",
         rule="branch_name",
     )
@@ -59,9 +59,9 @@ def test_add_link_is_idempotent_when_unchanged_for_auto_and_manual(isolated_boar
         from_id=item_id,
         kind="implemented_in",
         to_type="branch",
-        to_ref="feat/t1999-test-rover",
-        metadata={"agentName": "rover", "source": "pact.recording"},
-        actor="rover",
+        to_ref="feat/t43-test-researcher",
+        metadata={"agentName": "researcher", "source": "pact.recording"},
+        actor="researcher",
         origin="auto",
         rule="branch_name",
     )
@@ -74,9 +74,9 @@ def test_add_link_is_idempotent_when_unchanged_for_auto_and_manual(isolated_boar
         from_id=item_id,
         kind="implemented_in",
         to_type="branch",
-        to_ref="feat/t1999-test-rover",
-        metadata={"agentName": "rover", "source": "pact.recording", "commitSubject": "real change"},
-        actor="rover",
+        to_ref="feat/t43-test-researcher",
+        metadata={"agentName": "researcher", "source": "pact.recording", "commitSubject": "real change"},
+        actor="researcher",
         origin="auto",
         rule="branch_name",
     )
@@ -88,7 +88,7 @@ def test_add_link_is_idempotent_when_unchanged_for_auto_and_manual(isolated_boar
         from_id=item_id,
         kind="documented_by",
         to_type="document",
-        to_ref="plans/t1999.md",
+        to_ref="plans/t43.md",
         metadata={"title": "Plan"},
         actor="user",
         origin="manual",
@@ -98,7 +98,7 @@ def test_add_link_is_idempotent_when_unchanged_for_auto_and_manual(isolated_boar
         from_id=item_id,
         kind="documented_by",
         to_type="document",
-        to_ref="plans/t1999.md",
+        to_ref="plans/t43.md",
         metadata={"title": "Plan"},
         actor="user",
         origin="manual",
@@ -112,7 +112,7 @@ def test_replaying_ingested_worktree_add_and_remove_does_not_flap(isolated_board
     item = board_store.create_item(title="Flap test", item_type="ticket", actor="test")
     item_id = item["id"]
     item_ref = item["ref"]
-    branch = f"fix/{item_ref.lower()}-no-flap-rover"
+    branch = f"fix/{item_ref.lower()}-no-flap-researcher"
     wt_path = f"/tmp/{item_ref.lower()}-wt"
 
     envelopes: list[dict[str, Any]] = [
@@ -120,8 +120,8 @@ def test_replaying_ingested_worktree_add_and_remove_does_not_flap(isolated_board
             "idempotencyKey": "pact:rec1:wt-add",
             "timestampMs": 1_000_000,
             "source": "pact.recording",
-            "agentId": "a_s_rover",
-            "agentName": "rover",
+            "agentId": "a_s_researcher",
+            "agentName": "researcher",
             "kind": "git.worktree",
             "exitCode": 0,
             "payload": {"branch": branch, "worktree": wt_path},
@@ -130,8 +130,8 @@ def test_replaying_ingested_worktree_add_and_remove_does_not_flap(isolated_board
             "idempotencyKey": "pact:rec1:commit-1",
             "timestampMs": 1_010_000,
             "source": "pact.recording",
-            "agentId": "a_s_rover",
-            "agentName": "rover",
+            "agentId": "a_s_researcher",
+            "agentName": "researcher",
             "kind": "git.commit",
             "exitCode": 0,
             "payload": {"branch": branch, "worktree": wt_path, "commitSha": "abc1234", "commitSubject": "fix"},
@@ -140,8 +140,8 @@ def test_replaying_ingested_worktree_add_and_remove_does_not_flap(isolated_board
             "idempotencyKey": "pact:rec1:wt-rem",
             "timestampMs": 1_020_000,
             "source": "pact.recording",
-            "agentId": "a_s_rover",
-            "agentName": "rover",
+            "agentId": "a_s_researcher",
+            "agentName": "researcher",
             "kind": "git.worktree_remove",
             "exitCode": 0,
             "payload": {"branch": branch, "worktree": wt_path},
@@ -190,14 +190,14 @@ def test_failure_after_activity_commit_recovers_on_replay(
     item = board_store.create_item(title="Crash recovery test", item_type="ticket", actor="test")
     item_id = item["id"]
     item_ref = item["ref"]
-    branch = f"fix/{item_ref.lower()}-recovery-rover"
+    branch = f"fix/{item_ref.lower()}-recovery-researcher"
 
     env: dict[str, Any] = {
         "idempotencyKey": "pact:rec-crash:commit-1",
         "timestampMs": 1_050_000,
         "source": "pact.recording",
-        "agentId": "a_s_rover",
-        "agentName": "rover",
+        "agentId": "a_s_researcher",
+        "agentName": "researcher",
         "kind": "git.commit",
         "exitCode": 0,
         "payload": {"branch": branch, "commitSha": "def5678", "commitSubject": "recover"},
@@ -236,7 +236,7 @@ def test_failure_after_activity_commit_recovers_on_replay(
 
 
 def test_unexpanded_shell_var_worktree_tokens_are_ignored() -> None:
-    cwd = "/home/developer/Projects/egregore-project/egregore-lens"
+    cwd = "/home/operator/Projects/egregore-project/egregore-lens"
 
     # Unresolved first path with trailing commit-ish ("main") must NOT treat "main" as path or fall back to cwd.
     parsed_with_base = board_attribution.parse_git_command(
@@ -283,7 +283,7 @@ def test_upgrade_preexisting_activity_row_never_replays_as_pending(isolated_boar
     item = board_store.create_item(title="Upgrade safety test", item_type="ticket", actor="test")
     item_id = item["id"]
     item_ref = item["ref"]
-    branch = f"fix/{item_ref.lower()}-upgrade-rover"
+    branch = f"fix/{item_ref.lower()}-upgrade-researcher"
     wt_path = f"/tmp/{item_ref.lower()}-old-wt"
 
     # Simulate a pre-upgrade DB: historical git.worktree add is already in board_activity_events
@@ -295,7 +295,7 @@ def test_upgrade_preexisting_activity_row_never_replays_as_pending(isolated_boar
             INSERT INTO board_activity_events
             (event_id, idempotency_key, item_id, timestamp_ms, agent_id, kind, summary,
              detail_lines_json, exit_code, duration_ms, test_totals_json, source, rule, metadata_json, created_at_ms)
-            VALUES ('ev_hist_1', 'pact:oldrec:wt-add', ?, 900000, 'a_s_rover', 'git.worktree',
+            VALUES ('ev_hist_1', 'pact:oldrec:wt-add', ?, 900000, 'a_s_researcher', 'git.worktree',
                     'historical add', '[]', 0, NULL, NULL, 'pact.recording', 'branch_name', '{}', 900000)
             """,
             (item_id,),
@@ -309,8 +309,8 @@ def test_upgrade_preexisting_activity_row_never_replays_as_pending(isolated_boar
             "idempotencyKey": "pact:oldrec:wt-add",
             "timestampMs": 900_000,
             "source": "pact.recording",
-            "agentId": "a_s_rover",
-            "agentName": "rover",
+            "agentId": "a_s_researcher",
+            "agentName": "researcher",
             "kind": "git.worktree",
             "exitCode": 0,
             "payload": {"branch": branch, "worktree": wt_path},
@@ -329,15 +329,15 @@ def test_failed_add_then_remove_then_retry_add_stays_pruned_by_supersession(
     item = board_store.create_item(title="Ordering supersession test", item_type="ticket", actor="test")
     item_id = item["id"]
     item_ref = item["ref"]
-    branch = f"fix/{item_ref.lower()}-order-rover"
+    branch = f"fix/{item_ref.lower()}-order-researcher"
     wt_path = f"/tmp/{item_ref.lower()}-order-wt"
 
     add_env: dict[str, Any] = {
         "idempotencyKey": "pact:ord:wt-add",
         "timestampMs": 1_000_000,
         "source": "pact.recording",
-        "agentId": "a_s_rover",
-        "agentName": "rover",
+        "agentId": "a_s_researcher",
+        "agentName": "researcher",
         "kind": "git.worktree",
         "exitCode": 0,
         "payload": {"branch": branch, "worktree": wt_path},
@@ -346,8 +346,8 @@ def test_failed_add_then_remove_then_retry_add_stays_pruned_by_supersession(
         "idempotencyKey": "pact:ord:wt-rem",
         "timestampMs": 1_020_000,
         "source": "pact.recording",
-        "agentId": "a_s_rover",
-        "agentName": "rover",
+        "agentId": "a_s_researcher",
+        "agentName": "researcher",
         "kind": "git.worktree_remove",
         "exitCode": 0,
         "payload": {"branch": branch, "worktree": wt_path},
@@ -407,15 +407,15 @@ def test_failed_add_then_remove_then_retry_add_stays_pruned_by_supersession(
 def test_chained_cmd_exec_aggregate_reports_deduped(isolated_board_env: Path) -> None:
     item = board_store.create_item(title="Chained cmd dedup test", item_type="ticket", actor="test")
     item_ref = item["ref"]
-    branch = f"fix/{item_ref.lower()}-chain-rover"
+    branch = f"fix/{item_ref.lower()}-chain-researcher"
     wt_path = f"/tmp/{item_ref.lower()}-chain-wt"
 
     chained_env: dict[str, Any] = {
         "idempotencyKey": "pact:chain:1",
         "timestampMs": 1_100_000,
         "source": "pact.recording",
-        "agentId": "a_s_rover",
-        "agentName": "rover",
+        "agentId": "a_s_researcher",
+        "agentName": "researcher",
         "kind": "cmd.exec",
         "exitCode": 0,
         "cwd": "/tmp",
@@ -443,7 +443,7 @@ def test_failed_remove_then_newer_add_including_unchanged_prevents_stale_prune(
     item = board_store.create_item(title="Reverse ordering supersession test", item_type="ticket", actor="test")
     item_id = item["id"]
     item_ref = item["ref"]
-    branch = f"fix/{item_ref.lower()}-rev-order-rover"
+    branch = f"fix/{item_ref.lower()}-rev-order-researcher"
     wt_path = f"/tmp/{item_ref.lower()}-rev-wt"
 
     # Initial add @5 creates the active worktree link.
@@ -452,8 +452,8 @@ def test_failed_remove_then_newer_add_including_unchanged_prevents_stale_prune(
             "idempotencyKey": "pact:rev:add-5",
             "timestampMs": 5_000,
             "source": "pact.recording",
-            "agentId": "a_s_rover",
-            "agentName": "rover",
+            "agentId": "a_s_researcher",
+            "agentName": "researcher",
             "kind": "git.worktree",
             "exitCode": 0,
             "payload": {"branch": branch, "worktree": wt_path},
@@ -477,8 +477,8 @@ def test_failed_remove_then_newer_add_including_unchanged_prevents_stale_prune(
         "idempotencyKey": "pact:rev:rem-10",
         "timestampMs": 10_000,
         "source": "pact.recording",
-        "agentId": "a_s_rover",
-        "agentName": "rover",
+        "agentId": "a_s_researcher",
+        "agentName": "researcher",
         "kind": "git.worktree_remove",
         "exitCode": 0,
         "payload": {"branch": branch, "worktree": wt_path},
@@ -493,8 +493,8 @@ def test_failed_remove_then_newer_add_including_unchanged_prevents_stale_prune(
             "idempotencyKey": "pact:rev:add-20",
             "timestampMs": 20_000,
             "source": "pact.recording",
-            "agentId": "a_s_rover",
-            "agentName": "rover",
+            "agentId": "a_s_researcher",
+            "agentName": "researcher",
             "kind": "git.worktree",
             "exitCode": 0,
             "payload": {"branch": branch, "worktree": wt_path},

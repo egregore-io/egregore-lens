@@ -56,7 +56,15 @@ export type PendingMessage = {
   revision?: number;
   sequence?: number;
   error?: string;
-  /** Live TUI tray / Nexus overflow provenance (T-1120). */
+  /** Short plain reason a failed row was not delivered (e.g. Nexus dead-letter
+   * reason). Shown as the row's state text in place of "Failed". */
+  failureReason?: string;
+  /** Visible error from the last Retry/Discard attempt on this row. */
+  actionError?: string;
+  /** The row can be discarded at its source (e.g. a Nexus dead-letter entry)
+   * through `discardQueuedMessage`, shown as an X instead of a local dismiss. */
+  discardable?: boolean;
+  /** Live TUI tray / Nexus overflow provenance. */
   queueOrigin?: "operator" | "bus" | "terminal";
   queueLocation?: "agent_tray" | "nexus_overflow";
   queueFrom?: string;
@@ -65,7 +73,7 @@ export type PendingMessage = {
   readOnly?: boolean;
   /** False when the row is purely observational and not backed by a dismissible queue command. */
   dismissible?: boolean;
-  /** T-969: the client attempt that holds this row for an RPC right now. A
+  /** the client attempt that holds this row for an RPC right now. A
    * path settles a row only while its own claim is still on it. */
   claimToken?: string;
 };
@@ -84,7 +92,7 @@ export type ChatInput = {
   /** Set when the text carries answers bound to a source visit (the chat's
    * `sourceKey` when they were written): it may go only to that source. */
   sourceKey?: string;
-  /** T-969: the exact send attempt (host/draft/attempt) this input came from.
+  /** the exact send attempt (host/draft/attempt) this input came from.
    * A first send carries it into the session-mint events, so only the draft
    * that made this attempt is handed to the session it mints. */
   attemptId?: string;

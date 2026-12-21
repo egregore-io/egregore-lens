@@ -44,7 +44,7 @@ const DOC = [
   "",
   "| Step | Owner |",
   "| ---- | ----- |",
-  "| Build | Alpha |",
+  "| Build | Ace |",
   "",
   "![Sketch](./sketch.png)",
   "",
@@ -99,7 +99,7 @@ describe("source-mapped Markdown", () => {
     const doc = [
       "| Step | Owner |", // 1: header row
       "| ---- | ----- |", // 2: delimiter, never a row
-      "| Build | Alpha |", // 3
+      "| Build | Ace |", // 3
       "| Ship | Grace |", // 4
       "",
       "- Checklist",

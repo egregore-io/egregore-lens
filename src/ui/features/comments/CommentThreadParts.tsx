@@ -403,11 +403,11 @@ function CommentHintMark({ icon: Icon, label }: { icon: LucideIcon; label: strin
  * The panel's linked agents, when they are all of one project: the exact
  * runtime-link identities a comment can be sent to. A thread with no project
  * (a file outside every project) reads its @mentions against these links
- * only (T-968, TH-364; Bravo's hold on bce2946f): a linked agent is the chat's
+ * only (TH-364; Reviewer's hold on bce2946f): a linked agent is the chat's
  * agent chip with its peek, while any other agent, a channel or a message id
  * stays text. Never a Gateway scope, so no channel or message reads, and
  * never the project's authority: the links ride `agentLinks` with no
- * `projectId`, so a file path here stays metadata-only until Expand (Bravo's
+ * `projectId`, so a file path here stays metadata-only until Expand (Reviewer's
  * hold on 13f1aa61), as in any projectless context.
  */
 export type CommentLinkedAgents = Readonly<{ projectId: string; agents: readonly CommentRecipientInput[] }>;
@@ -707,7 +707,7 @@ export type CommentDeliveryControls = {
   outcomes: readonly CommentSendOutcome[] | null;
 };
 
-/** "@triage": a recipient's name as the comment's text would mention it. */
+/** "@manager": a recipient's name as the comment's text would mention it. */
 function atName(label: string): string {
   return `@${label.replace(/^@/, "")}`;
 }
@@ -726,7 +726,7 @@ function NotSentLine({ who, why, hover }: { who: string; why: string; hover?: st
 }
 
 /**
- * A user comment's delivery, in words (C40 rule 4; T-981, Owner 12-10): saved and not sent,
+ * A user comment's delivery, in words (C40 rule 4): saved and not sent,
  * the send in progress, then per recipient only what Nexus said: "Sent to @a @b", and for
  * each one it did not reach "Not sent to @c: <Nexus's error text>" (or why Lens did not send
  * it, such as a name that is not a live agent). After a reload the stored rows say the same.
@@ -1082,7 +1082,7 @@ export type CommentReplyLineProps = {
  * (the task card mock-up). The field gets taller with its text. Ctrl+Enter sends.
  * What is sent and to whom is decided by the panel exactly as for the other
  * composers; this only draws it: the comment goes to the agents it @mentions plus the
- * owner (Owner 12-10); a send that only saves says "Save".
+ * owner; a send that only saves says "Save".
  */
 export const CommentReplyLine = forwardRef<HTMLTextAreaElement, CommentReplyLineProps>(
   function CommentReplyLine(

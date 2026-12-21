@@ -1,5 +1,5 @@
 /**
- * T-1518: Structured Lens chat-stream diagnostics routed into Lens's own
+ * Structured Lens chat-stream diagnostics routed into Lens's own
  * LogsService (`lens_nexus_chat` source / `lens.nexus.chat` component) so
  * lane freeze/recovery, behind-server catch-up, and cursor-reset events appear
  * directly in the Lens Logs panel, filterable by agent and session.

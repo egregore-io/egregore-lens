@@ -1,4 +1,4 @@
-// Lightweight in-memory draft store for agent & protocol peek chat-in-place (T-481, T-1739).
+// Lightweight in-memory draft store for agent & protocol peek chat-in-place.
 // Drafts are keyed per resolved target and authorized scope (including node & thread where
 // applicable) and survive closing/collapsing/failing until sent or explicitly discarded.
 // Legacy unscoped keys can be read/migrated transparently without ever leaking across scopes.
@@ -26,7 +26,7 @@ export type ScopedPeekDraftScope = Readonly<{
 }>;
 
 /**
- * Canonical draft key scoped by resolved target AND authorized scope (T-1739).
+ * Canonical draft key scoped by resolved target AND authorized scope.
  * Prevents drafts in one Gateway/project/node/thread scope from ever leaking into another.
  */
 export function scopedPeekDraftKey(

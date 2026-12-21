@@ -1,4 +1,4 @@
-// T-1817: the phone agent switcher's one order. Most recently talked-to agent
+// the phone agent switcher's one order. Most recently talked-to agent
 // first, by the newest DM between the operator and that agent on the Gateway
 // (so a chat held on the desktop counts), then the agents never talked to in
 // the rail's A–Z order. Presence never moves a row. Service and system
@@ -18,22 +18,7 @@ export type SwitcherRecency =
   | { state: "ready"; times: DmTimes }
   | { state: "failed"; times: null };
 
-const SERVICE_KINDS = new Set(["app", "service", "system", "script"]);
-
-/**
- * A service or system identity, not an agent to talk to:
- * - tier `system` or kind `app`: a script identity (`nexus admin scripts`,
- *   T-898/T-1661 registers them so);
- * - harness `other`: a long-running service that registered itself with
- *   `nexus register --agent other` (build-queue, box-outbox). Real agents
- *   report the harness they run in.
- */
-export function isServiceMember(member: Pick<NexusMember, "tier" | "kind" | "agent">): boolean {
-  if (member.tier?.trim().toLowerCase() === "system") return true;
-  const kind = member.kind?.trim().toLowerCase();
-  if (kind && SERVICE_KINDS.has(kind)) return true;
-  return member.agent.trim().toLowerCase() === "other";
-}
+export { isServiceMember } from "./model";
 
 /**
  * The whole list in one order from the Gateway's DM times: talked-to agents

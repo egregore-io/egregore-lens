@@ -153,7 +153,7 @@ def test_new_occurrence_commits_beside_legacy_row_and_projects_both(tmp_path):
     recorder = FakeRecorder()
     feed(_bound_reader(recorder), frames(51, "later content"))
     rows, cursor = recorder.batches[0][1:]
-    state = _SessionState(tmp_path / "Bravo")
+    state = _SessionState(tmp_path / "Clerk")
     try:
         _commit_rows(pactree, state, [({"id": "native-M", "messageId": "native-M",
             "streamEventId": "41", "sourceSeq": "43", "when": 123,
@@ -164,7 +164,7 @@ def test_new_occurrence_commits_beside_legacy_row_and_projects_both(tmp_path):
         assert state.tree.latest_receipt() == receipt
     finally:
         state.close()
-    page = session_transcript_page(pactree, tmp_path, "Bravo")
+    page = session_transcript_page(pactree, tmp_path, "Clerk")
     assert [event["text"] for event in page["events"]] == ["legacy content", "later content"]
     assert page["events"][0].get("occurrenceId") is None
     assert page["events"][1].get("occurrenceId") == rows[0].get("occurrenceId")
@@ -172,7 +172,7 @@ def test_new_occurrence_commits_beside_legacy_row_and_projects_both(tmp_path):
 
 
 def test_canonical_page_keeps_two_marked_occurrences_with_same_native_id(tmp_path):
-    state = _SessionState(tmp_path / "Bravo")
+    state = _SessionState(tmp_path / "Clerk")
     try:
         for index, text in enumerate(["first", "second"]):
             occurrence = f"nexus-occurrence:v1:{index}"
@@ -181,7 +181,7 @@ def test_canonical_page_keeps_two_marked_occurrences_with_same_native_id(tmp_pat
                 "role": "agent", "when": 123, "text": text}, f"c{index}")])
     finally:
         state.close()
-    page = session_transcript_page(pactree, tmp_path, "Bravo")
+    page = session_transcript_page(pactree, tmp_path, "Clerk")
     assert [row["text"] for row in page["events"]] == ["first", "second"]
     assert len({row.get("occurrenceId") for row in page["events"]}) == 2
 
@@ -229,13 +229,13 @@ def test_repeated_native_tool_after_terminal_keeps_two_exact_observations(tmp_pa
     assert [m["rowId"] for m in mutations if m.get("op") == "append_tool_args"] == [row["id"] for row in rows]
     feed(reader, source)
     assert len(recorder.batches) == 2 and len(reader._events) == 2
-    state = _SessionState(tmp_path / "Bravo")
+    state = _SessionState(tmp_path / "Clerk")
     try:
         for _, batch_rows, cursor in recorder.batches:
             _commit_rows(pactree, state, [(row, cursor) for row in batch_rows])
     finally:
         state.close()
-    page = session_transcript_page(pactree, tmp_path, "Bravo")
+    page = session_transcript_page(pactree, tmp_path, "Clerk")
     assert [row["tool"]["result"] for row in page["events"]] == ["first result", "later result"]
     assert [row["occurrenceId"] for row in page["events"]] == [row["id"] for row in rows]
 
@@ -271,7 +271,7 @@ def test_tool_end_placeholder_and_later_result_keep_one_occurrence():
 
 @pytest.mark.parametrize("cursorless_run_finished", [False, True])
 def test_unfinished_unknown_tool_updates_in_place_on_stamped_replay_completion(cursorless_run_finished):
-    """T-1071 (exec-1807d5b1): tool settles unknown at RUN_FINISHED, then exact
+    """(exec-1807d5b1): tool settles unknown at RUN_FINISHED, then exact
     stamped replay at the SAME opening cursor C1 + RESULT reuses the row in place
     with the exact same occurrenceId and upgrades name="tool" -> "shell", status="done"."""
     reader = _bound_reader(FakeRecorder())
@@ -437,7 +437,7 @@ def test_fresh_tool_start_after_unfinished_without_witness_opens_distinct_occurr
 
 
 def test_open_running_tool_updates_in_place_on_stamped_replay_completion():
-    """T-1071 (exec-3d36fef5): still-running tool receives exact stamped replay
+    """(exec-3d36fef5): still-running tool receives exact stamped replay
     at C1 + ARGS + RESULT C3 and updates in place to done with the same occurrenceId."""
     reader = _bound_reader(FakeRecorder())
     feed(
@@ -628,7 +628,7 @@ def _cold_seeded_reader(monkeypatch, *, seed_cursor, initial_unfinished_tools=No
     reader = ObserveReader(
         "http://localhost:19999",
         {},
-        "osprey",
+        "organizer",
         on_mutation=mutations.append,
         expected_agent_id="agent-exact",
         expected_session_id="session-exact",
@@ -817,7 +817,7 @@ async def test_backend_observe_tail_seeds_unfinished_tools_from_lane_history(tmp
     url = "http://127.0.0.1:4242"
     agent_id = "agent-exact"
     session_id = "session-exact"
-    viewer = channel_viewer(url, "owner", "default")
+    viewer = channel_viewer(url, "director", "default")
     source = (url, agent_id, session_id)
     occ_c10 = tool_occurrence_id(source, "exec-1807d5b1", ("boot-A", 10))
 
@@ -876,7 +876,7 @@ async def test_backend_observe_tail_seeds_unfinished_tools_from_lane_history(tmp
     be._nexus = fake_nexus
 
     args = backend_mod.NexusObserveArgs(
-        name="osprey",
+        name="organizer",
         agentId=agent_id,
         sessionId=session_id,
         expectedGatewayUrl=url,
@@ -1225,7 +1225,7 @@ def test_open_tool_arg_chunks_scoped_by_occurrence_in_tail_and_lane_history(
     assert tail_by_occ[occ_b]["tool"]["args"] == '{"cmd":"new-B"}'
 
     url = "http://localhost:19999"
-    viewer = channel_viewer(url, "owner", "default")
+    viewer = channel_viewer(url, "director", "default")
     store = lane_history.LaneHistoryStore(tmp_path, url)
     events = [NexusObserveEvent.model_validate(e) for e in raw_events]
     lane_history.keep_live(

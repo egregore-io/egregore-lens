@@ -18,7 +18,7 @@ const ROWS = 4000;
 
 function message(index: number): string {
   return [
-    `Row ${index}: picked up T-${(index % 90) + 1}, see /home/owner/Projects/lens/src/file${index}.ts:${index + 1} and https://example.org/issues/T-${index}.`,
+    `Row ${index}: picked up T-${(index % 90) + 1}, see /home/operator/Projects/lens/src/file${index}.ts:${index + 1} and https://example.org/issues/T-${index}.`,
     index % 7 === 0 ? "```ts\nconst T = 1; // T-5 stays code\n```" : "Plain prose with `code`, `T-3` and a [link](https://example.com).",
     index % 11 === 0 ? "- T-1 first\n- second, blocked by T-2\n\n> quoted T-4" : "",
     "A longer paragraph of ordinary words ".repeat(index % 5 === 0 ? 40 : 4),

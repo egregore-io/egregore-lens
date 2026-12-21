@@ -1,8 +1,7 @@
 # <Seam> Contract — standard-contract spec
 
-Status: DRAFT | RATIFIED (liv) · date · author
-Tracker row: <C#/L#> in `internal/trackers/missing-contracts-hunt.md`
-Reference implementation of the pattern: `internal/design/header-contract.md`
+Status: DRAFT | RATIFIED (editor) · date · author
+Tracker row: <C#/L#>
 
 ## 0. Decision — what owns this seam
 (new builder vs extension of an existing contract; what stays untouched)

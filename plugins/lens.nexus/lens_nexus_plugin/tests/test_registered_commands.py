@@ -1,7 +1,7 @@
 """Every backend command the plugin's UI invokes is registered by
 ``register(host)``.
 
-Live defect 2026-11-25 (Owner's window on 42b72f6e): ``channel_roster`` was
+Live defect (Operator's window on 42b72f6e): ``channel_roster`` was
 added to ``NexusBackend`` and called by the UI, but never registered, so
 every channel visit failed with "unknown command 'nexus.channel_roster'"
 and no channel row was offered list item answers. Tests called the method

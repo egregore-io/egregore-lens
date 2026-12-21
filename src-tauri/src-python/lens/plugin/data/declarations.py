@@ -1,4 +1,4 @@
-"""C24 naming invariants and manifest ``data`` declaration parser/gate (T-1133 / T-1326)."""
+"""C24 naming invariants and manifest ``data`` declaration parser/gate."""
 
 from __future__ import annotations
 

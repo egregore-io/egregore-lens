@@ -51,8 +51,8 @@ describe("surface header descriptor validation", () => {
   });
 
   it("removes control characters, then trims, before measuring text", () => {
-    expect(v({ title: "  bo\u0007b\u001b \n", subtitle: "\tclaude\u007f", status: { tone: "neutral", label: "\u0085off\u009fline " } }))
-      .toEqual({ title: "bravo", subtitle: "claude", status: { tone: "neutral", label: "offline" } });
+    expect(v({ title: "  bo\u0007t\u001b \n", subtitle: "\tclaude\u007f", status: { tone: "neutral", label: "\u0085off\u009fline " } }))
+      .toEqual({ title: "bot", subtitle: "claude", status: { tone: "neutral", label: "offline" } });
     // 120 code points plus removable controls still fits.
     expect(v({ title: `\u0000${"t".repeat(120)}\u0001` })?.title).toBe("t".repeat(120));
   });
@@ -90,10 +90,10 @@ describe("surface header descriptor validation", () => {
 
   it.each([
     ["null", null],
-    ["a string", "bravo"],
-    ["an array", [{ title: "bravo" }]],
-    ["a class instance", new (class Descriptor { title = "bravo"; })()],
-    ["an extra top-level field", { title: "bravo", href: "https://example.invalid" }],
+    ["a string", "bot"],
+    ["an array", [{ title: "bot" }]],
+    ["a class instance", new (class Descriptor { title = "bot"; })()],
+    ["an extra top-level field", { title: "bot", href: "https://example.invalid" }],
     ["an extra leading field", { leading: { kind: "avatar", seed: "s", src: "x.png" } }],
     ["an extra status field", { status: { tone: "neutral", label: "x", onClick: "y" } }],
     ["a non-string title", { title: 5 }],
@@ -188,7 +188,7 @@ describe("surface header subtitle mark (Amendment 1)", () => {
     ["a bad emphasis", { ...mark, emphasis: "loud" }],
     ["a string", "codex"],
   ])("drops %s on its own and keeps the descriptor", (_label, raw) => {
-    expect(v({ title: "bravo", subtitle: "codex", subtitleMark: raw })).toEqual({ title: "bravo", subtitle: "codex" });
+    expect(v({ title: "bot", subtitle: "codex", subtitleMark: raw })).toEqual({ title: "bot", subtitle: "codex" });
   });
 
   it("counts the mark inside the 1 KiB aggregate", () => {

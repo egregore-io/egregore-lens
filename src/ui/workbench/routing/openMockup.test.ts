@@ -84,19 +84,19 @@ describe("opening mock-ups (C47 P2–P3)", () => {
   });
 
   it("carries the agent whose chat message held the link, for the mock-up's default owner", () => {
-    openChatFileInRail("/home/me/Downloads/temp/x-mockups/a.html", { sourceAgent: "coordinator" });
-    expect(pendingMockup()).toMatchObject({ path: "/home/me/Downloads/temp/x-mockups/a.html", sourceAgent: "coordinator" });
+    openChatFileInRail("/home/me/Downloads/temp/x-mockups/a.html", { sourceAgent: "translator" });
+    expect(pendingMockup()).toMatchObject({ path: "/home/me/Downloads/temp/x-mockups/a.html", sourceAgent: "translator" });
     const first = pendingMockup()!;
     consumeMockupOpenRequest(first.nonce);
-    expect(openMockupInPane("/w/topic-mockups/b.html", { sourceAgent: "bravo" })).toBe(true);
-    expect(pendingMockup()).toMatchObject({ path: "/w/topic-mockups/b.html", sourceAgent: "bravo" });
+    expect(openMockupInPane("/w/topic-mockups/b.html", { sourceAgent: "clerk" })).toBe(true);
+    expect(pendingMockup()).toMatchObject({ path: "/w/topic-mockups/b.html", sourceAgent: "clerk" });
   });
 
   it("names the agent of an agent's chat row, never the operator's own row", () => {
-    expect(chatRowSourceAgent("assistant", { author: { id: "s_1", name: "coordinator", kind: "agent" } })).toBe("coordinator");
-    expect(chatRowSourceAgent("assistant", { laneOwner: "bravo" })).toBe("bravo");
-    expect(chatRowSourceAgent("assistant", { author: { id: "op", name: "Operator", kind: "human" } })).toBeNull();
-    expect(chatRowSourceAgent("user", { laneOwner: "bravo" })).toBeNull();
+    expect(chatRowSourceAgent("assistant", { author: { id: "s_1", name: "translator", kind: "agent" } })).toBe("translator");
+    expect(chatRowSourceAgent("assistant", { laneOwner: "clerk" })).toBe("clerk");
+    expect(chatRowSourceAgent("assistant", { author: { id: "op", name: "Director", kind: "human" } })).toBeNull();
+    expect(chatRowSourceAgent("user", { laneOwner: "clerk" })).toBeNull();
     expect(chatRowSourceAgent("assistant", undefined)).toBeNull();
   });
 
@@ -104,8 +104,8 @@ describe("opening mock-ups (C47 P2–P3)", () => {
     readTree.mockRejectedValueOnce(new Error("not found"))
       .mockResolvedValueOnce({ root: { name: ".mockup-owner", is_dir: false } });
     const path = "/design/prototypes/pages/home.html";
-    openChatFileInRail(path, { sourceAgent: "Alpha" });
-    await waitFor(() => expect(pendingMockup()).toMatchObject({ path, sourceAgent: "Alpha" }));
+    openChatFileInRail(path, { sourceAgent: "Analyst" });
+    await waitFor(() => expect(pendingMockup()).toMatchObject({ path, sourceAgent: "Analyst" }));
     expect(readTree.mock.calls.map(([key]) => key)).toEqual([
       "/design/prototypes/pages/.mockup-owner", "/design/prototypes/.mockup-owner",
     ]);

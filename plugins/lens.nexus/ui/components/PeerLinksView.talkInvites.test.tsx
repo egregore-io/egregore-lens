@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-1002: make (and accept) Nexus Talk invites from the Peer Links view, matching the 0.2.2
+// make (and accept) Nexus Talk invites from the Peer Links view, matching the 0.2.2
 // `nexus link invite` / `nexus link accept` flow: Talk by default, no machine name needed, no
 // grants, and the inviter sees the other machine appear without a manual refresh.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -45,10 +45,10 @@ function setup() {
   const state: { links: PeerLink[]; consumed: boolean } = { links: [], consumed: false };
   const expiresAt = Date.now() + 15 * 60_000;
   const invoke = vi.fn((verb: string, _args?: Record<string, unknown>): Promise<unknown> => {
-    if (verb === "links_list") return Promise.resolve({ node: "pop-os", ownerName: "Owner", links: state.links });
+    if (verb === "links_list") return Promise.resolve({ node: "workstation", ownerName: "Principal", links: state.links });
     if (verb === "link_invites_list") {
       return Promise.resolve({
-        node: "pop-os",
+        node: "workstation",
         invites: [{
           inviteId: "inv_talk", node: state.consumed ? "box" : "*", mode: "talk", expiresAt,
           createdAt: 1000, grants: [],
@@ -77,7 +77,7 @@ function setup() {
   return { ui, invoke, state };
 }
 
-// T-1170 audit B7: the view re-reads when the Gateway pushes a peer-links change
+// audit B7: the view re-reads when the Gateway pushes a peer-links change
 // (members/events -> lens.nexus/link -> notifyPeerLinksChanged), not on a 3 s timer.
 async function pushPeerLinksChange() {
   await act(async () => {
@@ -137,7 +137,7 @@ describe("Talk invites from Lens", () => {
     invoke.mockImplementation((verb: string): Promise<unknown> => {
       if (verb === "links_list") return Promise.resolve({ node: "box", links: [] });
       if (verb === "link_invites_list") return Promise.resolve({ node: "box", invites: [] });
-      if (verb === "link_accept") return Promise.resolve({ link: talkLink("pop-os") });
+      if (verb === "link_accept") return Promise.resolve({ link: talkLink("workstation") });
       return Promise.resolve({ ok: true });
     });
     render(<PeerLinksView ui={ui} onBack={vi.fn()} />);
@@ -146,8 +146,8 @@ describe("Talk invites from Lens", () => {
     fireEvent.click(screen.getByRole("button", { name: "I have an invite" }));
     expect(screen.getByRole("heading", { name: "Join a machine" })).toBeTruthy();
     const code = encodeInvite({
-      v: 1, node: "pop-os", url: "https://relay.example/peer/slot", token: "nxinv_1234567890abcdef",
-      mode: "talk", owner: "Owner", expiresAt: Date.now() + 600_000,
+      v: 1, node: "workstation", url: "https://relay.example/peer/slot", token: "nxinv_1234567890abcdef",
+      mode: "talk", owner: "Principal", expiresAt: Date.now() + 600_000,
     });
     fireEvent.change(screen.getByTestId("nexus-links-accept-code-input"), { target: { value: code } });
     const preview = screen.getByTestId("nexus-links-accept-preview").textContent ?? "";
@@ -184,8 +184,8 @@ describe("Talk invites from Lens", () => {
     const { ui, invoke } = setup();
     const expiresAt = Date.now() + 15 * 60_000;
     invoke.mockImplementation((verb: string, args?: Record<string, unknown>): Promise<unknown> => {
-      if (verb === "links_list") return Promise.resolve({ node: "pop-os", links: [] });
-      if (verb === "link_invites_list") return Promise.resolve({ node: "pop-os", invites: [] });
+      if (verb === "links_list") return Promise.resolve({ node: "workstation", links: [] });
+      if (verb === "link_invites_list") return Promise.resolve({ node: "workstation", invites: [] });
       if (verb === "link_invite_create") {
         const invite = { inviteId: args?.publicUrl ? "inv_2" : "inv_1", node: "*", mode: "talk", expiresAt, createdAt: 1000, grants: [] };
         return Promise.resolve(args?.publicUrl
@@ -218,8 +218,8 @@ describe("Talk invites from Lens", () => {
   it("keeps honest manual instructions for a token-only My machine invite", async () => {
     const { ui, invoke } = setup();
     invoke.mockImplementation((verb: string): Promise<unknown> => {
-      if (verb === "links_list") return Promise.resolve({ node: "pop-os", links: [] });
-      if (verb === "link_invites_list") return Promise.resolve({ node: "pop-os", invites: [] });
+      if (verb === "links_list") return Promise.resolve({ node: "workstation", links: [] });
+      if (verb === "link_invites_list") return Promise.resolve({ node: "workstation", invites: [] });
       if (verb === "link_invite_create") {
         return Promise.resolve({
           invite: { inviteId: "inv_o", node: "laptop", mode: "owner", expiresAt: Date.now() + 60_000, createdAt: 1000, grants: [] },
@@ -238,7 +238,7 @@ describe("Talk invites from Lens", () => {
     const help = screen.getByTestId("nexus-links-manual-token-help").textContent ?? "";
     expect(help).toContain("not an invite code");
     expect(help).toContain("Use a pairing token");
-    expect(help).toContain("pop-os");
+    expect(help).toContain("workstation");
   });
 
   it("serializes background reads: changes pushed during a held read re-read once after it, without overlap", async () => {
@@ -362,9 +362,9 @@ describe("Talk invites from Lens", () => {
     const expiresAt = Date.now() + 60 * 60_000;
     const live = { aUsed: false, bUsed: false, links: [] as PeerLink[] };
     invoke.mockImplementation((verb: string): Promise<unknown> => {
-      if (verb === "links_list") return Promise.resolve({ node: "pop-os", links: live.links });
+      if (verb === "links_list") return Promise.resolve({ node: "workstation", links: live.links });
       if (verb === "link_invites_list") {
-        return Promise.resolve({ node: "pop-os", invites: [
+        return Promise.resolve({ node: "workstation", invites: [
           { inviteId: "inv_a", node: live.aUsed ? "gone" : "*", mode: "talk", expiresAt, createdAt: 1000, grants: [],
             ...(live.aUsed ? { consumedAt: REDEEMED_AT } : {}) },
           { inviteId: "inv_b", node: live.bUsed ? "beta" : "*", mode: "talk", expiresAt, createdAt: 1100, grants: [],
@@ -409,7 +409,7 @@ describe("Talk invites from Lens", () => {
     const { ui, invoke } = setup();
     const expiresAt = Date.now() + 20_000;
     invoke.mockImplementation((verb: string): Promise<unknown> => {
-      if (verb === "links_list") return Promise.resolve({ node: "pop-os", links: [] });
+      if (verb === "links_list") return Promise.resolve({ node: "workstation", links: [] });
       if (verb === "link_invites_list") return Promise.reject(new Error("invite list unavailable"));
       if (verb === "link_invite_create") {
         return Promise.resolve({

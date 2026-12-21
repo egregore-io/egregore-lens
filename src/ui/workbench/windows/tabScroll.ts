@@ -1,5 +1,5 @@
 /**
- * T-1806 (T-910 story 4): a tab moving to another OS window keeps where it was scrolled. The tab's
+ * (story 4): a tab moving to another OS window keeps where it was scrolled. The tab's
  * main scroller (its tallest scrollable area: a chat's transcript, a document) is read on
  * the way out; on arrival the same scroller is put back once the tab has drawn its
  * content (a transcript loads after mount), at the bottom if it was at the bottom.

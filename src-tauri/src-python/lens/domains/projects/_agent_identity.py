@@ -299,7 +299,7 @@ def resolve_agent_display_name(
 ) -> str:
     """Resolve a durable Nexus agent ID (``a_s_*`` / ``agt_*``) to its display name.
 
-    Non-durable values (display names like ``kernel``, ``user``, ``system``) are
+    Non-durable values (display names like ``reviewer``, ``user``, ``system``) are
     returned unchanged with zero DB lookups. Durable IDs check live Nexus members
     first (when ``snapshot`` is provided), then ``project_runtime_links`` in the
     target project, then across all projects. Returns ``raw_actor`` unchanged if

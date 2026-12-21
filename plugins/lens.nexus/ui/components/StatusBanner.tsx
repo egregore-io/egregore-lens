@@ -87,6 +87,21 @@ export function CachedHistoryMark({ reconnecting = false }: { reconnecting?: boo
   );
 }
 
+/** Gateway saved history failed; these rows were read from the session's
+ * PACT recording on the desktop. Same quiet mark as CachedHistoryMark. */
+export function RecordingHistoryMark() {
+  return (
+    <div
+      className="nx-cached-mark"
+      role="status"
+      data-testid="nexus-recording-history-mark"
+      title="Gateway history is unavailable. Lens read these messages from this session's saved recording."
+    >
+      <span className="nx-cached-badge">From recording</span>
+    </div>
+  );
+}
+
 export function GatewayPushUnsupportedBanner() {
   return (
     <div className="nx-banner" role="status" data-testid="gateway-push-unsupported-banner">

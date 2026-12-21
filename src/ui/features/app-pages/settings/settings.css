@@ -331,7 +331,7 @@
 
   /* absolute left-0 top-1 size-4 rounded-full bg-white transition-transform */
   /* Thumb fills the track: 1.25rem dot with a 2px inset — the old 1rem dot
-     floated in a 0.25rem moat and read undersized (Owner). */
+     floated in a 0.25rem moat and read undersized (Operator). */
   .lens-settings-toggle-thumb {
     position: absolute;
     left: 0;
@@ -445,7 +445,7 @@
 
   /* settings-final Colors rows: a QUIET inset chip — small rounded swatch
      + mono hex — per the wire; the old full-color slab pills read tacky
-     (Owner). The swatch hosts the native color input as an invisible
+     (Operator). The swatch hosts the native color input as an invisible
      overlay, so click-to-pick is unchanged. */
   .lens-settings-color-chip {
     display: flex;
@@ -516,7 +516,7 @@
     flex-direction: column;
     gap: calc(var(--lens-space-4) * 1.75);
     /* On very wide windows the bento caps at ~2/3 of the screen and
-       centers (Owner); smaller windows keep the full width. */
+       centers (Operator); smaller windows keep the full width. */
     width: 100%;
     max-width: 107.5rem; /* lens-style-allow: 2/3 of the reference 2560 screen */
     margin-inline: auto;
@@ -530,7 +530,7 @@
     align-items: center;
   }
 
-  /* Surface finish row (v23): label left, Glass | Matte right. */
+  /* Surface finish row: label left, Glass | Matte right. */
   .lens-settings-surface-row {
     display: flex;
     align-items: center;
@@ -1284,7 +1284,7 @@
     grid-column: span 2;
   }
 
-  /* Bento (Owner): Theme · Layout · Colors stack in the left column as one
+  /* Bento (Operator): Theme · Layout · Colors stack in the left column as one
      grid item; Typography sits beside them on the right. */
   .lens-settings-bento-stack {
     display: flex;
@@ -1293,14 +1293,14 @@
     min-width: 0;
   }
 
-  /* Stack fills the full row height (same size as Typography — Owner);
+  /* Stack fills the full row height (same size as Typography — Operator);
      the three cards share the extra space evenly. */
   .lens-settings-bento-stack > .lens-settings-card {
     flex: 1 1 auto;
   }
 
   /* Page toolbar above the bento (Reset lives top-right, outside the
-     cards — Owner). */
+     cards — Operator). */
   .lens-settings-page-toolbar {
     display: flex;
     justify-content: flex-end;
@@ -1352,7 +1352,7 @@
     gap: var(--lens-space-3);
   }
 
-  /* Label + active-name metadata share the head's left side (Owner: the
+  /* Label + active-name metadata share the head's left side (Operator: the
      right corner was cluttered with name + More together). */
   .lens-settings-card-label-row {
     display: inline-flex;
@@ -1553,7 +1553,7 @@
     background: var(--lens-good);
   }
 
-  /* Running = static glow (Owner: glow yes, animation no) */
+  /* Running = static glow (Operator: glow yes, animation no) */
   .lens-settings-pv-dot[data-tone="good"][data-glow="true"] {
     box-shadow: 0 0 0.5rem var(--lens-good);
   }
@@ -1676,7 +1676,7 @@
     padding: 1px 0.25rem; /* lens-style-allow: settings-final metrics */
   }
 
-  /* Miniature 3-plate Workbench live preview (v27 B-161) */
+  /* Miniature 3-plate Workbench live preview (B-161) */
   .lens-settings-pv-wb {
     width: 100%;
     min-width: 0;
@@ -1922,7 +1922,7 @@
     color: var(--lens-text-muted);
   }
 
-  /* "More" opens the preset modal — accent ink (Owner). */
+  /* "More" opens the preset modal — accent ink (Operator). */
   .lens-settings-identity-more {
     color: var(--lens-accent);
   }
@@ -2053,7 +2053,7 @@
   }
 
   /* ------------------------------------------------------------------ */
-  /* T-646: Job roles settings                                          */
+  /* Job roles settings */
   /* ------------------------------------------------------------------ */
 
   .lens-job-role-group-actions {
@@ -2063,7 +2063,7 @@
     flex: none;
   }
 
-  /* T-1768: on a narrow pane the count and Reset drop below the title and hint. */
+  /* on a narrow pane the count and Reset drop below the title and hint. */
   .lens-settings-group-head:has(> .lens-job-role-group-actions) {
     flex-wrap: wrap;
   }

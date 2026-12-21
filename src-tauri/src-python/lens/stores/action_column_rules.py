@@ -39,6 +39,8 @@ BUILT_IN_COLUMNS: tuple[tuple[str, str, str], ...] = (
 )
 DEFAULT_FALLBACK = "todo"
 
+OVERSIGHT_READY = "oversight_ready"
+
 # Values older Lens versions stored; read as their column, never rewritten on read.
 LEGACY_ALIASES = {
     "doing": "in_progress",
@@ -79,6 +81,8 @@ class ScopeColumns:
 
     def kind_of(self, column_id: str) -> str:
         column = self.get(column_id)
+        if column is None and column_id == OVERSIGHT_READY:
+            column = self.get("ready")
         if column is not None:
             return column.kind
         fallback = self.get(self.fallback_id)
@@ -88,7 +92,7 @@ class ScopeColumns:
         """The column a stored value reads as: itself, its legacy column, or the fallback."""
         # Exact bytes: a known id or an explicit alias, never a trimmed or case-folded guess.
         raw = stored if isinstance(stored, str) else ""
-        if self.get(raw) is not None:
+        if self.get(raw) is not None or (raw == OVERSIGHT_READY and self.get("ready")):
             return raw
         aliased = LEGACY_ALIASES.get(raw)
         if aliased is not None and self.get(aliased) is not None:
@@ -99,11 +103,15 @@ class ScopeColumns:
         """The stored value reads as one of this scope's columns by itself (exact or legacy alias)."""
         raw = stored if isinstance(stored, str) else ""
         aliased = LEGACY_ALIASES.get(raw)
+        if raw == OVERSIGHT_READY:
+            return self.get(OVERSIGHT_READY) is not None or self.get("ready") is not None
         return self.get(raw) is not None or (aliased is not None and self.get(aliased) is not None)
 
     def require(self, requested: Any) -> str:
         """A column id a write names; anything else (unknown, foreign, an alias) is refused."""
         value = requested if isinstance(requested, str) else ""
+        if value == OVERSIGHT_READY and self.get("ready"):
+            return value
         if value and self.get(value) is not None:
             return value
         shown = repr(requested) if isinstance(requested, str) else "a non-text value"
@@ -136,7 +144,9 @@ def read_scope_columns(conn: Any, scope: str) -> ScopeColumns:
         return _built_ins(scope)
     columns = tuple(
         Column(
-            id=str(r[0]), name=str(r[1]), kind=str(r[2]), colour=str(r[3] or ""), position=int(r[4]),
+            id=str(r[0]),
+            name=str(r[1]),
+            kind=str(r[2]), colour=str(r[3] or ""), position=int(r[4]),
             # NULL (every row from before the flag) is counted.
             counts=r[5] is None or bool(r[5]),
         )

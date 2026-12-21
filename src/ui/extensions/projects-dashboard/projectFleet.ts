@@ -79,7 +79,7 @@ export type ProjectFleetLinkMember = {
   compacting?: ProjectFleetCompaction;
   /** Optional Lens metadata job role id or label. */
   jobRole?: string | null;
-  /** The provider's avatar for this member (T-1615). */
+  /** The provider's avatar for this member. */
   avatar?: ProjectFleetAvatar;
   /** True only for a row reported by a ready provider. */
   live: boolean;

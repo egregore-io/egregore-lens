@@ -1,4 +1,4 @@
-// The Nexus native references (Owner 2026-11-25): @agent, #channel and a
+// The Nexus native references: @agent, #channel and a
 // message id, declared by this plugin and resolved ONLY against the surface's
 // exact Gateway (a Nexus conversation) or the project's own authorized Nexus
 // links (a document). Missing scope, another Gateway, a roster not read for
@@ -46,7 +46,7 @@ function snapshotOf(patch: Partial<NexusSnapshot> = {}): NexusSnapshot {
   return {
     status: { configured: true, connected: true, gatewayUrl: G },
     threads: [{ name: "lens", members: [], lastAt: null }, { name: "ops", members: [], lastAt: null }],
-    members: [member("triage", "a_triage"), member("ray", "a_ray"), member("owner", null, { agent: "human" }),
+    members: [member("tracker", "a_tracker"), member("relayer", "a_relayer"), member("principal", null, { agent: "human" }),
       member("twin", "a_twin1"), member("twin", "a_twin2")],
     runtimes: [], avatars: new Map(), conversationRevisions: {}, errors: {}, loading: false,
     sourceEpoch: 3, rosterEpoch: 3,
@@ -82,7 +82,7 @@ describe("declared reference destinations", () => {
 describe("@agent", () => {
   it("resolves a unique agent on the conversation's exact Gateway; humans and shared names are not links", () => {
     const { agent } = owners();
-    expect(keys(agent.index({ gateway: G }))).toEqual(["ray", "triage"]);
+    expect(keys(agent.index({ gateway: G }))).toEqual(["relayer", "tracker"]);
     expect(agent.index({ gateway: "http://other" })).toBeNull();
     expect(agent.index({})).toBeNull();
   });
@@ -91,13 +91,13 @@ describe("@agent", () => {
   it("never links a human member, whatever its kind's namespace", () => {
     const { agent } = owners(snapshotOf({
       members: [
-        member("triage", "a_triage"),
-        member("owner", "a_owner", { kind: "local.human" }),
+        member("tracker", "a_tracker"),
+        member("principal", "a_principal", { kind: "local.human" }),
         member("guest", "a_guest", { kind: "remote.human" }),
         member("plain", "a_plain", { kind: "human" }),
       ],
     }));
-    expect(keys(agent.index({ gateway: G }))).toEqual(["triage"]);
+    expect(keys(agent.index({ gateway: G }))).toEqual(["tracker"]);
   });
 
   it("is plain text while this source's roster has not been read", () => {
@@ -107,35 +107,35 @@ describe("@agent", () => {
 
   it("a click opens that agent's lane on that Gateway, and refuses once the identity changed", () => {
     const state = owners();
-    const entry = state.agent.index({ gateway: G })!.get("triage")!;
-    expect(state.agent.confirm("triage", entry, { gateway: G })).toMatchObject({
+    const entry = state.agent.index({ gateway: G })!.get("tracker")!;
+    expect(state.agent.confirm("tracker", entry, { gateway: G })).toMatchObject({
       sideChat: { surfaceId: "nexus-conversation", params: {
-        mode: "session", target: "triage", agentId: "a_triage", sessionId: "s_triage", gatewayUrl: G,
+        mode: "session", target: "tracker", agentId: "a_tracker", sessionId: "s_tracker", gatewayUrl: G,
       } },
     });
-    state.set(snapshotOf({ members: [member("triage", "a_other")] }));
-    expect(state.agent.confirm("triage", entry, { gateway: G })).toBeNull();
+    state.set(snapshotOf({ members: [member("tracker", "a_other")] }));
+    expect(state.agent.confirm("tracker", entry, { gateway: G })).toBeNull();
   });
 
   it("in a document, resolves only through the project's own authorized agent link on the connected Gateway", () => {
     const { agent } = owners();
     const link = (targetId: string, source: string | null = G) => ({ kind: "nexus-agent", source, targetId, provider: "lens.nexus" });
-    expect(keys(agent.index({ projectId: "p1", links: [link("a_triage")] }))).toEqual(["triage"]);
+    expect(keys(agent.index({ projectId: "p1", links: [link("a_tracker")] }))).toEqual(["tracker"]);
     expect(agent.index({ projectId: "p1", links: [] })?.size ?? 0).toBe(0);
-    expect(agent.index({ projectId: "p1", links: [link("a_triage", "http://other")] })?.size ?? 0).toBe(0);
+    expect(agent.index({ projectId: "p1", links: [link("a_tracker", "http://other")] })?.size ?? 0).toBe(0);
     expect(agent.index({ projectId: "p1", links: [link("a_twin1"), link("a_twin2")] })?.size ?? 0).toBe(0);
   });
 
   it("a projectless surface's lookup-only agent links resolve agents only, never channels or messages", () => {
     const { agent, channel, message } = owners();
     const agentLink = (targetId: string) => ({ kind: "nexus-agent", source: G, targetId, provider: "lens.nexus" });
-    const lookup = { agentLinks: { projectId: "p1", links: [agentLink("a_triage"), { kind: "nexus-thread", source: G, targetId: "ops", provider: "lens.nexus" }] } };
-    expect(keys(agent.index(lookup))).toEqual(["triage"]);
+    const lookup = { agentLinks: { projectId: "p1", links: [agentLink("a_tracker"), { kind: "nexus-thread", source: G, targetId: "ops", provider: "lens.nexus" }] } };
+    expect(keys(agent.index(lookup))).toEqual(["tracker"]);
     expect(agent.index({ agentLinks: { projectId: "p1", links: [] } })?.size ?? 0).toBe(0);
     expect(channel.index(lookup)).toBeNull();
     expect(message.index(lookup)).toBeNull();
-    const entry = agent.index(lookup)!.get("triage")!;
-    expect(agent.confirm("triage", entry, lookup)).toMatchObject({ sideChat: { params: { agentId: "a_triage" } } });
+    const entry = agent.index(lookup)!.get("tracker")!;
+    expect(agent.confirm("tracker", entry, lookup)).toMatchObject({ sideChat: { params: { agentId: "a_tracker" } } });
   });
 
   it("indexes the qualified peer and its short alias, but vetoes short names shared across the visible roster", () => {
@@ -144,9 +144,9 @@ describe("@agent", () => {
     const transient = member("BOX", "a_local_box", { sessionId: "" });
     const bad = member("bad@unknown", "a_bad", { remote: true });
     const scope = { gateway: G };
-    const state = owners(snapshotOf({ members: [box, bad, member("Bravo", "a_bravo")] }));
-    expect(keys(state.agent.index(scope))).toEqual(["Bravo", "box", "box@agent-box"]);
-    expect(state.agent.index(scope)?.get("bravo")).toBeUndefined();
+    const state = owners(snapshotOf({ members: [box, bad, member("Implementer", "a_implementer")] }));
+    expect(keys(state.agent.index(scope))).toEqual(["Implementer", "box", "box@agent-box"]);
+    expect(state.agent.index(scope)?.get("implementer")).toBeUndefined();
     const alias = state.agent.index(scope)!.get("box")!;
     expect(alias).toBe(state.agent.index(scope)!.get("box@agent-box"));
     expect(alias.label).toBe("box@agent-box");
@@ -188,14 +188,14 @@ describe("@agent", () => {
   it("extends a bound project comment scope only to peers on its current owned Gateway", () => {
     const box = member("box@agent-box", "a_box", { node: "agent-box", remote: true });
     const localNamesake = member("Box", "a_local_box");
-    const linked = member("triage", "a_triage");
-    const unlinked = member("quartz", "a_quartz");
+    const linked = member("tracker", "a_tracker");
+    const unlinked = member("scribe", "a_scribe");
     const state = owners(snapshotOf({ members: [box, localNamesake, linked, unlinked] }));
     const authorized = { kind: "nexus-agent", targetId: linked.agentId!, source: G, provider: "lens.nexus" };
     const project = { projectId: "p1", links: [authorized] };
-    expect(keys(state.agent.index(project))).toEqual(["triage"]);
+    expect(keys(state.agent.index(project))).toEqual(["tracker"]);
     const commentScope = { ...project, allowPeerAgentLookup: true };
-    expect(keys(state.agent.index(commentScope))).toEqual(["box@agent-box", "triage"]);
+    expect(keys(state.agent.index(commentScope))).toEqual(["box@agent-box", "tracker"]);
     expect(state.agent.confirm("box@agent-box", state.agent.index(commentScope)!.get("box@agent-box")!, commentScope))
       .toMatchObject({ sideChat: { params: { mode: "dm", projectId: "p1", node: "agent-box" } } });
 
@@ -207,10 +207,10 @@ describe("@agent", () => {
     expect(keys(state.agent.index({
       allowPeerAgentLookup: true,
       agentLinks: { projectId: "p1", links: [authorized, channelLink] },
-    }))).toEqual(["triage"]);
+    }))).toEqual(["tracker"]);
 
     state.set(snapshotOf({ members: [box, linked, unlinked] }));
-    expect(keys(state.agent.index(commentScope))).toEqual(["box", "box@agent-box", "triage"]);
+    expect(keys(state.agent.index(commentScope))).toEqual(["box", "box@agent-box", "tracker"]);
     const alias = state.agent.index(commentScope)!.get("box")!;
     expect(state.agent.confirm("box", alias, commentScope)).toMatchObject({
       sideChat: { params: { mode: "dm", target: "box@agent-box", node: "agent-box" } },
@@ -218,8 +218,8 @@ describe("@agent", () => {
   });
 
   it("preserves peer node across @agent confirm, attention peek, and openPeekSession even on same-ID collision", async () => {
-    const local = member("bravo", "a_shared", { sessionId: "s_shared" });
-    const remote = member("bravo@box2", "a_shared", { sessionId: "s_shared", remote: true, node: "box2" });
+    const local = member("implementer", "a_shared", { sessionId: "s_shared" });
+    const remote = member("implementer@box2", "a_shared", { sessionId: "s_shared", remote: true, node: "box2" });
     let snapshot = snapshotOf({
       status: { configured: true, connected: true, gatewayUrl: G, writeAuthenticated: true },
       members: [local, remote],
@@ -235,7 +235,7 @@ describe("@agent", () => {
       store,
       sessionStream: { getSnapshot: () => ({ rows: new Map(), queueCommands: new Map(), turnActive: false }), subscribe: () => () => undefined },
       hookRequests: { watchLane: () => () => undefined, forLane: () => [], subscribe: () => () => undefined, reply: vi.fn(), alwaysAllow: vi.fn() },
-      identityName: () => "owner",
+      identityName: () => "principal",
       sessionLaneKey,
       sessionConversationRows: () => [],
       send,
@@ -243,43 +243,43 @@ describe("@agent", () => {
     } as unknown as NexusAgentPeekRuntime;
 
     const ownersMap = nexus.createNexusReferenceOwners({ store, messages: messages as never, agentPeek });
-    expect(ownersMap.agent.index({ gateway: G })?.get("bravo")).toBeUndefined();
-    const remoteEntry = ownersMap.agent.index({ gateway: G })!.get("bravo@box2")!;
-    expect(ownersMap.agent.confirm("bravo@box2", remoteEntry, { gateway: G })).toMatchObject({
+    expect(ownersMap.agent.index({ gateway: G })?.get("implementer")).toBeUndefined();
+    const remoteEntry = ownersMap.agent.index({ gateway: G })!.get("implementer@box2")!;
+    expect(ownersMap.agent.confirm("implementer@box2", remoteEntry, { gateway: G })).toMatchObject({
       sideChat: {
         surfaceId: "nexus-conversation",
-        title: "\u2709 bravo@box2",
-        params: { mode: "dm", target: "bravo@box2", agentId: "a_shared", sessionId: "s_shared", gatewayUrl: G, node: "box2" },
-        chatBinding: { target: { mode: "dm", target: "bravo@box2", agentId: "a_shared", sessionId: "s_shared", gatewayUrl: G, node: "box2" } },
+        title: "\u2709 implementer@box2",
+        params: { mode: "dm", target: "implementer@box2", agentId: "a_shared", sessionId: "s_shared", gatewayUrl: G, node: "box2" },
+        chatBinding: { target: { mode: "dm", target: "implementer@box2", agentId: "a_shared", sessionId: "s_shared", gatewayUrl: G, node: "box2" } },
       },
     });
 
     const releaseLocalWaiting = reportLaneAttention(agentAttentionEndpoint(G, local)!, "waiting", 1);
     try {
-      expect(ownersMap.agent.peek?.("bravo@box2", remoteEntry, { gateway: G }, new AbortController().signal)).toMatchObject({
+      expect(ownersMap.agent.peek?.("implementer@box2", remoteEntry, { gateway: G }, new AbortController().signal)).toMatchObject({
         type: "agent",
-        name: "bravo@box2",
+        name: "implementer@box2",
         state: "online",
       });
     } finally {
       releaseLocalWaiting();
     }
 
-    const session = ownersMap.agent.openPeekSession?.("bravo@box2", remoteEntry, { gateway: G });
+    const session = ownersMap.agent.openPeekSession?.("implementer@box2", remoteEntry, { gateway: G });
     expect(session).toBeTruthy();
     const unsub = session!.subscribe(() => undefined);
     await session!.getSnapshot()!.send!("hello peer");
-    expect(send).toHaveBeenCalledWith("session", "bravo@box2", "hello peer", {
+    expect(send).toHaveBeenCalledWith("session", "implementer@box2", "hello peer", {
       sessionAuthority: { gatewayUrl: G, agentId: "a_shared", sessionId: "s_shared", node: "box2" },
     });
-    expect(sessionLaneKey).toHaveBeenCalledWith("bravo@box2", {
+    expect(sessionLaneKey).toHaveBeenCalledWith("implementer@box2", {
       gatewayUrl: G,
       agentId: "a_shared",
       sessionId: "s_shared",
       node: "box2",
     });
     session!.getSnapshot()!.openMain!();
-    expect(openAgentSession).toHaveBeenCalledWith("bravo@box2", {
+    expect(openAgentSession).toHaveBeenCalledWith("implementer@box2", {
       agentId: "a_shared",
       sessionId: "s_shared",
       node: "box2",
@@ -287,23 +287,23 @@ describe("@agent", () => {
     unsub();
 
     const scope = { gateway: G };
-    snapshot = { ...snapshot, members: [{ ...remote, name: "bravo", remoteName: "bravo" }] };
-    const alias = ownersMap.agent.index(scope)!.get("bravo")!;
-    expect(ownersMap.agent.peek?.("bravo", alias, scope, new AbortController().signal))
-      .toMatchObject({ type: "agent", name: "bravo@box2" });
-    const aliasSession = ownersMap.agent.openPeekSession!("bravo", alias, scope)!;
+    snapshot = { ...snapshot, members: [{ ...remote, name: "implementer", remoteName: "implementer" }] };
+    const alias = ownersMap.agent.index(scope)!.get("implementer")!;
+    expect(ownersMap.agent.peek?.("implementer", alias, scope, new AbortController().signal))
+      .toMatchObject({ type: "agent", name: "implementer@box2" });
+    const aliasSession = ownersMap.agent.openPeekSession!("implementer", alias, scope)!;
     const release = aliasSession.subscribe(() => undefined);
     const oldControls = aliasSession.getSnapshot()!;
     await oldControls.send!("via short mention");
-    expect(send).toHaveBeenLastCalledWith("session", "bravo@box2", "via short mention", {
+    expect(send).toHaveBeenLastCalledWith("session", "implementer@box2", "via short mention", {
       sessionAuthority: { gatewayUrl: G, agentId: "a_shared", sessionId: "s_shared", node: "box2" },
     });
     oldControls.openMain!();
     expect(openAgentSession).toHaveBeenCalledTimes(2);
 
     snapshot = { ...snapshot, members: [local, remote] };
-    expect(ownersMap.agent.peek?.("bravo", alias, scope, new AbortController().signal)).toBeNull();
-    expect(ownersMap.agent.openPeekSession!("bravo", alias, scope)).toBeNull();
+    expect(ownersMap.agent.peek?.("implementer", alias, scope, new AbortController().signal)).toBeNull();
+    expect(ownersMap.agent.openPeekSession!("implementer", alias, scope)).toBeNull();
     await expect(oldControls.send!("must not redirect")).rejects.toThrow();
     expect(send).toHaveBeenCalledTimes(2);
     oldControls.openMain!();
@@ -373,7 +373,7 @@ describe("a full message id written anywhere (hand check)", () => {
     const reads: string[] = [];
     const message = withReader(async (asked) => {
       reads.push(asked);
-      return { from: "prism", scope: "thread", thread: "lens", body: "Official c41b7476 HELD on three P1s", createdAt: 1 };
+      return { from: "inspector", scope: "thread", thread: "lens", body: "Official c41b7476 HELD on three P1s", createdAt: 1 };
     });
     let notified = 0;
     message.subscribe?.(() => { notified += 1; });
@@ -387,7 +387,7 @@ describe("a full message id written anywhere (hand check)", () => {
     expect(entry).toEqual({ id, label: "# lens" });
     expect(message.confirm(id.slice(2), entry, { gateway: G })).toEqual(expect.objectContaining({ mode: "thread", target: "lens", focusMessage: id }));
     const peek = await message.peek?.(id.slice(2), entry, { gateway: G }, new AbortController().signal);
-    expect(peek).toEqual(expect.objectContaining({ type: "message", from: "prism", where: "#lens", text: "Official c41b7476 HELD on three P1s" }));
+    expect(peek).toEqual(expect.objectContaining({ type: "message", from: "inspector", where: "#lens", text: "Official c41b7476 HELD on three P1s" }));
   });
 
   it("a short id, another Gateway, or an id this operator cannot read stays plain", async () => {
@@ -407,7 +407,7 @@ describe("messages read by id are kept bounded (reviewer P2)", () => {
     const create = api.createNexusReferenceOwners as unknown as (deps: unknown) => { message: Owner };
     const message = create({ store, messages: new api.NexusLoadedMessages(), readMessage: async (asked: string) => {
       reads.push(asked);
-      return { from: "prism", scope: "thread", thread: "lens", body: "x", createdAt: 1 };
+      return { from: "inspector", scope: "thread", thread: "lens", body: "x", createdAt: 1 };
     } }).message;
     const max = (nexus as unknown as { READ_BY_ID_MAX: number }).READ_BY_ID_MAX;
     const token = (n: number) => n.toString(16).padStart(32, "0");
@@ -436,7 +436,7 @@ describe("messages read by id are kept bounded (reviewer P2)", () => {
         peakActive = Math.max(peakActive, active);
         await new Promise<void>((resolve) => { resolvers.push(resolve); });
         active -= 1;
-        return { from: "prism", scope: "thread", thread: "lens", body: "ok", createdAt: 1 };
+        return { from: "inspector", scope: "thread", thread: "lens", body: "ok", createdAt: 1 };
       },
     }).message;
     let notifications = 0;
@@ -484,7 +484,7 @@ describe("messages read by id are kept bounded (reviewer P2)", () => {
 
   it("retires queued and cached readMessage work when authority/sourceEpoch changes on the same Gateway", async () => {
     let epoch = 1;
-    let operatorName = "alice";
+    let operatorName = "approver";
     const dispatched: Array<{ id: string; gateway?: string }> = [];
     const resolvers: Array<() => void> = [];
     const store = {
@@ -509,26 +509,26 @@ describe("messages read by id are kept bounded (reviewer P2)", () => {
       readMessage: async (id: string, expectedGatewayUrl?: string) => {
         dispatched.push({ id, gateway: expectedGatewayUrl });
         await new Promise<void>((resolve) => { resolvers.push(resolve); });
-        return { from: "prism", scope: "thread", thread: "lens", body: `secret for ${operatorName}`, createdAt: 1 };
+        return { from: "inspector", scope: "thread", thread: "lens", body: `secret for ${operatorName}`, createdAt: 1 };
       },
     }).message;
 
     const token = (n: number) => n.toString(16).padStart(32, "0");
-    // Queue 5 IDs under alice (2 in-flight, 3 queued).
+    // Queue 5 IDs under approver (2 in-flight, 3 queued).
     for (let n = 1; n <= 5; n += 1) message.index({ gateway: G })?.get(token(n));
     expect(dispatched).toHaveLength(2);
     expect(dispatched.every((call) => call.gateway === G)).toBe(true);
 
     // Same-Gateway operator sign-in advances sourceEpoch & operatorName.
     epoch = 2;
-    operatorName = "bravo";
+    operatorName = "implementer";
 
-    // Complete the 2 old in-flight reads; queued IDs 3..5 must NOT dispatch and old answers must NOT populate bravo's cache.
+    // Complete the 2 old in-flight reads; queued IDs 3..5 must NOT dispatch and old answers must NOT populate reviewer's cache.
     for (const resolve of resolvers.splice(0)) resolve();
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(dispatched).toHaveLength(2);
     expect(message.index({ gateway: G })?.get(token(1))).toBeUndefined();
-    // That read triggered a fresh bravo-scoped lookup for token(1), not alice's cached answer.
+    // That read triggered a fresh clerk-scoped lookup for token(1), not approver's cached answer.
     expect(dispatched).toHaveLength(3);
   });
 });
@@ -538,7 +538,7 @@ describe("@agent jobRole & authRole metadata projection", () => {
     const state = owners(
       snapshotOf({
         members: [
-          member("nel", "a_nel", {
+          member("mentor", "a_mentor", {
             tier: "agent",
             kind: "agent",
             jobRole: "builder-ui",
@@ -547,8 +547,8 @@ describe("@agent jobRole & authRole metadata projection", () => {
         ],
       }),
     );
-    const entry = state.agent.index({ gateway: G })!.get("nel")!;
-    expect(entry).toEqual({ id: JSON.stringify([G, 3, "a_nel", "s_nel", null]), label: "nel", jobRole: "builder-ui" });
+    const entry = state.agent.index({ gateway: G })!.get("mentor")!;
+    expect(entry).toEqual({ id: JSON.stringify([G, 3, "a_mentor", "s_mentor", null]), label: "mentor", jobRole: "builder-ui" });
 
     const peek = await (
       state.agent as Owner & {
@@ -559,10 +559,10 @@ describe("@agent jobRole & authRole metadata projection", () => {
           signal: AbortSignal,
         ) => Promise<unknown>;
       }
-    ).peek?.("nel", entry, { gateway: G }, new AbortController().signal);
+    ).peek?.("mentor", entry, { gateway: G }, new AbortController().signal);
     expect(peek).toEqual({
       type: "agent",
-      name: "nel",
+      name: "mentor",
       harness: "claude",
       jobRole: "builder-ui",
       authRole: "agent",
@@ -573,7 +573,7 @@ describe("@agent jobRole & authRole metadata projection", () => {
 
   it("ignores volatile presence, currentWork, subagents, and conversationRevisions churn in reference subscriptions", () => {
     const base = snapshotOf({
-      members: [member("triage", "a_triage", { presence: "online", currentWork: "idle", jobRole: "pm" })],
+      members: [member("tracker", "a_tracker", { presence: "online", currentWork: "idle", jobRole: "pm" })],
     });
     const state = owners(base);
     const onAgent = vi.fn();
@@ -586,7 +586,7 @@ describe("@agent jobRole & authRole metadata projection", () => {
     // Volatile fleet status churn must NOT notify scoped reference listeners.
     state.set({
       ...base,
-      members: [member("triage", "a_triage", { presence: "busy", currentWork: "triaging", jobRole: "pm", subagents: [{ id: "sub1" } as never] })],
+      members: [member("tracker", "a_tracker", { presence: "busy", currentWork: "triaging", jobRole: "pm", subagents: [{ id: "sub1" } as never] })],
       conversationRevisions: { "thread:lens": 12 },
     });
     expect(onAgent).not.toHaveBeenCalled();
@@ -596,7 +596,7 @@ describe("@agent jobRole & authRole metadata projection", () => {
     // Structural agent change (jobRole or rename) MUST notify agent listeners only.
     state.set({
       ...base,
-      members: [member("triage", "a_triage", { presence: "busy", currentWork: "triaging", jobRole: "reviewer" })],
+      members: [member("tracker", "a_tracker", { presence: "busy", currentWork: "triaging", jobRole: "reviewer" })],
     });
     expect(onAgent).toHaveBeenCalledTimes(1);
     expect(onChannel).not.toHaveBeenCalled();
@@ -605,7 +605,7 @@ describe("@agent jobRole & authRole metadata projection", () => {
     // Structural channel list change MUST notify channel listeners only.
     state.set({
       ...base,
-      members: [member("triage", "a_triage", { presence: "busy", currentWork: "triaging", jobRole: "reviewer" })],
+      members: [member("tracker", "a_tracker", { presence: "busy", currentWork: "triaging", jobRole: "reviewer" })],
       threads: [...base.threads, { name: "design", members: [], lastAt: null }],
     });
     expect(onAgent).toHaveBeenCalledTimes(1);

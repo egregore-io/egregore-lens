@@ -13,7 +13,7 @@ vi.mock("@/stores/ai/providers", () => ({
 
 const gateway = fixture.binding.gateway;
 const authority = { agentId: fixture.binding.agentId, sessionId: fixture.binding.sessionId, gatewayUrl: gateway };
-const target = "triage";
+const target = "planner";
 const params = { ...authority, target, mode: "session" };
 const verifiedViewer = { gatewayUrl: gateway, localOperatorName: "former", localOperatorProject: "default" };
 const status = { ...verifiedViewer, connected: true, configured: true, writeAuthenticated: true, recordingMode: "gateway" };
@@ -68,7 +68,7 @@ it("paints the exact kept lane via explicit restoreKeptSession while status is d
   });
   const Conversation = makeConversation(ui);
   render(<Conversation params={params} active updateParams={() => {}} />);
-  // T-1605: desktop Conversation mount does NOT proactively call SQLite session_transcript_cached.
+  // desktop Conversation mount does NOT proactively call SQLite session_transcript_cached.
   expect(invoke.mock.calls.some(([verb]) => verb === "session_transcript_cached")).toBe(false);
   // Explicit non-authoritative restoreKeptSession still enforces exact viewer/Gateway fencing.
   await act(async () => { await ui.restoreKeptSession(target, authority); });
@@ -328,10 +328,10 @@ it.each([
   expect(ui.store.getSnapshot().status).toBeNull();
   kept.resolve({ viewer: verifiedViewer, events: [], liveEvents: [live("held", "past turn")] });
   await restoring;
-  expect(ui.sessionConversationRows(target, "owner", authority).map(row => row.body)).toEqual(allowed ? ["past turn"] : []);
+  expect(ui.sessionConversationRows(target, "supervisor", authority).map(row => row.body)).toEqual(allowed ? ["past turn"] : []);
   roster.resolve({ members: [] });
   await refresh;
-  expect(ui.sessionConversationRows(target, "owner", authority).map(row => row.body)).toEqual(allowed ? ["past turn"] : []);
+  expect(ui.sessionConversationRows(target, "supervisor", authority).map(row => row.body)).toEqual(allowed ? ["past turn"] : []);
 });
 
 it("keeps a cold cached response without a verified viewer out of the lane", async () => {
@@ -471,7 +471,7 @@ it("retries a mismatched pre-status response just once under the confirmed viewe
   expect(ui.sessionConversationRows(target, "", authority)).toEqual([]);
 });
 
-it("fast-path bootstrap paints progressively without blocking on store.refresh or queue_snapshot", async () => {
+it("fast-path bootstrap commits saved + live rows atomically without blocking on store.refresh or queue_snapshot", async () => {
   const queueGate = deferred<unknown>();
   const historyGate = deferred<unknown>();
   const { ui, invoke } = setup(verb => {
@@ -483,22 +483,63 @@ it("fast-path bootstrap paints progressively without blocking on store.refresh o
   await ui.store.refresh();
   invoke.mockClear();
 
+  const laneKey = ui.sessionLaneKey(target, authority);
   const booting = ui.bootstrapSession(target, authority.sessionId, true, authority);
-  // Even while queue_snapshot AND session_transcript are still pending,
-  // observe_tail paints the latest message progressively and store.refresh is skipped.
   await vi.waitFor(() => {
-    expect(ui.sessionConversationRows(target, "me", authority).map(r => r.body)).toContain("Instant latest reply");
+    expect(invoke.mock.calls.some(([verb]) => verb === "session_transcript")).toBe(true);
+    expect(invoke.mock.calls.some(([verb]) => verb === "observe_tail")).toBe(true);
   });
+  // While session_transcript is still pending, observe_tail does NOT partial-paint
+  // an incomplete live subset (the UI shows the skeleton until both settle).
+  expect(ui.hasSessionHydrated(laneKey)).toBe(false);
+  expect(ui.sessionConversationRows(target, "me", authority)).toEqual([]);
   expect(invoke.mock.calls.some(([verb]) => verb === "status")).toBe(false);
-  expect(invoke.mock.calls.some(([verb]) => verb === "session_transcript")).toBe(true);
 
+  // Once session_transcript resolves, saved + live rows commit atomically WITHOUT
+  // waiting on queue_snapshot.
   const text = fixture.transcript.events.find(event => event.evidence.kind === "text")!;
   historyGate.resolve({ ...fixture.transcript, events: [text] });
+  await vi.waitFor(() => {
+    expect(ui.hasSessionHydrated(laneKey)).toBe(true);
+    expect(ui.sessionConversationRows(target, "me", authority).map(r => r.body)).toContain("Instant latest reply");
+  });
   queueGate.resolve({ sessionId: authority.sessionId, commands: [] });
   await booting;
   const rows = ui.sessionConversationRows(target, "me", authority);
   expect(rows.some(r => r.body === "Instant latest reply")).toBe(true);
   expect(rows.every(r => !r.gapBefore)).toBe(true);
+});
+
+it("warm model catalog cache reuses ACP catalogs (where catalog is null and acpCatalog is populated)", async () => {
+  let calls = 0;
+  const { ui } = setup(verb => {
+    if (verb === "models") {
+      calls += 1;
+      return {
+        version: 1,
+        binding: { agentId: authority.agentId, sessionId: authority.sessionId, runtimeId: "rt-1" },
+        revision: 1,
+        backend: "acp",
+        availability: "available",
+        reason: null,
+        reportedActive: null,
+        configOptions: [],
+        selectors: [],
+        configured: [],
+        methods: [],
+      };
+    }
+  });
+  await ui.store.refresh();
+
+  const first = await ui.refreshSessionModelCatalog(target, authority, { reuseWarm: true });
+  expect(first.catalog).toBeNull();
+  expect(first.acpCatalog?.runtimeId).toBe("rt-1");
+  expect(calls).toBe(1);
+
+  const second = await ui.refreshSessionModelCatalog(target, authority, { reuseWarm: true });
+  expect(second.acpCatalog?.runtimeId).toBe("rt-1");
+  expect(calls).toBe(1);
 });
 
 it("keeps recently opened exact session observers warm (LRU bounded, flushed on TTL or gateway switch)", async () => {
@@ -596,7 +637,7 @@ it("the last release publishes exact parking to the observer backend before warm
   }
 });
 
-it("regression backs off automatic model reads for an unreachable peer but lets a user retry", async () => {
+it("stops automatic model reads for an unreachable peer but lets a user retry", async () => {
   let calls = 0;
   const { ui } = setup(verb => {
     if (verb === "models") {
@@ -613,9 +654,10 @@ it("regression backs off automatic model reads for an unreachable peer but lets 
   expect(calls).toBe(2);
   vi.useFakeTimers();
   try {
-    vi.advanceTimersByTime(61_000);
-    await expect(automatic()).rejects.toThrow("peer_unreachable");
-    expect(calls).toBe(3);
+    // No timed retry: the next automatic read waits for an event (session.model, a roster change) or the picker.
+    vi.advanceTimersByTime(5 * 60_000);
+    await automatic().catch(() => {});
+    expect(calls).toBe(2);
   } finally {
     vi.useRealTimers();
   }

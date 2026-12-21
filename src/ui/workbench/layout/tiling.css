@@ -70,7 +70,7 @@
 .lens-tile-split-handle:focus-visible {
   /* DESIGN.md divider hover: subtle white glow, not accent. Theme-owned —
      Dracula nulls it (handle gone entirely; the resize cursor remains).
-     Hover-INTENT only (Owner): the ±4px hit area sits in normal mouse-travel
+     Hover-INTENT only (Operator): the ±4px hit area sits in normal mouse-travel
      lanes, so an undelayed glow flashes on every pass-over. The delay keeps
      deliberate hovers discoverable and kills the incidental blink. */
   background: var(--lens-split-handle-hover);
@@ -142,6 +142,18 @@
   pointer-events: none;
 }
 
+/* The regions an expanded pane covers keep their panes mounted but paint
+   nothing. They are position: static while expanded (above), so a pane part
+   with its own stacking order (the Files toolbar, z-index 6) would otherwise
+   paint over the expanded pane (the Files rail's toolbar
+   over an expanded chat, with no file body). Opacity also hides descendants
+   that set visibility: visible. */
+.lens-tiled-content[data-has-maximized="true"] [data-behind-maximized] {
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+
 /* --- Region layout (left rail + content area; bottom is a real drawer row) --- */
 
 .lens-tiled-root {
@@ -159,6 +171,24 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+}
+
+/* the docked rail drags between the Workspace rail's narrowest
+   layout (244px, at any text size) and 492px at the default size (in rem, so
+   larger text may widen it), as in Tide revision 7. Beyond that the centre pane was
+   squeezed to a sliver; below it the rail's controls left the plate. */
+.lens-tiled-rail[data-rail-mode="expanded"]:not([data-narrow-overlay]) {
+  min-width: 244px;
+  max-width: 30.75rem;
+}
+
+/* The docked right rail holds between 16rem (its Files toolbar, tabs and
+   Read/Edit/Comments still fit) and what leaves the centre pane 24rem. A
+   stored size of 5% or 90% of the window no longer collapses the rail to a
+   sliver or squeezes the centre out. Its flex basis stays the stored size. */
+.lens-tiled-content-row > .lens-tiled-side:not([data-narrow-overlay]) {
+  min-width: 16rem;
+  max-width: max(16rem, calc(100% - 24rem));
 }
 
 .lens-rail-frame {

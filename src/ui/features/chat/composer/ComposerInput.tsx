@@ -1,4 +1,4 @@
-import type { ComposerDraft } from "./ComposerDraft";
+import type { ComposerDraft, QueuedSend } from "./ComposerDraft";
 import { EffortSlider } from "@/ui/design/primitives/controls/EffortSlider";
 import { traceComposerSend } from "@/lib/lensSendTrace";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
@@ -141,12 +141,14 @@ import {
   SUPPORTED_IMAGE_ACCEPT,
   SUPPORTED_IMAGE_TOOLTIP,
   type ComposerImageAttachment,
+  revokeAttachmentPreview,
+  stripComposerAttachment,
   useImageAttachment,
   useImageAttachmentCapability,
 } from "@/ui/features/chat/attachments/useImageAttachment";
 
 // Shared composer body: multi-line textarea + chrome row underneath. The one
-// composer every chat uses, wherever its tab sits (T-910 story 2 retired the
+// composer every chat uses, wherever its tab sits (story 2 retired the
 // floating window's one-row "slim" variant with the floating window itself).
 
 const noDraft = () => null;
@@ -245,12 +247,50 @@ export type CaptureDraftSelection = () => {
   /** Fires when text/submission state invalidates this capture (never on attachment changes). */
   watchText?: (onChange: () => void) => () => void;
   replace(text: string, voiceContext?: ComposerDraft["voiceContext"]): boolean;
+  /** After a replace: the span it inserted, while the draft is exactly as that replace left it. */
+  inserted?: () => DraftSpanEdit | null;
 } | null;
+/** A guarded edit of one inserted span. Any later text edit or submit invalidates it. */
+export type DraftSpanEdit = {
+  current(): boolean;
+  watchText(onChange: () => void): () => void;
+  replace(text: string, voiceContext?: ComposerDraft["voiceContext"]): boolean;
+};
 export type ComposerDraftAction = (capture: CaptureDraftSelection) => ReactNode;
+/** A failed or cancelled send's text back ahead of the box's current text,
+ *  with a blank line between only when both have text. */
+export function joinDraftTexts(first: string, rest: string): string {
+  if (!first.trim()) return rest;
+  if (!rest.trim()) return first;
+  return `${first}\n\n${rest}`;
+}
+
 /** On an empty phone composer the draft action can replace disabled Send. */
 export const PhoneDraftActionFallback = createContext<ReactElement | null>(null);
 /** Notifies the phone send slot while a draft action (e.g. live dictation) actively owns it. */
 export const PhoneDraftActionActive = createContext<((active: boolean) => void) | null>(null);
+
+function PickerError({ message }: { message: string }) {
+  return <div className="lens-composer-model-note" data-tone="warning" role="alert">
+    <TriangleAlert className="lens-composer-model-note-icon" aria-hidden />
+    <span>{message}</span>
+  </div>;
+}
+
+function pickFailure(error: unknown, subject: string) {
+  const reason = error && typeof error === "object" && "selectionFailure" in error
+    ? error.selectionFailure : undefined;
+  if (reason === "catalog_changed") return "Catalog changed. Reopen the picker and choose again.";
+  if (reason === "offer_changed") return "Choices changed. Reopen the picker.";
+  if (reason === "refused") return subject + " change refused.";
+  return subject + " change unconfirmed. Check the current settings.";
+}
+
+const PickerFeedback = createContext<{
+  message?: string;
+  menuOpen?: boolean;
+  begin: () => (message: string) => void;
+}>({ begin: () => () => {} });
 
 export function ComposerInput({
   autoFocus = false,
@@ -332,6 +372,7 @@ export function ComposerInput({
   const draftRef = useRef(draft);
   const draftRevisionRef = useRef(0);
   const submitInFlightRef = useRef(false);
+  const sendsOutRef = useRef(0);
   const [localSubmitting, setSubmitting] = useState(false);
   const submitting = held?.submitting ?? localSubmitting;
   const stopCoordinator = useSharedComposerStop(contract);
@@ -348,6 +389,8 @@ export function ComposerInput({
     handlePaste,
     outgoingAttachments,
     removeAttachment,
+    restoreAttachments,
+    takeAttachments,
   } = useImageAttachment({
     draftStore,
     canAttachImages,
@@ -369,13 +412,25 @@ export function ComposerInput({
   const connection = useSyncExternalStore(subscribeMobileConnection, getMobileConnectionStatus);
   const disconnected = typeof document !== "undefined" &&
     !!document.documentElement.dataset.lensMobile && connection !== "connected";
+  const liveChat = !onSubmit && ready && !contract.core.composer.readonly;
+  // the rule: Lens never holds a send. While the phone reconnects on its own
+  // (not refused or signed out), a live chat whose submits the transport queues
+  // in order (session prompts) sends at once; the transport carries it.
+  const reconnecting = disconnected && connection !== "disconnected";
+  const queuesWhileReconnecting = reconnecting && liveChat && !disabled &&
+    contract.core.composer.queuesWhileReconnecting === true;
   const submissionUnavailable =
-    disconnected || disabled || (!onSubmit && (!ready || contract.core.composer.readonly));
-  // T-1810: while the phone reconnects on its own (not refused or signed out),
-  // Send holds the draft instead of refusing it. It goes out once, through the
-  // normal send path, when this chat can send again.
-  const transportHold = disconnected && connection !== "disconnected" && !onSubmit && Boolean(draftStore) && !disabled;
+    (disconnected && !queuesWhileReconnecting) || disabled ||
+    (!onSubmit && (!ready || contract.core.composer.readonly));
+  // any other chat holds the draft instead of refusing it. It goes out
+  // once, through the normal send path, when this chat can send again.
+  const transportHold = reconnecting && !onSubmit && Boolean(draftStore) && !disabled;
   const heldSend = held?.held === true;
+  // Only a send that may mint its session (a sessionless draft) or a house
+  // submit callback waits for the previous one. Every other Send goes out at
+  // once, behind any send still waiting for its acknowledgement.
+  const serialSend = Boolean(onSubmit) || !contract.core.identity.sessionId;
+  const sendBusy = serialSend && submitting;
   const commandCatalog = contract.addOns.commands;
   const commandMenuId = useId();
   const commandHintId = `${commandMenuId}-hint`;
@@ -400,7 +455,7 @@ export function ComposerInput({
     return filterAndOrderCommands(candidates, query);
   }, [commandCatalog, commandMenuMode, query, submissionUnavailable, trigger?.prefix]);
   const enabledCommands = matchingCommands.filter((command) => !command.disabledReason);
-  // T-522: the composer frame (.lens-composer-auxbar) clips its overflow, so a
+  // the composer frame (.lens-composer-auxbar) clips its overflow, so a
   // list drawn above the input inside it was cut away. It now sits on the
   // document, placed over the input the way the model menu's portal is.
   const commandInputRef = useRef<HTMLDivElement>(null);
@@ -542,6 +597,24 @@ export function ComposerInput({
     };
     const current = () => matches(text, textRevision);
     if (!current()) return null;
+    let span: { text: string; revision: number } | null = null;
+    // Replace only [before, after]'s gap, then remember exactly what it left.
+    const write = (insertion: string, voiceContext: ComposerDraft["voiceContext"], focus: boolean) => {
+      const next = before + insertion + after;
+      editDraft(next);
+      const now = draftStore.getSnapshot();
+      span = now.text === next ? { text: next, revision: now.textRevision } : null;
+      if (span) draftStore.voiceContext = voiceContext;
+      const written = span;
+      window.requestAnimationFrame(() => {
+        if (!written || !matches(written.text, written.revision)) return;
+        if (!focus && document.activeElement !== input) return;
+        const caret = before.length + insertion.length;
+        if (focus) input.focus();
+        input.setSelectionRange(caret, caret);
+      });
+      return true;
+    };
     return {
       before, selection: text.slice(start, end), after, collapsed: start === end, current,
       watchText: (onChange) => draftStore.subscribe(() => {
@@ -550,16 +623,27 @@ export function ComposerInput({
       preview: setPreview,
       replace(insertion, voiceContext) {
         if (!current()) return false;
-        const next = before + insertion + after;
-        editDraft(next);
-        if (draftStore.getSnapshot().text === next) draftStore.voiceContext = voiceContext;
-        window.requestAnimationFrame(() => {
-          if (!matches(next, textRevision + 1)) return;
-          const caret = before.length + insertion.length;
-          input.focus();
-          input.setSelectionRange(caret, caret);
-        });
-        return true;
+        return write(insertion, voiceContext, true);
+      },
+      inserted() {
+        const owned = span;
+        if (!owned) return null;
+        const live = () => span === owned && matches(owned.text, owned.revision);
+        // The textarea shows the replace only after React renders; the store already holds it.
+        const now = draftStore.getSnapshot();
+        if (visit !== actionVisit.current || now.submitting || now.textRevision !== owned.revision || now.text !== owned.text) {
+          return null;
+        }
+        return {
+          current: live,
+          watchText: (onChange) => draftStore.subscribe(() => {
+            if (!live()) onChange();
+          }),
+          replace(insertion, voiceContext) {
+            if (!live()) return false;
+            return write(insertion, voiceContext, false);
+          },
+        };
       },
     };
   };
@@ -661,39 +745,64 @@ export function ComposerInput({
     [attachImageFile],
   );
 
-  // T-969: a send in progress belongs to the draft (session) it was sent
+  // a send in progress belongs to the draft (session) it was sent
   // from. With a per-session draft store, only THAT draft is busy; another
   // session's draft shown here afterwards can send.
   const submitBusy = () =>
-    draftStore ? draftStore.getSnapshot().submitting : submitInFlightRef.current;
+    serialSend && (draftStore ? draftStore.getSnapshot().submitting : submitInFlightRef.current);
 
-  const submit = async (modeOverride?: "queue" | "steer") => {
-    const text = draft.trim();
+  /** Send the box, or (`queued`) one send taken from the draft's queue.
+   *  Returns false when a queued send could not leave and went back to the
+   *  head of the queue, so a flush stops there and keeps the order. */
+  const submit = async (modeOverride?: "queue" | "steer", queued?: QueuedSend): Promise<boolean> => {
+    const sourceText = queued ? queued.text : draft;
+    const text = sourceText.trim();
+    const sourceAttachments = queued ? queued.attachments : attachments;
+    const outgoing = queued ? queued.attachments.map(stripComposerAttachment) : outgoingAttachments;
     const requestedMode =
       inFlight && steer
         ? (modeOverride ?? (submitByDefault ? "queue" : "steer"))
         : "queue";
     traceComposer("submit", {
       hasText: Boolean(text),
-      attachmentCount: outgoingAttachments.length,
+      attachmentCount: outgoing.length,
       inFlight,
       ready,
       customSubmit: Boolean(onSubmit),
       followUpMode: inFlight ? requestedMode : null,
+      ...(queued ? { queued: true } : {}),
     });
-    if (transportHold && draftStore && !submitBusy()) {
-      if (text || outgoingAttachments.length > 0) draftStore.setHeld(true);
-      return;
+    const queuedByTransport = queuesWhileReconnecting && requestedMode !== "steer";
+    const holdNow = transportHold && !queuedByTransport;
+    if (queued && draftStore && (holdNow ||
+        (submissionUnavailable && !queuedByTransport) || busySendBlocked || submitBusy() ||
+        stopCoordinator.isStopping())) {
+      draftStore.requeue(queued);
+      return false;
     }
-    // A direct Send takes over a held draft: it must not also go out on flush.
-    if (draftStore?.getSnapshot().held && !submissionUnavailable) draftStore.setHeld(false);
+    // the rule: Send never waits. While the chat cannot take it (the phone
+    // reconnecting behind the offline view), or while earlier sends are still
+    // queued, this one joins the queue and the box clears at once.
+    if (!queued && draftStore && (holdNow || draftStore.getSnapshot().queued.length > 0 || draftStore.getSnapshot().flushing) &&
+        !(submissionUnavailable && !transportHold && !queuedByTransport) && !submitBusy()) {
+      if (text || sourceAttachments.length > 0) {
+        draftStore.enqueue({
+          text: sourceText,
+          attachments: takeAttachments(sourceAttachments.map((attachment) => attachment.id)),
+          ...(draftStore.voiceContext ? { voiceContext: draftStore.voiceContext } : {}),
+        });
+        setCommandMenuMode(null);
+        setDraft("");
+      }
+      return true;
+    }
     if (
-      submissionUnavailable ||
+      (submissionUnavailable && !queuedByTransport) ||
       busySendBlocked ||
       submitBusy() ||
       stopCoordinator.isStopping()
     ) {
-      return;
+      return true;
     }
     const commandName = commandCatalog && text.match(/^\/(\S+)/)?.[1];
     const textOnlyCommand = !onSubmit && commandCatalog?.items.some(
@@ -704,25 +813,26 @@ export function ComposerInput({
     );
     const hasUnsupportedImages =
       !canAttachImages &&
-      outgoingAttachments.some((attachment) => attachment.media_kind === "image");
+      outgoing.some((attachment) => attachment.media_kind === "image");
     const hasUnsupportedFiles =
       !canAttachFiles &&
-      outgoingAttachments.some((attachment) => attachment.media_kind === "file");
-    if ((hasUnsupportedImages || hasUnsupportedFiles) && !textOnlyCommand) {
+      outgoing.some((attachment) => attachment.media_kind === "file");
+    if ((hasUnsupportedImages || hasUnsupportedFiles) && !textOnlyCommand && !queued) {
       discardUnsupportedAttachments();
-      return;
+      return true;
     }
-    const attachmentsToSend = outgoingAttachments;
-    const submittedAttachmentIds = attachments.map(
-      (attachment) => attachment.id,
-    );
+    const attachmentsToSend = outgoing;
     if (!text && attachmentsToSend.length === 0) {
+      if (queued) {
+        queued.attachments.forEach(revokeAttachmentPreview);
+        return true;
+      }
       const pendingNow =
         !onSubmit && contract.core.composer.hasPendingContent?.() === true;
       if (!pendingNow) {
         // Drawn with waiting content that has gone since: send nothing and
         // flush no queue.
-        if (hasPendingContent) return;
+        if (hasPendingContent) return true;
         if (
           !onSubmit &&
           contract.addOns.queue.available &&
@@ -731,18 +841,25 @@ export function ComposerInput({
         ) {
           await contract.addOns.queue.sendQueuedMessages();
         }
-        return;
+        return true;
       }
     }
 
     submitInFlightRef.current = true;
+    sendsOutRef.current += 1;
     setCommandMenuMode(null);
-    // T-969: the exact witness of this send (host/draft/attempt).
+    // the exact witness of this send (host/draft/attempt).
     const attemptId = draftStore ? draftStore.beginAttempt() : undefined;
     setSubmitting(true);
-    const submittedDraft = draft;
-    const voiceContext = draftStore?.getSnapshot().text === draft ? draftStore?.voiceContext : undefined;
-    if (text) setDraft("");
+    const submittedDraft = sourceText;
+    const voiceContext = queued
+      ? queued.voiceContext
+      : draftStore?.getSnapshot().text === draft ? draftStore?.voiceContext : undefined;
+    if (text && !queued) setDraft("");
+    // The box clears at Send; this send owns its attachments until it settles.
+    const sentAttachments = queued
+      ? [...queued.attachments]
+      : takeAttachments(sourceAttachments.map((attachment) => attachment.id));
     const currentRevision = () => draftStore?.getSnapshot().textRevision ?? draftRevisionRef.current;
     const clearedDraftRevision = currentRevision();
     try {
@@ -763,18 +880,32 @@ export function ComposerInput({
           await traceComposerSend(() => contract.core.composer.submit(input));
         }
       }
-      submittedAttachmentIds.forEach(removeAttachment);
+      sentAttachments.forEach(revokeAttachmentPreview);
+      return true;
     } catch (error) {
-      const restored = Boolean(text) && currentRevision() === clearedDraftRevision;
-      if (restored) {
-        setDraft(submittedDraft);
-        if (draftStore && draftStore.getSnapshot().text === submittedDraft) draftStore.voiceContext = voiceContext;
+      // the link dropped before this send left the phone. Nothing was
+      // sent, so it goes back to the head of the queue; it goes out once after
+      // the reconnect, still ahead of anything sent later.
+      // A refusal (signed out, revoked) is no outage: no reconnect follows, so
+      // it is never parked; the text comes back and the error is shown.
+      if (draftStore && error instanceof MobileDisconnect && !error.sent && (text || sentAttachments.length) &&
+          getMobileConnectionStatus() !== "disconnected") {
+        draftStore.requeue(queued ?? {
+          id: `requeued-${attemptId ?? "send"}`,
+          text: submittedDraft,
+          attachments: sentAttachments,
+          ...(voiceContext ? { voiceContext } : {}),
+        });
+        return false;
       }
-      // T-1810: the link dropped before this send left the phone. Nothing was
-      // sent, so hold it again; it goes out once after the reconnect.
-      if (restored && draftStore && error instanceof MobileDisconnect && !error.sent) {
-        draftStore.setHeld(true);
-        return;
+      restoreAttachments(sentAttachments);
+      if (!queued && currentRevision() === clearedDraftRevision) {
+        if (text) setDraft(submittedDraft);
+        if (draftStore && draftStore.getSnapshot().text === submittedDraft) draftStore.voiceContext = voiceContext;
+      } else if (text) {
+        // Later typing or sends moved the box on: the failed text still comes
+        // back, ahead of what is there now.
+        setDraft(joinDraftTexts(submittedDraft, draftStore?.getSnapshot().text ?? draftRef.current));
       }
       surfaceUserActionError(error, {
         action:
@@ -789,30 +920,49 @@ export function ComposerInput({
               : "Could not steer the running turn."
             : "Could not send message.",
       });
+      return true;
     } finally {
-      submitInFlightRef.current = false;
-      draftStore?.setSubmitting(false);
-      setSubmitting(false);
+      sendsOutRef.current = Math.max(0, sendsOutRef.current - 1);
+      submitInFlightRef.current = sendsOutRef.current > 0;
+      draftStore?.endAttempt(attemptId);
+      setSubmitting(sendsOutRef.current > 0);
     }
   };
+  const submitRef = useRef(submit);
+  submitRef.current = submit;
 
-  // T-1810: a held send goes out exactly once when the chat can send again.
-  // The flag clears before the send starts, so a remount or a second composer
-  // on the same draft cannot send it twice.
+  // the rule: queued sends go out when the chat can send again,
+  // oldest first, each exactly once (it leaves the queue before it is sent),
+  // and one draft is flushed by one composer at a time.
+  const queuedCount = held?.queued.length ?? 0;
+  const flushing = held?.flushing === true;
+  const canFlush = !((submissionUnavailable && !queuesWhileReconnecting) || busySendBlocked ||
+    (transportHold && !queuesWhileReconnecting)) && !sendBusy && !stopping;
+  const mountedRef = useRef(true);
   useEffect(() => {
-    if (!heldSend || !draftStore) return;
-    if (!hasDraftContent) {
-      draftStore.setHeld(false);
-      return;
-    }
-    if (submissionUnavailable || busySendBlocked || submitBusy() || stopCoordinator.isStopping()) return;
-    draftStore.setHeld(false);
-    void submit();
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  useEffect(() => {
+    if (!draftStore || !queuedCount || !canFlush || draftStore.getSnapshot().flushing) return;
+    draftStore.setFlushing(true);
+    void (async () => {
+      try {
+        // An unmounted composer stops at once; the draft's next composer,
+        // woken when flushing clears, carries on with what is left.
+        for (let next = mountedRef.current ? draftStore.takeQueued() : undefined; next;
+          next = mountedRef.current ? draftStore.takeQueued() : undefined) {
+          if (!await submitRef.current(undefined, next)) break;
+        }
+      } finally {
+        draftStore.setFlushing(false);
+      }
+    })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [heldSend, hasDraftContent, submissionUnavailable, busySendBlocked, submitting, draftStore]);
+  }, [queuedCount, canFlush, flushing, draftStore]);
 
   const stop = async () => {
-    // T-963 (7.1 Unified Stop): Stop stays clickable while a follow-up send is in flight.
+    // (7.1 Unified Stop): Stop stays clickable while a follow-up send is in flight.
     if (disabled) {
       return;
     }
@@ -900,14 +1050,13 @@ export function ComposerInput({
       : "Message Lens…");
   const submitDisabled =
     (submissionUnavailable && !transportHold) ||
-    heldSend ||
     busySendBlocked ||
-    submitting ||
+    sendBusy ||
     stopping ||
     !(hasDraftContent || hasPendingContent);
 
   const rowActions = useContext(ChatRowActionsContext);
-  // T-969 / T-910 story 2: a chat tab owns its chat, so every chat composer
+  // story 2: a chat tab owns its chat, so every chat composer
   // gets the full chrome row wherever its tab sits. Only the host's own width
   // folds anything, and only into More (composerHost.tsx): the project at
   // level 1, the terminal door and Commands at level 2. The Brief, the ring
@@ -1144,7 +1293,7 @@ export function ComposerInput({
       {attachmentError}
     </div>
   ) : null;
-  // Single button in the send slot (T-1277): Stop while working with an empty box,
+  // Single button in the send slot: Stop while working with an empty box,
   // switching to Send once there is draft content (and staying on disabled Send while
   // a submit is settling so a double-click cannot accidentally trigger Stop).
   const showStop = !onSubmit && inFlight && !submitting && !hasDraftContent &&
@@ -1228,6 +1377,24 @@ export function ComposerInput({
   const observedModelOptions = contract.addOns.profile.available
     ? contract.addOns.profile.modelOptions
     : undefined;
+  // Fence local admission and option errors to the gesture and runtime that
+  // produced them. Late native outcomes arrive through the profile instead.
+  const pickerKey = JSON.stringify([modeBindingKey, observedModelOptions?.controls[0]?.bindingKey]);
+  const pickSequence = useRef(0);
+  const [pickError, setPickError] = useState<string>();
+  useLayoutEffect(() => {
+    setPickError(undefined);
+    return () => { pickSequence.current++; };
+  }, [pickerKey]);
+  const beginPick = useCallback(() => {
+    const sequence = ++pickSequence.current;
+    setPickError(undefined);
+    return (message: string) => {
+      if (sequence === pickSequence.current) setPickError(message);
+    };
+  }, []);
+  const pickerMessage = contract.addOns.profile.available
+    ? pickError ?? contract.addOns.profile.presentation?.selectionError : undefined;
   const observedModeControl = planModeOf(observedModelOptions, undefined)?.control;
   const observedRuntimeBindingKey = observedModeControl?.bindingKey?.trim() ?? "";
   const [priorNonPlanMode, setPriorNonPlanMode] = useState<{
@@ -1355,7 +1522,7 @@ export function ComposerInput({
     />
   ) : null;
   return (
-    <>
+    <PickerFeedback.Provider value={{ message: pickerMessage, menuOpen: modelMenuOpen, begin: beginPick }}>
       {phoneTitle?.agent ? <PhoneAgentControls title={phoneTitle} picker={modelChip} /> : phoneTitle && createPortal(<>
         {modelChip}
         {terminalDoor && <TerminalDoorButton door={terminalDoor} phone />}
@@ -1372,27 +1539,36 @@ export function ComposerInput({
           {preview}
         </div>
       ) : null}
-      {heldSend ? (
+      {heldSend && draftStore ? (
         <AuxNoticeStrip
           tone="warn"
           className="lens-composer-plan-bar lens-composer-held"
           data-testid="composer-held-send"
           label="Queued"
-          detail="Sends when reconnected"
-          action={
-            <button
-              type="button"
-              className="lens-composer-plan-bar-exit"
-              onClick={() => draftStore?.setHeld(false)}
-            >
-              Cancel
-            </button>
-          }
+          detail={connection === "connected" ? "Sends in order after the message ahead of it" : "Sends when reconnected"}
         />
+      ) : null}
+      {heldSend && draftStore ? (
+        <ol className="lens-composer-queued" aria-label="Queued messages" data-testid="composer-queued-sends">
+          {(held?.queued ?? []).map((item) => (
+            <li key={item.id} className="lens-composer-queued-item" data-queued-send={item.id}>
+              <span className="lens-composer-queued-text">{item.text.trim() || `${item.attachments.length} attachment(s)`}</span>
+              <button
+                type="button"
+                className="lens-composer-plan-bar-exit"
+                aria-label={`Cancel queued message: ${item.text.trim().slice(0, 40)}`}
+                onClick={() => draftStore.cancelQueued(item.id)}
+              >
+                Cancel
+              </button>
+            </li>
+          ))}
+        </ol>
       ) : null}
       {mentions.status}
       {attachmentPreview}
       {attachmentErrorRow}
+      {pickerMessage && !modelMenuOpen && !phoneTitle?.agent?.target && <PickerError message={pickerMessage} />}
       <div
         ref={setChromeRow}
         className="lens-composer-chrome u-row"
@@ -1452,7 +1628,7 @@ export function ComposerInput({
             : null}
         </span>
       </div>
-    </>
+    </PickerFeedback.Provider>
   );
 }
 
@@ -1461,6 +1637,7 @@ export function ComposerInput({
 function PhoneAgentControls({ title, picker }: { title: PhoneTitle; picker: ReactNode }) {
   const contract = useChatContract();
   const agent = title.agent!;
+  const feedback = useContext(PickerFeedback);
   const profile = contract.addOns.profile;
   const provider = profile.available && (profile.desiredModel?.provider ?? activeProviderFromContract(contract));
   const label = profile.available && (profile.presentation?.label ?? (provider && formatModelLabel(provider)));
@@ -1469,7 +1646,7 @@ function PhoneAgentControls({ title, picker }: { title: PhoneTitle; picker: Reac
   const door = contract.core.composer.terminalDoor;
   return <>
     {createPortal(agent.switcher ?
-      // T-1750: the header switches agents; settings sit on the current agent's row.
+      // the header switches agents; settings sit on the current agent's row.
       <button type="button" className="lens-phone-identity" data-agent-switch="" aria-haspopup="dialog"
         aria-label={`Switch agent: ${title.title}`} onClick={agent.switcher.open} {...agent.switcher.swipe}>
         {title.mark && <span aria-hidden="true">{title.mark}</span>}
@@ -1485,6 +1662,7 @@ function PhoneAgentControls({ title, picker }: { title: PhoneTitle; picker: Reac
       </button>, title.target)}
     {agent.target && createPortal(<>
       {picker}
+      {!feedback.menuOpen && feedback.message && <PickerError message={feedback.message} />}
       {effort ? (
         <div className="lens-agent-row lens-agent-effort" title={effort.disabledReason}>
           <span>Effort</span>
@@ -1563,7 +1741,7 @@ type ComposerBrief =
   | { open: () => void; disabledReason: null }
   | { open: null; disabledReason: string };
 
-/** The pane's own session brief (v23 A-050 inspectBrief), beside the ring.
+/** The pane's own session brief (A-050 inspectBrief), beside the ring.
  *  Same name as the header's ⓘ: "Session brief". */
 function BriefButton({ brief }: { brief: ComposerBrief }) {
   const tip = brief.disabledReason ?? "Session brief";
@@ -1590,7 +1768,7 @@ function BriefButton({ brief }: { brief: ComposerBrief }) {
 }
 
 /**
- * T-969 / T-910 story 2 (narrow-v4): a narrow chat host keeps every session
+ * story 2 (narrow design): a narrow chat host keeps every session
  * control, folded here, never dropped. Each entry runs the same action under
  * the same name as its bar control: the terminal door opens the same
  * terminal, the project entry opens the same picker list, Commands opens the
@@ -1617,7 +1795,7 @@ function ComposerOverflowMenu({
   // Radix's select event is synthetic: the door's trust comes from the
   // operator's own pointer or key on the item.
   const doorTrusted = useRef(false);
-  // T-910 story 2 (narrow-v4): the scope row's project note and working
+  // story 2 (narrow design): the scope row's project note and working
   // folder fold with the picker (WorkingDirectoryScopeBar); they are listed
   // here, read-only, so nothing is dropped. A picker takes the note's seat.
   const projectNote = !projectScope ? workingDirectory?.project?.trim() || null : null;
@@ -2012,6 +2190,7 @@ function ModelChip({
   const activeModel = profile.available ? profile.activeModel : null;
   const modelDescription = profile.available ? profile.activeModelDescription : undefined;
   const presentation = profile.available ? profile.presentation : undefined;
+  const feedback = useContext(PickerFeedback);
   const modelOptions = profile.available ? profile.modelOptions : undefined;
   const reasoningControl = modelOptions?.controls.find((control) => control.role === "reasoning");
   // The model chip may show the picked effort before a native result; the
@@ -2272,7 +2451,9 @@ function ModelChip({
         area: "composer",
         action: "model.change",
         details: { provider: model.id, reasoningEffort, group: group.provider },
-        message: `Could not change model to ${model.label}.`,
+        message: (error) => pickFailure(error, "Model"),
+        setError: feedback.begin(),
+        toast: false,
       },
     );
   };
@@ -2372,6 +2553,7 @@ function ModelChip({
             {presentation?.readOnlyReason ?? "Model selection is read-only here."}
           </div>
         ) : null}
+        {feedback.message && <PickerError message={feedback.message} />}
         {catalogWarning ? (
           <div className="lens-composer-model-note" data-tone="warning" role="note" data-testid="composer-model-note">
             <TriangleAlert className="lens-composer-model-note-icon" aria-hidden />
@@ -2826,7 +3008,7 @@ function ModelOptionsPanel({
   );
 }
 
-function pickModelOption(control: ChatModelOptionControl, choiceId: string) {
+function pickModelOption(control: ChatModelOptionControl, choiceId: string, setError?: (message: string) => void) {
   if (choiceId === control.current || control.disabledReason) return;
   const choice = control.choices.find((value) => value.id === choiceId);
   if (!choice || choice.disabledReason) return;
@@ -2834,14 +3016,17 @@ function pickModelOption(control: ChatModelOptionControl, choiceId: string) {
     area: "composer",
     action: control.role === "reasoning" ? "reasoning.change" : "model.option.change",
     details: { option: control.id, value: choiceId },
-    message: `Could not change ${optionLabel(control).toLowerCase()} to ${choice.label}.`,
+    ...(setError ? {
+      setError, toast: false, message: (error: unknown) => pickFailure(error, "Effort"),
+    } : { message: `Could not change ${optionLabel(control).toLowerCase()} to ${choice.label}.` }),
   });
 }
 
 function ModelOptionLevels({ control }: { control: ChatModelOptionControl }) {
+  const feedback = useContext(PickerFeedback);
   return <EffortSlider choices={control.choices} current={control.current}
     disabled={!!control.disabledReason} offer={optionOfferIdentity(control)}
-    onPick={choice => pickModelOption(control, choice)} />;
+    onPick={choice => pickModelOption(control, choice, feedback.begin())} />;
 }
 
 function ModelOptionRows({

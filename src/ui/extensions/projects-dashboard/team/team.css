@@ -1,6 +1,6 @@
 @layer lens-features {
-  /* --- Project Settings · Team (team-v7) ------------------------------------
-     Ported from the approved team-v7 mock-up; every colour is a Lens token. The
+  /* --- Project Settings · Team (team design) ------------------------------------
+     Ported from the approved team design mock-up; every colour is a Lens token. The
      mock's viewport breakpoints are container queries on .lens-team here. */
   .lens-team,
   .lens-team-dialog {

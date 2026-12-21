@@ -1,5 +1,5 @@
 /**
- * v23 rail pair (register B-082, B-083): the companion pane's own controls.
+ * rail pair (register B-082, B-083): the companion pane's own controls.
  * Swap trades it with the showing tab of the pane beside it; × clears the
  * pair and puts it back in that pane's tab strip (it does not close it).
  * Drawn always (not in the folded capsule): they are the pair's identity.

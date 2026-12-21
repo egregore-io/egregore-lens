@@ -516,7 +516,7 @@ export function SessionRow({
           >
             {/* Rail redesign 2a: runtime state is a DOT (accent pulse when
                 running, quiet ring when idle); the provider marker moved to
-                a mini logo on the row's right (Owner). */}
+                a mini logo on the row's right (Operator). */}
             <span
               aria-hidden="true"
               className="lens-rail-state-dot u-shrink-0"

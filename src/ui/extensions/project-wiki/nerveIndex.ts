@@ -57,7 +57,7 @@ export type ProjectNerveIndex = Readonly<{
 export type NerveSectionRecordLike = Readonly<{ id: string; label: string; hidden?: boolean }>;
 
 const LABELS: Record<ProjectWikiKind, string> = { reports: "Reports", plans: "Plans", docs: "Docs" };
-/** v27 order: what was reported first, then plans, then the reference docs. */
+/** order: what was reported first, then plans, then the reference docs. */
 export const NERVE_KIND_ORDER: readonly ProjectWikiKind[] = ["reports", "plans", "docs"];
 
 function listedSections(records: readonly NerveSectionRecordLike[] | null | undefined): NerveSectionRecordLike[] {

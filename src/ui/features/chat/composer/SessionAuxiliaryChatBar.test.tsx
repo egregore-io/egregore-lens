@@ -400,7 +400,7 @@ describe("SessionAuxiliaryChatBar unified control requests and queue rows", () =
     );
   });
 
-  // T-969: one Stop, beside Send (T-963); the working strip has none.
+  // one Stop, beside Send; the working strip has none.
   it("guards the one Stop beside Send so repeated clicks interrupt once, and reports stop rejections", async () => {
     let resolveStop: (() => void) | null = null;
     state.chat.inFlight = true;
@@ -505,13 +505,13 @@ describe("SessionAuxiliaryChatBar unified control requests and queue rows", () =
       },
       {
         id: "native-overflow:bus:m_17",
-        content: "overflow from pulse",
+        content: "overflow from pilot",
         timestamp: 1700,
         state: "queued",
         deliveryEvidence: "nexus_overflow",
         queueOrigin: "bus",
         queueLocation: "nexus_overflow",
-        queueFrom: "pulse",
+        queueFrom: "pilot",
         queueMessageCount: 1,
         readOnly: true,
       },
@@ -532,7 +532,7 @@ describe("SessionAuxiliaryChatBar unified control requests and queue rows", () =
       </ChatContractProvider>,
     );
 
-    // T-974 (Owner): bus deliveries are not counted or shown in the queue bar;
+    // (Operator): bus deliveries are not counted or shown in the queue bar;
     // only the operator's own tray row remains.
     expect(screen.getByText("1 queued in agent")).toBeTruthy();
     // D-91 (a): read-only terminal queue rows show "In terminal queue" with an edit-in-terminal note.
@@ -540,9 +540,9 @@ describe("SessionAuxiliaryChatBar unified control requests and queue rows", () =
     expect(screen.getAllByText("Edit in terminal")).toHaveLength(1);
     expect(screen.queryByText("Waiting in Nexus")).toBeNull();
     expect(screen.queryByText(/Bus/)).toBeNull();
-    expect(screen.queryByText(/peeta/)).toBeNull();
+    expect(screen.queryByText(/pilot/)).toBeNull();
     expect(screen.queryByText("triage ping")).toBeNull();
-    expect(screen.queryByText("overflow from pulse")).toBeNull();
+    expect(screen.queryByText("overflow from pilot")).toBeNull();
     // Read-only tray and bus overflow rows must not expose edit/cancel buttons.
     expect(screen.queryByRole("button", { name: "Edit queued message" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Cancel queued message" })).toBeNull();
@@ -657,7 +657,7 @@ describe("SessionAuxiliaryChatBar unified control requests and queue rows", () =
               deliveryEvidence: "nexus_overflow",
               queueOrigin: "bus",
               queueLocation: "nexus_overflow",
-              queueFrom: "pulse",
+              queueFrom: "pilot",
               queueMessageCount: 1,
               readOnly: true,
               dismissible: false,
@@ -689,7 +689,7 @@ describe("SessionAuxiliaryChatBar unified control requests and queue rows", () =
       </ChatContractProvider>,
     );
 
-    // Reported TUI count is NOT inflated by cmd_durable_unmatched, and (T-974)
+    // Reported TUI count is NOT inflated by cmd_durable_unmatched, and
     // the bus tray/overflow rows are subtracted from the tray/Nexus counts.
     expect(
       screen.getByText("1 queued · 1 need attention"),
@@ -709,7 +709,7 @@ describe("SessionAuxiliaryChatBar unified control requests and queue rows", () =
 
   describe("bus deliveries never appear in the queue bar", () => {
     const sendQueuedNow = vi.fn(async () => {});
-    // The exact raw shape Owner saw: a bus batch the TUI tray holds, whose
+    // The exact raw shape Operator saw: a bus batch the TUI tray holds, whose
     // preview is the injected <nexus-batch> envelope.
     const busTrayRow: PendingMessage = {
       id: "native-tray:bus:m_a1,m_a2",
@@ -726,13 +726,13 @@ describe("SessionAuxiliaryChatBar unified control requests and queue rows", () =
     };
     const busOverflowRow: PendingMessage = {
       id: "native-overflow:bus:m_b9",
-      content: '<nexus id="m_b9" from="nimbus">review done</nexus>',
+      content: '<nexus id="m_b9" from="navigator">review done</nexus>',
       timestamp: 1700,
       state: "queued",
       deliveryEvidence: "nexus_overflow",
       queueOrigin: "bus",
       queueLocation: "nexus_overflow",
-      queueFrom: "nimbus",
+      queueFrom: "navigator",
       queueMessageCount: 1,
       readOnly: true,
       dismissible: false,
@@ -865,7 +865,7 @@ describe("SessionAuxiliaryChatBar unified control requests and queue rows", () =
       expect(screen.getByText("typed in tui")).toBeTruthy();
       expect(screen.getByText("TUI ·")).toBeTruthy();
       expect(screen.getByText("queued while the agent works")).toBeTruthy();
-      expect(bar.textContent).not.toMatch(/Bus|nexus|trisha|neon|Waiting in Nexus/);
+      expect(bar.textContent).not.toMatch(/Bus|nexus|triage|navigator|Waiting in Nexus/);
       // Send now still targets the operator's own tray rows.
       expect(screen.getByRole("button", { name: "Send queued now" })).toBeTruthy();
     });

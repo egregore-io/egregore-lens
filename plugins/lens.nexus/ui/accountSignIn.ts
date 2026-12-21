@@ -152,7 +152,7 @@ function signInTerminalBinding(loginId: string, argv: readonly string[], title: 
   };
 }
 
-const TYPED_KEY = "lens.nexus.signin.typed.v1";
+const TYPED_KEY = "lens.nexus.signin.typed";
 
 function typedOnce(endpointId: string): boolean {
   try {

@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import { useOpenExtensionSurface } from "@/stores/extensions/extensionStore";
+import { openLinkFromPhone } from "@/ui/features/chat/rendering/phoneLinkOpener";
 import type { AssistantMarkdownComponents } from "@/ui/features/chat/rendering/xmlRenderers";
 import {
   markdownWithWikiLinks,
@@ -21,8 +22,13 @@ export function useConciergeWikiMarkdown(
       a({ href, title, children }) {
         const target = wikiHrefTarget(href);
         if (!target) {
-          // The author's own link, with its own title.
-          return <a href={href} title={title}>{children}</a>;
+          // The author's own link, with its own title. On the phone it never
+          // navigates the app: a web link opens a new tab, a path opens in-app.
+          return (
+            <a href={href} title={title} onClick={(event) => { openLinkFromPhone(event, href); }}>
+              {children}
+            </a>
+          );
         }
         return (
           <button

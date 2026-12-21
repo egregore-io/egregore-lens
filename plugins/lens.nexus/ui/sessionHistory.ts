@@ -23,7 +23,7 @@ export type NexusHistoryRpcResult = {
 
 /**
  * Canonical per-harness history capabilities fallback when `/models` has not
- * yet delivered `historyCapabilities` from Nexus Core. Matches T-529 v7.
+ * yet delivered `historyCapabilities` from Nexus Core. Matches revision 7.
  */
 export function resolveSessionHistoryCapabilities(
   catalogCaps: SessionHistoryCapabilities | undefined | null,

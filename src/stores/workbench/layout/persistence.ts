@@ -3,6 +3,7 @@ import {
   closeLeaf,
   createDefaultLeftRailPanes,
   createIdFactory,
+  defaultRegionLayout,
   ensureMainInvariant,
   healLeftRailPanes,
   isStaticWindowTab,
@@ -49,7 +50,7 @@ import { isLocalShellSurface, localSessionShellKey } from "@/ui/terminal/localSh
 // output, measured DOM sizes, or provider state.
 //
 // New schema key; we never overwrite the old workbench-window key. Migration is
-// one-way. See docs/plans/surface-tiling-multiplexer/03-layout-port.md.
+// one-way. See the design notes.
 // ---------------------------------------------------------------------------
 
 export const TILING_LAYOUT_STORAGE_KEY = "egregore-lens.surface-tiling-layout.v1";
@@ -274,7 +275,7 @@ function withoutSessionShellProjections(state: WorkbenchLayoutState): WorkbenchL
 }
 
 /**
- * T-910 story 3: the bottom Shell drawer is retired; shells are tabs in the work area's
+ * story 3: the bottom Shell drawer is retired; shells are tabs in the work area's
  * bottom split. A Shell an older build left in the drawer (the bottom dock region) moves
  * there as a tab, keeping its surface id. One only kept in a closed drawer is dropped.
  */
@@ -343,10 +344,15 @@ function isRegionLayout(value: unknown): value is RegionLayout {
 
 /**
  * Parse + validate persisted layout. Returns `null` if the payload is missing,
- * not v2, structurally broken, or violates the `main` invariant — callers then
- * start from the default v2 layout.
+ * not revision 2, structurally broken, or violates the `main` invariant — callers then
+ * start from the default revision 2 layout.
  */
-export function deserializeLayout(raw: string | null, { resumeActivePage = false } = {}): WorkbenchLayoutState | null {
+export function deserializeLayout(
+  raw: string | null,
+  // Kept for callers: an open right rail now always restores, so a phone
+  // asset reload needs no case of its own.
+  _options: { resumeActivePage?: boolean } = {},
+): WorkbenchLayoutState | null {
   if (!raw) return null;
   let parsed: unknown;
   try {
@@ -424,19 +430,19 @@ export function deserializeLayout(raw: string | null, { resumeActivePage = false
   // moves a Shell left in the retired drawer into the work area's bottom split.
   return withDrawerShellsInWorkArea(
     withoutSessionShellProjections(
-      keepMainPaneShownAndDeliberateTabs(normalizePersistedLayout(candidate as WorkbenchLayoutState, resumeActivePage)),
+      keepMainPaneShownAndDeliberateTabs(normalizePersistedLayout(candidate as WorkbenchLayoutState)),
     ),
   );
 }
 
 /**
- * T-910 r2 migration (Owner's 31-tab main pane): before r2 every open added a
+ * migration (Operator's 31-tab main pane): before r2 every open added a
  * tab to main. A restored main pane keeps its shown tab and the tabs that
  * were deliberately tabbed in (`tabbedIn`); the rest leave the layout. Their
  * chats stay reachable from the rail; drafts and queues live in memory only,
  * so a restart carried none of theirs anyway. Other panes keep their tabs.
- * T-910 r2.3 (item 5): a window's static tab (Files, Browser: one per window,
- * Owner 2026-12-09) is never pruned, whatever its marks and whichever path
+ * (item 5): a window's static tab (Files, Browser: one per window,
+ * ) is never pruned, whatever its marks and whichever path
  * brought it into main.
  */
 function keepMainPaneShownAndDeliberateTabs(state: WorkbenchLayoutState): WorkbenchLayoutState {
@@ -470,10 +476,29 @@ function replaceTreeLeaf(node: TileNode, leafId: string, next: TileLeaf): TileNo
     : { ...node, children: [first, second] };
 }
 
-function normalizePersistedLayout(
-  state: WorkbenchLayoutState,
-  resumeActivePage: boolean,
-): WorkbenchLayoutState {
+/** The drag limits of a rail/dock size (a share of the window), as in
+ * resizeRegion. */
+const REGION_SIZE_MIN = 0.05;
+const REGION_SIZE_MAX = 0.9;
+
+/**
+ * A stored rail or dock size that is not a number in the drag range (NaN,
+ * null, 0, a string, a value from an older build) is repaired to the region's
+ * default on load, so the rail never restores to a sliver or a stray width.
+ */
+export function withSaneRegionSizes(state: WorkbenchLayoutState): WorkbenchLayoutState {
+  let regions = state.regions;
+  for (const regionId of ["left", "right", "bottom"] as const) {
+    const region = regions[regionId];
+    const size = (region as { size?: unknown }).size;
+    if (typeof size === "number" && Number.isFinite(size) && size >= REGION_SIZE_MIN && size <= REGION_SIZE_MAX) continue;
+    regions = { ...regions, [regionId]: { ...region, size: defaultRegionLayout(regionId).size } };
+  }
+  return regions === state.regions ? state : { ...state, regions };
+}
+
+function normalizePersistedLayout(persisted: WorkbenchLayoutState): WorkbenchLayoutState {
+  const state = withSaneRegionSizes(persisted);
   // Backfill `detachable` first: snapshots serialized before the
   // window-placement contract carry no such field, so a restored surface would
   // never wire onDetach and the Detach affordance would silently vanish.
@@ -498,29 +523,19 @@ function normalizePersistedLayout(
             tree?.type === "leaf" ? tree.surfaceId : right.activeSurfaceId,
         }
       : right;
-  // The right rail boots CLOSED (Owner 2026-07-05): it opens when something
-  // opens INTO it (session brief / side chat / inspector), never by restore.
-  // The stack survives as previousTree so reopening the rail by hand brings
-  // the user's tabs back.
-  // A phone asset replacement continues the current full-screen page,
-  // not a fresh launch. Never revive a background or closed pane.
-  const continuing = resumeActivePage && state.activeRegionId === "right" &&
-    withTree.mode === "open" && withTree.activeSurfaceId === state.activeSurfaceId;
+  // The right rail restores exactly as it was left: open or closed, the
+  // same tab and width (replacing the rule that
+  // closed it on every boot). Below the narrow breakpoint and on a phone,
+  // TiledLayout still steps an open rail aside at boot, so the chat shows
+  // first; only its tab panel mounts (warm tabs), not the whole stack.
+  // an older snapshot can hold a leaf whose shown tab is stale while
+  // region.activeSurfaceId is right; the restored rail shows the active tab.
   const nextRight =
-    !continuing && withTree.mode !== "closed"
-      ? {
-          ...withTree,
-          mode: "closed" as const,
-          previousTree:
-            withTree.tree && withTree.activeSurfaceId
-              ? activateSurfaceInTree(withTree.tree, withTree.activeSurfaceId)
-              : withTree.tree ?? withTree.previousTree ?? null,
-          previousActiveSurfaceId: withTree.tree
-            ? withTree.activeSurfaceId ?? leaves(withTree.tree)[0]?.surfaceId ?? null
-            : withTree.previousActiveSurfaceId ?? null,
-          tree: null,
-          activeSurfaceId: null,
-        }
+    withTree.mode === "open" && withTree.tree && withTree.activeSurfaceId
+      ? (() => {
+          const tree = activateSurfaceInTree(withTree.tree, withTree.activeSurfaceId);
+          return tree === withTree.tree ? withTree : { ...withTree, tree };
+        })()
       : withTree;
   const left = normalizeLeftRegion(state.regions.left);
   const floating = normalizeFloatingOverlays(state.floating, surfaces);

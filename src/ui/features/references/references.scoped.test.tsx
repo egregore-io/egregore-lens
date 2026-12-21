@@ -89,7 +89,7 @@ it("the click re-check compares a snapshot of the identity, not a live object th
   render(<Scoped value={{ gateway: "http://g" }}><links.ReferenceText text="ask @triage" /></Scoped>);
   // The owner swaps the identity under the same object after it was drawn.
   entry.id = "a_impostor";
-  fireEvent.click(screen.getByRole("button", { name: /@trisha/ }));
+  fireEvent.click(screen.getByRole("button", { name: /@triage/ }));
   expect(open).not.toHaveBeenCalled();
 });
 
@@ -294,7 +294,7 @@ it("gives each peer connection one stable palette colour", () => {
   expect(peerColour("agent-box.local")).toBe(peerColour("agent-box"));
   expect(peerColour("agent-box.")).toBe(peerColour("agent-box"));
   // Always a palette colour, and different nodes spread across the palette.
-  const nodes = ["pop-os", "agent-box", "studio-mac", "ci-runner", "cloud-1", "cloud-2", "laptop", "b._c"];
+  const nodes = ["workstation", "agent-box", "studio-mac", "ci-runner", "cloud-1", "cloud-2", "laptop", "b._c"];
   for (const node of nodes) expect(PEER_COLOURS).toContain(peerColour(node));
   expect(new Set(nodes.map(peerColour)).size).toBeGreaterThan(3);
 });

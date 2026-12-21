@@ -36,7 +36,7 @@ function tools(session: string, node = "local") {
       owner={session}
       member={{
         agentId: "agent",
-        name: "Timber",
+        name: "Designer",
         agent: "codex",
         sessionId: session,
         role: null,
@@ -197,7 +197,7 @@ it("shows only this agent's open assignments, active first, and tracks Board cha
 });
 
 it("adds tickets once to saved layouts and respects hiding them per session", () => {
-  const key = 'lens.nexus.session-tools.v1.["gateway","agent","one","local"]';
+  const key = 'lens.nexus.session-tools.["gateway","agent","one","local"]';
   localStorage.setItem(
     key,
     JSON.stringify({ expanded: true, order: ["outputs", "shell"] }),

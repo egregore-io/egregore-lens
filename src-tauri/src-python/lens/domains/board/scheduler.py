@@ -1,4 +1,4 @@
-"""Backend-owned periodic scheduler for Action Board v2 hooks and inbox digests (T-1297).
+"""Backend-owned periodic scheduler for Action Board revision 2 hooks and inbox digests.
 
 Guarantees:
 - Owned strictly by the Lens Python backend process (never renderer windows).

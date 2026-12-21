@@ -1,5 +1,5 @@
 // Per-file synthetic ownership state, exact owner-target resolution, and the Send of a
-// file's waiting comments (T-660; simplified T-981, Owner 12-10).
+// file's waiting comments (simplified).
 //
 // Ownership lives exclusively in Lens's own store (plus read-only legacy
 // .mockup-owner fallback) and never writes to any file on disk. A stored owner
@@ -34,15 +34,22 @@ import { deliveryTargetsOf } from "./recipientDecision";
 
 export const HUMAN_OWNER_DEFAULT: CommentFileOwnerView = {
   kind: "human",
-  id: "earl",
-  label: "Earl",
+  id: "operator",
+  label: "Operator",
   recipient: null,
 };
+
+function humanOwner(owner: CommentFileOwnerView): CommentFileOwnerView {
+  return {
+    ...HUMAN_OWNER_DEFAULT,
+    label: owner.label || HUMAN_OWNER_DEFAULT.label,
+  };
+}
 
 /**
  * Resolve an agent file owner against delivery targets:
  * - Persisted exact recipient/direct identity: matches that exact identity ONLY. If it is
- *   gone (relinked, relaunched), the owner is not reachable: never a namesake (T-981, Owner
+ * gone (relinked, relaunched), the owner is not reachable: never a namesake (Operator
  *   12-10: "no way to address an outdated owner").
  * - Unbound handle-only record (e.g. legacy `.mockup-owner`): matches only a
  *   unique ID or unique label within the active project's linked targets, and
@@ -83,13 +90,13 @@ export function fileOwnerForTarget(target: CommentDeliveryTarget): CommentFileOw
 
 export function formatOwnerDisplay(owner: CommentFileOwnerView | null): string {
   if (!owner) return "Unassigned";
-  if (owner.kind === "human") return owner.label || "Earl";
+  if (owner.kind === "human") return humanOwner(owner).label;
   const clean = (owner.label || owner.id).replace(/^@/, "").trim();
   return clean ? `@${clean}` : "Unassigned";
 }
 
 /**
- * T-947 (Triage m_dceeffbc): automatic file-owner selection is gated OFF until
+ * (Manager m_dceeffbc): automatic file-owner selection is gated OFF until
  * the exact-identity follow-up slice ships. Manual one-click owner picking and
  * explicit Save stay active.
  */
@@ -215,7 +222,7 @@ export type FileOwnershipController = {
   pmTarget: CommentDeliveryTarget | null;
   /** The file's waiting comments: open local user comments never sent (earlier drafts included). */
   unsent: readonly UnsentFileComment[];
-  /** The latest Send (or local save for Owner): per comment, what happened. Cleared when new drafts appear. */
+  /** The latest Send (or local save for Operator): per comment, what happened. Cleared when new drafts appear. */
   lastSend: FileLastSend | null;
   sending: boolean;
   sendError: string | null;
@@ -540,10 +547,10 @@ export function useFileOwnership({
     }
   }, [own.lastSend, publish, unsent, visit]);
 
-  // The file's comments have the file's agent owner as their owner (Owner 12-10: each
+  // The file's comments have the file's agent owner as their owner (each
   // comment goes to the owner plus whom it @mentions; the owner's chip leads). The owner
   // is its stored exact id (`ownerId`); `ownerLinkId` names it only while that exact
-  // identity is among the targets. With no agent owner (pending/failed read, Owner,
+  // identity is among the targets. With no agent owner (pending/failed read, Operator,
   // Unassigned) there is no owner: a comment goes only to whom it mentions. The
   // project's owner (its manager) is never the file's.
   const storedOwner = own.ownership?.owner ?? null;
@@ -558,7 +565,7 @@ export function useFileOwnership({
       // Preserve project-linked targets alongside a direct file owner so "In this project"
       // never loses linked agents (e.g., the project PM). For projectless files (no non-direct
       // targets), keep the owner leading in `targets` and every other live roster target in
-      // `rosterTargets` (T-981 r3).
+      // `rosterTargets`.
       const projectTargets = delivery.targets.filter((target) => !target.direct);
       const roster = deliveryTargetsOf(delivery).filter((target) =>
         target.direct && target.linkId !== ownerTarget?.linkId);
@@ -622,7 +629,7 @@ export function useFileOwnership({
       if (!writer || !shown || typeof writer.setFileOwner !== "function") return false;
       publish(visit, (current) => ({ ...current, saving: true, error: null, sendError: null }));
       try {
-        const result = await writer.setFileOwner(shown, nextOwner);
+        const result = await writer.setFileOwner(shown, nextOwner?.kind === "human" ? humanOwner(nextOwner) : nextOwner);
         publish(visit, (current) => ({
           ...current,
           ownership: result,
@@ -664,7 +671,7 @@ export function useFileOwnership({
       lastSend: {
         humanLocal: true,
         count,
-        ownerLabel: owner?.label || "Earl",
+        ownerLabel: owner?.label || HUMAN_OWNER_DEFAULT.label,
         entryIds: unsent.map((item) => item.entry.id),
         results: [],
       },

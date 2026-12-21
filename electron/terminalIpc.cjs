@@ -4,7 +4,7 @@ const { fileURLToPath } = require("node:url");
 const { createTerminalPtyHost, TerminalAccessError } = require("./terminalPtyHost.cjs");
 
 /**
- * The `lens:terminal-*` IPC (T-975 L1).
+ * The `lens:terminal-*` IPC (L1).
  *
  * Admission is per committed document, not per window or per current address. Each Lens
  * workbench webContents is tracked (`trackWindow`) before its app entry is loaded, and every
@@ -209,9 +209,9 @@ function createTerminalHandlers({ createHost = createTerminalPtyHost, requireTru
   }
 
   /**
-   * T-1806 (re-ported from T-910 story 4): a terminal tab moved to another Lens window
+   * (shared window handling): a terminal tab moved to another Lens window
    * takes its PTY with it. Lens main (never a renderer) hands the endpoint from the source
-   * window's webContents to the destination's, after the T-975 checks: both are admitted
+   * window's webContents to the destination's, after the checks: both are admitted
    * Lens documents and the source owns the endpoint. The source's attachments to it are
    * retired, so it can no longer read or type; the destination reattaches through the
    * normal bounded replay.

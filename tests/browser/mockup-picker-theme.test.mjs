@@ -1,4 +1,4 @@
-// T-1727: electron/mockupPicker.cjs and mockupEditEngine.cjs apply resolved Lens
+// electron/mockupPicker.cjs and mockupEditEngine.cjs apply resolved Lens
 // accent, contrast, and scale ONLY to the injected picker/edit overlays while
 // keeping authored document art completely untouched.
 import test from 'node:test';

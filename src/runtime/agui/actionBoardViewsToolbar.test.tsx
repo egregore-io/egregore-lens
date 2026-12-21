@@ -151,7 +151,7 @@ describe("board views", () => {
     expect(tab().getByText("Ship it")).toBeTruthy();
   });
 
-  // Bravo's R2 hold (narrow toolbar, 736): a query left behind kept the field
+  // Reviewer's R2 hold (narrow toolbar, 736): a query left behind kept the field
   // open over the pills after blur, so clicks on All and Filter hit search.
   // The field is open only while focused; a query left behind shows as a
   // marked icon named for it; focus reopens it with the query; Escape empties it.

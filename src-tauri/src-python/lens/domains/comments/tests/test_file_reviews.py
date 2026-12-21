@@ -11,7 +11,7 @@ from lens.domains.comments.tests.test_lens_thread import cli
 
 
 def _send_request(entry_id, recipients):
-    """The Send of a saved review note (``comments.entry_address``, T-981) to the agents of
+    """The Send of a saved review note (``comments.entry_address``) to the agents of
     the given thread recipient rows, as the renderer resolves them at the click."""
     import lens.stores.scaffold_cache as sc_mod
     from lens.schemas import CommentEntryAddressArgs
@@ -48,7 +48,7 @@ def note(path, **kwargs):
         key="html:0.0",
         quote="Old",
         body="Rewrite this",
-        author={"id": "user", "label": "Owner"},
+        author={"id": "user", "label": "Operator"},
     )
     args.update(kwargs)
     return call("note", **args)
@@ -97,11 +97,11 @@ def test_agent_returns_actual_version_on_the_same_thread(store):
     from lens.domains.comments.tests.test_comment_admission import project, link
 
     owner = project("Review")
-    link(owner.id, "a_triage")
+    link(owner.id, "a_triager")
     doc = store["tmp"] / "brief.html"
     doc.write_text("<p>Old</p>")
     mark = note(doc, project_id=owner.id).marks[0]
-    _send_mark(mark, owner.id, agent_id="a_triage", label="Triage")
+    _send_mark(mark, owner.id, agent_id="a_triager", label="Triager")
     home = store["home"]
     history = cli(home, "history", mark.thread.ref)
     assert history.returncode == 0 and '"page":1' in history.stdout
@@ -110,7 +110,7 @@ def test_agent_returns_actual_version_on_the_same_thread(store):
     reply = cli(
         home,
         "--who",
-        "Triage",
+        "Triager",
         "reply",
         mark.thread.ref,
         "Updated the paragraph.",
@@ -121,14 +121,14 @@ def test_agent_returns_actual_version_on_the_same_thread(store):
     )
     assert reply.returncode == 0, reply.stderr
     state = call("open", path=str(doc))
-    assert state.versions[-1].number == 2 and state.versions[-1].author == "Triage"
+    assert state.versions[-1].number == 2 and state.versions[-1].author == "Triager"
     assert state.marks[0].addressed_version == 2
     assert state.marks[0].entries[-1].body == "Updated the paragraph."
     assert doc.read_text() == "<p>Old</p>"
     conflict = cli(
         home,
         "--who",
-        "Triage",
+        "Triager",
         "reply",
         mark.thread.ref,
         "Old edit",
@@ -153,13 +153,13 @@ def test_text_revision_overlays_are_portable_and_stale_edits_refused(store):
         "after": "New",
         "anchor": {"x": 0.1, "y": 0.1, "width": 0.5, "height": 0.1, "page": 1},
     }
-    state = call("edit", path=path, version=1, edits=[edit], author={"id": "user", "label": "Owner"})
+    state = call("edit", path=path, version=1, edits=[edit], author={"id": "user", "label": "Operator"})
     assert state.versions[-1].texts == {"html:0.0": "New"} and doc.read_text() == "<p>Old</p>"
     exported = json.loads(doc.with_name(doc.name + ".review.json").read_text())
     assert exported["versions"][-1]["edits"][0]["after"] == "New"
     assert state.versions[0].hash != state.versions[-1].hash
     with pytest.raises((RuntimeError, ValueError), match="changed|stale"):
-        call("edit", path=path, version=1, edits=[edit], author={"id": "user", "label": "Owner"})
+        call("edit", path=path, version=1, edits=[edit], author={"id": "user", "label": "Operator"})
 
 
 def test_review_dispatch_and_ordinary_thread_sidecar_updates(store):
@@ -188,18 +188,18 @@ def test_delivery_receipt_drives_working_and_a_failed_send_is_sent_again_on_the_
     from lens.schemas import CommentRecipientAddArgs, CommentReceiptArgs
 
     owner = project("Review")
-    link(owner.id, "a_beacon")
+    link(owner.id, "a_auditor")
     doc = store["tmp"] / "delivery.html"
     doc.write_text("<p>Version one</p>")
     mark = note(doc, project_id=owner.id).marks[0]
     recipient = run(
         comment_recipient_add_impl(
-            CommentRecipientAddArgs(thread_id=mark.thread.id, recipient=identity(owner.id, "a_beacon")),
+            CommentRecipientAddArgs(thread_id=mark.thread.id, recipient=identity(owner.id, "a_auditor")),
             _FakeHandle(),
         )
     )
     request = _send_request(
-        entry_id=mark.entries[0].id, recipients=[{"thread_recipient_id": recipient.id, "label": "Beacon"}]
+        entry_id=mark.entries[0].id, recipients=[{"thread_recipient_id": recipient.id, "label": "Auditor"}]
     )
     result = run(comment_entry_address_impl(request, _FakeHandle()))
     to = result.recipients[0]
@@ -233,7 +233,7 @@ def test_delivery_receipt_drives_working_and_a_failed_send_is_sent_again_on_the_
         )
     )
     mark = call("open", path=str(doc)).marks[0]
-    assert mark.sent and mark.working and mark.agent == "Beacon" and mark.addressed_version is None
+    assert mark.sent and mark.working and mark.agent == "Auditor" and mark.addressed_version is None
 
 
 def test_durable_revision_fingerprints_and_idle_refresh(store, monkeypatch):
@@ -267,18 +267,18 @@ def test_explicit_repeat_after_reopen_keeps_receipts_and_retries_one_fresh_entry
     )
 
     owner = project("Review")
-    link(owner.id, "a_beacon")
+    link(owner.id, "a_auditor")
     doc = store["tmp"] / "repeat.html"
     doc.write_text("<p>Old</p>")
     mark = note(doc, project_id=owner.id).marks[0]
     rid = run(
         comment_recipient_add_impl(
-            CommentRecipientAddArgs(thread_id=mark.thread.id, recipient=identity(owner.id, "a_beacon")),
+            CommentRecipientAddArgs(thread_id=mark.thread.id, recipient=identity(owner.id, "a_auditor")),
             _FakeHandle(),
         )
     ).id
     request = _send_request(
-        entry_id=mark.entries[0].id, recipients=[{"thread_recipient_id": rid, "label": "Beacon"}]
+        entry_id=mark.entries[0].id, recipients=[{"thread_recipient_id": rid, "label": "Auditor"}]
     )
     snap = run(comment_entry_address_impl(request, _FakeHandle())).recipients[0].snapshot_id
     run(
@@ -300,7 +300,7 @@ def test_explicit_repeat_after_reopen_keeps_receipts_and_retries_one_fresh_entry
     assert m.entries[0].recipients[0].delivery.state == "accepted_by_bus"
     from lens.runtime.command import dispatch
 
-    args = {"path": str(doc), "thread_id": tid, "author": {"id": "user", "label": "Owner"}}
+    args = {"path": str(doc), "thread_id": tid, "author": {"id": "user", "label": "Operator"}}
     new = run(dispatch("comments.review_send_entry", args, _FakeHandle()))
     assert new.body == mark.entries[0].body and new.id != mark.entries[0].id
     assert run(dispatch("comments.review_send_entry", args, _FakeHandle())).id == new.id
@@ -318,7 +318,7 @@ def test_reopened_unsent_first_request_remains_deliverable(store):
     )
 
     owner = project("Review")
-    link(owner.id, "a_beacon")
+    link(owner.id, "a_auditor")
     doc = store["tmp"] / "unused.html"
     doc.write_text("<p>Old</p>")
     m = note(doc, project_id=owner.id).marks[0]
@@ -326,14 +326,14 @@ def test_reopened_unsent_first_request_remains_deliverable(store):
     run(comment_thread_reopen_impl(CommentThreadStateArgs(thread_id=m.thread.id), _FakeHandle()))
     rid = run(
         comment_recipient_add_impl(
-            CommentRecipientAddArgs(thread_id=m.thread.id, recipient=identity(owner.id, "a_beacon")),
+            CommentRecipientAddArgs(thread_id=m.thread.id, recipient=identity(owner.id, "a_auditor")),
             _FakeHandle(),
         )
     ).id
     admission = run(
         comment_entry_address_impl(
             _send_request(
-                entry_id=m.entries[0].id, recipients=[{"thread_recipient_id": rid, "label": "Beacon"}]
+                entry_id=m.entries[0].id, recipients=[{"thread_recipient_id": rid, "label": "Auditor"}]
             ),
             _FakeHandle(),
         )
@@ -356,17 +356,17 @@ def test_an_external_replacement_cannot_count_as_an_agents_stale_return(store):
     from lens.domains.comments.tests.test_comment_admission import project, link
 
     owner = project("Review")
-    link(owner.id, "a_beacon")
+    link(owner.id, "a_auditor")
     doc = store["tmp"] / "external.html"
     doc.write_text("<p>Old</p>")
     mark = note(doc, project_id=owner.id).marks[0]
-    _send_mark(mark, owner.id, agent_id="a_beacon", label="Beacon")
+    _send_mark(mark, owner.id, agent_id="a_auditor", label="Auditor")
     doc.write_text("<p>Written independently</p>")
     assert call("open", path=str(doc)).versions[-1].number == 2
     result = cli(
         store["home"],
         "--who",
-        "Beacon",
+        "Auditor",
         "reply",
         mark.thread.ref,
         "My stale request",
@@ -395,7 +395,7 @@ def test_agent_snapshot_is_read_only_and_returns_detect_corrupted_bytes(store):
         call("content", path=str(doc), version=1)
 
 
-def _send_mark(mark, project_id, agent_id="a_triage", label="Triage", state="accepted_by_bus"):
+def _send_mark(mark, project_id, agent_id="a_triager", label="Triager", state="accepted_by_bus"):
     from lens.domains.comments.tests.test_comment_admission import identity
     from lens.domains.comments.threads import comment_recipient_add_impl
     from lens.domains.comments.delivery import comment_entry_address_impl, comment_receipt_record_impl
@@ -431,7 +431,7 @@ def test_file_return_requires_a_matching_pending_send(store):
     from lens.schemas import CommentThreadStateArgs
 
     owner = project("Review")
-    link(owner.id, "a_triage")
+    link(owner.id, "a_triager")
     doc = store["tmp"] / "pending.html"
     doc.write_text("<p>Old</p>")
     mark = note(doc, project_id=owner.id).marks[0]
@@ -442,7 +442,7 @@ def test_file_return_requires_a_matching_pending_send(store):
     unsent = cli(
         store["home"],
         "--who",
-        "Triage",
+        "Triager",
         "reply",
         mark.thread.ref,
         "Unsolicited revision",
@@ -461,7 +461,7 @@ def test_file_return_requires_a_matching_pending_send(store):
     failed = cli(
         store["home"],
         "--who",
-        "Triage",
+        "Triager",
         "reply",
         mark.thread.ref,
         "After failed send",
@@ -478,7 +478,7 @@ def test_file_return_requires_a_matching_pending_send(store):
     ok = cli(
         store["home"],
         "--who",
-        "Triage",
+        "Triager",
         "reply",
         mark.thread.ref,
         "Updated",
@@ -496,7 +496,7 @@ def test_file_return_requires_a_matching_pending_send(store):
     duplicate = cli(
         store["home"],
         "--who",
-        "Triage",
+        "Triager",
         "reply",
         mark.thread.ref,
         "Extra unrequested version",
@@ -514,7 +514,7 @@ def test_file_return_requires_a_matching_pending_send(store):
     reopened = cli(
         store["home"],
         "--who",
-        "Triage",
+        "Triager",
         "reply",
         mark.thread.ref,
         "Before resend",
@@ -531,11 +531,11 @@ def test_returning_on_old_send_does_not_address_newer_unsent_instruction(store):
     from lens.domains.comments.tests.test_comment_admission import project, link, append
 
     owner = project("Review")
-    link(owner.id, "a_triage")
+    link(owner.id, "a_triager")
     doc = store["tmp"] / "superseded.html"
     doc.write_text("<p>Old</p>")
     mark = note(doc, project_id=owner.id).marks[0]
-    _send_mark(mark, owner.id, agent_id="a_triage", label="Triage")
+    _send_mark(mark, owner.id, agent_id="a_triager", label="Triager")
     append(mark.thread.id, "Also tighten the footer", kind="note")
     assert not call("open", path=str(doc)).marks[0].sent
 
@@ -544,7 +544,7 @@ def test_returning_on_old_send_does_not_address_newer_unsent_instruction(store):
     reply = cli(
         store["home"],
         "--who",
-        "Triage",
+        "Triager",
         "reply",
         mark.thread.ref,
         "Updated intro",
@@ -562,11 +562,11 @@ def test_returning_on_old_send_does_not_address_newer_unsent_instruction(store):
     assert len(state.versions) == 1
 
     # Sending instruction 2 then authorizes the return when identifying entry 2.
-    _send_mark(state.marks[0], owner.id, agent_id="a_triage", label="Triage")
+    _send_mark(state.marks[0], owner.id, agent_id="a_triager", label="Triager")
     ok = cli(
         store["home"],
         "--who",
-        "Triage",
+        "Triager",
         "reply",
         mark.thread.ref,
         "Updated intro and footer",
@@ -587,22 +587,22 @@ def test_delayed_return_from_earlier_sender_does_not_address_newer_send_to_anoth
     from lens.domains.comments.tests.test_comment_admission import project, link, append
 
     owner = project("Review")
-    link(owner.id, "a_beacon")
-    link(owner.id, "a_triage")
+    link(owner.id, "a_auditor")
+    link(owner.id, "a_triager")
     doc = store["tmp"] / "handoff.html"
     doc.write_text("<p>Old</p>")
     mark = note(doc, project_id=owner.id).marks[0]
-    _send_mark(mark, owner.id, agent_id="a_beacon", label="Beacon")
+    _send_mark(mark, owner.id, agent_id="a_auditor", label="Auditor")
 
     append(mark.thread.id, "Rewrite the conclusion instead", kind="note")
-    _send_mark(call("open", path=str(doc)).marks[0], owner.id, agent_id="a_triage", label="Triage")
+    _send_mark(call("open", path=str(doc)).marks[0], owner.id, agent_id="a_triager", label="Triager")
 
-    author_file = doc.with_name("beacon_v2.html")
-    author_file.write_text("<p>Beacon old edit</p>")
+    author_file = doc.with_name("auditor_v2.html")
+    author_file.write_text("<p>Auditor old edit</p>")
     author_reply = cli(
         store["home"],
         "--who",
-        "Beacon",
+        "Auditor",
         "reply",
         mark.thread.ref,
         "Finished instruction 1",
@@ -620,12 +620,12 @@ def test_delayed_return_from_earlier_sender_does_not_address_newer_send_to_anoth
     history = json.loads(cli(store["home"], "history", mark.thread.ref).stdout.splitlines()[0])
     assert "--for-entry 2" in history["return_version"]
 
-    lead_file = doc.with_name("triage_v2.html")
-    lead_file.write_text("<p>Triage conclusion rewrite</p>")
+    lead_file = doc.with_name("triager_v2.html")
+    lead_file.write_text("<p>Triager conclusion rewrite</p>")
     lead_reply = cli(
         store["home"],
         "--who",
-        "Triage",
+        "Triager",
         "reply",
         mark.thread.ref,
         "Rewrote the conclusion",
@@ -636,7 +636,7 @@ def test_delayed_return_from_earlier_sender_does_not_address_newer_send_to_anoth
     )
     assert lead_reply.returncode == 0, lead_reply.stderr
     done = call("open", path=str(doc))
-    assert done.versions[-1].number == 2 and done.versions[-1].author == "Triage"
+    assert done.versions[-1].number == 2 and done.versions[-1].author == "Triager"
     assert done.marks[0].addressed_version == 2
 
 
@@ -644,21 +644,21 @@ def test_ambiguous_same_recipient_outstanding_sends_require_entry_identity(store
     from lens.domains.comments.tests.test_comment_admission import project, link, append
 
     owner = project("Review")
-    link(owner.id, "a_triage")
+    link(owner.id, "a_triager")
     doc = store["tmp"] / "same_agent.html"
     doc.write_text("<p>Old</p>")
     mark = note(doc, project_id=owner.id).marks[0]
-    _send_mark(mark, owner.id, agent_id="a_triage", label="Triage")
+    _send_mark(mark, owner.id, agent_id="a_triager", label="Triager")
 
-    append(mark.thread.id, "Second instruction for Triage", kind="note")
-    _send_mark(call("open", path=str(doc)).marks[0], owner.id, agent_id="a_triage", label="Triage")
+    append(mark.thread.id, "Second instruction for Triager", kind="note")
+    _send_mark(call("open", path=str(doc)).marks[0], owner.id, agent_id="a_triager", label="Triager")
 
-    first_file = doc.with_name("triage_first.html")
+    first_file = doc.with_name("triager_first.html")
     first_file.write_text("<p>Only first</p>")
     ambiguous = cli(
         store["home"],
         "--who",
-        "Triage",
+        "Triager",
         "reply",
         mark.thread.ref,
         "Done with first",
@@ -674,7 +674,7 @@ def test_ambiguous_same_recipient_outstanding_sends_require_entry_identity(store
     superseded = cli(
         store["home"],
         "--who",
-        "Triage",
+        "Triager",
         "reply",
         mark.thread.ref,
         "Done with entry 1",
@@ -692,12 +692,12 @@ def test_ambiguous_same_recipient_outstanding_sends_require_entry_identity(store
     history = json.loads(cli(store["home"], "history", mark.thread.ref).stdout.splitlines()[0])
     assert "--for-entry 2" in history["return_version"]
 
-    second_file = doc.with_name("triage_second.html")
+    second_file = doc.with_name("triager_second.html")
     second_file.write_text("<p>Includes second instruction</p>")
     targeted = cli(
         store["home"],
         "--who",
-        "Triage",
+        "Triager",
         "reply",
         mark.thread.ref,
         "Done with both",
@@ -721,23 +721,23 @@ def test_partial_delivery_of_earlier_send_cannot_address_newer_send(store):
     from lens.schemas import CommentRecipientAddArgs, CommentReceiptArgs
 
     owner = project("Review")
-    link(owner.id, "a_beacon")
-    link(owner.id, "a_bravo")
-    link(owner.id, "a_triage")
+    link(owner.id, "a_auditor")
+    link(owner.id, "a_builder")
+    link(owner.id, "a_triager")
     doc = store["tmp"] / "partial_handoff.html"
     doc.write_text("<p>Old</p>")
     mark = note(doc, project_id=owner.id).marks[0]
 
-    # Entry #1 is partially delivered: accepted_by_bus for Beacon, failed for Bravo.
+    # Entry #1 is partially delivered: accepted_by_bus for Reader, failed for Reviewer.
     rid_author = run(
         comment_recipient_add_impl(
-            CommentRecipientAddArgs(thread_id=mark.thread.id, recipient=identity(owner.id, "a_beacon")),
+            CommentRecipientAddArgs(thread_id=mark.thread.id, recipient=identity(owner.id, "a_auditor")),
             _FakeHandle(),
         )
     ).id
     rid_peer = run(
         comment_recipient_add_impl(
-            CommentRecipientAddArgs(thread_id=mark.thread.id, recipient=identity(owner.id, "a_bravo")),
+            CommentRecipientAddArgs(thread_id=mark.thread.id, recipient=identity(owner.id, "a_builder")),
             _FakeHandle(),
         )
     ).id
@@ -746,8 +746,8 @@ def test_partial_delivery_of_earlier_send_cannot_address_newer_send(store):
             _send_request(
                 entry_id=mark.entries[0].id,
                 recipients=[
-                    {"thread_recipient_id": rid_author, "label": "Beacon"},
-                    {"thread_recipient_id": rid_peer, "label": "Bravo"},
+                    {"thread_recipient_id": rid_author, "label": "Auditor"},
+                    {"thread_recipient_id": rid_peer, "label": "Builder"},
                 ],
             ),
             _FakeHandle(),
@@ -757,10 +757,10 @@ def test_partial_delivery_of_earlier_send_cannot_address_newer_send(store):
     run(
         comment_receipt_record_impl(
             CommentReceiptArgs(
-                entry_recipient_id=by_label["Beacon"],
+                entry_recipient_id=by_label["Auditor"],
                 state="accepted_by_bus",
                 provider_id="test-provider",
-                message_id="m-beacon-partial",
+                message_id="m-auditor-partial",
             ),
             _FakeHandle(),
         )
@@ -768,7 +768,7 @@ def test_partial_delivery_of_earlier_send_cannot_address_newer_send(store):
     run(
         comment_receipt_record_impl(
             CommentReceiptArgs(
-                entry_recipient_id=by_label["Bravo"],
+                entry_recipient_id=by_label["Builder"],
                 state="failed",
                 provider_id="test-provider",
                 detail="offline",
@@ -777,16 +777,16 @@ def test_partial_delivery_of_earlier_send_cannot_address_newer_send(store):
         )
     )
 
-    # Entry #2 is then sent to Triage on the same v1 base.
+    # Entry #2 is then sent to Manager on the same revision 1 base.
     append(mark.thread.id, "Actually rewrite the summary", kind="note")
-    _send_mark(call("open", path=str(doc)).marks[0], owner.id, agent_id="a_triage", label="Triage")
+    _send_mark(call("open", path=str(doc)).marks[0], owner.id, agent_id="a_triager", label="Triager")
 
-    author_file = doc.with_name("beacon_partial.html")
-    author_file.write_text("<p>Beacon delayed return</p>")
+    author_file = doc.with_name("auditor_partial.html")
+    author_file.write_text("<p>Auditor delayed return</p>")
     author_bare = cli(
         store["home"],
         "--who",
-        "Beacon",
+        "Auditor",
         "reply",
         mark.thread.ref,
         "Done with #1",
@@ -800,11 +800,11 @@ def test_partial_delivery_of_earlier_send_cannot_address_newer_send(store):
     assert len(mid.versions) == 1
     assert mid.marks[0].addressed_version is None
 
-    # Beacon also cannot hijack #2 even with --for-entry 2.
+    # Reader also cannot hijack #2 even with --for-entry 2.
     author_hijack = cli(
         store["home"],
         "--who",
-        "Beacon",
+        "Auditor",
         "reply",
         mark.thread.ref,
         "Claiming #2",
@@ -818,13 +818,13 @@ def test_partial_delivery_of_earlier_send_cannot_address_newer_send(store):
     assert author_hijack.returncode != 0
     assert len(call("open", path=str(doc)).versions) == 1
 
-    # Triage can still cleanly answer #2 on v1.
-    lead_file = doc.with_name("triage_partial.html")
-    lead_file.write_text("<p>Triage summary rewrite</p>")
+    # Manager can still cleanly answer #2 on revision 1.
+    lead_file = doc.with_name("triager_partial.html")
+    lead_file.write_text("<p>Triager summary rewrite</p>")
     lead_ok = cli(
         store["home"],
         "--who",
-        "Triage",
+        "Triager",
         "reply",
         mark.thread.ref,
         "Rewrote the summary",
@@ -835,7 +835,7 @@ def test_partial_delivery_of_earlier_send_cannot_address_newer_send(store):
     )
     assert lead_ok.returncode == 0, lead_ok.stderr
     done = call("open", path=str(doc))
-    assert done.versions[-1].number == 2 and done.versions[-1].author == "Triage"
+    assert done.versions[-1].number == 2 and done.versions[-1].author == "Triager"
     assert done.marks[0].addressed_version == 2
 
 
@@ -846,21 +846,21 @@ def test_partially_sent_latest_mark_cannot_commit_return(store):
     from lens.schemas import CommentRecipientAddArgs, CommentReceiptArgs
 
     owner = project("Review")
-    link(owner.id, "a_beacon")
-    link(owner.id, "a_bravo")
+    link(owner.id, "a_auditor")
+    link(owner.id, "a_builder")
     doc = store["tmp"] / "partial_latest.html"
     doc.write_text("<p>Old</p>")
     mark = note(doc, project_id=owner.id).marks[0]
 
     rid_author = run(
         comment_recipient_add_impl(
-            CommentRecipientAddArgs(thread_id=mark.thread.id, recipient=identity(owner.id, "a_beacon")),
+            CommentRecipientAddArgs(thread_id=mark.thread.id, recipient=identity(owner.id, "a_auditor")),
             _FakeHandle(),
         )
     ).id
     rid_peer = run(
         comment_recipient_add_impl(
-            CommentRecipientAddArgs(thread_id=mark.thread.id, recipient=identity(owner.id, "a_bravo")),
+            CommentRecipientAddArgs(thread_id=mark.thread.id, recipient=identity(owner.id, "a_builder")),
             _FakeHandle(),
         )
     ).id
@@ -869,8 +869,8 @@ def test_partially_sent_latest_mark_cannot_commit_return(store):
             _send_request(
                 entry_id=mark.entries[0].id,
                 recipients=[
-                    {"thread_recipient_id": rid_author, "label": "Beacon"},
-                    {"thread_recipient_id": rid_peer, "label": "Bravo"},
+                    {"thread_recipient_id": rid_author, "label": "Auditor"},
+                    {"thread_recipient_id": rid_peer, "label": "Builder"},
                 ],
             ),
             _FakeHandle(),
@@ -880,10 +880,10 @@ def test_partially_sent_latest_mark_cannot_commit_return(store):
     run(
         comment_receipt_record_impl(
             CommentReceiptArgs(
-                entry_recipient_id=by_label["Beacon"],
+                entry_recipient_id=by_label["Auditor"],
                 state="accepted_by_bus",
                 provider_id="test-provider",
-                message_id="m-beacon-latest",
+                message_id="m-auditor-latest",
             ),
             _FakeHandle(),
         )
@@ -891,7 +891,7 @@ def test_partially_sent_latest_mark_cannot_commit_return(store):
     run(
         comment_receipt_record_impl(
             CommentReceiptArgs(
-                entry_recipient_id=by_label["Bravo"],
+                entry_recipient_id=by_label["Builder"],
                 state="failed",
                 provider_id="test-provider",
                 detail="offline",
@@ -908,7 +908,7 @@ def test_partially_sent_latest_mark_cannot_commit_return(store):
     refused = cli(
         store["home"],
         "--who",
-        "Beacon",
+        "Auditor",
         "reply",
         mark.thread.ref,
         "Premature return",
@@ -927,10 +927,10 @@ def test_partially_sent_latest_mark_cannot_commit_return(store):
     run(
         comment_receipt_record_impl(
             CommentReceiptArgs(
-                entry_recipient_id=by_label["Bravo"],
+                entry_recipient_id=by_label["Builder"],
                 state="accepted_by_bus",
                 provider_id="test-provider",
-                message_id="m-bravo-latest",
+                message_id="m-builder-latest",
             ),
             _FakeHandle(),
         )
@@ -939,7 +939,7 @@ def test_partially_sent_latest_mark_cannot_commit_return(store):
     ok = cli(
         store["home"],
         "--who",
-        "Beacon",
+        "Auditor",
         "reply",
         mark.thread.ref,
         "Completed return",
@@ -1002,7 +1002,7 @@ def test_record_save_quick_save_merging_and_milestones(store):
     opened = _dispatch("comments.review_open", {"path": str(doc)})
     assert opened.versions[0].kind == "initial"
 
-    # First manual edit creates v2 (does not merge into v1 'initial').
+    # First manual edit creates revision 2 (does not merge into revision 1 'initial').
     doc.write_bytes(b"%PDF-1.4\n%v2a\n")
     state = _dispatch(
         "comments.review_record_save",
@@ -1013,7 +1013,7 @@ def test_record_save_quick_save_merging_and_milestones(store):
     assert state.versions[-1].merged_count == 1
     assert state.versions[-1].summary == "First edit"
 
-    # Second rapid manual edit by same author merges in place into v2.
+    # Second rapid manual edit by same author merges in place into revision 2.
     doc.write_bytes(b"%PDF-1.4\n%v2b\n")
     state = _dispatch(
         "comments.review_record_save",
@@ -1050,7 +1050,7 @@ def test_record_save_quick_save_merging_and_milestones(store):
     assert [v.number for v in state.versions] == [1, 2, 3, 4]
 
     # A version referenced by a mark does NOT merge.
-    note(doc, version=4, author={"id": "user", "label": "Owner"})
+    note(doc, version=4, author={"id": "user", "label": "Operator"})
     doc.write_bytes(b"%PDF-1.4\n%v5\n")
     state = _dispatch(
         "comments.review_record_save",
@@ -1060,12 +1060,12 @@ def test_record_save_quick_save_merging_and_milestones(store):
 
     # A version referenced as base_hash by a suggestion does NOT merge,
     # AND pending suggestions stay pending across manual saves,
-    # AND subsequent saves on the new v6 merge cleanly into v6.
+    # AND subsequent saves on the new merge cleanly into revision 6.
     state = _dispatch(
         "comments.review_suggestion_create",
         {
             "path": str(doc),
-            "author": "Beacon",
+            "author": "Auditor",
             "summary": "Fix heading",
             "kind": "text_replace",
             "page": 1,
@@ -1105,7 +1105,7 @@ def test_record_save_quick_save_merging_and_milestones(store):
         assert state.versions[-1].merged_count == 1
     assert [v.number for v in state.versions] == [1, 2, 3, 4, 5, 6, 7, 8, 9]
 
-    # Restore version reads historical v1 bytes cleanly.
+    # Restore version reads historical revision 1 bytes cleanly.
     restored = _dispatch("comments.review_restore_version", {"path": str(doc), "version": 1})
     assert restored.version == 1
     assert restored.hash == state.versions[0].source_hash
@@ -1119,7 +1119,7 @@ def test_suggestion_lifecycle_and_validation(store):
         "comments.review_suggestion_create",
         {
             "path": str(doc),
-            "author": "Triage",
+            "author": "Triager",
             "summary": "Highlight total",
             "kind": "highlight",
             "page": 2,
@@ -1156,7 +1156,7 @@ def test_suggestion_lifecycle_and_validation(store):
             "comments.review_suggestion_create",
             {
                 "path": str(doc),
-                "author": "Triage",
+                "author": "Triager",
                 "kind": "text_replace",
                 "page": 1,
                 "rect": {"x": 0.8, "y": 0.8, "width": 0.5, "height": 0.1},
@@ -1173,11 +1173,11 @@ def test_pdf_history_and_reply_suggestions_ingestion(store):
     from lens.domains.comments.tests.test_comment_admission import project, link
 
     owner = project("Review")
-    link(owner.id, "a_beacon")
+    link(owner.id, "a_auditor")
     doc = store["tmp"] / "brief.pdf"
     doc.write_bytes(b"%PDF-1.4\n%v1\n")
     mark = note(doc, project_id=owner.id).marks[0]
-    _send_mark(mark, owner.id, agent_id="a_beacon", label="Beacon")
+    _send_mark(mark, owner.id, agent_id="a_auditor", label="Auditor")
 
     home = store["home"]
     history = cli(home, "history", mark.thread.ref)
@@ -1203,7 +1203,7 @@ def test_pdf_history_and_reply_suggestions_ingestion(store):
     reply1 = cli(
         home,
         "--who",
-        "Beacon",
+        "Auditor",
         "reply",
         mark.thread.ref,
         "Suggested an inline text edit.",
@@ -1214,7 +1214,7 @@ def test_pdf_history_and_reply_suggestions_ingestion(store):
     state = call("open", path=str(doc))
     assert len(state.suggestions) == 1
     assert state.suggestions[0].thread_id == mark.thread.id
-    assert state.suggestions[0].author == "Beacon"
+    assert state.suggestions[0].author == "Auditor"
     assert state.suggestions[0].base_hash == state.versions[0].source_hash
     assert state.suggestions[0].before_text == "Old text"
     assert state.suggestions[0].after_text == "New text"
@@ -1237,7 +1237,7 @@ def test_pdf_history_and_reply_suggestions_ingestion(store):
     reply2 = cli(
         home,
         "--who",
-        "Beacon",
+        "Auditor",
         "reply",
         mark.thread.ref,
         "Added a note suggestion.",
@@ -1253,7 +1253,7 @@ def test_pdf_history_and_reply_suggestions_ingestion(store):
     bad = cli(
         home,
         "--who",
-        "Beacon",
+        "Auditor",
         "reply",
         mark.thread.ref,
         "Bad suggestion",
@@ -1269,11 +1269,11 @@ def test_legacy_review_file_for_pdf_records_pending_pdf_patch_suggestion(store):
     from lens.domains.comments.tests.test_comment_admission import project, link
 
     owner = project("Review")
-    link(owner.id, "a_triage")
+    link(owner.id, "a_triager")
     doc = store["tmp"] / "legacy_return.pdf"
     doc.write_bytes(b"%PDF-1.4\n%base\n")
     mark = note(doc, project_id=owner.id).marks[0]
-    _send_mark(mark, owner.id, agent_id="a_triage", label="Triage")
+    _send_mark(mark, owner.id, agent_id="a_triager", label="Triager")
 
     revised = store["tmp"] / "revised.pdf"
     revised_bytes = b"%PDF-1.4\n%revised\n"
@@ -1281,7 +1281,7 @@ def test_legacy_review_file_for_pdf_records_pending_pdf_patch_suggestion(store):
     reply = cli(
         store["home"],
         "--who",
-        "Triage",
+        "Triager",
         "reply",
         mark.thread.ref,
         "Returned revised PDF.",
@@ -1318,7 +1318,7 @@ def test_record_save_receipt_atomic_acceptance_and_large_pdf(store):
         "comments.review_suggestion_create",
         {
             "path": str(doc),
-            "author": "Triage",
+            "author": "Triager",
             "summary": "Accepted change",
             "kind": "text_replace",
             "page": 1,
@@ -1330,7 +1330,7 @@ def test_record_save_receipt_atomic_acceptance_and_large_pdf(store):
         "comments.review_suggestion_create",
         {
             "path": str(doc),
-            "author": "Pulse",
+            "author": "Publisher",
             "summary": "Still pending",
             "kind": "note",
             "page": 1,
@@ -1357,14 +1357,14 @@ def test_record_save_receipt_atomic_acceptance_and_large_pdf(store):
     after_mismatch = _dispatch("comments.review_open", {"path": str(doc)})
     assert {s.id: s.status for s in after_mismatch.suggestions} == {s1: "pending", s2: "pending"}
 
-    # Matching expected_sha256 commits v3 AND atomically marks ONLY s1 accepted while leaving s2 pending.
+    # Matching expected_sha256 commits revision 3 AND atomically marks ONLY s1 accepted while leaving s2 pending.
     doc.write_bytes(second_bytes)
     committed = _dispatch(
         "comments.review_record_save",
         {
             "path": str(doc),
             "author": "You",
-            "summary": "Accepted @Triage",
+            "summary": "Accepted @Triager",
             "kind": "ai_accepted",
             "expected_sha256": second_sha,
             "accepted_suggestion_ids": [s1],
@@ -1429,13 +1429,13 @@ def test_restore_version_refuses_legacy_unbaked_edits(store):
         "after": "New",
         "anchor": {"x": 0.1, "y": 0.1, "width": 0.5, "height": 0.1, "page": 1},
     }
-    state = call("edit", path=str(doc), version=1, edits=[edit], author={"id": "user", "label": "Owner"})
+    state = call("edit", path=str(doc), version=1, edits=[edit], author={"id": "user", "label": "Operator"})
     assert len(state.versions) == 2 and len(state.versions[1].edits) == 1
 
     with pytest.raises((ValueError, RuntimeError), match="unbaked text overlays"):
         _dispatch("comments.review_restore_version", {"path": str(doc), "version": 2})
 
-    # Base unedited v1 remains restorable.
+    # Base unedited revision 1 remains restorable.
     restored = _dispatch("comments.review_restore_version", {"path": str(doc), "version": 1})
     assert restored.version == 1
 
@@ -1445,20 +1445,20 @@ def test_cli_suggestions_bind_base_version_and_for_entry(store):
     from lens.domains.comments.tests.test_comment_admission import project, link, append
 
     owner = project("Review")
-    link(owner.id, "a_beacon")
-    link(owner.id, "a_triage")
+    link(owner.id, "a_auditor")
+    link(owner.id, "a_triager")
     doc = store["tmp"] / "bound_suggestions.pdf"
     first_bytes = b"%PDF-1.4\n%v1\n"
     doc.write_bytes(first_bytes)
     first_sha = hashlib.sha256(first_bytes).hexdigest()
     mark = note(doc, project_id=owner.id).marks[0]
-    _send_mark(mark, owner.id, agent_id="a_beacon", label="Beacon")
+    _send_mark(mark, owner.id, agent_id="a_auditor", label="Auditor")
 
-    # Entry 2 sent to Triage
+    # Entry 2 sent to Manager
     append(mark.thread.id, "Check v1 clause", kind="note")
-    _send_mark(call("open", path=str(doc)).marks[0], owner.id, agent_id="a_triage", label="Triage")
+    _send_mark(call("open", path=str(doc)).marks[0], owner.id, agent_id="a_triager", label="Triager")
 
-    # Disk advances to v2 while Triage prepares suggestions against v1
+    # Disk advances to revision 2 while Manager prepares suggestions against revision 1
     second_bytes = b"%PDF-1.4\n%v2-newer\n"
     doc.write_bytes(second_bytes)
     _dispatch(
@@ -1487,7 +1487,7 @@ def test_cli_suggestions_bind_base_version_and_for_entry(store):
     wrong_entry = cli(
         home,
         "--who",
-        "Beacon",
+        "Auditor",
         "reply",
         mark.thread.ref,
         "Old reply",
@@ -1504,7 +1504,7 @@ def test_cli_suggestions_bind_base_version_and_for_entry(store):
     bad_ver = cli(
         home,
         "--who",
-        "Triage",
+        "Triager",
         "reply",
         mark.thread.ref,
         "Bad version",
@@ -1517,11 +1517,11 @@ def test_cli_suggestions_bind_base_version_and_for_entry(store):
     )
     assert bad_ver.returncode != 0
 
-    # Wrong version for delivered v1 send (--base-version 2 --for-entry 2) refuses cleanly
+    # Wrong version for delivered revision 1 send (--base-version 2 --for-entry 2) refuses cleanly
     wrong_ver_for_entry = cli(
         home,
         "--who",
-        "Triage",
+        "Triager",
         "reply",
         mark.thread.ref,
         "Wrong version for entry 2",
@@ -1534,11 +1534,11 @@ def test_cli_suggestions_bind_base_version_and_for_entry(store):
     )
     assert wrong_ver_for_entry.returncode != 0
 
-    # Exact --base-version 1 --for-entry 2 stamps v1's exact blob (NOT v2's disk blob!)
+    # Exact --base-version 1 --for-entry 2 stamps revision 1's exact blob (NOT revision 2's disk blob!)
     ok = cli(
         home,
         "--who",
-        "Triage",
+        "Triager",
         "reply",
         mark.thread.ref,
         "Suggestions on v1",
@@ -1554,18 +1554,18 @@ def test_cli_suggestions_bind_base_version_and_for_entry(store):
     assert len(final.suggestions) == 1
     assert final.suggestions[0].base_hash == first_sha
 
-    # Sending a follow-up entry on the v1 mark AFTER v2 exists freezes v2 on that sent entry.
+    # Sending a follow-up entry on the revision 1 mark AFTER revision 2 exists freezes revision 2 on that sent entry.
     second_sha = hashlib.sha256(second_bytes).hexdigest()
     append(mark.thread.id, "Now check v2 update", kind="note")
     sent_second = _dispatch(
         "comments.review_send_entry",
         {"path": str(doc), "thread_id": mark.thread.id, "version": 2},
     )
-    _send_mark(call("open", path=str(doc)).marks[0], owner.id, agent_id="a_triage", label="Triage")
+    _send_mark(call("open", path=str(doc)).marks[0], owner.id, agent_id="a_triager", label="Triager")
     history_second = json.loads(cli(home, "history", mark.thread.ref).stdout.splitlines()[0])
     assert f"--base-version 2 --for-entry {sent_second.number}" in history_second["submit_suggestions"]
 
-    # A rapid manual save while the agent is working must not rewrite v2.
+    # A rapid manual save while the agent is working must not rewrite revision 2.
     third_bytes = b"%PDF-1.4\n%v3-after-dispatch\n"
     doc.write_bytes(third_bytes)
     latest = _dispatch(
@@ -1575,7 +1575,7 @@ def test_cli_suggestions_bind_base_version_and_for_entry(store):
     assert latest.versions[-1].number == 3
     assert next(v for v in latest.versions if v.number == 2).source_hash == second_sha
 
-    # CLI History surfaces the addressed v2 rendition directly even after v3 exists.
+    # CLI History surfaces the addressed revision 2 rendition directly even after revision 3 exists.
     from pathlib import Path
     import sqlite3
     from lens.stores import file_reviews as fr_store
@@ -1591,11 +1591,11 @@ def test_cli_suggestions_bind_base_version_and_for_entry(store):
         with pytest.raises(ValueError, match="already bound to v2"):
             fr_store.record_send_version(check_conn, mark.thread.id, sent_second.number, 3)
 
-    # Refuses claiming v1 on the v2-bound entry, accepts v2 and stamps v2's exact blob.
+    # Refuses claiming revision 1 on the bound to revision 2 entry, accepts revision 2 and stamps revision 2's exact blob.
     wrong_first = cli(
         home,
         "--who",
-        "Triage",
+        "Triager",
         "reply",
         mark.thread.ref,
         "Wrong v1",
@@ -1610,7 +1610,7 @@ def test_cli_suggestions_bind_base_version_and_for_entry(store):
     ok_second = cli(
         home,
         "--who",
-        "Triage",
+        "Triager",
         "reply",
         mark.thread.ref,
         "Suggestions on v2",

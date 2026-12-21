@@ -31,7 +31,7 @@ import { TelemetrySummary } from "./TelemetrySummary";
 type SessionBriefTab = "drilldown" | "tasks" | "session" | "details";
 
 // Shared session-brief renderer — ONE-TO-ONE with the wire
-// (internal/design/session-brief-core.html, Owner 2026-07-05), composed from
+// (the design notes), composed from
 // base primitives: TabStrip (tabs), Meter (context/scaffold gauges),
 // Disclosure (capability/task folds), Chip (capability chips), Button
 // (every action), Input (artifact search), EmptyState, DropdownMenu (model

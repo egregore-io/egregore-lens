@@ -83,57 +83,57 @@ test("a generic entry without params refocuses: params and title are kept", () =
   const ids = createIdFactory();
   const opened = openSurface(
     createDefaultLayout(ids),
-    { ...viewer, title: "alpha", params: { target: "alpha" } },
+    { ...viewer, title: "ace", params: { target: "ace" } },
     ids,
   );
   const result = pickOnto(opened.state, ids, { ...viewer, title: "Viewer" });
   assert.equal(result.surfaceId, opened.surfaceId);
-  assert.deepEqual(result.state.surfaces[result.surfaceId].params, { target: "alpha" });
-  assert.equal(result.state.surfaces[result.surfaceId].title, "alpha");
+  assert.deepEqual(result.state.surfaces[result.surfaceId].params, { target: "ace" });
+  assert.equal(result.state.surfaces[result.surfaceId].title, "ace");
 });
 
 test("an entry naming the pane's current params refocuses and keeps its title", () => {
   const ids = createIdFactory();
   const opened = openSurface(
     createDefaultLayout(ids),
-    { ...viewer, title: "alpha (renamed)", params: { target: "alpha", mode: "x" } },
+    { ...viewer, title: "ace (renamed)", params: { target: "ace", mode: "x" } },
     ids,
   );
   const result = pickOnto(opened.state, ids, {
     ...viewer,
-    title: "Alpha",
-    params: { mode: "x", target: "alpha" },
+    title: "Ace",
+    params: { mode: "x", target: "ace" },
   });
   assert.equal(result.surfaceId, opened.surfaceId);
-  assert.equal(result.state.surfaces[result.surfaceId].title, "alpha (renamed)");
+  assert.equal(result.state.surfaces[result.surfaceId].title, "ace (renamed)");
 });
 
 test("an entry naming another session retargets the pane and takes the entry title", () => {
   const ids = createIdFactory();
   const opened = openSurface(
     createDefaultLayout(ids),
-    { ...viewer, title: "alpha", sessionId: "s-alpha" },
+    { ...viewer, title: "ace", sessionId: "s-ace" },
     ids,
   );
-  const result = pickOnto(opened.state, ids, { ...viewer, title: "Bravo", sessionId: "s-bravo" });
+  const result = pickOnto(opened.state, ids, { ...viewer, title: "Bot", sessionId: "s-bot" });
   assert.equal(result.surfaceId, opened.surfaceId);
-  assert.equal(result.state.surfaces[result.surfaceId].sessionId, "s-bravo");
-  assert.equal(result.state.surfaces[result.surfaceId].title, "Bravo");
+  assert.equal(result.state.surfaces[result.surfaceId].sessionId, "s-bot");
+  assert.equal(result.state.surfaces[result.surfaceId].title, "Bot");
 });
 
 test("the same chat binding refocuses and keeps the pane's title", () => {
   const ids = createIdFactory();
-  const chatBinding = { resolverId: "test.resolver", target: { agent: "alpha" } };
+  const chatBinding = { resolverId: "test.resolver", target: { agent: "ace" } };
   const opened = openSurface(
     createDefaultLayout(ids),
-    { ...viewer, title: "alpha (renamed)", chatBinding },
+    { ...viewer, title: "ace (renamed)", chatBinding },
     ids,
   );
   const result = pickOnto(opened.state, ids, {
     ...viewer,
-    title: "Alpha",
-    chatBinding: { resolverId: "test.resolver", target: { agent: "alpha" } },
+    title: "Ace",
+    chatBinding: { resolverId: "test.resolver", target: { agent: "ace" } },
   });
   assert.equal(result.surfaceId, opened.surfaceId);
-  assert.equal(result.state.surfaces[result.surfaceId].title, "alpha (renamed)");
+  assert.equal(result.state.surfaces[result.surfaceId].title, "ace (renamed)");
 });

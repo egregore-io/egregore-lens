@@ -22,7 +22,7 @@ from lens.domains.comments.tests.test_file_threads import (
 
 PAGE = """---
 template: brief
-author: Pliny
+author: Recorder
 plugins: [action-board]
 ---
 

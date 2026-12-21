@@ -1,4 +1,4 @@
-"""T-1170 B2: ``lens.nexus/asks``. The asks table is the state; the lane is its
+"""B2: ``lens.nexus/asks``. The asks table is the state; the lane is its
 declared change feed (plan sections 4.3, 7 and 12).
 
 One row per ask (a permission request, a form or URL question), keyed by

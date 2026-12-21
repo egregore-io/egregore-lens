@@ -1,4 +1,4 @@
-"""Read-only direct-harness usage readers for Lens analytics (T-1775).
+"""Read-only direct-harness usage readers for Lens analytics.
 
 Captures body-free token usage from harness-native session records when an agent
 bypasses Nexus Proxy (for example, a legacy-pinned Codex thread running under

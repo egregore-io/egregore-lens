@@ -1,6 +1,6 @@
-// T-1021 (2026-12-05): Owner pressed Stop before the agent answered and his message came back
+// Operator pressed Stop before the agent answered and his message came back
 // later in the wrong place. Nexus now clears that prompt and reports it as a cancelled command
-// whose structured reason is "interrupted" (Gateway queue entry `errorReason`). Owner's call:
+// whose structured reason is "interrupted" (Gateway queue entry `errorReason`). the call:
 // "drop it and mark interrupted". Lens marks exactly those prompts, by client message ID, and
 // nothing else: the same error code or message without the structured reason is not a mark.
 import { afterEach, expect, it, vi } from "vitest";
@@ -12,7 +12,7 @@ import type { NexusQueueCommand } from "./sessionStreamStore";
 import { SESSION_INTERRUPTED_PROMPT_LIMIT, SESSION_QUEUE_COMMAND_LIMIT } from "./sessionStreamStore";
 
 const gateway = "http://127.0.0.1:4100";
-const agentSession = { agentId: "a_s_triage", sessionId: "s_triage" };
+const agentSession = { agentId: "a_s_coordinator", sessionId: "s_coordinator" };
 const instances: NexusUi[] = [];
 afterEach(() => {
   instances.splice(0).forEach((ui) => ui.dispose());
@@ -21,7 +21,7 @@ afterEach(() => {
 function setup() {
   const invoke = vi.fn(async (verb: string, args?: Record<string, unknown>): Promise<unknown> => {
     if (verb === "status") return { configured: true, connected: true, gatewayUrl: gateway, recordingMode: "gateway" };
-    if (verb === "members") return { members: [{ name: "triage", ...agentSession, agent: "claude", presence: "online" }] };
+    if (verb === "members") return { members: [{ name: "coordinator", ...agentSession, agent: "claude", presence: "online" }] };
     if (verb === "threads") return { threads: [] };
     if (verb === "queue_snapshot") return { sessionId: args?.sessionId, commands: [] };
     if (verb === "observe_tail") return { live: true, turnActive: false, events: [] };
@@ -35,7 +35,7 @@ function setup() {
     storage: { get: (_key: string, fallback: unknown) => fallback, set: async () => {} }, fail: vi.fn() } as unknown as PluginContext;
   const ui = new NexusUi(ctx);
   instances.push(ui);
-  const lane = ui.sessionLaneKey("triage", agentSession);
+  const lane = ui.sessionLaneKey("coordinator", agentSession);
   ui.sessionStream.bindRuntimeSession(lane, agentSession.sessionId);
   return { ui, lane };
 }
@@ -43,7 +43,7 @@ function setup() {
 function command(id: string, overrides: Partial<NexusQueueCommand> = {}): NexusQueueCommand {
   return {
     commandId: `cmd-${id}`,
-    clientMessageId: `lens:nexus:triage:${id}`,
+    clientMessageId: `lens:nexus:coordinator:${id}`,
     sessionId: agentSession.sessionId,
     text: `message ${id}`,
     state: "completed",
@@ -73,11 +73,11 @@ function snapshot(ui: NexusUi, lane: string, sequence: number, commands: NexusQu
 function operatorRow(ui: NexusUi, lane: string, id: string, text: string, when: number) {
   ui.sessionStream.apply({
     session: lane, op: "upsert",
-    row: { id: `live-${id}`, messageId: `lens:nexus:triage:${id}`, role: "operator", text, when, settled: true },
+    row: { id: `live-${id}`, messageId: `lens:nexus:coordinator:${id}`, role: "operator", text, when, settled: true },
   });
 }
 
-const rows = (ui: NexusUi) => ui.sessionConversationRows("triage", "Owner", agentSession);
+const rows = (ui: NexusUi) => ui.sessionConversationRows("coordinator", "Principal", agentSession);
 
 it.each([0, 10])("does not mark from an unproved outer snapshot clock %i even with a sequenced cancellation", (outerSequence) => {
   const { ui, lane } = setup();
@@ -192,7 +192,7 @@ it("marks only the operator prompt the Gateway reports as interrupted", () => {
 
   // The chat contract carries it as message metadata for the bubble.
   const contract = buildNexusChatContract({
-    chatPlane: createChatPlaneContract(), mode: "session", target: "triage", operatorName: "Owner",
+    chatPlane: createChatPlaneContract(), mode: "session", target: "coordinator", operatorName: "Principal",
     inFlight: false, onSubmit: async () => undefined, rows: rows(ui),
   });
   const messages = contract.core.transcript.rows.flatMap((row) =>
@@ -228,7 +228,7 @@ it("keeps the mark after the queue trims the cancelled command, and on a later q
   snapshot(ui, lane, 1, [command("a", interruptedFields), ...later]);
   const state = ui.sessionStream.getSnapshot(lane);
   expect(state.queueCommands.has("cmd-a")).toBe(false);
-  expect(state.interruptedPrompts.has("lens:nexus:triage:a")).toBe(true);
+  expect(state.interruptedPrompts.has("lens:nexus:coordinator:a")).toBe(true);
   expect(rows(ui).find((row) => row.body === "stopped early")?.interrupted).toBe(true);
 
   // A live transition to the interrupted state marks too.
@@ -243,15 +243,15 @@ it("keeps the mark after the queue trims the cancelled command, and on a later q
 
 it("marks the saved user_input record of an interrupted prompt when no live row is held", () => {
   const { ui, lane } = setup();
-  const document = { kind: "user_input", data: { clientMessageId: "lens:nexus:triage:h", text: "saved and stopped" } };
-  const id = "nexus-hook:v1:s_triage:7";
+  const document = { kind: "user_input", data: { clientMessageId: "lens:nexus:coordinator:h", text: "saved and stopped" } };
+  const id = "nexus-hook:v1:s_coordinator:7";
   ui.sessionStream.apply({
     session: lane, op: "upsert",
     row: {
       id, occurrenceId: id, messageId: null, role: "evidence", when: 5, tool: null, text: "Saved evidence · user_input",
       evidence: {
-        binding: { gateway, ...agentSession }, recordingId: "rec-triage",
-        nativeVersion: { fileIdentity: "file-triage", branchId: "main", revision: 7 },
+        binding: { gateway, ...agentSession }, recordingId: "rec-coordinator",
+        nativeVersion: { fileIdentity: "file-coordinator", branchId: "main", revision: 7 },
         kind: "user_input", label: "agent hook observation; Core storage and outcome not inferred",
         entry: { revision: 7, ordinal: 0, branch_id: "main", record: {
           schema: "nexus.recording.hook.v1", kind: "nexus.recording.hook.v1", record_id: "hook_7",
@@ -290,13 +290,13 @@ it("does not mark from a snapshot whose caller correlation is not current", () =
 
 it("a replacement viewer replaying the same saved input gets no mark until its own owned evidence", () => {
   const { ui, lane } = setup();
-  const document = { kind: "user_input", data: { clientMessageId: "lens:nexus:triage:r", text: "replayed and stopped" } };
+  const document = { kind: "user_input", data: { clientMessageId: "lens:nexus:coordinator:r", text: "replayed and stopped" } };
   const savedRow = {
-    id: "nexus-hook:v1:s_triage:9", occurrenceId: "nexus-hook:v1:s_triage:9", messageId: null, role: "evidence", when: 5,
+    id: "nexus-hook:v1:s_coordinator:9", occurrenceId: "nexus-hook:v1:s_coordinator:9", messageId: null, role: "evidence", when: 5,
     tool: null, text: "Saved evidence · user_input",
     evidence: {
-      binding: { gateway, ...agentSession }, recordingId: "rec-triage",
-      nativeVersion: { fileIdentity: "file-triage", branchId: "main", revision: 9 },
+      binding: { gateway, ...agentSession }, recordingId: "rec-coordinator",
+      nativeVersion: { fileIdentity: "file-coordinator", branchId: "main", revision: 9 },
       kind: "user_input", label: "agent hook observation; Core storage and outcome not inferred",
       entry: { revision: 9, ordinal: 0, branch_id: "main", record: {
         schema: "nexus.recording.hook.v1", kind: "nexus.recording.hook.v1", record_id: "hook_9",

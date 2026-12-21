@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// No-timer fix (Lens half) and T-479: requests may arrive untimed (deadlineMs/deadlineAtMs absent
+// No-timer fix (Lens half) and requests may arrive untimed (deadlineMs/deadlineAtMs absent
 // or null); Lens keeps them answerable with no countdown. Question cards offer a write-in.
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";

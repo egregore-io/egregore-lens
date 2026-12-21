@@ -76,6 +76,7 @@ export function createActionBoardProjectIntegration(): ProjectIntegrationContrib
       subscribe: subscribeActionBoardItems,
       refresh: refreshActionBoardItems,
       readStatus: readActionBoardReadStatus,
+      pushedNeedsBadge: true,
     },
     ticketReview: {
       Description: TaskDescription,
@@ -206,7 +207,7 @@ export function ActionBoardProjectIntegrationView({
     );
   };
 
-  // The widget is a list only (Owner 2026-11-25, v4 screen 17): no Board or
+  // The widget is a list only (revision 4 screen 17): no Board or
   // Calendar switch (the tab has them, one click away). A click opens the
   // ticket in the right rail (Ctrl or middle click: the pop-up), and the
   // ticket is the panel's selection for the host, so "Go to Action Board"

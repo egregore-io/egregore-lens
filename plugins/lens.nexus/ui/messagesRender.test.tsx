@@ -14,8 +14,8 @@ vi.mock("@/stores/ai/providers", () => ({
 
 const GATEWAY = "http://127.0.0.1:4100";
 const AUTHORITY: NexusSessionLaneAuthority = {
-  agentId: "a_triage",
-  sessionId: "s_triage",
+  agentId: "a_planner",
+  sessionId: "s_planner",
 };
 
 function savedUserInput(revision: number, clientMessageId: string, text: string) {
@@ -31,7 +31,7 @@ function savedUserInput(revision: number, clientMessageId: string, text: string)
     text: `Saved evidence · user_input\n${JSON.stringify({ document })}`,
     evidence: {
       binding: { gateway: GATEWAY, ...AUTHORITY },
-      recordingId: "rec-triage",
+      recordingId: "rec-planner",
       nativeVersion: {
         fileIdentity: "root-1",
         branchId: "main",
@@ -104,13 +104,13 @@ describe("cursor_reset catch-up, transient hydrate recovery, reveal refresh, out
           writeAuthenticated: true,
           gatewayUrl: GATEWAY,
           recordingMode: "gateway",
-          localOperatorName: "Owner",
+          localOperatorName: "Supervisor",
           localOperatorProject: "egregore",
         };
       }
       if (verb === "members") {
         return {
-          members: [{ name: "triage", ...AUTHORITY, agent: "claude", presence: "online" }],
+          members: [{ name: "planner", ...AUTHORITY, agent: "claude", presence: "online" }],
         };
       }
       if (verb === "threads") return { threads: [] };
@@ -152,15 +152,15 @@ describe("cursor_reset catch-up, transient hydrate recovery, reveal refresh, out
   it("triggers saved history catch-up immediately on cursor_reset to heal missed live ranges", async () => {
     const { ui, emit, historyReads, setSavedEvents } = setupHarness();
     await ui.store.refresh();
-    const release = ui.retainSessionObserver("triage", AUTHORITY.sessionId, AUTHORITY);
-    await ui.bootstrapSession("triage", AUTHORITY.sessionId, true, AUTHORITY);
+    const release = ui.retainSessionObserver("planner", AUTHORITY.sessionId, AUTHORITY);
+    await ui.bootstrapSession("planner", AUTHORITY.sessionId, true, AUTHORITY);
     expect(historyReads()).toHaveLength(1);
 
     setSavedEvents([
-      savedUserInput(14039, "lens:nexus:triage:mxn5lqz4:lvn7aa0v", "My messages don't render. Sometimes."),
+      savedUserInput(14039, "lens:nexus:planner:mxn5lqz4:lvn7aa0v", "My messages don't render. Sometimes."),
     ]);
     emit({
-      session: "triage",
+      session: "planner",
       gateway: GATEWAY,
       agentId: AUTHORITY.agentId,
       runtimeSessionId: AUTHORITY.sessionId,
@@ -169,7 +169,7 @@ describe("cursor_reset catch-up, transient hydrate recovery, reveal refresh, out
     await vi.advanceTimersByTimeAsync(20);
 
     expect(historyReads()).toHaveLength(2);
-    const rows = ui.sessionConversationRows("triage", "Owner", AUTHORITY);
+    const rows = ui.sessionConversationRows("planner", "Supervisor", AUTHORITY);
     expect(rows.some((r) => r.mine && r.body.includes("My messages don't render. Sometimes."))).toBe(true);
     release();
   });
@@ -177,13 +177,13 @@ describe("cursor_reset catch-up, transient hydrate recovery, reveal refresh, out
   it("recovers automatically after a transient hydrate error instead of wedging future pushes", async () => {
     const { ui, emit, fail, historyReads, setSavedEvents, setHistoryImpl } = setupHarness();
     await ui.store.refresh();
-    const release = ui.retainSessionObserver("triage", AUTHORITY.sessionId, AUTHORITY);
+    const release = ui.retainSessionObserver("planner", AUTHORITY.sessionId, AUTHORITY);
 
     setHistoryImpl(async () => {
       throw new Error("HTTP 503 Service Unavailable");
     });
     emit({
-      session: "triage",
+      session: "planner",
       gateway: GATEWAY,
       agentId: AUTHORITY.agentId,
       runtimeSessionId: AUTHORITY.sessionId,
@@ -196,7 +196,7 @@ describe("cursor_reset catch-up, transient hydrate recovery, reveal refresh, out
 
     // During 2s transient backoff, duplicate pushes don't hot-loop.
     emit({
-      session: "triage",
+      session: "planner",
       gateway: GATEWAY,
       agentId: AUTHORITY.agentId,
       runtimeSessionId: AUTHORITY.sessionId,
@@ -219,11 +219,11 @@ describe("cursor_reset catch-up, transient hydrate recovery, reveal refresh, out
     }));
     await vi.advanceTimersByTimeAsync(2_100);
     expect(historyReads()).toHaveLength(2);
-    const recoveredRows = ui.sessionConversationRows("triage", "Owner", AUTHORITY);
+    const recoveredRows = ui.sessionConversationRows("planner", "Supervisor", AUTHORITY);
     expect(recoveredRows.some((r) => r.mine && r.body === "Recovered after 503")).toBe(true);
 
     emit({
-      session: "triage",
+      session: "planner",
       gateway: GATEWAY,
       agentId: AUTHORITY.agentId,
       runtimeSessionId: AUTHORITY.sessionId,
@@ -233,7 +233,7 @@ describe("cursor_reset catch-up, transient hydrate recovery, reveal refresh, out
     await vi.advanceTimersByTimeAsync(20);
 
     expect(historyReads()).toHaveLength(3);
-    const rows = ui.sessionConversationRows("triage", "Owner", AUTHORITY);
+    const rows = ui.sessionConversationRows("planner", "Supervisor", AUTHORITY);
     expect(rows.some((r) => r.mine && r.body === "Recovered after 503")).toBe(true);
     release();
   });
@@ -241,28 +241,28 @@ describe("cursor_reset catch-up, transient hydrate recovery, reveal refresh, out
   it("refreshes a kept-mounted session lane when revealed via refreshSessionOnReveal", async () => {
     const { ui, historyReads, setSavedEvents } = setupHarness();
     await ui.store.refresh();
-    const release = ui.retainSessionObserver("triage", AUTHORITY.sessionId, AUTHORITY);
-    await ui.bootstrapSession("triage", AUTHORITY.sessionId, true, AUTHORITY);
+    const release = ui.retainSessionObserver("planner", AUTHORITY.sessionId, AUTHORITY);
+    await ui.bootstrapSession("planner", AUTHORITY.sessionId, true, AUTHORITY);
     expect(historyReads()).toHaveLength(1);
 
     setSavedEvents([savedUserInput(20, "cm-hidden", "Arrived while hidden")]);
-    ui.refreshSessionOnReveal("triage", AUTHORITY);
+    ui.refreshSessionOnReveal("planner", AUTHORITY);
     await vi.advanceTimersByTimeAsync(20);
 
     expect(historyReads()).toHaveLength(2);
-    const rows = ui.sessionConversationRows("triage", "Owner", AUTHORITY);
+    const rows = ui.sessionConversationRows("planner", "Supervisor", AUTHORITY);
     expect(rows.some((r) => r.mine && r.body === "Arrived while hidden")).toBe(true);
     release();
   });
 
   it("never splices an outgoing bubble above replayed live rows with newer reconnect timestamps", () => {
     const outgoing = new SessionOutgoingRows();
-    const lane = "local|triage";
+    const lane = "local|planner";
     const oldRow: NexusConversationRow = {
       key: "live-old-1",
-      author: "triage",
+      author: "planner",
       authorKind: "claude",
-      sessionId: "s_triage",
+      sessionId: "s_planner",
       mine: false,
       body: "Earlier reply",
       when: 1000,
@@ -279,7 +279,7 @@ describe("cursor_reset catch-up, transient hydrate recovery, reveal refresh, out
       canonical: [oldRow],
       isCurrent: () => true,
     });
-    // T-1513: while still "sending", lives in pendingAuxMessages, not transcript.
+    // while still "sending", lives in pendingAuxMessages, not transcript.
     expect(outgoing.pendingAuxMessages(lane).map((r) => r.clientMessageId)).toEqual(["cm-sent-1"]);
     expect(outgoing.pendingAuxMessages(lane)[0]?.dismissible).toBe(false);
     outgoing.confirmTier(lane, "cm-sent-1", "hook");
@@ -288,9 +288,9 @@ describe("cursor_reset catch-up, transient hydrate recovery, reveal refresh, out
     // when = 9000 (> local.when = 2000) and rotated keys/markers that no longer match anchors.
     const replayed: NexusConversationRow[] = Array.from({ length: 20 }, (_, i) => ({
       key: `replayed-${i}`,
-      author: "triage",
+      author: "planner",
       authorKind: "claude",
-      sessionId: "s_triage",
+      sessionId: "s_planner",
       mine: false,
       body: `Replayed ${i}`,
       when: 9000 + i,
@@ -298,7 +298,7 @@ describe("cursor_reset catch-up, transient hydrate recovery, reveal refresh, out
     }));
 
     // 1. Before canonical echo arrives: must stay at the tail, NEVER spliced at index 0.
-    const beforeEcho = outgoing.project(lane, replayed, "Owner");
+    const beforeEcho = outgoing.project(lane, replayed, "Supervisor");
     expect(beforeEcho.at(-1)?.clientMessageId).toBe("cm-sent-1");
     expect(beforeEcho.at(-1)?.body).toBe("My sent message");
 
@@ -307,9 +307,9 @@ describe("cursor_reset catch-up, transient hydrate recovery, reveal refresh, out
       ...replayed.slice(0, 18),
       {
         key: "echo-row",
-        author: "Owner",
+        author: "Supervisor",
         authorKind: "human",
-        sessionId: "s_triage",
+        sessionId: "s_planner",
         mine: true,
         body: "My sent message",
         when: 9500,
@@ -317,22 +317,22 @@ describe("cursor_reset catch-up, transient hydrate recovery, reveal refresh, out
       },
       ...replayed.slice(18),
     ];
-    const projectedWithEcho = outgoing.project(lane, withEcho, "Owner");
+    const projectedWithEcho = outgoing.project(lane, withEcho, "Supervisor");
     expect(projectedWithEcho[18]?.clientMessageId).toBe("cm-sent-1");
     expect(projectedWithEcho.filter((r) => r.clientMessageId === "cm-sent-1")).toHaveLength(1);
   });
 
   it("does not withhold a canonical user row when sessionOutgoing was cleared and queue tray does not show it", async () => {
     const { ui, setSavedEvents } = setupHarness();
-    const cid = "lens:nexus:triage:mxn5lqz4:claimed01";
+    const cid = "lens:nexus:planner:mxn5lqz4:claimed01";
     setSavedEvents([savedUserInput(30, cid, "Visible even without outgoing row")]);
     await ui.store.refresh();
 
     // Simulate a claimed command where sessionOutgoing was wiped (e.g. clearKeptSessions / other device)
     // and queueProjection no longer shows a tray item because the transcript already has the input.
-    const key = ui.sessionLaneKey("triage", AUTHORITY);
+    const key = ui.sessionLaneKey("planner", AUTHORITY);
     ui.sessionStream.apply({
-      session: "triage",
+      session: "planner",
       laneKey: key,
       runtimeSessionId: AUTHORITY.sessionId,
       op: "queue_transition",
@@ -353,7 +353,7 @@ describe("cursor_reset catch-up, transient hydrate recovery, reveal refresh, out
     const Conversation = makeConversation(ui);
     render(
       <Conversation
-        params={{ mode: "session", target: "triage", ...AUTHORITY }}
+        params={{ mode: "session", target: "planner", ...AUTHORITY }}
         active
         close={() => {}}
         updateParams={() => {}}
@@ -369,12 +369,12 @@ describe("cursor_reset catch-up, transient hydrate recovery, reveal refresh, out
 
   it("places an echoed outgoing message at its canonical position instead of yanking it back to a stale pre-turn anchor", () => {
     const outgoing = new SessionOutgoingRows();
-    const lane = "local|Timber";
+    const lane = "local|Drafter";
     const runningTool: NexusConversationRow = {
       key: "tool-1",
-      author: "Timber",
+      author: "Drafter",
       authorKind: "codex",
-      sessionId: "s_timber",
+      sessionId: "s_drafter",
       mine: false,
       body: "",
       when: 1000,
@@ -386,7 +386,7 @@ describe("cursor_reset catch-up, transient hydrate recovery, reveal refresh, out
       clientMessageId: "cm-queued-1",
       gateway: GATEWAY,
       agentId: AUTHORITY.agentId,
-      sessionId: "s_timber",
+      sessionId: "s_drafter",
       text: "Follow-up after turn",
       canonical: [runningTool],
       isCurrent: () => true,
@@ -398,9 +398,9 @@ describe("cursor_reset catch-up, transient hydrate recovery, reveal refresh, out
     // yank the echoed message back above `turnReply`.
     const turnReply: NexusConversationRow = {
       key: "reply-1",
-      author: "Timber",
+      author: "Drafter",
       authorKind: "codex",
-      sessionId: "s_timber",
+      sessionId: "s_drafter",
       mine: false,
       body: "Turn finished",
       when: 3000,
@@ -408,26 +408,26 @@ describe("cursor_reset catch-up, transient hydrate recovery, reveal refresh, out
     };
     const echoedUser: NexusConversationRow = {
       key: "echo-1",
-      author: "Owner",
+      author: "Supervisor",
       authorKind: "human",
-      sessionId: "s_timber",
+      sessionId: "s_drafter",
       mine: true,
       body: "Follow-up after turn",
       when: 4000,
       clientMessageId: "cm-queued-1",
     };
-    const projected = outgoing.project(lane, [runningTool, turnReply, echoedUser], "Owner");
+    const projected = outgoing.project(lane, [runningTool, turnReply, echoedUser], "Supervisor");
     expect(projected.map((r) => r.key)).toEqual(["tool-1", "reply-1", "outgoing:cm-queued-1"]);
   });
 
   it("suppresses the local Sent transcript bubble while the same message is actively shown in the queue tray", () => {
     const outgoing = new SessionOutgoingRows();
-    const lane = "local|Timber";
+    const lane = "local|Drafter";
     const prior: NexusConversationRow = {
       key: "reply-0",
-      author: "Timber",
+      author: "Drafter",
       authorKind: "codex",
-      sessionId: "s_timber",
+      sessionId: "s_drafter",
       mine: false,
       body: "Working",
       when: 1000,
@@ -439,12 +439,12 @@ describe("cursor_reset catch-up, transient hydrate recovery, reveal refresh, out
       clientMessageId: "cm-tray-1",
       gateway: GATEWAY,
       agentId: AUTHORITY.agentId,
-      sessionId: "s_timber",
+      sessionId: "s_drafter",
       text: "Queued follow-up",
       canonical: [prior],
       isCurrent: () => true,
     });
-    // T-1513: while "sending", lives in aux bar only; once confirmed "sent",
+    // while "sending", lives in aux bar only; once confirmed "sent",
     // queue-tray suppression still hides the transcript bubble until dequeued.
     expect(outgoing.pendingAuxMessages(lane).map((r) => r.clientMessageId)).toEqual(["cm-tray-1"]);
     outgoing.confirmTier(lane, "cm-tray-1", "hook");
@@ -452,7 +452,7 @@ describe("cursor_reset catch-up, transient hydrate recovery, reveal refresh, out
     const whileQueued = outgoing.project(
       lane,
       [prior],
-      "Owner",
+      "Supervisor",
       undefined,
       new Set(["cm-tray-1"]),
     );
@@ -461,7 +461,7 @@ describe("cursor_reset catch-up, transient hydrate recovery, reveal refresh, out
     const afterDequeued = outgoing.project(
       lane,
       [prior],
-      "Owner",
+      "Supervisor",
       undefined,
       new Set(),
     );
@@ -470,12 +470,12 @@ describe("cursor_reset catch-up, transient hydrate recovery, reveal refresh, out
 
   it("never dumps older delivered outgoing messages at the bottom when they scroll out of the live window on chat switch", () => {
     const outgoing = new SessionOutgoingRows();
-    const lane = "local|Timber";
+    const lane = "local|Drafter";
     const oldAnchor: NexusConversationRow = {
       key: "old-reply-1153",
-      author: "Timber",
+      author: "Drafter",
       authorKind: "codex",
-      sessionId: "s_timber",
+      sessionId: "s_drafter",
       mine: false,
       body: "Reply at 11:53",
       when: 1000,
@@ -487,28 +487,28 @@ describe("cursor_reset catch-up, transient hydrate recovery, reveal refresh, out
       clientMessageId: "cm-old-1",
       gateway: GATEWAY,
       agentId: AUTHORITY.agentId,
-      sessionId: "s_timber",
-      text: "alright timber what do you know about the rail",
+      sessionId: "s_drafter",
+      text: "alright drafter what do you know about the rail",
       canonical: [oldAnchor],
       isCurrent: () => true,
     });
-    outgoing.confirmRecorded(lane, "cm-old-1", "alright timber what do you know about the rail");
+    outgoing.confirmRecorded(lane, "cm-old-1", "alright drafter what do you know about the rail");
 
     // Later (e.g. after switching chats), the bounded live window only holds
     // newer rows from 12:30; neither `old-reply-1153` nor `cm-old-1` is in it.
     const newerWindow: NexusConversationRow[] = [
       {
         key: "new-reply-1230",
-        author: "Timber",
+        author: "Drafter",
         authorKind: "codex",
-        sessionId: "s_timber",
+        sessionId: "s_drafter",
         mine: false,
         body: "Latest reply at 12:30",
         when: 9000,
         messageId: "m-new-1230",
       },
     ];
-    const projected = outgoing.project(lane, newerWindow, "Owner");
+    const projected = outgoing.project(lane, newerWindow, "Supervisor");
     expect(projected.map((r) => r.key)).toEqual(["new-reply-1230"]);
   });
 });

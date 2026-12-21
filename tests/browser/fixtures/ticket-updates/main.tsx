@@ -28,7 +28,7 @@ const openTicket: ActionItem = {
   status: "in_review",
   priority: "urgent",
   labels: ["type:bug"],
-  assignee: { type: "profile", id: "prism" },
+  assignee: { type: "profile", id: "proctor" },
   project: "Nexus",
   egregoreProjectId: "p1",
   createdAt: now - 86_400_000,
@@ -68,7 +68,7 @@ const closedRowTicket: ActionItem = {
   status: "done",
   priority: "high",
   labels: ["type:bug"],
-  assignee: { type: "profile", id: "discussion" },
+  assignee: { type: "profile", id: "moderator" },
   egregoreProjectId: "p1",
   createdAt: now - 86_400_000,
   updatedAt: now - 180_000,
@@ -76,7 +76,7 @@ const closedRowTicket: ActionItem = {
     id: "u-closed-1",
     kind: "shipped",
     body: "Merged clean on main",
-    author: "discussion",
+    author: "moderator",
     auto: false,
     createdAt: now - 180_000,
   },
@@ -92,7 +92,7 @@ const boardCardTicket: ActionItem = {
   status: "in_review",
   priority: "medium",
   labels: ["type:feature"],
-  assignee: { type: "profile", id: "prism" },
+  assignee: { type: "profile", id: "proctor" },
   egregoreProjectId: "p1",
   createdAt: now - 86_400_000,
   updatedAt: now - 300_000,
@@ -100,7 +100,7 @@ const boardCardTicket: ActionItem = {
     id: "u-card-1",
     kind: "held",
     body: "Two regressions found in review",
-    author: "prism",
+    author: "proctor",
     auto: false,
     createdAt: now - 300_000,
   },
@@ -123,14 +123,14 @@ async function seedUpdates() {
     item_id: "t156",
     kind: "note",
     body: "Initial trace captured on live daemon",
-    author: "coordinator",
+    author: "translator",
     source: "cli",
   });
   await actionItems.addUpdate({
     item_id: "t156",
     kind: "passed",
     body: "Round 1 unit suite green",
-    author: "prism",
+    author: "proctor",
     source: "cli",
   });
   await actionItems.addUpdate({
@@ -141,7 +141,7 @@ async function seedUpdates() {
       "Wake timer resets on window focus",
       "Retry queue drops third pending message",
     ],
-    author: "prism",
+    author: "proctor",
     source: "cli",
   });
   // Trigger real auto status_change entry via updateActionItem
@@ -150,8 +150,8 @@ async function seedUpdates() {
   await actionItems.addUpdate({
     item_id: "t156",
     kind: "sent_to_review",
-    body: "Round 2 sent to prism",
-    author: "discussion",
+    body: "Round 2 sent to proctor",
+    author: "moderator",
     source: "cli",
   });
 }

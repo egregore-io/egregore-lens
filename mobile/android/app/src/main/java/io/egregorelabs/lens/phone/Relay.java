@@ -43,7 +43,7 @@ final class Relay {
         return address.matches() ? new Relay(address.group(1)) : null;
     }
 
-    /** Only the signed Nexus v1 enrollment shape fills a node from a QR.
+    /** Only the signed Nexus revision 1 enrollment shape fills a node from a QR.
      * Its included public key is not a trust anchor: this checks consistency,
      * never authenticates, and never takes a redirect from the payload. */
     static Relay pairing(String raw) {

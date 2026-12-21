@@ -208,7 +208,7 @@ export async function runOperatorCodeBlock({
   language: TerminalRunLanguage;
   cwd?: string;
   sessionKey: string;
-  /** The session Shell tab's name ("Timber · Shell"). */
+  /** The session Shell tab's name ("Sender · Shell"). */
   title?: string;
   focus: ReturnType<typeof captureOperatorShellFocus>;
   isCurrent(): boolean;

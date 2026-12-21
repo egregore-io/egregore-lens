@@ -145,7 +145,7 @@ def _format_gateway_history_error(
 
 
 def _safe_label(value: Any) -> str:
-    """Format an untrusted scalar token safely for diagnostic error messages (T-1679)."""
+    """Format an untrusted scalar token safely for diagnostic error messages."""
     if value is None:
         return "null"
     text = str(value)

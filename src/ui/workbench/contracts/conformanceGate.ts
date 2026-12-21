@@ -54,7 +54,7 @@ export const EXEMPT_REDUCER_STRUCTURAL: NavProvenance = {
   [NAV_BRAND]: true,
 };
 
-/** A tab opened into a work-area pane (T-910). The layout announces the
+/** A tab opened into a work-area pane. The layout announces the
  * main focus change, and navigation records it (reconcile), so history
  * still follows main. */
 export const EXEMPT_PANE_TAB_OPEN: NavProvenance = {
@@ -121,7 +121,7 @@ export function assertSurfaceDeclaresHeaderInset(
  * header items and right-zone controls are drawn by the ONE surface frame in
  * EVERY placement (main tile, split pane, right-rail tab, overlay, window),
  * so they are no longer refused outside main (the former "occupies main"
- * refusal is lifted, 2026-11-25). What stays refused is a seat that is not a
+ * refusal is lifted). What stays refused is a seat that is not a
  * component: the frame cannot draw it anywhere.
  */
 export function assertSurfaceHeaderControlsDrawable(

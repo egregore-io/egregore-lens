@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Mounted regression for T-600 rail writer settlement (real useProjectRuntimeLinkState,
+// Mounted regression for rail writer settlement (real useProjectRuntimeLinkState,
 // real useProjectRailAgentsChannels, real useProjectRuntimeLinkActions):
 // - A successful link or unlink while the rail stays open settles as `committed`
 //   even when its own post-write IPC read-back remains pending (data freshness

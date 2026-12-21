@@ -63,7 +63,7 @@ describe("Iteration 4: Queue band, Working strip, unified Needs You + health (A-
       {
         rowId: "r1",
         messageId: "m_1",
-        author: "Timber",
+        author: "Tech",
         authorKind: "agent",
         excerpt: "Ready to keep the subagent cap at 16",
         timestamp: Date.now() - 30_000,
@@ -72,7 +72,7 @@ describe("Iteration 4: Queue band, Working strip, unified Needs You + health (A-
     );
 
     const contract = createChatPlaneContract().buildConversation({
-      identity: { chatId: "session:timber", scope: "primary", agentId: "Timber", sessionId: "s_timber" },
+      identity: { chatId: "session:tech", scope: "primary", agentId: "Tech", sessionId: "s_tech" },
       transcript: { rows: [], messages: [] },
       composer: {
         inFlight: true,
@@ -116,14 +116,14 @@ describe("Iteration 4: Queue band, Working strip, unified Needs You + health (A-
 
     expect(screen.getByText("2 queued")).toBeTruthy();
     expect(screen.getByText("Keep the cap at 16 for now.")).toBeTruthy();
-    expect(screen.getByText(/↩ Theo/)).toBeTruthy();
+    expect(screen.getByText(/↩ Tech/)).toBeTruthy();
     const sendNowBtn = screen.getByRole("button", { name: "Send queued now" });
     expect(sendNowBtn.textContent).toBe("Send now");
     fireEvent.click(sendNowBtn);
     expect(sendQueuedNow).toHaveBeenCalledTimes(1);
 
     // Working strip stays visible right underneath the queue band; the one
-    // Stop sits beside Send (T-963, T-969).
+    // Stop sits beside Send.
     expect(screen.getByTestId("auxbar-working-strip")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Stop" }));
     expect(stop).toHaveBeenCalledTimes(1);
@@ -132,20 +132,20 @@ describe("Iteration 4: Queue band, Working strip, unified Needs You + health (A-
   it("folds actionable agent health alerts by durable agentId + Gateway and never fabricates recovery from absence", () => {
     let alerts: AgentHealthAlert[] = [
       {
-        key: "health:quartz:unreachable",
+        key: "health:scribe:unreachable",
         kind: "unreachable",
-        title: "quartz stopped responding",
-        agent: { name: "quartz", harnessLabel: "Codex" },
-        runtimeLink: { kind: "nexus-agent", source: "https://gateway.example", targetId: "a_quartz" },
+        title: "scribe stopped responding",
+        agent: { name: "scribe", harnessLabel: "Codex" },
+        runtimeLink: { kind: "nexus-agent", source: "https://gateway.example", targetId: "a_scribe" },
         sinceMs: Date.now() - 60_000,
         open: vi.fn(),
       },
       {
         key: "health:other-gw:unreachable",
         kind: "unreachable",
-        title: "other-gw quartz stopped responding",
-        agent: { name: "quartz", harnessLabel: "Codex" },
-        runtimeLink: { kind: "nexus-agent", source: "https://other.example", targetId: "a_quartz" },
+        title: "other-gw scribe stopped responding",
+        agent: { name: "scribe", harnessLabel: "Codex" },
+        runtimeLink: { kind: "nexus-agent", source: "https://other.example", targetId: "a_scribe" },
         sinceMs: Date.now() - 90_000,
         open: vi.fn(),
       },
@@ -160,13 +160,13 @@ describe("Iteration 4: Queue band, Working strip, unified Needs You + health (A-
     });
 
     try {
-      const sourceKey = "https://gateway.example#1#session:a_quartz/s_quartz";
+      const sourceKey = "https://gateway.example#1#session:a_scribe/s_scribe";
       const contract = createChatPlaneContract().buildConversation({
         identity: {
-          chatId: "session:quartz",
+          chatId: "session:scribe",
           scope: "primary",
-          agentId: "a_quartz",
-          sessionId: "s_quartz",
+          agentId: "a_scribe",
+          sessionId: "s_scribe",
           sourceKey,
           sourceKeyNow: () => sourceKey,
         },
@@ -179,8 +179,8 @@ describe("Iteration 4: Queue band, Working strip, unified Needs You + health (A-
                 id: "req_1",
                 key: "req_1",
                 purpose: "tool_approval",
-                targetId: "s_quartz",
-                sessionId: "s_quartz",
+                targetId: "s_scribe",
+                sessionId: "s_scribe",
                 audience: "operator",
                 allowedActions: ["approve", "deny"],
                 instructions: "Approve running npm test",
@@ -205,13 +205,13 @@ describe("Iteration 4: Queue band, Working strip, unified Needs You + health (A-
       expect(screen.getByText("1/2")).toBeTruthy();
       fireEvent.click(screen.getByRole("button", { name: "Next request" }));
       expect(screen.getByTestId("auxbar-health-alert")).toBeTruthy();
-      expect(screen.getByText("quartz stopped responding")).toBeTruthy();
-      expect(screen.queryByText("other-gw quartz stopped responding")).toBeNull();
+      expect(screen.getByText("scribe stopped responding")).toBeTruthy();
+      expect(screen.queryByText("other-gw scribe stopped responding")).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "Open" }));
       expect(alerts[0]!.open).toHaveBeenCalledTimes(1);
 
       // Clearing the health alert (e.g. source retirement/disconnection) removes it
-      // cleanly without falsely announcing "quartz is back" from absence alone.
+      // cleanly without falsely announcing "guest is back" from absence alone.
       alerts = [];
       act(() => {
         for (const fn of listeners) fn();
@@ -276,9 +276,9 @@ describe("Iteration 4: Session Brief 3-tile KPI grid, Live turn card, Artifacts 
     const onCompact = vi.fn();
     const contract: SessionBriefContract = {
       hero: {
-        name: "Timber",
+        name: "Tech",
         role: "Reviewer",
-        avatar: { kind: "identicon", seed: "Timber" },
+        avatar: { kind: "identicon", seed: "Tech" },
         status: { state: "running", label: "working" },
         provenance: { id: "claude", logo: { kind: "text", value: "CL" }, title: "Claude" },
       },

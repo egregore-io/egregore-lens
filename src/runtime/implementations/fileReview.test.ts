@@ -38,7 +38,7 @@ it("uses the version and thread selected by the Files review for every wire comm
   await review.suggestionCreate({
     path,
     threadId: thread,
-    author: "Beacon",
+    author: "Builder",
     summary: "Fix typo",
     kind: "text_replace",
     page: 1,
@@ -80,7 +80,7 @@ it("uses the version and thread selected by the Files review for every wire comm
       {
         path,
         thread_id: thread,
-        author: "Beacon",
+        author: "Builder",
         summary: "Fix typo",
         kind: "text_replace",
         page: 1,

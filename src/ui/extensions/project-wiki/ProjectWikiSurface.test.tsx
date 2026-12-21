@@ -195,7 +195,7 @@ const openComment: ProjectPlanComment = {
   quote_offset: 0,
   anchor: "selection:0",
   body: "Please clarify this.",
-  author: { type: "user", id: "owner" },
+  author: { type: "user", id: "host" },
   created_at: 1,
   updated_at: 2,
   round: 1,
@@ -359,7 +359,7 @@ describe("ProjectWikiSurface silent-failure surfacing", () => {
     expect(await screen.findByRole("button", { name: /Roadmap/ })).toBeTruthy();
   });
 
-  // Orbit's shot review (iteration 6): on the page shell the byline replaces the old
+  // Author's shot review (iteration 6): on the page shell the byline replaces the old
   // header chips, the progress chip, the other-keys row and the folded outline.
   it("draws the header's links under the byline, without the old chips or outline row", async () => {
     const nerve = { ...summary, slug: "01-nerve-center", title: "Phase 1 — Nerve Center" };
@@ -407,21 +407,21 @@ describe("ProjectWikiSurface silent-failure surfacing", () => {
   it("makes tickets and paths live: in the related line and in the text", async () => {
     readProjectDocMock.mockResolvedValue({
       ...doc,
-      related: ["T-119", "/home/owner/notes/recap.md", "roadmap"],
-      body: "Follows T-24 and `/home/owner/src/app.ts`; see TR-3 later.",
+      related: ["T-119", "/home/operator/notes/recap.md", "roadmap"],
+      body: "Follows T-24 and `/home/operator/src/app.ts`; see TR-3 later.",
     });
     renderDocument();
 
     await screen.findByRole("heading", { name: "Roadmap" });
     fireEvent.click(screen.getByRole("button", { name: "T-119" }));
     expect(openTaskTabMock).toHaveBeenCalledWith("T-119");
-    expect(screen.getByTestId("path-link").getAttribute("href")).toBe("/home/owner/notes/recap.md");
+    expect(screen.getByTestId("path-link").getAttribute("href")).toBe("/home/operator/notes/recap.md");
     // A related document opens in its own tab.
     fireEvent.click(within(screen.getByTitle("related: roadmap")).getByRole("button", { name: "Roadmap" }));
     expect(openSurfaceMock).toHaveBeenCalledWith(roadmapTab);
     // The renderer gets the source as written and links references on its
     // parsed tree, a path code span too in a document.
-    expect(screen.getByTestId("markdown").textContent).toBe("Follows T-24 and `/home/owner/src/app.ts`; see TR-3 later.");
+    expect(screen.getByTestId("markdown").textContent).toBe("Follows T-24 and `/home/operator/src/app.ts`; see TR-3 later.");
     expect(screen.getByTestId("markdown").getAttribute("data-paths-in-code")).toBe("true");
   });
 

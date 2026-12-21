@@ -375,7 +375,7 @@ describe("ProjectNeedsYouPanel", () => {
         await once?.();
         return { ok: true };
       });
-      // T-981 (Owner 12-10): the sender reports who Nexus accepted it for.
+      // the sender reports who Nexus accepted it for.
       const { given } = actionable(answer, sender({
         send: vi.fn(async (_text: string): Promise<Sent> => ({ ok: true, threadRef: "D-3/TH-1", sentTo: ["triage"] })),
       }));
@@ -385,11 +385,11 @@ describe("ProjectNeedsYouPanel", () => {
       expect(document.activeElement).toBe(box);
       fireEvent.change(box, { target: { value: "Why not Friday?" } });
       fireEvent.click(screen.getByRole("button", { name: "Ask triage, keep open" }));
-      // T-981 r2.1: each recipient Nexus accepted shows as an avatar chip ("@triage").
+      // each recipient Nexus accepted shows as an avatar chip ("@manager").
       const sentLine = await screen.findByText((_, element) =>
         Boolean(element?.matches(".lens-decision-status") && element.textContent === "Sent to @triage (D-3/TH-1). The decision stays open."));
       expect([...sentLine.querySelectorAll("[data-recipient]")].map((chip) => chip.textContent)).toEqual(["@triage"]);
-      // No click key: the send resolves who it goes to from live data (T-981, Owner 12-10).
+      // No click key: the send resolves who it goes to from live data.
       expect(given!.send).toHaveBeenCalledWith("Why not Friday?");
       expect(answer).not.toHaveBeenCalled();
       // After the send: Approve again, the box hidden, nothing picked.
@@ -477,7 +477,7 @@ describe("ProjectNeedsYouPanel", () => {
       expect(screen.getByRole("button", {name:"Retry decision notification"})).toBeTruthy();
     });
 
-    // Owner 12-10: no sticky membership, so the card never says an agent is added to the
+    //: no sticky membership, so the card never says an agent is added to the
     // thread; it says who this answer reaches (the decision's owner), or why nobody.
     it("says who a recorded answer reaches without any adds-to-thread wording, and why there is nobody to send to", () => {
       const view = actionable(vi.fn<Answer>(async (_d, _a, once) => {
@@ -488,7 +488,7 @@ describe("ProjectNeedsYouPanel", () => {
       expect(screen.queryByText(/will be added to this decision's thread/)).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "Discuss" }));
       expect(screen.getByRole("button", { name: "Ask triage, keep open" })).toBeTruthy();
-      expect(screen.queryByRole("button", { name: /^Add trisha to thread/ })).toBeNull();
+      expect(screen.queryByRole("button", { name: /^Add triage to thread/ })).toBeNull();
       void view;
       cleanup();
       actionable(vi.fn<Answer>(async (_d, _a, once) => {
@@ -536,8 +536,8 @@ describe("ProjectNeedsYouPanel", () => {
       const view = render(<Harness base={base(answer)} useNoteSender={useNoteSender} />);
       fireEvent.click(within(screen.getByRole("group", { name: "Options for D-3" })).getByRole("button", { name: /Ship now/ }));
       fireEvent.click(screen.getByRole("button", { name: "Approve A: Ship now" }));
-      // The default changes to bravo while the answer is being recorded.
-      now = { recipientLabel: "bravo", recipientKey: "link-bravo", send: sendWorker };
+      // The default changes to reviewer while the answer is being recorded.
+      now = { recipientLabel: "bot", recipientKey: "link-bot", send: sendWorker };
       view.rerender(<Harness base={base(answer)} useNoteSender={useNoteSender} />);
       await act(async () => { release({ ok: true }); });
       const mark = await screen.findByRole("img", {name:"Decision notification needs attention"});

@@ -123,7 +123,7 @@ export function buildTelemetrySummary(
   const labels = { context: "Context", usage: "Usage", quota: "Account allowance" };
   // A row the runtime report says no harness provides (unsupported, or
   // unverified with nothing observed) is absent, not shown as Unverified
-  // (Owner, 2026-11-23: Account allowance returns when an adapter reports it).
+  // (Account allowance returns when an adapter reports it).
   const reported = (["context", "usage", "quota"] as const).filter((id) => {
     const slot = telemetry?.[id];
     return !slot || slot.status === "observed" || slot.capability === "supported";

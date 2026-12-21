@@ -1,4 +1,4 @@
-"""T-1342: Proactive local-operator bearer refresh, live auth.refresh frame, and cursor_reset emission."""
+"""Proactive local-operator bearer refresh, live auth.refresh frame, and cursor_reset emission."""
 
 from __future__ import annotations
 
@@ -119,7 +119,7 @@ def test_proactive_bearer_refresh_rotates_active_observer_before_expiry(monkeypa
         assert refresh_calls[0] == 0
 
         # With an active ObserveReader, firing before expiry proactively rotates headers.
-        backend._observers._readers[("local", GATEWAY, "s_triage")] = observer
+        backend._observers._readers[("local", GATEWAY, "s_coordinator")] = observer
         clock[0] += 840_000  # 14m00s elapsed (60s before 15m expiry)
         backend._on_proactive_control_auth_timer(scope, gen)
         for _ in range(20):
@@ -142,7 +142,7 @@ def test_observe_reader_pushes_inband_auth_refresh_and_handles_ack():
     reader = ObserveReader(
         GATEWAY,
         {"Authorization": "Bearer tok-1"},
-        "triage",
+        "coordinator",
     )
     reader._last_connect_bearer = "tok-1"
     sent: list[dict] = []
@@ -177,7 +177,7 @@ def test_observe_reader_emits_cursor_reset_on_resume_cursor_rejected():
     reader = ObserveReader(
         GATEWAY,
         {},
-        "triage",
+        "coordinator",
         on_mutation=mutations.append,
     )
     calls = [0]

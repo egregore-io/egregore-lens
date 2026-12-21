@@ -202,7 +202,7 @@ class ProjectDocSummary(BaseModel):
     # Markdown task boxes in the body: a progress that cannot go stale.
     checklist_done: int = 0
     checklist_total: int = 0
-    # Iteration 6 (T-808): the section the page belongs to (its ``section:``
+    # Iteration 6: the section the page belongs to (its ``section:``
     # header, else plans/reports by folder; None for an unsectioned doc), the
     # SHA-256 of the file's bytes as read (the base for a guarded write), and
     # the decision aliases (``D-<n>``) the page cites, in order.
@@ -221,7 +221,7 @@ class ProjectDocSummary(BaseModel):
 
 class ProjectDoc(BaseModel):
     # Coding Mode edits ``content`` and saves it back over the file: it crosses
-    # the Electron bridge whole or not at all (T-517; see LensTransport).
+    # the Electron bridge whole or not at all (see LensTransport).
     lens_transport: ClassVar[LensTransport] = "whole_or_refused"
 
     project_id: str
@@ -316,7 +316,7 @@ class ProjectDocIndexResult(BaseModel):
     decision_backlinks: dict[str, list["ProjectDecisionBacklink"]] = {}
 
 
-# --- Iteration 6 (T-808): Nerve Center pages ---------------------------------
+# --- Iteration 6: Nerve Center pages ---------------------------------
 #
 # Refusals cross the bridge as ``RuntimeError`` text that starts with
 # ``[lens:<code>]`` (see ``lens.domains.projects.page_templates``); the
@@ -1032,7 +1032,7 @@ class ActionItem(BaseModel):
     # stored before tracks existed carry no key and read back as ``None``.
     trackId: str | None = None
     assignee: ActionItemAssignee = ActionItemAssignee()
-    # Output only (T-1297 / D6): projected from the active review round's
+    # Output only (D6): projected from the active review round's
     # ``reviewed_by`` link in ``board_links`` — never a stored reviewer field.
     activeReview: dict[str, Any] | None = None
     acceptance_criteria: str = ""
@@ -1084,7 +1084,7 @@ class ActionItem(BaseModel):
     # Output only: projected from action_item_updates in batch (never stored in item_json).
     latestUpdate: ActionItemLatestUpdate | None = None
     updateCount: int = 0
-    # T-1335 (D-112a): first-class non-destructive archive metadata.
+    # (D-112a): first-class non-destructive archive metadata.
     archivedAt: int | None = None
     archivedBy: str = ""
     archiveReason: str = ""
@@ -1418,7 +1418,7 @@ class ActionItemUpdateArgs(BaseModel):
 
 
 class ActionItemLabelArgs(BaseModel):
-    """Add or remove a single label on an Action Board ticket (T-1745)."""
+    """Add or remove a single label on an Action Board ticket."""
 
     id: str
     action: Literal["add", "remove"]
@@ -2344,7 +2344,7 @@ class RefLookupResult(BaseModel):
 
 
 class ProjectActivityListArgs(BaseModel):
-    """Bounded keyset-paginated read of a project's recent activity stream (T-306)."""
+    """Bounded keyset-paginated read of a project's recent activity stream."""
 
     project_id: StrictStr
     limit: int = 50
@@ -2459,7 +2459,7 @@ class ProjectKnowledgeResult(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# Needs-you cross-project attention queue (T-1638)
+# Needs-you cross-project attention queue
 # ---------------------------------------------------------------------------
 
 NeedsYouItemType = Literal["decision", "conversation", "action"]
@@ -2482,7 +2482,7 @@ class NeedsYouDecisionPayload(BaseModel):
 
 
 class NeedsYouAskUserOption(BaseModel):
-    """One choice inside an AskUser question carried on a Needs-you conversation item (T-1648)."""
+    """One choice inside an AskUser question carried on a Needs-you conversation item."""
 
     label: str
     description: str | None = None
@@ -2500,7 +2500,7 @@ class NeedsYouAskUserQuestion(BaseModel):
 
 
 class NeedsYouAskUserSet(BaseModel):
-    """Validated AskUser question set carried on a Needs-you conversation item (T-1648)."""
+    """Validated AskUser question set carried on a Needs-you conversation item."""
 
     set_id: str
     mode: Literal["interactive", "sterile"] = "interactive"
@@ -2522,7 +2522,7 @@ class NeedsYouConversationPayload(BaseModel):
 
 
 class NeedsYouVerificationResult(BaseModel):
-    """Result of verifying an operator Done click on a Needs-you action item (T-1649)."""
+    """Result of verifying an operator Done click on a Needs-you action item."""
 
     status: NeedsYouVerificationStatus
     detail: str = ""
@@ -2595,6 +2595,19 @@ class NeedsYouListResult(BaseModel):
     counts: NeedsYouCounts = NeedsYouCounts()
     has_more: bool = False
     limit: int = 100
+
+
+class ProjectsNeedsBadgeCountArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class ProjectsNeedsBadgeCountResult(BaseModel):
+    """Pushed cross-project Projects rail badge count (decisions + actionable tickets)."""
+
+    count: int = 0
+    decisions: int = 0
+    tickets: int = 0
+    revision: int = 0
 
 
 class NeedsYouRequestArgs(BaseModel):

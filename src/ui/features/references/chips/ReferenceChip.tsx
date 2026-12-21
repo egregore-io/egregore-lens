@@ -1,4 +1,4 @@
-// A reference drawn as a chip (Owner 2026-11-25, direction A of the approved
+// A reference drawn as a chip (direction A of the approved
 // reference-styles mock-ups): one tint per kind (decision pink, channel
 // Nexus violet, file gold), ticket and agent neutral because the status ring
 // and the avatar carry their colour, and the quietest chip for other Nexus
@@ -55,7 +55,7 @@ type ChipOwn = {
   hasDraft?: boolean;
   /** Whether this chip represents a remote peer agent (`name@node`). */
   peer?: boolean;
-  /** The peer's node; picks the connection's stable colour (T-1057). */
+  /** The peer's node; picks the connection's stable colour. */
   peerNode?: string | null;
 };
 
@@ -176,7 +176,7 @@ export function splitPeerAgentName(name: string): { displayName: string; peerNod
 }
 
 /**
- * T-1057: each peer connection (node) gets one stable colour from the project
+ * each peer connection (node) gets one stable colour from the project
  * palette, so every agent on the same node shares it and it never changes
  * between sessions or windows. `box@agent-box` and `box@agent-box.local` name
  * the same node. Local agents get none and keep the neutral chip.

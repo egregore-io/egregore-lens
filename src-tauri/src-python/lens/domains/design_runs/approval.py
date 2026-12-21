@@ -1,4 +1,4 @@
-"""Approval scope for a design run revision (C47 R6, T-1561 6.1).
+"""Approval scope for a design run revision (C47 R6, 6.1).
 
 The ticket's typed ``documented_by`` link names one document. A run approval names one immutable
 scope file: every board of the revision with its file hash and the exact review version shown.
@@ -21,9 +21,9 @@ APPROVALS = "approvals"
 
 
 def _review(conn, path: str, file_hash: str) -> dict:
-    # A board never opened for review is its pristine source at v1, whose review hash is the source
-    # hash; opening it records exactly that v1, so a read alone never changes the scope. A text edit
-    # makes v2 with a new hash at once.
+    # A board never opened for review is its pristine source at revision 1, whose review hash is the source
+    # hash; opening it records exactly that revision 1, so a read alone never changes the scope. A text edit
+    # makes revision 2 with a new hash at once.
     try:
         number, digest, _blob, _raw = files.version(conn, files.canonical(path))
         return {"reviewVersion": number, "reviewHash": digest}

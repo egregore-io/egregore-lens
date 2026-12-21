@@ -1,4 +1,4 @@
-"""Derived local chat cache for the Lens Nexus plugin (T-1755).
+"""Derived local chat cache for the Lens Nexus plugin.
 
 Keeps a bounded local copy of the last K messages (default K=50) of each
 recently opened conversation (session, thread, or DM) in Lens's own data home
@@ -135,7 +135,7 @@ def _project_tool_for_cache(tool: dict[str, Any]) -> dict[str, Any]:
 
 
 def sanitize_message_for_cache(message: dict[str, Any]) -> dict[str, Any]:
-    """Project one cached chat row down to paint-only fields (T-1909).
+    """Project one cached chat row down to paint-only fields.
 
     Strips full tool arguments/results and raw evidence blobs so cached rows
     never bloat SQLite or freeze the renderer on read/write.
@@ -155,7 +155,7 @@ def chat_cache_viewer(gateway: str, operator: str, project: str) -> str:
     """Opaque viewer key scoping cached conversations to one Gateway + operator + project."""
     encoded = json.dumps(
         [
-            "nexus-local-chat-cache-viewer-v1",
+            "nexus-local-chat-cache-viewer",
             normalize_gateway_url(gateway),
             operator.strip(),
             project.strip(),

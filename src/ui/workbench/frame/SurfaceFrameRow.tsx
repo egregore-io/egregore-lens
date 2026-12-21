@@ -392,12 +392,12 @@ export type SurfaceFrameRowProps = Omit<HTMLAttributes<HTMLElement>, "title"> & 
   generalAlwaysVisible?: boolean;
   /** Double-clicking the title expands. */
   onTitleDoubleClick?: () => void;
-  /** v23 rail strip seat: the tab already names the pane, so the row draws
+  /** rail strip seat: the tab already names the pane, so the row draws
    *  only its items and the corner capsule. */
   showIdentity?: boolean;
-  /** Controls drawn just before the corner capsule (v23: the main chat's ⓘ Brief). */
+  /** Controls drawn just before the corner capsule (the main chat's ⓘ Brief). */
   beforeCapsule?: ReactNode;
-  /** v23 rail pair: the companion's Swap and ×, drawn just before the capsule. */
+  /** rail pair: the companion's Swap and ×, drawn just before the capsule. */
   companionControls?: ReactNode;
 };
 
@@ -441,7 +441,7 @@ export function SurfaceFrameRow({
   const tools = shown.filter((item) => item.kind === "tool");
   const compact = level >= 3;
   // A pop-out (in-window float or modal pop-up) has nowhere else to close
-  // from: its × stays in the row, shown at rest, on every width (T-1799).
+  // from: its × stays in the row, shown at rest, on every width.
   const popOut = placement === "overlay";
   const alwaysVisible = generalAlwaysVisible || popOut;
   // ≤440 (and on a phone): only More stays in the row, with the usual hover

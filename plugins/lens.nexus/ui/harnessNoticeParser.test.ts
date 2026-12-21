@@ -96,9 +96,9 @@ describe("harness notice grammar — supported notices", () => {
     expect(queued.wrapper).toBeNull();
     expect(queued.context).toBe("");
     expect(queued.items).toEqual([
-      expect.objectContaining({ kind: "agent", from: "a92353a51fb90c00c", attrs: 'from="a92353a51fb90c00c"' }),
+      expect.objectContaining({ kind: "agent", from: "a0000000000000001", attrs: 'from="a0000000000000001"' }),
     ]);
-    expect((queued.items[0] as { body: string }).body).toMatch(/^\nInterim finding on trisha/);
+    expect((queued.items[0] as { body: string }).body).toMatch(/^\nInterim finding on coordinator/);
     expect(parseHarnessNotice(`\n${AGENT}\n`)).not.toBeNull();
   });
 
@@ -108,7 +108,7 @@ describe("harness notice grammar — supported notices", () => {
     ["two envelopes", `${AGENT}\n${AGENT}`],
     ["an envelope without a sender", "<agent-message>done</agent-message>"],
     ["an envelope with a blank sender", '<agent-message from=" ">done</agent-message>'],
-    ["an unclosed envelope", '<agent-message from="Atlas">done'],
+    ["an unclosed envelope", '<agent-message from="Assessor">done'],
   ])("keeps a queued-shape row with %s ordinary", (_label, body) => {
     expect(parseHarnessNotice(body)).toBeNull();
   });
@@ -128,10 +128,10 @@ const agentRow = (envelope: string) => `${LEAD_A}\n${envelope}\n\n${AGENT_TRAIL}
 
 describe("harness notice grammar — agent sender and framing (review of 42beee78)", () => {
   it.each([
-    ["from only inside another attribute's value", agentRow('<agent-message note="reported from=Atlas">done</agent-message>')],
+    ["from only inside another attribute's value", agentRow('<agent-message note="reported from=Assessor">done</agent-message>')],
     ["an empty from", agentRow('<agent-message from="">done</agent-message>')],
     ["a blank from", agentRow('<agent-message from="  ">done</agent-message>')],
-    ["two from attributes", agentRow('<agent-message from="Atlas" from="Bravo">done</agent-message>')],
+    ["two from attributes", agentRow('<agent-message from="Assessor" from="Implementer">done</agent-message>')],
     ["no attributes", agentRow("<agent-message>done</agent-message>")],
     ["an envelope followed by the user's question", `${AGENT}\nCan you review my notes?`],
     ["an invented lead-in", AGENT_SHAPE_A.replace(LEAD_A, "Another Claude session sent a message to everyone:")],
@@ -195,7 +195,7 @@ describe("harness notice grammar — everything else stays ordinary", () => {
     ["generic markup in reminder text", reminder(TASK).replace("[SYSTEM", "Array<string> [SYSTEM")],
     ["a notice followed by an attachment footer", `${TASK}\n\n${ATTACHMENTS}`],
     ["markup in agent trailing prose", `${AGENT_SHAPE_A} See <b>this</b>.`],
-    ["a reported-from impostor", AGENT_SHAPE_A.replace(` from="${AGENT_ID}"`, ' note="from=Atlas"')],
+    ["a reported-from impostor", AGENT_SHAPE_A.replace(` from="${AGENT_ID}"`, ' note="from=Assessor"')],
     ["two agent messages", `${AGENT_SHAPE_A}\n${AGENT}`],
     ["an unclosed agent message", AGENT_SHAPE_A.replace("</agent-message>", "")],
     ["a mismatched reminder close id", AGENT_SHAPE_B.replace('</system-reminder id="r-7f3a">', '</system-reminder id="r-0000">')],

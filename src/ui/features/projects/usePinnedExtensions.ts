@@ -6,7 +6,7 @@ const CURRENT_PIN_STORAGE_VERSION = "2";
 
 /**
  * Only Projects Center, Action Board, and Nexus are pinned on the spine by
- * default (T-1759). Every other plugin (including standalone extensions) stays
+ * default. Every other plugin (including standalone extensions) stays
  * unpinned under Plugins/Extensions until the user explicitly pins it.
  */
 export const DEFAULT_PINNED_EXTENSION_SURFACE_IDS: readonly string[] = [
@@ -50,7 +50,7 @@ function readPins(): Set<string> {
       return new Set(parsed);
     }
 
-    // One-time T-1759 migration for pre-v2 storage: drop non-core bundled
+    // One-time migration for pre-revision 2 storage: drop non-core bundled
     // `extension:lens.*` pins seeded by older builds while preserving core
     // defaults, explicit empty lists, and any user-added third-party pins.
     const migrated = parsed.filter((id) => !isLegacyNonCoreBundledPin(id));

@@ -1,4 +1,4 @@
-"""T-885: Hub lifecycle error codes and per-data-home provider identity on one shared MCP Hub.
+"""Hub lifecycle error codes and per-data-home provider identity on one shared MCP Hub.
 
 1. A Hub that names the cause (``code``) decides retire vs re-register:
    ``registration_replaced`` retires without a takeover loop; ``lease_expired`` and
@@ -7,7 +7,7 @@
 2. Option A for several Lens data homes on one Hub: the canonical default data home publishes
    bare ``action_board``; an explicitly paired alternate data home publishes only
    ``action_board_<tag>``; an unpaired alternate home does not publish. The default home keeps the
-   legacy per-Hub publisher lock (so it interlocks with a pre-T-885 desktop); a paired home holds
+   legacy per-Hub publisher lock (so it interlocks with a pre-desktop); a paired home holds
    a per-(Hub, provider id) lock, so the desktop and a paired home publish side by side.
 """
 
@@ -568,7 +568,7 @@ async def test_suffix_that_pushes_a_wire_name_over_64_keeps_that_tool_local(
 
 
 # ---------------------------------------------------------------------------
-# Bravo hold on 4c503325: late catalog replies, legacy lock interlock, pairing publish
+# Reviewer hold on 4c503325: late catalog replies, legacy lock interlock, pairing publish
 # ---------------------------------------------------------------------------
 
 
@@ -707,7 +707,7 @@ async def test_new_default_interlocks_with_a_legacy_desktop_on_the_legacy_lock(
     hub = FakeMcpHub(base_url=base_url, admin_token="adm_u")
     client = httpx.AsyncClient(transport=httpx.MockTransport(hub.handle), trust_env=False)
 
-    # The installed (pre-T-885) desktop holds hub-<hash>.lock and owns bare action_board.
+    # The installed (pre-) desktop holds hub-<hash>.lock and owns bare action_board.
     legacy_path = provider_mod.resolve_publisher_lock_path(state_dir)
     assert legacy_path.name.startswith("hub-") and legacy_path.name.count("-") == 1
     legacy_fd = provider_mod._acquire_publisher_lock(state_dir)
@@ -812,7 +812,7 @@ async def test_recovery_from_a_held_expiry_never_replaces_an_unannounced_live_su
     tmp_path: Path,
     action_board_registry: PluginToolRegistry,
 ) -> None:
-    """Bravo R1 pair control: the successor registers, and NO displacement signal reaches the
+    """Reviewer R1 pair control: the successor registers, and NO displacement signal reaches the
     recovering Lens before its held expiry settles. The successor keeps its registration; once the
     id is vacant again Lens recovers normally."""
     state_dir = tmp_path / "hub-unannounced-successor"

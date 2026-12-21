@@ -46,10 +46,10 @@ export type NexusSnapshot = {
   status: NexusStatus | null;
   /** The proved viewer's last in-memory view during a scoped transport outage. */
   gatewayOffline?: boolean;
-  /** True when the connected Gateway rejected sys.agent.lifecycle as unsupported (pre-T-1161). */
+  /** True when the connected Gateway rejected sys.agent.lifecycle as unsupported (pre-). */
   gatewayPushUnsupported?: boolean;
   gatewayPushUnsupportedError?: string | null;
-  /** True after a thrown non-transport status() invoke failure so runtime retries automatically (T-1082). */
+  /** True after a thrown non-transport status invoke failure so runtime retries automatically. */
   statusRetryPending?: boolean;
   threads: readonly NexusThread[];
   members: readonly NexusMember[];
@@ -76,7 +76,7 @@ export type NexusSnapshot = {
    * still be shown, but proves no author for this source). */
   rosterEpoch?: number | null;
   /** True when the displayed fleet rows were hydrated from the local cache
-   * before this epoch's authoritative Gateway roster read completed (T-1159). */
+   * before this epoch's authoritative Gateway roster read completed. */
   hydratedFromCache?: boolean;
 };
 
@@ -224,15 +224,16 @@ type DeletedAgentTombstone = {
 };
 
 /**
- * T-1154: Trailing coalescing window for bursty `sys.fleet.status` live patches.
+ * Trailing coalescing window for bursty `sys.fleet.status` live patches.
  * First status update in a quiet window commits synchronously (0 ms latency);
  * subsequent updates inside the window accumulate in `memberLivePatches` /
- * `runtimeLivePatches` and flush together in one commit. Shaped so T-1159's
+ * `runtimeLivePatches` and flush together in one commit. Shaped so 's
  * local status cache can layer directly on top of the live-patch overlay.
  */
 const DEFAULT_STATUS_COALESCE_MS = 160;
+const DEFAULT_MESSAGE_COALESCE_MS = 50;
 /**
- * T-1902: Gateway `members/events` pushes `roster.changed` (`fleet-roster`,
+ * Gateway `members/events` pushes `roster.changed` (`fleet-roster`,
  * `runtimes`) alongside inline `fleet.event` presence/subagent updates. Coalesce
  * echo bursts and skip redundant `status`/`threads` calls when already connected.
  */
@@ -247,6 +248,8 @@ const DEFAULT_UNKNOWN_SESSION_REFRESH_COOLDOWN_MS = 30_000;
 export type NexusStoreOptions = {
   /** Override trailing coalesce window for `agent_lifecycle: status` bursts (0 disables). */
   statusCoalesceMs?: number;
+  /** Override trailing coalesce window for `message` conversationRevisions bursts (0 disables). */
+  messageCoalesceMs?: number;
   /** Override echo window after an inline status patch during which roster.changed coalesces slowly. */
   inlineStatusEchoWindowMs?: number;
   /** Override trailing coalesce delay for roster.changed echoes of inline status patches. */
@@ -323,6 +326,7 @@ export class NexusStore {
     }
   >();
   private readonly statusCoalesceMs: number;
+  private readonly messageCoalesceMs: number;
   private readonly inlineStatusEchoWindowMs: number;
   private readonly rosterStatusEchoCoalesceMs: number;
   private readonly rosterRuntimeCoalesceMs: number;
@@ -333,6 +337,9 @@ export class NexusStore {
   private pendingStatusSessionIds = new Set<string>();
   private statusCoalesceTimer: ReturnType<typeof setTimeout> | null = null;
   private lastStatusCommitAt = 0;
+  private pendingConversationRevisions = new Map<string, number>();
+  private conversationCoalesceTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastConversationCommitAt = 0;
   private lastInlineStatusPatchAt = 0;
   private lastRosterRefreshAt = 0;
   private lastStatusVerifiedAt = 0;
@@ -355,6 +362,10 @@ export class NexusStore {
       options?.statusCoalesceMs !== undefined
         ? Math.max(0, options.statusCoalesceMs)
         : DEFAULT_STATUS_COALESCE_MS;
+    this.messageCoalesceMs =
+      options?.messageCoalesceMs !== undefined
+        ? Math.max(0, options.messageCoalesceMs)
+        : DEFAULT_MESSAGE_COALESCE_MS;
     this.inlineStatusEchoWindowMs =
       options?.inlineStatusEchoWindowMs !== undefined
         ? Math.max(0, options.inlineStatusEchoWindowMs)
@@ -388,6 +399,7 @@ export class NexusStore {
   dispose(): void {
     this.disposed = true;
     this.clearPendingStatusFlush();
+    this.clearPendingConversationFlush();
     this.clearPendingRosterRefresh();
     this.unknownSessionRefreshAt.clear();
     this.refreshPending = false;
@@ -417,10 +429,40 @@ export class NexusStore {
     this.pendingStatusSessionIds.clear();
   }
 
+  private clearPendingConversationFlush(): void {
+    if (this.conversationCoalesceTimer !== null) {
+      clearTimeout(this.conversationCoalesceTimer);
+      this.conversationCoalesceTimer = null;
+    }
+    this.pendingConversationRevisions.clear();
+  }
+
+  /**
+   * Commit all buffered `conversationRevisions` increments in a single snapshot
+   * pass so bursty message-notice storms collapse into one listener fan-out.
+   */
+  flushPendingConversationRevisions(): void {
+    if (this.conversationCoalesceTimer !== null) {
+      clearTimeout(this.conversationCoalesceTimer);
+      this.conversationCoalesceTimer = null;
+    }
+    if (this.disposed || this.pendingConversationRevisions.size === 0) {
+      this.pendingConversationRevisions.clear();
+      return;
+    }
+    const next: Record<string, number> = { ...this.snapshot.conversationRevisions };
+    for (const [key, delta] of this.pendingConversationRevisions) {
+      next[key] = (next[key] ?? 0) + delta;
+    }
+    this.pendingConversationRevisions.clear();
+    this.lastConversationCommitAt = Date.now();
+    this.commit({ conversationRevisions: next });
+  }
+
   /**
    * Apply all buffered `memberLivePatches` / `runtimeLivePatches` for
    * `pendingStatusSessionIds` in a single snapshot pass and commit once.
-   * Exposed so T-1159 cache persistence or callers can flush deterministically.
+   * Exposed so cache persistence or callers can flush deterministically.
    */
   flushPendingStatusPatches(): void {
     if (this.statusCoalesceTimer !== null) {
@@ -536,7 +578,7 @@ export class NexusStore {
    * Subscribe only to structural fleet changes (member additions/removals/renames/jobRole,
    * threads, Gateway status/offline/loading/errors/epochs). Volatile single-agent status
    * updates (presence, currentWork, subagents) and conversationRevisions do NOT fire this
-   * listener, so list shells never redraw every row when one agent changes state (T-1154/T-1159).
+   * listener, so list shells never redraw every row when one agent changes state.
    */
   subscribeFleetStructure = (listener: () => void): (() => void) => {
     this.structureListeners.add(listener);
@@ -546,7 +588,7 @@ export class NexusStore {
   /**
    * Subscribe only to status/runtime changes for ONE specific agent (plus Gateway
    * connection/authority transitions), so a status update on agent A never redraws
-   * agent B's row, chat header, or Session Brief (T-1154/T-1159).
+   * agent B's row, chat header, or Session Brief.
    */
   subscribeAgent = (
     selector: NexusAgentSelector,
@@ -884,6 +926,7 @@ export class NexusStore {
       if (key !== sourceAuthorityKey(this.snapshot.status) && key !== this.announcedAuthority) {
         next = { ...next, sourceEpoch: (this.snapshot.sourceEpoch ?? 0) + 1, rosterEpoch: null };
         this.clearPendingStatusFlush();
+        this.clearPendingConversationFlush();
       }
       if (
         !("conversationRevisions" in patch) &&
@@ -892,6 +935,7 @@ export class NexusStore {
       ) {
         next = { ...next, conversationRevisions: {} };
         this.clearPendingStatusFlush();
+        this.clearPendingConversationFlush();
       }
       this.announcedAuthority = undefined;
       this.announcedStatus = undefined;
@@ -905,7 +949,7 @@ export class NexusStore {
     const prev = this.snapshot;
     this.snapshot = next;
     // Persist the live in-memory fleet snapshot (debounced) whenever we have an
-    // authoritative roster or live status patch on top of it (T-1159).
+    // authoritative roster or live status patch on top of it.
     if (
       !next.gatewayOffline &&
       next.status?.connected === true &&
@@ -1033,6 +1077,7 @@ export class NexusStore {
       this.recoveryFailureRevision++;
     }
     if (!this.offlineViewer) {
+      this.clearPendingConversationFlush();
       this.offlineReadEpoch = this.snapshot.sourceEpoch;
       this.offlineViewer = viewer;
       this.commit({ gatewayOffline: true, loading: false, errors: {}, runtimesAuthoritative: false,
@@ -1043,6 +1088,7 @@ export class NexusStore {
 
   private revokeOfflineView(): void {
     if (this.disposed) return;
+    this.clearPendingConversationFlush();
     this.offlineViewer = null;
     this.recoveryProbes.clear();
     this.offlineReadEpoch = undefined;
@@ -1058,7 +1104,7 @@ export class NexusStore {
     if (this.disposed) return;
     const key = sourceAuthorityKey(status);
     if (this.offlineViewer) {
-      // T-1755: A restarted Gateway rotates sourceGeneration while keeping the
+      // A restarted Gateway rotates sourceGeneration while keeping the
       // same proved viewer (Gateway URL + minted operator name/project + writeAuth).
       // Preserve the held offline view through recovery probes instead of blanking.
       const sameProvedOfflineViewer =
@@ -1126,7 +1172,7 @@ export class NexusStore {
   }
 
   /** The generic bus lane: every subscribed reserved `sys.*` developer event
-   * arrives here verbatim (on the lens.nexus/agents lane, T-1170 B1);
+   * arrives here verbatim (on the lens.nexus/agents lane, B1);
    * this router keys on `kind`. Today: `agent_lifecycle` (sys.fleet.status) —
    * `status` patches the matching member's presence in place; `spawned`/
    * `removed` change the roster's shape, so they trigger ONE re-read —
@@ -1227,12 +1273,29 @@ export class NexusStore {
           ? `dm:${dmPeer}`
           : null;
       if (!key) return;
-      this.commit({
-        conversationRevisions: {
-          ...this.snapshot.conversationRevisions,
-          [key]: (this.snapshot.conversationRevisions[key] ?? 0) + 1,
-        },
-      });
+      this.pendingConversationRevisions.set(
+        key,
+        (this.pendingConversationRevisions.get(key) ?? 0) + 1,
+      );
+      const now = Date.now();
+      const withinWindow =
+        this.messageCoalesceMs > 0 &&
+        this.lastConversationCommitAt > 0 &&
+        now - this.lastConversationCommitAt < this.messageCoalesceMs;
+      if (!withinWindow) {
+        this.flushPendingConversationRevisions();
+        return;
+      }
+      if (this.conversationCoalesceTimer === null) {
+        const waitMs = Math.max(
+          1,
+          this.messageCoalesceMs - (now - this.lastConversationCommitAt),
+        );
+        this.conversationCoalesceTimer = setTimeout(() => {
+          this.conversationCoalesceTimer = null;
+          this.flushPendingConversationRevisions();
+        }, waitMs);
+      }
       return;
     }
     if (event.kind !== "agent_lifecycle") return;
@@ -1244,7 +1307,7 @@ export class NexusStore {
     // when a session revives, `stopped`/`offline` when it dies — e.g. the boot
     // presume-dead pass after a daemon restart) carry NO presence payload, so the
     // roster must be re-read. Ignoring them froze the rail on stale "offline" rows
-    // after every daemon bounce (2026-07-11) while REST truth said online.
+    // after every daemon bounce while REST truth said online.
     if (
       event.lifecycle === "spawned" ||
       event.lifecycle === "removed" ||
@@ -1358,7 +1421,7 @@ export class NexusStore {
           })
         : this.snapshot.runtimes;
       if (runtimesChanged) this.commit({ runtimes });
-      // T-1902: first sighting of an unmatched session refreshes immediately,
+      // first sighting of an unmatched session refreshes immediately,
       // but repeated status ticks for a non-member/ephemeral runtime must not
       // trigger an unbounded refresh storm.
       const now = Date.now();
@@ -1409,13 +1472,13 @@ export class NexusStore {
 
   /** One refresh cycle: status first (gateway down = first-class state that
    * short-circuits the rest), then the reads in parallel. */
-  /** T-967: sequence number of the most recently STARTED refresh (see provedStatusSince). */
+  /** sequence number of the most recently STARTED refresh (see provedStatusSince). */
   refreshSequence(): number {
     return this.refreshSeq;
   }
 
   /**
-   * T-967: the status a refresh that STARTED after `since` published together with its own roster,
+   * the status a refresh that STARTED after `since` published together with its own roster,
    * under the source epoch that is still current (an unchanged status freshly revalidated counts).
    * Null when no such refresh has completed: a refresh that joined an older in-flight cycle, returned
    * early because its epoch was retired, or failed proves nothing, and the visible snapshot may then
@@ -1486,7 +1549,7 @@ export class NexusStore {
   }
 
   /**
-   * T-1902: Event-driven roster refresh triggered by Gateway `members/events`
+   * Event-driven roster refresh triggered by Gateway `members/events`
    * (`roster.changed`). Coalesces rapid bursts and presence-echo updates so
    * already-applied inline `fleet.event` patches do not storm the Gateway with
    * full 4-endpoint refreshes; skips `status` and `threads` when healthy.
@@ -1838,7 +1901,7 @@ export class NexusStore {
     // Every read below belongs to the authority this refresh started under; if
     // it is retired before they return, they prove no roster for the new one.
     const startedUnder = this.snapshot.sourceEpoch;
-    // T-1159: On a cold boot/reload, paint immediately from the in-memory local
+    // On a cold boot/reload, paint immediately from the in-memory local
     // status cache for this exact Gateway + viewer while the authoritative reads
     // run in the background (keeping rosterEpoch null until proved).
     if (
@@ -2148,7 +2211,7 @@ export class NexusStore {
     args?: object,
   ): Promise<T | null> {
     try {
-      // T-910 r2.1: roster reads count against the plugin's read share.
+      // roster reads count against the plugin's read share.
       return await this.ctx.backend.invoke<T>(verb, args, { read: true });
     } catch (error) {
       if (this.disposed) return null;

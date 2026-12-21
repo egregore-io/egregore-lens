@@ -1,4 +1,4 @@
-"""Sending a comment (T-981, Owner 12-10) records one row per agent it went to and
+"""Sending a comment records one row per agent it went to and
 mints nothing; the legacy capability rows an older Lens admitted are still honoured
 by the local reply door.
 
@@ -66,13 +66,13 @@ def store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.Fixtu
 
     for module in ("projects.crud", "projects.action_items", "projects.action_tracks",
                    "comments.threads", "comments.capabilities", "comments.lifecycle"):
-        # T-1170 B3: board writers that moved to the board lane no longer emit.
+        # B3: board writers that moved to the board lane no longer emit.
         monkeypatch.setattr(f"lens.domains.{module}.emit_change", record, raising=module.startswith("comments."))
     availability.reset_for_tests()
     capabilities.reset_for_tests()
     home = tmp_path / "home-a"
     db = use_data_home(home, monkeypatch)
-    # T-1170 B3: ticket and decision discussion changes ride the board lane.
+    # B3: ticket and decision discussion changes ride the board lane.
     # Binding the lane opens the store, so a test that proves its code creates
     # no store asks for the fixture without it (@pytest.mark.without_board_lane).
     lane: list[Any] = []
@@ -195,7 +195,7 @@ def mention(project_id: str, target: str, label: str) -> dict[str, Any]:
 def admit(db: Path, entry_id: str, defaults: list[dict[str, Any]] | None = None, authority: Any = None) -> Any:
     """Seed a LEGACY capability-bearing admission (test fixture, not product code).
 
-    T-981 removed the writer (``admit_comment_for_delivery``); the reply door still honours
+    removed the writer (``admit_comment_for_delivery``); the reply door still honours
     the rows a store already holds. This writes what that writer stored, under the same
     writer lock and checks: the host authority, one admission row, one recipient row per
     default (resolved to its current runtime link) and per mention of the comment, one
@@ -310,17 +310,17 @@ def scenario(store: dict[str, Any]) -> dict[str, Any]:
     """A project with linked agents, a task thread with two default
     recipients, and an ask that mentions a third linked agent."""
     proj = project("Nexus")
-    for target in ("prism", "bravo", "carol"):
+    for target in ("planner", "builder", "carol"):
         link(proj.id, target)
     work = task(proj.id)
-    thread = open_thread(work.id, [identity(proj.id, "prism"), identity(proj.id, "bravo")])
+    thread = open_thread(work.id, [identity(proj.id, "planner"), identity(proj.id, "builder")])
     entry = append(thread.id, "Can you check?", metadata={"v": 1, "mentions": [mention(proj.id, "carol", "Carol")]})
     paul, bob = thread_recipients(thread.id)
-    return {"project": proj, "task": work, "thread": thread, "entry": entry, "prism": prism, "bravo": bravo}
+    return {"project": proj, "task": work, "thread": thread, "entry": entry, "planner": paul, "builder": bob}
 
 
 def defaults(s: dict[str, Any], *names: str) -> list[dict[str, Any]]:
-    labels = {"prism": "Prism", "bravo": "Bravo"}
+    labels = {"planner": "Planner", "builder": "Builder"}
     return [{"thread_recipient_id": s[name].id, "label": labels[name]} for name in names]
 
 
@@ -331,9 +331,9 @@ def defaults(s: dict[str, Any], *names: str) -> list[dict[str, Any]]:
 def test_append_stores_canonical_metadata_and_legacy_reads_empty(store):
     proj = project()
     thread = open_thread(task(proj.id).id)
-    with_mentions = append(thread.id, metadata={"mentions": [mention(proj.id, "prism", " Prism ")], "v": 1})
+    with_mentions = append(thread.id, metadata={"mentions": [mention(proj.id, "planner", " Planner ")], "v": 1})
     plain = append(thread.id, kind="note")
-    assert with_mentions.metadata == {"mentions": [mention(proj.id, "prism", "Prism")], "v": 1}
+    assert with_mentions.metadata == {"mentions": [mention(proj.id, "planner", "Planner")], "v": 1}
     assert plain.metadata == {"mentions": [], "v": 1}
     rows = {r[0]: r for r in db_rows(store["db"], "comment_entries")}
     assert rows[plain.id][12] == '{"mentions":[],"v":1}'
@@ -343,19 +343,19 @@ def test_append_refuses_mentions_of_another_project(store):
     proj, other = project("Mine"), project("Theirs")
     thread = open_thread(task(proj.id).id)
     with pytest.raises(RuntimeError, match="mention must name the thread's project"):
-        append(thread.id, metadata={"v": 1, "mentions": [mention(other.id, "prism", "Prism")]})
+        append(thread.id, metadata={"v": 1, "mentions": [mention(other.id, "planner", "Planner")]})
     with pytest.raises(RuntimeError, match="mentions are allowed only on note and ask"):
-        append(thread.id, kind="system", metadata={"v": 1, "mentions": [mention(proj.id, "prism", "Prism")]})
+        append(thread.id, kind="system", metadata={"v": 1, "mentions": [mention(proj.id, "planner", "Planner")]})
     assert db_rows(store["db"], "comment_entries") == []
 
 
 # ---------------------------------------------------------------------------
-# Sending (T-981): one row per agent, nothing minted, nothing frozen
+# Sending: one row per agent, nothing minted, nothing frozen
 # ---------------------------------------------------------------------------
 
 def _sent(store: dict[str, Any], s: dict[str, Any], entry_id: str | None = None,
-          names: tuple[str, ...] = ("prism", "bravo", "carol")) -> Any:
-    labels = {"prism": "Prism", "bravo": "Bravo", "carol": "Carol"}
+          names: tuple[str, ...] = ("planner", "builder", "carol")) -> Any:
+    labels = {"planner": "Planner", "builder": "Builder", "carol": "Carol"}
     pid = s["project"].id
     return address(entry_id or s["entry"].id, [(identity(pid, name), labels[name]) for name in names])
 
@@ -366,7 +366,7 @@ def test_a_send_records_one_labelled_row_per_recipient_and_mints_no_capability(s
     result = _sent(store, s)
 
     assert [(r.recipient.target_id, r.label) for r in result.recipients] == [
-        ("prism", "Prism"), ("bravo", "Bravo"), ("carol", "Carol")]
+        ("planner", "Planner"), ("builder", "Builder"), ("carol", "Carol")]
     links = _link_ids(s["project"].id)
     snapshot = db_rows(store["db"], "comment_entry_recipients")
     assert {r[2] for r in snapshot} == {"thread"}, "origin thread: the renderer's resolved list"
@@ -387,12 +387,12 @@ def test_a_send_records_one_labelled_row_per_recipient_and_mints_no_capability(s
 def test_the_same_agent_named_twice_in_one_send_is_one_row_with_the_first_label(store):
     """Replaces 'a default that is also mentioned is one row': de-duplicated by identity."""
     proj = project()
-    link(proj.id, "prism")
+    link(proj.id, "planner")
     thread = open_thread(task(proj.id).id)
-    entry = append(thread.id, "@prism and again @Paulie")
-    result = address(entry.id, [(identity(proj.id, "prism"), "Prism"), (identity(proj.id, "prism"), "Paulie")])
-    assert [(r.recipient.target_id, r.label) for r in result.recipients] == [("prism", "Prism")]
-    assert [row.link_id for row in _entry_rows(entry.id)] == [_link_ids(proj.id)["prism"]]
+    entry = append(thread.id, "@planner and again @Planneralt")
+    result = address(entry.id, [(identity(proj.id, "planner"), "Planner"), (identity(proj.id, "planner"), "Planneralt")])
+    assert [(r.recipient.target_id, r.label) for r in result.recipients] == [("planner", "Planner")]
+    assert [row.link_id for row in _entry_rows(entry.id)] == [_link_ids(proj.id)["planner"]]
 
 
 @pytest.mark.parametrize(
@@ -411,12 +411,12 @@ def test_a_send_refuses_only_a_closed_thread_or_a_non_local_entry(store, change,
 
     s = scenario(store)
     entry_id = s["entry"].id
-    who = [(identity(s["project"].id, "prism"), "Prism")]
+    who = [(identity(s["project"].id, "planner"), "Planner")]
     if change == "closed":
         run(comment_thread_close_impl(CommentThreadStateArgs(thread_id=s["thread"].id), _FakeHandle()))
     elif change == "removed_default":
         run(comment_recipient_remove_impl(CommentRecipientRemoveArgs(
-            thread_id=s["thread"].id, recipient_id=s["prism"].id), _FakeHandle()))
+            thread_id=s["thread"].id, recipient_id=s["planner"].id), _FakeHandle()))
     elif change == "unlinked_mention":
         who = [(identity(s["project"].id, "stranger"), "Stranger")]
     else:
@@ -439,7 +439,7 @@ def test_a_send_takes_one_to_thirty_two_labelled_recipients(store):
     from lens.schemas import CommentEntryAddressArgs
 
     s = scenario(store)
-    one = {"recipient": identity(s["project"].id, "prism"), "label": "Prism"}
+    one = {"recipient": identity(s["project"].id, "planner"), "label": "Planner"}
     with pytest.raises(ValidationError):
         CommentEntryAddressArgs(entry_id=s["entry"].id, recipients=[])
     with pytest.raises(ValidationError):
@@ -447,7 +447,7 @@ def test_a_send_takes_one_to_thirty_two_labelled_recipients(store):
     with pytest.raises(ValidationError):
         CommentEntryAddressArgs(entry_id=s["entry"].id, recipients=[one], authority={"kind": "host_local_user"})
     with pytest.raises(RuntimeError, match="label"):
-        address(s["entry"].id, [(identity(s["project"].id, "prism"), "  ")])
+        address(s["entry"].id, [(identity(s["project"].id, "planner"), "  ")])
     assert len(CommentEntryAddressArgs(entry_id=s["entry"].id, recipients=[one] * 32).recipients) == 32
 
 
@@ -499,9 +499,9 @@ def test_sending_the_same_set_again_reuses_its_rows_and_adds_none(store):
     s = scenario(store)
     first = _sent(store, s)
     rows = db_rows(store["db"], "comment_entry_recipients")
-    again = _sent(store, s, names=("bravo", "prism", "carol"))
+    again = _sent(store, s, names=("builder", "planner", "carol"))
     assert {r.snapshot_id for r in again.recipients} == {r.snapshot_id for r in first.recipients}
-    assert [r.recipient.target_id for r in again.recipients] == ["bravo", "prism", "carol"], "request order"
+    assert [r.recipient.target_id for r in again.recipients] == ["builder", "planner", "carol"], "request order"
     assert db_rows(store["db"], "comment_entry_recipients") == rows
     assert [r.message for r in again.recipients] == [
         next(f.message for f in first.recipients if f.snapshot_id == r.snapshot_id) for r in again.recipients]
@@ -515,12 +515,12 @@ def test_a_send_with_a_different_label_evidence_or_set_is_never_refused(store, d
 
     s = scenario(store)
     pid = s["project"].id
-    _sent(store, s, names=("prism", "bravo"))
-    recipients = [{"recipient": identity(pid, "prism"), "label": "Prism"}]
+    _sent(store, s, names=("planner", "builder"))
+    recipients = [{"recipient": identity(pid, "planner"), "label": "Planner"}]
     if difference == "label":
-        recipients[0]["label"] = "Prism S."
+        recipients[0]["label"] = "Planner S."
     elif difference == "evidence":
-        recipients[0]["agent_id"] = "agent-prism"
+        recipients[0]["agent_id"] = "agent-planner"
     else:
         recipients.append({"recipient": identity(pid, "carol"), "label": "Carol"})
     result = run(comment_entry_address_impl(
@@ -535,7 +535,7 @@ def test_a_send_after_close_and_reopen_mints_nothing_and_legacy_capabilities_sta
     from lens.schemas import CommentThreadStateArgs
 
     s = scenario(store)
-    legacy = admit(store["db"], s["entry"].id, defaults(s, "prism", "bravo"))
+    legacy = admit(store["db"], s["entry"].id, defaults(s, "planner", "builder"))
     run(comment_thread_close_impl(CommentThreadStateArgs(thread_id=s["thread"].id), _FakeHandle()))
     run(comment_thread_reopen_impl(CommentThreadStateArgs(thread_id=s["thread"].id), _FakeHandle()))
     capabilities_before = db_rows(store["db"], "comment_reply_capabilities")
@@ -558,21 +558,21 @@ def test_a_send_on_a_comment_with_a_legacy_row_reuses_that_row(store):
         conn.execute(
             "INSERT INTO comment_entry_recipients (id, entry_id, origin, thread_recipient_id, project_id,"
             " kind, source, target_id, admitted_at) VALUES ('legacy-snap', ?, 'thread', ?, ?, 'nexus-agent', ?,"
-            " 'prism', 1.0)",
-            (s["entry"].id, s["prism"].id, s["project"].id, GATEWAY),
+            " 'planner', 1.0)",
+            (s["entry"].id, s["planner"].id, s["project"].id, GATEWAY),
         )
         conn.commit()
     finally:
         conn.close()
-    result = _sent(store, s, names=("prism", "bravo"))
+    result = _sent(store, s, names=("planner", "builder"))
     assert [r.snapshot_id for r in result.recipients][0] == "legacy-snap"
-    assert result.recipients[0].label == "Prism", "a legacy row without a label shows the label sent"
+    assert result.recipients[0].label == "Planner", "a legacy row without a label shows the label sent"
     assert len(db_rows(store["db"], "comment_entry_recipients")) == 2
     assert db_rows(store["db"], "comment_reply_capabilities") == []
 
 
 # ---------------------------------------------------------------------------
-# Links: recorded as data at Send, never a precondition (T-981)
+# Links: recorded as data at Send, never a precondition
 # ---------------------------------------------------------------------------
 
 def _link_ids(project_id: str) -> dict[str, str]:
@@ -602,35 +602,35 @@ def test_a_send_records_each_identity_with_its_own_current_link_or_none(store, p
     s = scenario(store)
     project_id = s["project"].id
     entry_id = s["entry"].id
-    who = [(identity(project_id, "prism"), "Prism"), (identity(project_id, "bravo"), "Bravo")]
+    who = [(identity(project_id, "planner"), "Planner"), (identity(project_id, "builder"), "Builder")]
     expected_peer_link = None
     if problem == "link_missing":
-        _remove_link(project_id, _link_ids(project_id)["prism"])
+        _remove_link(project_id, _link_ids(project_id)["planner"])
     elif problem == "legacy_link_without_source":
         conn = sqlite3.connect(store["db"])
         try:
-            conn.execute("UPDATE project_runtime_links SET source = NULL WHERE target_id = 'prism'")
+            conn.execute("UPDATE project_runtime_links SET source = NULL WHERE target_id = 'planner'")
             conn.commit()
         finally:
             conn.close()
     elif problem == "foreign_project":
         other = project("Other")
-        link(other.id, "prism")
-        who[0] = (identity(other.id, "prism"), "Prism")
-        expected_peer_link = _link_ids(other.id)["prism"]
+        link(other.id, "planner")
+        who[0] = (identity(other.id, "planner"), "Planner")
+        expected_peer_link = _link_ids(other.id)["planner"]
     else:
         # A projectless thread: the identity still names its project, so its link is recorded.
         loose = open_thread(task().id)
         entry_id = append(loose.id, "No project here").id
-        expected_peer_link = _link_ids(project_id)["prism"]
+        expected_peer_link = _link_ids(project_id)["planner"]
     recipients_before = db_rows(store["db"], "comment_thread_recipients")
 
     result = address(entry_id, who)
 
-    assert [r.recipient.target_id for r in result.recipients] == ["prism", "bravo"]
+    assert [r.recipient.target_id for r in result.recipients] == ["planner", "builder"]
     links = {r.recipient.target_id: r.link_id for r in _entry_rows(entry_id)}
-    assert links["prism"] == expected_peer_link
-    assert links["bravo"] == _link_ids(project_id)["bravo"]
+    assert links["planner"] == expected_peer_link
+    assert links["builder"] == _link_ids(project_id)["builder"]
     assert db_rows(store["db"], "comment_reply_capabilities") == []
     assert db_rows(store["db"], "comment_thread_recipients") == recipients_before, "recipients untouched"
 
@@ -639,13 +639,13 @@ def test_a_later_send_after_relinking_reuses_the_row_and_keeps_its_recorded_link
     """Replaces 'replay precedes link validation and never remints'."""
     s = scenario(store)
     project_id = s["project"].id
-    first = _sent(store, s, names=("prism",))
-    original = _link_ids(project_id)["prism"]
+    first = _sent(store, s, names=("planner",))
+    original = _link_ids(project_id)["planner"]
     _remove_link(project_id, original)
-    link(project_id, "prism")
-    assert _link_ids(project_id)["prism"] != original
+    link(project_id, "planner")
+    assert _link_ids(project_id)["planner"] != original
 
-    again = _sent(store, s, names=("prism",))
+    again = _sent(store, s, names=("planner",))
 
     assert again.recipients[0].snapshot_id == first.recipients[0].snapshot_id
     assert [r.link_id for r in _entry_rows(s["entry"].id)] == [original], "the row records the link it was sent on"
@@ -656,15 +656,15 @@ def test_a_later_comment_after_relinking_records_the_new_link_and_legacy_capabil
     """Replaces 'a new admission may use a newly linked target without resurrecting the old'."""
     s = scenario(store)
     project_id = s["project"].id
-    legacy = admit(store["db"], s["entry"].id, defaults(s, "prism"))
-    old = next(r for r in legacy.recipients if r.recipient.target_id == "prism")
-    _remove_link(project_id, _link_ids(project_id)["prism"])
-    link(project_id, "prism")
+    legacy = admit(store["db"], s["entry"].id, defaults(s, "planner"))
+    old = next(r for r in legacy.recipients if r.recipient.target_id == "planner")
+    _remove_link(project_id, _link_ids(project_id)["planner"])
+    link(project_id, "planner")
     later = append(s["thread"].id, "After re-linking")
 
-    (prism,) = _sent(store, s, later.id, names=("prism",)).recipients
+    (paul,) = _sent(store, s, later.id, names=("planner",)).recipients
 
-    assert [r.link_id for r in _entry_rows(later.id)] == [_link_ids(project_id)["prism"]]
+    assert [r.link_id for r in _entry_rows(later.id)] == [_link_ids(project_id)["planner"]]
     assert paul.snapshot_id != old.snapshot_id
     conn = sqlite3.connect(store["db"])
     try:

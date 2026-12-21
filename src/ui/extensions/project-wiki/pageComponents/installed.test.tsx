@@ -29,7 +29,7 @@ const provider = (): OwnedProjectIntegration => ({
     fleet: {
       subscribe: () => () => {}, refresh: state.refresh,
       getSnapshot: () => [
-        {linkId:"a",state:"online",activity:"working",label:"Timber"},
+        {linkId:"a",state:"online",activity:"working",label:"Tech"},
         {linkId:"b",state:"online",activity:"working",label:"Other project"},
       ],
     },
@@ -50,12 +50,12 @@ it("shows the exact project's live links and drops them on disable", () => {
   state.providers = [provider()];
   const {container,rerender} = render(draw());
   expect(state.links).toHaveBeenCalledWith("p");
-  expect(container.textContent).toContain("Timber");
+  expect(container.textContent).toContain("Tech");
   expect(container.textContent).not.toContain("Other project");
   state.revision++;
   state.disabled = true;
   rerender(draw());
-  expect(container.textContent).not.toContain("Timber");
+  expect(container.textContent).not.toContain("Tech");
   expect(container.textContent).toContain("After");
 });
 it("does not read when the manifest, source, capability, version or supported contract is absent", () => {

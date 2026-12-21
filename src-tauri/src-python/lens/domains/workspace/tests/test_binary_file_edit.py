@@ -429,7 +429,7 @@ def test_atomic_replace_binary_staged_file_keeps_staged_intact_on_short_write(tm
 
 
 def test_discard_owner_handoff_window_never_leaks_staging_dir(tmp_path):
-    """Bravo's P2 control: Discard arriving after stage_owner_active=False but before
+    """Reviewer's P2 control: Discard arriving after stage_owner_active=False but before
     stage_lock.release() waits for stage_lock and deletes staging_dir + undo files."""
     deck = tmp_path / "handoff.pptx"
     original = b"PK\x03\x04\x00\x00original-handoff-bytes"
@@ -856,7 +856,7 @@ def test_save_binary_idempotency_receipt_atomic_during_directory_sync(tmp_path, 
 
 
 def test_discarding_second_view_does_not_invalidate_first_views_grant(tmp_path):
-    """Vector catch 1: View B discarding must NEVER bump file generation or invalidate View A."""
+    """Worker catch 1: View B discarding must NEVER bump file generation or invalidate View A."""
     deck = tmp_path / "two-views-discard.pptx"
     original = b"PK\x03\x04\x00\x00original"
     edit_a = b"PK\x03\x04\x00\x00edit-a"
@@ -892,7 +892,7 @@ def test_discarding_second_view_does_not_invalidate_first_views_grant(tmp_path):
 
 
 def test_mid_begin_concurrent_save_bumps_generation_and_declines_begin(tmp_path, monkeypatch):
-    """Vector catch 2: A committed save mid-begin bumps generation so begin declines and cleans staging_dir."""
+    """Worker catch 2: A committed save mid-begin bumps generation so begin declines and cleans staging_dir."""
     from concurrent.futures import ThreadPoolExecutor
 
     deck = tmp_path / "mid-begin-race.pptx"
@@ -950,7 +950,7 @@ def test_mid_begin_concurrent_save_bumps_generation_and_declines_begin(tmp_path,
 
 
 def test_save_binary_already_in_place_atomic_and_generation_checked(tmp_path, monkeypatch):
-    """Vector catch 3: state=='already' checks generation CAS, retires atomically with receipt,
+    """Worker catch 3: state=='already' checks generation CAS, retires atomically with receipt,
     and cleans staging_dir even when _confirm_durable returns False (uncertain)."""
     deck = tmp_path / "already-in-place.pptx"
     original = b"PK\x03\x04\x00\x00same-bytes"

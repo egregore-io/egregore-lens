@@ -102,7 +102,7 @@ function makeRealLayoutPort(initialState: WorkbenchLayoutState): LayoutPort & {
 }
 
 describe("WorkbenchShell dock-right helpers", () => {
-  // T-910 story 1 retired dockFloatingChatRightForLayout with
+  // story 1 retired dockFloatingChatRightForLayout with
   // FloatingChatWindow (its Dock right button was the only caller): a native
   // session chat is a pane tab now and moves by dragging its tab. The shared
   // dock path below keeps its no-duplicate and refusal properties.
@@ -114,7 +114,7 @@ describe("WorkbenchShell dock-right helpers", () => {
       target: {
         mode: "session",
         gatewayUrl: "http://127.0.0.1:4100",
-        agentId: "a_alpha",
+        agentId: "a_ace",
         sessionId: "s_1",
       },
     } as const;
@@ -127,12 +127,12 @@ describe("WorkbenchShell dock-right helpers", () => {
         regionAffinity: "main",
         extensionId: "lens.nexus",
         extensionSurfaceId: "nexus-conversation",
-        title: "alpha",
+        title: "ace",
         params: {
           mode: "session",
-          target: "alpha",
+          target: "ace",
           gatewayUrl: "http://127.0.0.1:4100",
-          agentId: "a_alpha",
+          agentId: "a_ace",
           sessionId: "s_1",
         },
         chatBinding: specialistBinding,
@@ -145,7 +145,7 @@ describe("WorkbenchShell dock-right helpers", () => {
     // 1. Existing in main (behind another tab) -> moves to right with zero duplicates.
     dockFloatingSurfaceRightForLayout(layout, {
       key: `surface:${specialistSurface.id}`,
-      title: "alpha",
+      title: "ace",
       subtitle: null,
       surface: specialistSurface,
     });
@@ -155,7 +155,7 @@ describe("WorkbenchShell dock-right helpers", () => {
     expect(surfaceIdsInTree(next.regions.main.tree)).not.toContain(specialistSurface.id);
     expect(
       Object.values(next.surfaces).filter(
-        (s) => s.extensionSurfaceId === "nexus-conversation" && s.params?.agentId === "a_alpha",
+        (s) => s.extensionSurfaceId === "nexus-conversation" && s.params?.agentId === "a_ace",
       ),
     ).toHaveLength(1);
 
@@ -164,7 +164,7 @@ describe("WorkbenchShell dock-right helpers", () => {
     expect(layout.getState().regions.right.mode).toBe("closed");
     dockFloatingSurfaceRightForLayout(layout, {
       key: `surface:${specialistSurface.id}`,
-      title: "alpha",
+      title: "ace",
       subtitle: null,
       surface: specialistSurface,
     });
@@ -177,7 +177,7 @@ describe("WorkbenchShell dock-right helpers", () => {
     expect(layout.getState().floating.map((f) => f.ref.surfaceId)).toContain(specialistSurface.id);
     dockFloatingSurfaceRightForLayout(layout, {
       key: `surface:${specialistSurface.id}`,
-      title: "alpha",
+      title: "ace",
       subtitle: null,
       surface: specialistSurface,
     });
@@ -186,7 +186,7 @@ describe("WorkbenchShell dock-right helpers", () => {
     expect(surfaceIdsInTree(next.regions.right.tree)).toContain(specialistSurface.id);
     expect(
       Object.values(next.surfaces).filter(
-        (s) => s.extensionSurfaceId === "nexus-conversation" && s.params?.agentId === "a_alpha",
+        (s) => s.extensionSurfaceId === "nexus-conversation" && s.params?.agentId === "a_ace",
       ),
     ).toHaveLength(1);
   });
@@ -203,18 +203,18 @@ describe("WorkbenchShell dock-right helpers", () => {
         regionAffinity: "main",
         extensionId: "lens.nexus",
         extensionSurfaceId: "nexus-conversation",
-        title: "alpha",
-        params: { mode: "session", target: "alpha", agentId: "a_alpha", sessionId: "s_1" },
+        title: "ace",
+        params: { mode: "session", target: "ace", agentId: "a_ace", sessionId: "s_1" },
         chatBinding: {
           resolverId: "lens.nexus.conversation",
-          target: { mode: "session", gatewayUrl: "http://127.0.0.1:4100", agentId: "a_alpha", sessionId: "s_1" },
+          target: { mode: "session", gatewayUrl: "http://127.0.0.1:4100", agentId: "a_ace", sessionId: "s_1" },
         },
       },
       ids,
     );
     const specialistTarget = () => ({
       key: `surface:${inMain.surfaceId}`,
-      title: "alpha",
+      title: "ace",
       subtitle: null,
       surface: inMain.state.surfaces[inMain.surfaceId]!,
     });

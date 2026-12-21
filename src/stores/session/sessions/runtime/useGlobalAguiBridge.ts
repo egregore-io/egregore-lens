@@ -12,6 +12,7 @@ import { ingestAgentLaneFact } from "@/stores/session/agentLanes";
 import {
   LENS_ACTION_ITEMS_REFRESH_EVENT,
   LENS_COMMENT_THREADS_REFRESH_EVENT,
+  LENS_PROJECTS_NEEDS_BADGE_EVENT,
   LENS_PROJECTS_REFRESH_EVENT,
   SESSION_AGENT_LANE_FACT_PREFIX,
 } from "@/lib/protocol";
@@ -47,13 +48,14 @@ const CHANGE_REFRESH_EVENTS: Record<string, string> = {
   "projects.changed": LENS_PROJECTS_REFRESH_EVENT,
   "action_items.changed": LENS_ACTION_ITEMS_REFRESH_EVENT,
   "comment_threads.changed": LENS_COMMENT_THREADS_REFRESH_EVENT,
+  "projects.needs_badge_changed": LENS_PROJECTS_NEEDS_BADGE_EVENT,
 };
 
 export function useGlobalAguiBridge(): void {
-  // T-1170 B3: board and ticket/decision discussion changes arrive on the bus
+  // B3: board and ticket/decision discussion changes arrive on the bus
   // lane lens.action-board/items and feed the same refresh events below.
   useEffect(() => subscribeBoardLane(), []);
-  // T-1170 audit D4: profile, agent, scaffold and display-shape notices.
+  // audit D4: profile, agent, scaffold and display-shape notices.
   useEffect(() => subscribeCoreNoticeLanes(), []);
   useEffect(() => {
     let cancelled = false;
@@ -73,7 +75,8 @@ export function useGlobalAguiBridge(): void {
           case "sessions.changed":
           case "projects.changed":
           case "action_items.changed":
-          case "comment_threads.changed": {
+          case "comment_threads.changed":
+          case "projects.needs_badge_changed": {
             const refreshEvent = CHANGE_REFRESH_EVENTS[runtime.kind];
             if (refreshEvent) {
               window.dispatchEvent(new CustomEvent(refreshEvent, { detail: runtime.payload }));

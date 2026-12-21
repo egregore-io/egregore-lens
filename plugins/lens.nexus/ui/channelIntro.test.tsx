@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// The channel intro hero (#39, Owner's approved wire look): a `#` glyph tile,
+// The channel intro hero (#39, Operator's approved wire look): a `#` glyph tile,
 // the channel name, and "The start of #<name>." at the top of the transcript —
 // rendered as a PLUGIN row kind through the chat render registry, zero core
 // surgery.

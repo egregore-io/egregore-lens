@@ -1,6 +1,6 @@
-// T-1750: the agents whose chats were opened on this phone, newest first.
+// the agents whose chats were opened on this phone, newest first.
 // Lens records no such list, so the device keeps one per Gateway. The
-// switcher shows the first five. Same storage shape as T-1724: localStorage
+// switcher shows the first five. Same storage shape as the prior implementation: localStorage
 // carries it across launches, and once this session has recorded a value the
 // in-memory copy wins, so a denied read or a failed write never loses it.
 

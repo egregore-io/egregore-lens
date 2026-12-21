@@ -61,7 +61,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(
         "lens.domains.projects.action_items.emit_change",
         lambda _handle, name, payload: recorded.append((name, payload)),
-        raising=False,  # action_items no longer imports emit_change (T-1170 audit D9)
+        raising=False,  # action_items no longer imports emit_change (audit D9)
     )
     monkeypatch.setattr(
         "lens.domains.projects.action_item_associations.emit_change",
@@ -249,8 +249,8 @@ def test_links_single_row_inverse_projection_update_and_validation(env: dict[str
     )
 
     p1 = _project("Alpha")
-    t1 = _create("Blocker", egregoreProjectId=p1, assignee={"type": "user", "id": "nimbus"})
-    t2 = _create("Blocked task", egregoreProjectId=p1, assignee={"type": "user", "id": "prism"})
+    t1 = _create("Blocker", egregoreProjectId=p1, assignee={"type": "user", "id": "inspector"})
+    t2 = _create("Blocked task", egregoreProjectId=p1, assignee={"type": "user", "id": "planner"})
     t3 = _create("Duplicate task", egregoreProjectId=p1)
     t4 = _create("Related task", egregoreProjectId=p1)
 
@@ -274,7 +274,7 @@ def test_links_single_row_inverse_projection_update_and_validation(env: dict[str
     assert link_block.target_item_id == t1.id
     assert link_block.target_ref == t1.ref
     assert link_block.target_title == "Blocker"
-    assert link_block.target_assignee.id == "nimbus"
+    assert link_block.target_assignee.id == "inspector"
 
     # Stored once in DB as source=t1, target=t2, kind='blocks'
     conn = sqlite3.connect(env["db"])
@@ -678,13 +678,13 @@ def test_lens_links_cli_verbs(env: dict[str, Any], tmp_path: Path) -> None:
         )
 
     # add-doc
-    r = run_cli("--who", "quartz", "add-doc", t1.ref, str(doc_file), "--label", "Plan")
+    r = run_cli("--who", "reporter", "add-doc", t1.ref, str(doc_file), "--label", "Plan")
     assert r.returncode == 0, r.stderr
     doc_id = r.stdout.strip().split("\t")[0]
     assert doc_id
 
     # add-link using inverse wording
-    r = run_cli("--who", "quartz", "add-link", t1.ref, "blocked_by", t2.ref)
+    r = run_cli("--who", "reporter", "add-link", t1.ref, "blocked_by", t2.ref)
     assert r.returncode == 0, r.stderr
     link_id = r.stdout.strip().split("\t")[0]
     assert link_id
@@ -712,7 +712,7 @@ def test_lens_links_cli_verbs(env: dict[str, Any], tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# T-1170 B3: lens.action-board/items
+# B3: lens.action-board/items
 # ---------------------------------------------------------------------------
 
 @pytest.fixture

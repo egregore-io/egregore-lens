@@ -12,7 +12,7 @@ export interface MockupOpenRequest {
   nonce: number;
   /** The mock-up's ticket, when the caller knows it. */
   ticketId?: string;
-  /** The agent whose chat message held the link: the mock-up's default owner (T-1172). */
+  /** The agent whose chat message held the link: the mock-up's default owner. */
   sourceAgent?: string;
   /** Optional exact Mock-ups surface ID when the caller revealed a specific seat. */
   targetSurfaceId?: string;

@@ -3,7 +3,7 @@
     python3 -I lens_thread.py list T-63                     # a ticket's discussions
     python3 -I lens_thread.py open T-63 "Rollout plan"      # start one; prints T-63/TH-4
     python3 -I lens_thread.py history T-63/TH-1
-    python3 -I lens_thread.py --home /path/to/data reply T-63/TH-1 --who beacon < reply.txt
+    python3 -I lens_thread.py --home /path/to/data reply T-63/TH-1 --who reader < reply.txt
     python3 -I lens_thread.py list D-12                     # a decision's discussions
     python3 -I lens_thread.py history D-12/TH-9             # a discussion of a decision
     python3 -I lens_thread.py history TH-7                  # a comment made in the file reader
@@ -50,7 +50,7 @@ if __name__ == "__main__":
 from lens.appspace import resolve_lens_data_home
 from lens.domains.projects import board_lane
 from lens.stores import comment_lifecycle as lifecycle
-from lens.stores import file_reviews
+from lens.stores import file_reviews, standalone_sqlite
 from lens.stores.comment_replies import SCRIPT_PROVIDER_ID, append_agent_reply
 from lens.stores.comment_threads_migration import recognise_state
 
@@ -578,7 +578,7 @@ def _prepare(args: argparse.Namespace, parser: _Parser) -> None:
 
 def _send_reply_via_lens(home: Path, args: argparse.Namespace) -> int:
     """Send a reply to the running Lens over its local 0600 Unix socket.
-    Never opens ui-cache.sqlite3 directly (T-1288)."""
+    Never opens ui-cache.sqlite3 directly."""
     sock_path = Path(os.path.abspath(home)) / "comment-reply" / "reply.sock"
     try:
         st = os.lstat(sock_path)
@@ -664,27 +664,9 @@ def main(argv: list[str] | None = None) -> int:
         home = (args.home or resolve_lens_data_home()).expanduser()
         if args.command == "reply":
             return _send_reply_via_lens(home, args)
-        from lens.plugin.data import open_relational_handle
-
         path = home / "cache" / "ui-cache.sqlite3"
-        handle = open_relational_handle(
-            owner_plugin="core",
-            slug="ui-cache",
-            tables=("comment_threads", "comment_entries"),
-            durability="product",
-            storage_class="durable",
-            retention="keep",
-            path_override=path,
-        )
-        with closing(
-            handle.open(
-                mode="rw" if writes else "ro",
-                timeout=10.0,
-                isolation_level="",
-                journal_mode=None,
-                create=False,
-            )
-        ) as conn:
+        # Stdlib only: agents run this with a bare system python3 -I (no pydantic).
+        with closing(standalone_sqlite.open_existing(path, writes=writes)) as conn:
             if writes:
                 board_lane.ensure_out_of_process_schema(conn)
             with conn:

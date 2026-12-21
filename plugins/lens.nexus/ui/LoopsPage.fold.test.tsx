@@ -4,14 +4,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LoopsPage } from "./LoopsPage";
 import { notifyLoopsChanged, resetLoopsCacheForTest, type LoopCandidate, type LoopRow, type LoopsBackend } from "./loopsApi";
 
-const FOLD_KEY = "lens.nexus.loops.folded.v1";
+const FOLD_KEY = "lens.nexus.loops.folded";
 
 const projectLoop: LoopRow = {
   id: "lens-branch-check",
   name: "Lens branch check",
   kind: "reminder",
   command: "Check Lens branches",
-  target: "triage",
+  target: "coordinator",
   delivery: "quiet",
   schedule: "hourly",
   enabled: true,
@@ -32,7 +32,7 @@ const otherProjectLoop: LoopRow = {
   id: "erp-deploy-check",
   name: "ERP deploy check",
   project: "erp",
-  target: "BEACON",
+  target: "HELPER",
   unit: "lens-nexus-loop-erp-deploy-check.timer",
 };
 
@@ -65,11 +65,11 @@ const globalCandidate: LoopCandidate = {
 };
 
 const projectCandidate: LoopCandidate = {
-  id: "systemd:triage-stale-check.timer",
-  name: "triage-stale-check",
-  unit: "triage-stale-check.timer",
+  id: "systemd:coordinator-stale-check.timer",
+  name: "coordinator-stale-check",
+  unit: "coordinator-stale-check.timer",
   kind: "reminder",
-  target: "triage",
+  target: "coordinator",
   schedule: "*-*-* 00,06,12,18:00:00",
   origin: "systemd",
   enabled: true,
@@ -120,7 +120,7 @@ afterEach(async () => {
   await act(async () => undefined);
 });
 
-// Retired (0.2.0, Bravo's disposition list): the project page's Global fold
+// Retired (0.2.0, Reviewer's disposition list): the project page's Global fold
 // tests for failed-scan clearing, hung-scan coalescing and stale delete. The
 // redesign shows machine-wide jobs in the machine-wide Jobs view; those
 // safety cases live in LoopsPage.machineJobs.test.tsx.
@@ -128,7 +128,7 @@ describe("v23 C-007/C-008: a project's Nexus tab with an All jobs door", () => {
   it("drops the Global group (its jobs are behind All jobs) and keeps the project's own jobs", async () => {
     const { backend } = makeScopedBackend();
     const onOpenAllJobs = vi.fn();
-    render(<LoopsPage backend={backend} projectId="lens" targets={["agent:triage"]} gatewayUrl="http://127.0.0.1:7777" onOpenAllJobs={onOpenAllJobs} />);
+    render(<LoopsPage backend={backend} projectId="lens" targets={["agent:coordinator"]} gatewayUrl="http://127.0.0.1:7777" onOpenAllJobs={onOpenAllJobs} />);
     expect(await screen.findByText("Lens branch check")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^Global\b/ })).toBeNull();
     expect(screen.queryByText("Global housekeeping")).toBeNull();
@@ -140,7 +140,7 @@ describe("v23 C-007/C-008: a project's Nexus tab with an All jobs door", () => {
 describe("Global fold on the Loops page", () => {
   it("folds Global by default on a project page, keeps its count visible, and toggles rows with click and arrow keys", async () => {
     const { backend } = makeScopedBackend();
-    render(<LoopsPage backend={backend} projectId="lens" targets={["agent:triage"]} gatewayUrl="http://127.0.0.1:7777" />);
+    render(<LoopsPage backend={backend} projectId="lens" targets={["agent:coordinator"]} gatewayUrl="http://127.0.0.1:7777" />);
 
     expect(await screen.findByText("Lens branch check")).toBeTruthy();
     expect(screen.getByText("Stale check")).toBeTruthy();
@@ -213,7 +213,7 @@ describe("Global fold on the Loops page", () => {
     };
 
     const { backend } = makeScopedBackend();
-    const first = render(<LoopsPage backend={backend} projectId="lens" targets={["agent:triage"]} />);
+    const first = render(<LoopsPage backend={backend} projectId="lens" targets={["agent:coordinator"]} />);
     const toggle = await screen.findByRole("button", { name: /^Global\b/ });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
 
@@ -224,7 +224,7 @@ describe("Global fold on the Loops page", () => {
 
     first.unmount();
 
-    const second = render(<LoopsPage backend={backend} projectId="lens" targets={["agent:triage"]} />);
+    const second = render(<LoopsPage backend={backend} projectId="lens" targets={["agent:coordinator"]} />);
     const restoredToggle = await screen.findByRole("button", { name: /^Global\b/ });
     expect(restoredToggle.getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByText("PM notice")).toBeTruthy();
@@ -242,7 +242,7 @@ describe("Global fold on the Loops page", () => {
     async (corrupt) => {
       window.localStorage.setItem(FOLD_KEY, corrupt);
       const { backend } = makeScopedBackend();
-      const first = render(<LoopsPage backend={backend} projectId="lens" targets={["agent:triage"]} />);
+      const first = render(<LoopsPage backend={backend} projectId="lens" targets={["agent:coordinator"]} />);
       const toggle = await screen.findByRole("button", { name: /^Global\b/ });
       expect(toggle.getAttribute("aria-expanded")).toBe("false");
 
@@ -250,7 +250,7 @@ describe("Global fold on the Loops page", () => {
       expect(toggle.getAttribute("aria-expanded")).toBe("true");
       first.unmount();
 
-      render(<LoopsPage backend={backend} projectId="lens" targets={["agent:triage"]} />);
+      render(<LoopsPage backend={backend} projectId="lens" targets={["agent:coordinator"]} />);
       expect((await screen.findByRole("button", { name: /^Global\b/ })).getAttribute("aria-expanded")).toBe("true");
     },
   );
@@ -263,7 +263,7 @@ describe("Global fold on the Loops page", () => {
     };
 
     const { backend } = makeScopedBackend();
-    render(<LoopsPage backend={backend} projectId="lens" targets={["agent:triage"]} />);
+    render(<LoopsPage backend={backend} projectId="lens" targets={["agent:coordinator"]} />);
     const toggle = await screen.findByRole("button", { name: /^Global\b/ });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
 
@@ -278,7 +278,7 @@ describe("Global fold on the Loops page", () => {
 
   it("reveals matching Global rows during an active filter and restores the saved fold when cleared", async () => {
     const { backend } = makeScopedBackend();
-    render(<LoopsPage backend={backend} projectId="lens" targets={["agent:triage"]} />);
+    render(<LoopsPage backend={backend} projectId="lens" targets={["agent:coordinator"]} />);
 
     const toggle = await screen.findByRole("button", { name: /^Global\b/ });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
@@ -328,7 +328,7 @@ describe("Global fold on the Loops page", () => {
       return Promise.resolve({ entries: [] });
     });
 
-    render(<LoopsPage backend={{ invoke } as LoopsBackend} projectId="lens" targets={["agent:triage"]} />);
+    render(<LoopsPage backend={{ invoke } as LoopsBackend} projectId="lens" targets={["agent:coordinator"]} />);
 
     expect(await screen.findByText("Lens branch check")).toBeTruthy();
     expect(screen.getByText("Stale check")).toBeTruthy();
@@ -370,10 +370,10 @@ describe("Global fold on the Loops page", () => {
       return Promise.resolve({ entries: [] });
     });
 
-    const view = render(<LoopsPage backend={{ invoke } as LoopsBackend} projectId="lens" targets={["agent:triage"]} />);
+    const view = render(<LoopsPage backend={{ invoke } as LoopsBackend} projectId="lens" targets={["agent:coordinator"]} />);
     expect(await screen.findByText("Lens branch check")).toBeTruthy();
 
-    view.rerender(<LoopsPage backend={{ invoke } as LoopsBackend} projectId="erp" targets={["agent:BEACON"]} />);
+    view.rerender(<LoopsPage backend={{ invoke } as LoopsBackend} projectId="erp" targets={["agent:HELPER"]} />);
     expect(await screen.findByText("ERP deploy check")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^Global\b/ })).toBeNull();
 
@@ -408,10 +408,10 @@ describe("Global fold on the Loops page", () => {
       return Promise.resolve({ entries: [] });
     });
 
-    const view = render(<LoopsPage backend={{ invoke } as LoopsBackend} projectId="lens" targets={["agent:triage"]} />);
+    const view = render(<LoopsPage backend={{ invoke } as LoopsBackend} projectId="lens" targets={["agent:coordinator"]} />);
     expect(await screen.findByText("Lens branch check")).toBeTruthy();
 
-    view.rerender(<LoopsPage backend={{ invoke } as LoopsBackend} projectId="lens" targets={["agent:triage", "agent:bravo"]} />);
+    view.rerender(<LoopsPage backend={{ invoke } as LoopsBackend} projectId="lens" targets={["agent:coordinator", "agent:implementer"]} />);
     expect(await screen.findByText("Lens branch check")).toBeTruthy();
 
     await act(async () => {
@@ -438,7 +438,7 @@ describe("Global fold on the Loops page", () => {
       return Promise.resolve({ entries: [] });
     });
 
-    render(<LoopsPage backend={{ invoke } as LoopsBackend} projectId="lens" targets={["agent:triage"]} />);
+    render(<LoopsPage backend={{ invoke } as LoopsBackend} projectId="lens" targets={["agent:coordinator"]} />);
     expect(await screen.findByText("Lens branch check")).toBeTruthy();
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.queryByRole("button", { name: /^Global\b/ })).toBeNull();
@@ -467,7 +467,7 @@ describe("Global fold on the Loops page", () => {
       return { id: args?.loopId ?? "ok" };
     });
 
-    render(<LoopsPage backend={{ invoke } as LoopsBackend} projectId="lens" targets={["agent:triage"]} />);
+    render(<LoopsPage backend={{ invoke } as LoopsBackend} projectId="lens" targets={["agent:coordinator"]} />);
     await act(async () => { await Promise.resolve(); await Promise.resolve(); });
 
     fireEvent.click(screen.getByRole("button", { name: /^Global\b/ }));
@@ -477,7 +477,7 @@ describe("Global fold on the Loops page", () => {
     const editDialog = screen.getByRole("form", { name: "Edit job" });
     const saveBtn = within(editDialog).getByRole("button", { name: "Save changes" });
 
-    // Machine scan fails on the next pushed refresh while Edit dialog is open (T-1159).
+    // Machine scan fails on the next pushed refresh while Edit dialog is open.
     await act(async () => {
       notifyLoopsChanged();
       await Promise.resolve();
@@ -502,7 +502,7 @@ describe("Global fold on the Loops page", () => {
 
   it("still deletes and edits a currently present Global managed loop cleanly", async () => {
     const { invoke, backend } = makeScopedBackend();
-    render(<LoopsPage backend={backend} projectId="lens" targets={["agent:triage"]} />);
+    render(<LoopsPage backend={backend} projectId="lens" targets={["agent:coordinator"]} />);
 
     const toggle = await screen.findByRole("button", { name: /^Global\b/ });
     fireEvent.click(toggle);

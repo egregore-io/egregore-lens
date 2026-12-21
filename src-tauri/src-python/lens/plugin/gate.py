@@ -22,6 +22,6 @@ class PluginGateError(RuntimeError):
         super().__init__(f"[plugin-gate] {plugin_id}: {locus} {problem}. {fix}")
 
 
-#: Capabilities v1 — CLOSED SET, generated from the language-neutral schema.
+#: Capabilities revision 1 — CLOSED SET, generated from the language-neutral schema.
 #: ``plugin:<id>:open`` is validated structurally by the generated manifest
 #: validator because the target id is free-form.

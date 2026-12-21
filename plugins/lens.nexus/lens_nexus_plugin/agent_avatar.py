@@ -1,4 +1,4 @@
-"""Optional custom avatar metadata validation for static Nexus agent identities (D-118a, T-1615).
+"""Optional custom avatar metadata validation for static Nexus agent identities (D-118a).
 
 Matches `nexus-store`'s `AGENT_AVATAR_METADATA_KEY` contract fail-closed:
 - `None`: default identicon seeded by agent identity.

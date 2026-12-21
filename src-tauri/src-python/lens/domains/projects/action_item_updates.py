@@ -1,8 +1,8 @@
-"""Action Board ticket updates: append-only progress log apart from Discussion (T-278).
+"""Action Board ticket updates: append-only progress log apart from Discussion.
 
 Portable — only SQLite + schemas. No runtime/session_manager coupling.
 A new entry stages ``update:<id>`` on ``lens.action-board/items`` inside its
-own write transaction (T-1170 B3); the entry and its ticket carry the seq.
+own write transaction (B3); the entry and its ticket carry the seq.
 """
 from __future__ import annotations
 
@@ -661,9 +661,9 @@ def parse_ticket_update_envelope(body: str) -> dict[str, Any] | None:
             "type": "ticket-update",
             "source": "action-board",
             "v": 1,
-            "ticket": "T-278",
+            "ticket": "",
             "kind": "sent_to_review",
-            "body": "Round 2 sent to prism",
+            "body": "Round 2 sent to maintainer",
             "findings": ["..."]  # optional, only for kind == "held"
         }
 

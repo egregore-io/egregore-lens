@@ -86,9 +86,9 @@ export function findTicketByIdOrRef(
 }
 
 /**
- * T-1185: the tickets a mock-up belongs to by the files attached to them on the board: those with
+ * the tickets a mock-up belongs to by the files attached to them on the board: those with
  * this exact file attached, else those with any file attached in its `<topic>-mockups` folder, so
- * a new version (v2, v3) inherits the ticket of the one before. One ticket is the link; several
+ * a new version (revision 2, revision 3) inherits the ticket of the one before. One ticket is the link; several
  * mean the caller asks. Tickets keep their order in `tickets`; documents of unseen tickets count
  * for nothing.
  */
@@ -164,7 +164,7 @@ export function buildMockupApprovalLink(
 }
 
 /**
- * C47 R6 (T-1561 6.1): the newest approval decision per design run revision on a ticket. A run
+ * C47 R6 (6.1): the newest approval decision per design run revision on a ticket. A run
  * approval links one immutable scope file under `<run>/.design-run/approvals/<revision>-<hash>.json`;
  * "Reopen review" writes the same scope with `approved: false`. The caller compares each scope
  * hash with the revision's current scope: equal is approved, different is superseded.

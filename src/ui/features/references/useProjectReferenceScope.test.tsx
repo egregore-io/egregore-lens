@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // A project's documents give their references the project's scope: its id
 // and its runtime links as stored (owner, kind, source, target), re-read when
-// the project changes, never another project's (Owner 2026-11-25).
+// the project changes, never another project's.
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { installLensRuntime } from "@/runtime/LensRuntimeProvider";

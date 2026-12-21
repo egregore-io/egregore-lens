@@ -91,7 +91,7 @@ export type ChatQuotePayload = {
   replyOwner?: string | null;
   /** Unique selection instance of the pending Reply target for exact retirement. */
   replyInstance?: string | null;
-  /** Optional whole-message Reply target waiting in the composer (v23 A-097). */
+  /** Optional whole-message Reply target waiting in the composer (A-097). */
   replyTarget?: ChatMessageReplyTarget | null;
   /** The chat and source visit the answers belong to (null: none can be sent). */
   itemOwner: string | null;
@@ -500,7 +500,7 @@ export function useChatQuotes({
   // Only what this send captured: its quotes and exact reply
   // selection instance in its source visit, and its exact answer instances at
   // the revisions it carried in its source visit.
-  // T-1593: also retire them synchronously on `live.current` so a second submit
+  // also retire them synchronously on `live.current` so a second submit
   // triggered before React commits state cannot re-capture the already-sent payload.
   const clearSent = useCallback((sent: ChatQuotePayload) => {
     const quoteIds = new Set(sent.quotes.map((quote) => quote.id));

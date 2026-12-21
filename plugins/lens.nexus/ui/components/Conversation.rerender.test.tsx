@@ -21,8 +21,8 @@ vi.mock("@/runtime", async (importOriginal) => ({
 }));
 
 const gateway = "http://127.0.0.1:4100";
-const primaryAuth = { agentId: "a_triage", sessionId: "s_triage" };
-const peerAuth = { agentId: "a_bravo", sessionId: "s_bravo" };
+const primaryAuth = { agentId: "a_coordinator", sessionId: "s_coordinator" };
+const peerAuth = { agentId: "a_implementer", sessionId: "s_implementer" };
 const disposers: Array<() => void> = [];
 const browserTimeouts = new Set<number>();
 
@@ -96,7 +96,7 @@ async function setupConversationHarness() {
           return {
             members: [
               {
-                name: "triage",
+                name: "coordinator",
                 ...primaryAuth,
                 agent: "claude",
                 kind: "agent",
@@ -104,7 +104,7 @@ async function setupConversationHarness() {
                 currentWork: null,
               },
               {
-                name: "bravo",
+                name: "implementer",
                 ...peerAuth,
                 agent: "codex",
                 kind: "agent",
@@ -125,7 +125,7 @@ async function setupConversationHarness() {
         if (verb === "session_transcript") {
           return {
             events: [],
-            head: { root_id: "file-triage", revision: 0 },
+            head: { root_id: "file-coordinator", revision: 0 },
             cursors: { before: null, after: null },
             has_before: false,
             has_after: false,
@@ -185,7 +185,7 @@ async function setupDmConversationHarness(initialMembersError: string | null) {
             writeAuthenticated: true,
             gatewayUrl: gateway,
             recordingMode: "gateway",
-            localOperatorName: "triage",
+            localOperatorName: "coordinator",
             localOperatorProject: "p1",
           };
         }
@@ -196,7 +196,7 @@ async function setupDmConversationHarness(initialMembersError: string | null) {
           return {
             members: [
               {
-                name: "triage",
+                name: "coordinator",
                 ...primaryAuth,
                 agent: "claude",
                 kind: "agent",
@@ -204,7 +204,7 @@ async function setupDmConversationHarness(initialMembersError: string | null) {
                 currentWork: null,
               },
               {
-                name: "bravo",
+                name: "implementer",
                 ...peerAuth,
                 agent: "codex",
                 kind: "agent",
@@ -219,8 +219,8 @@ async function setupDmConversationHarness(initialMembersError: string | null) {
         if (verb === "channel_roster") {
           return {
             members: [
-              { name: "triage", kind: "agent", agentId: primaryAuth.agentId },
-              { name: "bravo", kind: "agent", agentId: peerAuth.agentId },
+              { name: "coordinator", kind: "agent", agentId: primaryAuth.agentId },
+              { name: "implementer", kind: "agent", agentId: peerAuth.agentId },
             ],
           };
         }
@@ -268,11 +268,11 @@ describe("Conversation re-render & LaneInbox observer stability", () => {
   it("separates active mobile chat mount from the first nonempty projection without payloads", async () => {
     const trace = vi.spyOn(mobile, "tracePhoneBoot").mockImplementation(() => {});
     const { ui } = await setupConversationHarness();
-    const laneKey = ui.sessionLaneKey("triage", primaryAuth);
+    const laneKey = ui.sessionLaneKey("coordinator", primaryAuth);
     ui.sessionStream.bindRuntimeSession(laneKey, primaryAuth.sessionId);
     const Conversation = makeConversation(ui);
     const chat = (active: boolean) => <Conversation active={active} updateParams={() => {}}
-      params={{ mode: "session", target: "triage", ...primaryAuth }} />;
+      params={{ mode: "session", target: "coordinator", ...primaryAuth }} />;
     const view = render(chat(true));
     expect(trace).not.toHaveBeenCalled();
     document.documentElement.dataset.lensMobile = "true";
@@ -282,7 +282,7 @@ describe("Conversation re-render & LaneInbox observer stability", () => {
       view.rerender(chat(true));
       expect(trace.mock.calls).toEqual([["chat_surface_mounted"]]);
       act(() => ui.sessionStream.apply({
-        session: "triage", laneKey, op: "upsert",
+        session: "coordinator", laneKey, op: "upsert",
         row: { id: "private-id", messageId: "private-id", role: "agent", when: 300, text: "private text" },
       }));
       expect(await screen.findByText("private text")).toBeTruthy();
@@ -293,9 +293,9 @@ describe("Conversation re-render & LaneInbox observer stability", () => {
   });
 
   it("isolates open Conversation from unrelated lane stream commits and unrelated member updates", async () => {
-    const { ui, setBobState } = await setupConversationHarness();
-    const primaryKey = ui.sessionLaneKey("triage", primaryAuth);
-    const peerKey = ui.sessionLaneKey("bravo", peerAuth);
+    const { ui, setPeerState: setClerkState } = await setupConversationHarness();
+    const primaryKey = ui.sessionLaneKey("coordinator", primaryAuth);
+    const peerKey = ui.sessionLaneKey("implementer", peerAuth);
     ui.sessionStream.bindRuntimeSession(primaryKey, primaryAuth.sessionId);
     ui.sessionStream.bindRuntimeSession(peerKey, peerAuth.sessionId);
     ui.sessionStream.seed(
@@ -305,17 +305,17 @@ describe("Conversation re-render & LaneInbox observer stability", () => {
           id: "dm-delivery-1",
           messageId: "m_inbox_1",
           role: "agent",
-          from: "bravo",
+          from: "implementer",
           when: 100,
-          text: "[dm from bravo] Review ready",
+          text: "[dm from implementer] Review ready",
           settled: true,
           sourceSeq: "1",
         },
         {
-          id: "triage-msg-1",
-          messageId: "triage-msg-1",
+          id: "coordinator-msg-1",
+          messageId: "coordinator-msg-1",
           role: "agent",
-          from: "triage",
+          from: "coordinator",
           when: 200,
           text: "Starting review",
           sourceSeq: "2",
@@ -331,7 +331,7 @@ describe("Conversation re-render & LaneInbox observer stability", () => {
     render(
       <Profiler id="conversation" onRender={onRender}>
         <Conversation
-          params={{ mode: "session", target: "triage", ...primaryAuth }}
+          params={{ mode: "session", target: "coordinator", ...primaryAuth }}
           active={true}
           updateParams={() => {}}
         />
@@ -345,16 +345,16 @@ describe("Conversation re-render & LaneInbox observer stability", () => {
     observerDisconnects = 0;
     mutationDisconnects = 0;
 
-    // 1. Unrelated lane stream commits on bravo's lane cause 0 re-renders on triage's Conversation.
+    // 1. Unrelated lane stream commits on reviewer's lane cause 0 re-renders on manager's Conversation.
     act(() => {
       ui.sessionStream.apply({
-        session: "bravo",
+        session: "implementer",
         laneKey: peerKey,
         op: "upsert",
-        row: { id: "bravo-1", messageId: "bravo-1", role: "agent", when: 300, text: "bravo chunk" },
+        row: { id: "implementer-1", messageId: "implementer-1", role: "agent", when: 300, text: "implementer chunk" },
       });
       ui.sessionStream.apply({
-        session: "bravo",
+        session: "implementer",
         laneKey: peerKey,
         op: "turn_active",
         turnActive: true,
@@ -362,26 +362,26 @@ describe("Conversation re-render & LaneInbox observer stability", () => {
     });
     expect(onRender).not.toHaveBeenCalled();
 
-    // 2. Unrelated snapshot.members update (bravo becomes busy) must NOT recompute conversationIdentity
+    // 2. Unrelated snapshot.members update (reviewer becomes busy) must NOT recompute conversationIdentity
     //    or tear down LaneInbox observers.
-    setPeerState("busy", "running checks");
+    setClerkState("busy", "running checks");
     await act(async () => {
       await ui.store.refresh();
     });
     expect(resolveIdentitySpy).not.toHaveBeenCalled();
     expect(mutationDisconnects).toBe(0);
 
-    // 3. Streaming text delta on triage's open conversation updates the active row without
+    // 3. Streaming text delta on manager's open conversation updates the active row without
     //    tearing down LaneInbox's MutationObserver (inboxLandings + inboxItems remain stable).
     onRender.mockClear();
     mutationDisconnects = 0;
     observerDisconnects = 0;
     act(() => {
       ui.sessionStream.apply({
-        session: "triage",
+        session: "coordinator",
         laneKey: primaryKey,
         op: "append_text",
-        rowId: "triage-msg-1",
+        rowId: "coordinator-msg-1",
         delta: " now.",
       });
     });
@@ -414,7 +414,7 @@ describe("Conversation re-render & LaneInbox observer stability", () => {
       <Conversation
         params={{
           mode: "dm",
-          target: "bravo",
+          target: "implementer",
           gatewayUrl: gateway,
           ...peerAuth,
         }}
@@ -433,7 +433,7 @@ describe("Conversation re-render & LaneInbox observer stability", () => {
     setDmMessages([
       {
         messageId: "dm-1",
-        from: "bravo",
+        from: "implementer",
         when: 1000,
         summary: null,
         body: "Recovered DM message",
@@ -442,8 +442,8 @@ describe("Conversation re-render & LaneInbox observer stability", () => {
     act(() => {
       ui.store.applyBusEvent({
         kind: "message",
-        dm: "bravo",
-        from: "bravo",
+        dm: "implementer",
+        from: "implementer",
         gatewayUrl: gateway,
       });
     });
@@ -488,8 +488,8 @@ describe("Conversation re-render & LaneInbox observer stability", () => {
     act(() => {
       ui.store.applyBusEvent({
         kind: "message",
-        dm: "bravo",
-        from: "bravo",
+        dm: "implementer",
+        from: "implementer",
         gatewayUrl: gateway,
       });
     });
@@ -517,11 +517,11 @@ describe("Conversation re-render & LaneInbox observer stability", () => {
           tool: earlierTool,
         },
         {
-          id: "occ-triage-list-1",
-          occurrenceId: "occ-triage-list-1",
+          id: "occ-coordinator-list-1",
+          occurrenceId: "occ-coordinator-list-1",
           messageId: "m_7cd00660",
           role: "agent",
-          from: "triage",
+          from: "coordinator",
           when: 1000,
           text: "Checklist:\n\n1. Verify anchor\n2. Keep controls",
           settled: true,
@@ -531,7 +531,7 @@ describe("Conversation re-render & LaneInbox observer stability", () => {
     };
     let transcriptResponse: Record<string, unknown> = {
       events: [],
-      head: { root_id: "file-triage", revision: 0 },
+      head: { root_id: "file-coordinator", revision: 0 },
       cursors: { before: null, after: null },
       has_before: false,
       has_after: false,
@@ -547,8 +547,8 @@ describe("Conversation re-render & LaneInbox observer stability", () => {
       tool: null,
       evidence: {
         binding: { gateway, ...primaryAuth },
-        recordingId: "rec-triage",
-        nativeVersion: { fileIdentity: "file-triage", branchId: "main", revision: 100 },
+        recordingId: "rec-coordinator",
+        nativeVersion: { fileIdentity: "file-coordinator", branchId: "main", revision: 100 },
         kind: document.kind,
         label: "agent hook observation",
         entry: {
@@ -575,7 +575,7 @@ describe("Conversation re-render & LaneInbox observer stability", () => {
               writeAuthenticated: true,
               gatewayUrl: gateway,
               recordingMode: "gateway",
-              localOperatorName: "owner",
+              localOperatorName: "principal",
               localOperatorProject: "p1",
             };
           }
@@ -583,7 +583,7 @@ describe("Conversation re-render & LaneInbox observer stability", () => {
             return {
               members: [
                 {
-                  name: "triage",
+                  name: "coordinator",
                   ...primaryAuth,
                   agent: "claude",
                   kind: "local.agent",
@@ -591,7 +591,7 @@ describe("Conversation re-render & LaneInbox observer stability", () => {
                   currentWork: null,
                 },
                 {
-                  name: "bravo",
+                  name: "implementer",
                   ...peerAuth,
                   agent: "codex",
                   kind: "local.agent",
@@ -635,11 +635,11 @@ describe("Conversation re-render & LaneInbox observer stability", () => {
     disposers.push(() => ui.dispose());
     await ui.store.refresh();
 
-    const primaryKey = ui.sessionLaneKey("triage", primaryAuth);
+    const primaryKey = ui.sessionLaneKey("coordinator", primaryAuth);
     const Conversation = makeConversation(ui);
     render(
       <Conversation
-        params={{ mode: "session", target: "triage", gatewayUrl: gateway, ...primaryAuth }}
+        params={{ mode: "session", target: "coordinator", gatewayUrl: gateway, ...primaryAuth }}
         active={true}
         updateParams={() => {}}
       />,
@@ -666,13 +666,13 @@ describe("Conversation re-render & LaneInbox observer stability", () => {
         ),
         hookEvent(3, { kind: "turn_end", data: { reason: "completed" } }, 1001),
       ],
-      head: { root_id: "file-triage", revision: 3 },
+      head: { root_id: "file-coordinator", revision: 3 },
       cursors: { before: null, after: null },
       has_before: false,
       has_after: false,
     };
     await act(async () => {
-      await ui.bootstrapSession("triage", primaryAuth.sessionId, true, primaryAuth);
+      await ui.bootstrapSession("coordinator", primaryAuth.sessionId, true, primaryAuth);
     });
     await assertBothControlsPresent();
 
@@ -688,17 +688,17 @@ describe("Conversation re-render & LaneInbox observer stability", () => {
         hookEvent(3, { kind: "turn_end", data: { reason: "completed" } }, 1001),
         hookEvent(4, { kind: "tool_call", data: { id: "tool-after-1", tool: "Bash", status: "completed" } }, 1002),
       ],
-      head: { root_id: "file-triage", revision: 4 },
+      head: { root_id: "file-coordinator", revision: 4 },
       cursors: { before: null, after: null },
       has_before: false,
       has_after: false,
     };
     await act(async () => {
-      await ui.bootstrapSession("triage", primaryAuth.sessionId, true, primaryAuth);
+      await ui.bootstrapSession("coordinator", primaryAuth.sessionId, true, primaryAuth);
     });
     fakeNow += 12_000;
     await act(async () => {
-      await ui.bootstrapSession("triage", primaryAuth.sessionId, true, primaryAuth);
+      await ui.bootstrapSession("coordinator", primaryAuth.sessionId, true, primaryAuth);
     });
     expect(ui.sessionFollowingHistory(primaryKey)).toBe(true);
     await assertBothControlsPresent();
@@ -716,11 +716,11 @@ describe("Conversation re-render & LaneInbox observer stability", () => {
           tool: earlierTool,
         },
         {
-          id: "occ-triage-list-1",
-          occurrenceId: "occ-triage-list-1",
+          id: "occ-coordinator-list-1",
+          occurrenceId: "occ-coordinator-list-1",
           messageId: "m_7cd00660",
           role: "agent",
-          from: "triage",
+          from: "coordinator",
           when: 1000,
           text: "Checklist:\n\n1. Verify anchor\n2. Keep controls",
           sourceSeq: "conn2:1",
@@ -735,7 +735,7 @@ describe("Conversation re-render & LaneInbox observer stability", () => {
       ],
     };
     await act(async () => {
-      await ui.bootstrapSession("triage", primaryAuth.sessionId, true, primaryAuth);
+      await ui.bootstrapSession("coordinator", primaryAuth.sessionId, true, primaryAuth);
     });
     expect(ui.sessionFollowingHistory(primaryKey)).toBe(false);
     await assertBothControlsPresent();
@@ -745,7 +745,7 @@ describe("Conversation re-render & LaneInbox observer stability", () => {
     await act(async () => {
       await ui.store.refresh();
       ui.sessionStream.apply({
-        session: "triage",
+        session: "coordinator",
         laneKey: primaryKey,
         op: "queue_snapshot",
         queueSequence: 1,
@@ -753,13 +753,13 @@ describe("Conversation re-render & LaneInbox observer stability", () => {
         commands: [],
       });
       ui.sessionStream.apply({
-        session: "triage",
+        session: "coordinator",
         laneKey: primaryKey,
         op: "turn_active",
         turnActive: true,
       });
       ui.sessionStream.apply({
-        session: "triage",
+        session: "coordinator",
         laneKey: primaryKey,
         op: "turn_active",
         turnActive: false,
@@ -788,7 +788,7 @@ describe("Conversation re-render & LaneInbox observer stability", () => {
                 writeAuthenticated: true,
                 gatewayUrl: gateway,
                 recordingMode: "gateway",
-                localOperatorName: "owner",
+                localOperatorName: "principal",
                 localOperatorProject: "p1",
               };
             }
@@ -797,7 +797,7 @@ describe("Conversation re-render & LaneInbox observer stability", () => {
               return {
                 members: [
                   {
-                    name: "bravo",
+                    name: "implementer",
                     ...peerAuth,
                     agent: "codex",
                     kind: "local.agent",
@@ -810,7 +810,7 @@ describe("Conversation re-render & LaneInbox observer stability", () => {
             if (verb === "threads") {
               await fleetGate;
               return {
-                threads: [{ name: "general", threadId: "t_general", members: ["owner", "bravo"], lastAt: 1000 }],
+                threads: [{ name: "general", threadId: "t_general", members: ["principal", "implementer"], lastAt: 1000 }],
               };
             }
             if (verb === "runtimes") return { runtimes: [] };
@@ -822,7 +822,7 @@ describe("Conversation re-render & LaneInbox observer stability", () => {
               }
               return {
                 members: [
-                  { name: "bravo", agentId: peerAuth.agentId, sessionId: peerAuth.sessionId, agent: "codex", kind: "local.agent" },
+                  { name: "implementer", agentId: peerAuth.agentId, sessionId: peerAuth.sessionId, agent: "codex", kind: "local.agent" },
                 ],
               };
             }
@@ -835,7 +835,7 @@ describe("Conversation re-render & LaneInbox observer stability", () => {
                 entries: [
                   {
                     messageId: `m_${laneMode}_1`,
-                    from: "bravo",
+                    from: "implementer",
                     when: 1000,
                     summary: null,
                     body,
@@ -863,7 +863,7 @@ describe("Conversation re-render & LaneInbox observer stability", () => {
         <Conversation
           params={
             laneMode === "dm"
-              ? { mode: "dm", target: "bravo", gatewayUrl: gateway, ...peerAuth }
+              ? { mode: "dm", target: "implementer", gatewayUrl: gateway, ...peerAuth }
               : { mode: "thread", target: "general", gatewayUrl: gateway, threadId: "t_general" }
           }
           active={true}
@@ -890,8 +890,8 @@ describe("Conversation re-render & LaneInbox observer stability", () => {
         await ui.store.refresh();
         ui.store.applyBusEvent(
           laneMode === "dm"
-            ? { kind: "message", dm: "bravo", from: "bravo", gatewayUrl: gateway }
-            : { kind: "message", thread: "general", from: "bravo", gatewayUrl: gateway },
+            ? { kind: "message", dm: "implementer", from: "implementer", gatewayUrl: gateway }
+            : { kind: "message", thread: "general", from: "implementer", gatewayUrl: gateway },
         );
       });
 
@@ -909,7 +909,7 @@ describe("Conversation re-render & LaneInbox observer stability", () => {
     // 1. Unanchored/streaming assistant rows in a session lane never gain list-item reply buttons.
     {
       const { ui } = await setupConversationHarness();
-      const primaryKey = ui.sessionLaneKey("triage", primaryAuth);
+      const primaryKey = ui.sessionLaneKey("coordinator", primaryAuth);
       ui.sessionStream.bindRuntimeSession(primaryKey, primaryAuth.sessionId);
       ui.sessionStream.seed(
         primaryKey,
@@ -918,7 +918,7 @@ describe("Conversation re-render & LaneInbox observer stability", () => {
             id: "streaming-row",
             messageId: "m_streaming_neg",
             role: "agent",
-            from: "triage",
+            from: "coordinator",
             when: 100,
             text: "Streaming:\n\n1. Item one",
             settled: false,
@@ -928,7 +928,7 @@ describe("Conversation re-render & LaneInbox observer stability", () => {
             id: "nexus-occurrence:v1:unanchored-synthetic",
             messageId: "nexus-occurrence:v1:unanchored-synthetic",
             role: "agent",
-            from: "triage",
+            from: "coordinator",
             when: 200,
             text: "Unanchored:\n\n1. Item two",
             settled: true,
@@ -940,7 +940,7 @@ describe("Conversation re-render & LaneInbox observer stability", () => {
       const Conversation = makeConversation(ui);
       const view = render(
         <Conversation
-          params={{ mode: "session", target: "triage", ...primaryAuth }}
+          params={{ mode: "session", target: "coordinator", ...primaryAuth }}
           active={true}
           updateParams={() => {}}
         />,
@@ -952,7 +952,7 @@ describe("Conversation re-render & LaneInbox observer stability", () => {
 
     // 2. Genuinely deleted thread suppresses Reply/Quote/Copy/list-item controls.
     {
-      let threadsList = [{ name: "ephemeral", threadId: "t_eph", members: ["owner", "bravo"], lastAt: 1000 }];
+      let threadsList = [{ name: "ephemeral", threadId: "t_eph", members: ["principal", "implementer"], lastAt: 1000 }];
       const ctx = {
         backend: {
           invoke: vi.fn(async (verb: string) => {
@@ -963,23 +963,23 @@ describe("Conversation re-render & LaneInbox observer stability", () => {
                 writeAuthenticated: true,
                 gatewayUrl: gateway,
                 recordingMode: "gateway",
-                localOperatorName: "owner",
+                localOperatorName: "principal",
                 localOperatorProject: "p1",
               };
             }
             if (verb === "members") {
               return {
-                members: [{ name: "bravo", ...peerAuth, agent: "codex", kind: "local.agent", presence: "online" }],
+                members: [{ name: "implementer", ...peerAuth, agent: "codex", kind: "local.agent", presence: "online" }],
               };
             }
             if (verb === "threads") return { threads: threadsList };
             if (verb === "runtimes") return { runtimes: [] };
             if (verb === "channel_roster") {
-              return { members: [{ name: "bravo", ...peerAuth, agent: "codex", kind: "local.agent" }] };
+              return { members: [{ name: "implementer", ...peerAuth, agent: "codex", kind: "local.agent" }] };
             }
             if (verb === "thread_history") {
               return {
-                entries: [{ messageId: "m_del_1", from: "bravo", when: 1000, summary: null, body: "Items:\n\n1. Alpha" }],
+                entries: [{ messageId: "m_del_1", from: "implementer", when: 1000, summary: null, body: "Items:\n\n1. Alpha" }],
               };
             }
             if (verb === "thread_metadata") return { metadata: {} };
@@ -1032,7 +1032,7 @@ describe("Conversation re-render & LaneInbox observer stability", () => {
                 writeAuthenticated: true,
                 gatewayUrl: gateway,
                 recordingMode: "gateway",
-                localOperatorName: "owner",
+                localOperatorName: "principal",
                 localOperatorProject: "p1",
               };
             }
@@ -1040,7 +1040,7 @@ describe("Conversation re-render & LaneInbox observer stability", () => {
               return {
                 members: [
                   {
-                    name: "remote-bravo",
+                    name: "remote-implementer",
                     agentId: "a_rbob",
                     sessionId: "s_rbob",
                     node: "remote-node",
@@ -1055,12 +1055,12 @@ describe("Conversation re-render & LaneInbox observer stability", () => {
             if (verb === "runtimes") return { runtimes: [] };
             if (verb === "channel_roster") {
               return {
-                members: [{ name: "remote-bravo", agentId: "a_rbob", sessionId: "s_rbob", agent: "codex", kind: "remote.agent" }],
+                members: [{ name: "remote-implementer", agentId: "a_rbob", sessionId: "s_rbob", agent: "codex", kind: "remote.agent" }],
               };
             }
             if (verb === "dm_history") {
               return {
-                entries: [{ messageId: "m_rem_1", from: "remote-bravo", when: 1000, summary: null, body: "Remote:\n\n1. Beta" }],
+                entries: [{ messageId: "m_rem_1", from: "remote-implementer", when: 1000, summary: null, body: "Remote:\n\n1. Beta" }],
               };
             }
             return {};
@@ -1077,7 +1077,7 @@ describe("Conversation re-render & LaneInbox observer stability", () => {
       const Conversation = makeConversation(ui);
       const view = render(
         <Conversation
-          params={{ mode: "dm", target: "remote-bravo", gatewayUrl: gateway, agentId: "a_rbob", sessionId: "s_rbob", node: "remote-node" }}
+          params={{ mode: "dm", target: "remote-implementer", gatewayUrl: gateway, agentId: "a_rbob", sessionId: "s_rbob", node: "remote-node" }}
           active={true}
           updateParams={() => {}}
         />,
@@ -1106,27 +1106,27 @@ describe("Conversation re-render & LaneInbox observer stability", () => {
                 writeAuthenticated: true,
                 gatewayUrl: gateway,
                 recordingMode: "gateway",
-                localOperatorName: "owner",
+                localOperatorName: "principal",
                 localOperatorProject: "p1",
               };
             }
             if (verb === "members") {
               return {
-                members: [{ name: "bravo", ...peerAuth, agent: "codex", kind: "local.agent", presence: "online" }],
+                members: [{ name: "implementer", ...peerAuth, agent: "codex", kind: "local.agent", presence: "online" }],
               };
             }
             if (verb === "threads") {
               return {
-                threads: [{ name: "offline-ch", threadId: "t_off", members: ["owner", "bravo"], lastAt: 1000 }],
+                threads: [{ name: "offline-ch", threadId: "t_off", members: ["principal", "implementer"], lastAt: 1000 }],
               };
             }
             if (verb === "runtimes") return { runtimes: [] };
             if (verb === "channel_roster") {
-              return { members: [{ name: "bravo", ...peerAuth, agent: "codex", kind: "local.agent" }] };
+              return { members: [{ name: "implementer", ...peerAuth, agent: "codex", kind: "local.agent" }] };
             }
             if (verb === "thread_history") {
               return {
-                entries: [{ messageId: "m_off_1", from: "bravo", when: 1000, summary: null, body: "Offline check:\n\n1. Gamma" }],
+                entries: [{ messageId: "m_off_1", from: "implementer", when: 1000, summary: null, body: "Offline check:\n\n1. Gamma" }],
               };
             }
             if (verb === "thread_metadata") return { metadata: {} };

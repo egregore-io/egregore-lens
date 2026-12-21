@@ -43,12 +43,12 @@ describe("responsivenessObserver", () => {
   it("records pane_first_paint, history_load, and lifecycle_ready marks with trace_id", () => {
     recordPaneFirstPaint("board", 120, { trace_id: "tr_pane_1" });
     recordHistoryLoad(210, { trace_id: "tr_hist_1", session_id: "s_1", rows: 50 });
-    recordLifecycleReady("resume", 850, { trace_id: "tr_life_1", agent: "rover", harness: "claude" });
+    recordLifecycleReady("resume", 850, { trace_id: "tr_life_1", agent: "scout", harness: "claude" });
 
     const marks = getLensPerfMarks();
     expect(marks.map((m) => m.kind)).toEqual(["pane_first_paint", "history_load", "lifecycle_ready"]);
     expect(marks[0]!.trace_id).toBe("tr_pane_1");
     expect(marks[1]!.session_id).toBe("s_1");
-    expect(marks[2]!.agent).toBe("rover");
+    expect(marks[2]!.agent).toBe("scout");
   });
 });

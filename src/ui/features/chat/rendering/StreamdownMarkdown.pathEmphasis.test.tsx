@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-// T-968: a local file path inside bold, em, a list item or a table cell is a
+// a local file path inside bold, em, a list item or a table cell is a
 // file chip with its exact spelled path, as in a plain paragraph. Controls
-// (Bravo's holds on bce2946f and c5a8592e): a closing `**`, `*`, `__`, `_`, `~~`
+// (Reviewer's holds on bce2946f and c5a8592e): a closing `**`, `*`, `__`, `_`, `~~`
 // or `|` is dropped only where the parsed tree shows it is a delimiter;
 // otherwise the exact spelled name links, or the text stays text (never a
 // shortened filename), and a written token the parser cut at a formatting
@@ -25,7 +25,7 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-const PATH = "/home/developer/Projects/app/src/App.tsx";
+const PATH = "/home/operator/Projects/app/src/App.tsx";
 
 function fileChips(container: HTMLElement): HTMLElement[] {
   return Array.from(container.querySelectorAll<HTMLElement>(".lens-refchip--file"));
@@ -141,7 +141,7 @@ describe("file paths inside emphasis, lists and tables", () => {
   });
 
   it("a path with underscores inside em keeps its underscores", async () => {
-    const path = "/home/developer/Projects/app/src/my_file_name.ts";
+    const path = "/home/operator/Projects/app/src/my_file_name.ts";
     const view = render(<StreamdownMarkdown content={`See *${path}* now`} />);
     await expectChips(view.container, [path]);
   });
@@ -159,9 +159,9 @@ describe("file paths inside emphasis, lists and tables", () => {
 
 describe("controls: a path cut by the parser is never linked by a part of it", () => {
   it.each([
-    ["a strong run inside the token", "See /home/developer/a**b**.md now", "See /home/developer/ab.md now"],
-    ["stars glued to a word before the path (literal, not bold)", "See x**/home/developer/a.md** now", "See x**/home/developer/a.md** now"],
-    ["a strong path glued to more name after it", "See **/home/developer/a.md**.bak now", "See /home/developer/a.md.bak now"],
+    ["a strong run inside the token", "See /home/operator/a**b**.md now", "See /home/operator/ab.md now"],
+    ["stars glued to a word before the path (literal, not bold)", "See x**/home/operator/a.md** now", "See x**/home/operator/a.md** now"],
+    ["a strong path glued to more name after it", "See **/home/operator/a.md**.bak now", "See /home/operator/a.md.bak now"],
   ])("%s: no chip, the written text stays", async (_label, content, text) => {
     const readFile = probeRuntime();
     const view = render(<StreamdownMarkdown content={content} />);
@@ -176,7 +176,7 @@ describe("controls: a path cut by the parser is never linked by a part of it", (
 
   it("an em run inside the token: no chip and no probe", async () => {
     const readFile = probeRuntime();
-    const view = render(<StreamdownMarkdown content={"See /home/developer/a*b*.md now"} />);
+    const view = render(<StreamdownMarkdown content={"See /home/operator/a*b*.md now"} />);
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
     });
@@ -187,17 +187,17 @@ describe("controls: a path cut by the parser is never linked by a part of it", (
   });
 
   it("intraword underscores are not emphasis: the exact name with them links", async () => {
-    const view = render(<StreamdownMarkdown content={"See /home/developer/a_b_.md now"} />);
-    await expectChips(view.container, ["/home/developer/a_b_.md"]);
+    const view = render(<StreamdownMarkdown content={"See /home/operator/a_b_.md now"} />);
+    await expectChips(view.container, ["/home/operator/a_b_.md"]);
     expect(view.container.querySelector("em")).toBeNull();
   });
 
   it("the standalone emphasized path still links, with sentence punctuation after its closing delimiter", async () => {
-    const view = render(<StreamdownMarkdown content={"See **/home/developer/a.md**. Then (*/home/developer/b.md*), done"} />);
-    const chips = await expectChips(view.container, ["/home/developer/a.md", "/home/developer/b.md"]);
+    const view = render(<StreamdownMarkdown content={"See **/home/operator/a.md**. Then (*/home/operator/b.md*), done"} />);
+    const chips = await expectChips(view.container, ["/home/operator/a.md", "/home/operator/b.md"]);
     expect(chips[0]!.closest("strong")).not.toBeNull();
     expect(chips[1]!.closest("em")).not.toBeNull();
-    expect(view.container.textContent).toBe("See /home/developer/a.md. Then (/home/developer/b.md), done");
+    expect(view.container.textContent).toBe("See /home/operator/a.md. Then (/home/operator/b.md), done");
   });
 });
 
@@ -218,7 +218,7 @@ describe("controls: a raw HTML region spans formatting parents", () => {
   });
 
   it("after a region closes inside a formatting parent, a later path links again", async () => {
-    const later = "/home/developer/Projects/app/later.md";
+    const later = "/home/operator/Projects/app/later.md";
     const readFile = probeRuntime();
     const view = render(<StreamdownMarkdown content={`Note <code> ${PATH} **x </code>** then ${later} done`} />);
     await expectChips(view.container, [later]);
@@ -256,8 +256,8 @@ describe("controls: opaque raw HTML and the row's budget", () => {
   });
 
   it("formatted paths count in the row's budget: over it they stay text with their punctuation; an authored link is unchanged", async () => {
-    const paths = ["a", "b", "c", "d"].map((name) => `/home/developer/Projects/app/${name}.md`);
-    const content = `${paths.map((path) => `**${path}**,`).join(" ")} and [spec](/home/developer/Projects/app/spec.md)`;
+    const paths = ["a", "b", "c", "d"].map((name) => `/home/operator/Projects/app/${name}.md`);
+    const content = `${paths.map((path) => `**${path}**,`).join(" ")} and [spec](/home/operator/Projects/app/spec.md)`;
     const view = render(<ReferenceBudget limit={2}><StreamdownMarkdown content={content} /></ReferenceBudget>);
     await waitFor(() => expect(fileChips(view.container).map((chip) => chip.textContent)).toEqual([paths[0], paths[1], "spec"]));
     const plain = Array.from(view.container.querySelectorAll(".lens-ref-plain")).map((node) => node.textContent);

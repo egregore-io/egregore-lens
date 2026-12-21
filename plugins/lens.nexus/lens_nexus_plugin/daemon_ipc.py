@@ -87,6 +87,14 @@ def invalidate_operator_token(nexus_home: Path | None = None) -> None:
     _TOKEN_CACHE.pop(str(resolve_nexus_home(nexus_home)), None)
 
 
+def peek_daemon_boot_id(nexus_home: Path | None = None) -> str | None:
+    """Best-effort local read of the active daemonBootId (no network, never raises)."""
+    try:
+        return read_daemon_ipc_endpoint(nexus_home).daemon_boot_id
+    except DaemonIpcUnavailable:
+        return None
+
+
 async def _read_ipc_frame(reader: asyncio.StreamReader) -> dict:
     header = await reader.readexactly(4)
     (length,) = struct.unpack(">I", header)
@@ -106,11 +114,13 @@ def _encode_ipc_frame(payload: dict) -> bytes:
     return struct.pack(">I", len(raw)) + raw
 
 
-async def _query_operator_token_once(
+async def _query_daemon_ipc_once(
     endpoint: DaemonIpcEndpoint,
     *,
+    method: str,
+    params: dict | None,
     timeout: float,
-) -> DaemonOperatorToken:
+) -> dict:
     request_id = str(uuid.uuid4())
     request_payload = {
         "version": 1,
@@ -126,12 +136,12 @@ async def _query_operator_token_once(
         },
         "call": {
             "mode": "query",
-            "method": "local.operator.token",
-            "params": None,
+            "method": method,
+            "params": params,
         },
     }
 
-    async def _round_trip() -> DaemonOperatorToken:
+    async def _round_trip() -> dict:
         writer: asyncio.StreamWriter | None = None
         try:
             reader, writer = await asyncio.open_unix_connection(endpoint.path)
@@ -149,23 +159,11 @@ async def _query_operator_token_once(
         if response.get("version") != 1 or response.get("requestId") != request_id:
             raise DaemonIpcUnavailable("Local Nexus daemon IPC returned a mismatched response")
         if response.get("error") is not None:
-            raise DaemonIpcUnavailable("Local Nexus daemon IPC refused operator token request")
+            raise DaemonIpcUnavailable(f"Local Nexus daemon IPC refused {method} request")
         result = response.get("result")
         if not isinstance(result, dict):
-            raise DaemonIpcUnavailable("Local Nexus daemon IPC returned an invalid operator token result")
-
-        op_token = _non_empty_text(result.get("token"), max_len=4096)
-        boot_id = _non_empty_text(result.get("daemonBootId"), max_len=128) or endpoint.daemon_boot_id
-        name = _non_empty_text(result.get("name"), max_len=256)
-        project = _non_empty_text(result.get("project"), max_len=256)
-        if not op_token or not name or not project:
-            raise DaemonIpcUnavailable("Local Nexus daemon IPC returned incomplete operator identity")
-        return DaemonOperatorToken(
-            token=op_token,
-            daemon_boot_id=boot_id,
-            name=name,
-            project=project,
-        )
+            raise DaemonIpcUnavailable(f"Local Nexus daemon IPC returned an invalid {method} result")
+        return result
 
     try:
         return await asyncio.wait_for(_round_trip(), timeout=timeout)
@@ -173,6 +171,52 @@ async def _query_operator_token_once(
         raise
     except (OSError, asyncio.IncompleteReadError, TimeoutError, ValueError, UnicodeDecodeError):
         raise DaemonIpcUnavailable("Local Nexus daemon IPC connection failed") from None
+
+
+async def _query_operator_token_once(
+    endpoint: DaemonIpcEndpoint,
+    *,
+    timeout: float,
+) -> DaemonOperatorToken:
+    result = await _query_daemon_ipc_once(
+        endpoint,
+        method="local.operator.token",
+        params=None,
+        timeout=timeout,
+    )
+    op_token = _non_empty_text(result.get("token"), max_len=4096)
+    boot_id = _non_empty_text(result.get("daemonBootId"), max_len=128) or endpoint.daemon_boot_id
+    name = _non_empty_text(result.get("name"), max_len=256)
+    project = _non_empty_text(result.get("project"), max_len=256)
+    if not op_token or not name or not project:
+        raise DaemonIpcUnavailable("Local Nexus daemon IPC returned incomplete operator identity")
+    return DaemonOperatorToken(
+        token=op_token,
+        daemon_boot_id=boot_id,
+        name=name,
+        project=project,
+    )
+
+
+async def query_agents_doctor(
+    *,
+    name: str | None = None,
+    include_stopped: bool = False,
+    nexus_home: Path | None = None,
+    timeout: float = DEFAULT_IPC_TIMEOUT_S,
+) -> dict:
+    """Query live `agent.doctor` truth directly from the local Nexus daemon IPC."""
+    endpoint = read_daemon_ipc_endpoint(nexus_home)
+    params: dict[str, object] = {"includeStopped": bool(include_stopped)}
+    clean_name = name.strip() if isinstance(name, str) else ""
+    if clean_name:
+        params["name"] = clean_name
+    return await _query_daemon_ipc_once(
+        endpoint,
+        method="agent.doctor",
+        params=params,
+        timeout=timeout,
+    )
 
 
 async def fetch_operator_token(

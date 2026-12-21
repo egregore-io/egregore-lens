@@ -573,7 +573,7 @@ test("command and dialect validation refuses empty, control-char, and unsupporte
   assert.deepEqual(controls[0].submissions, []);
   assert.deepEqual(factory.spawns[0].writes, []);
 
-  // T-1079: 277-char single line and ~10 KB (> 16 lines) blocks MUST succeed without size/line caps.
+  // 277-char single line and ~10 KB (> 16 lines) blocks MUST succeed without size/line caps.
   const longOneLine = "echo " + "x".repeat(272);
   assert.equal(longOneLine.length, 277);
   assert.deepEqual(await call(runBlock, event, { ...runRequest, ...attached, command: longOneLine }), { status: "submitted" });
@@ -1801,9 +1801,9 @@ test("one pty per endpoint: replay then live fan-out, ring trimming, detach keep
 });
 
 // ---------------------------------------------------------------------------------------
-// T-910 story 4: a terminal tab moved to another OS window takes its PTY. Lens main hands
+// story 4: a terminal tab moved to another OS window takes its PTY. Lens main hands
 // the endpoint from one Lens window to the other explicitly; the old window loses it, the
-// two never share it, and nobody but the owner can give it away (T-975 L1 kept).
+// two never share it, and nobody but the owner can give it away (L1 kept).
 
 test("host: only the owner hands an endpoint over; the old owner's attachments end and it can no longer attach", () => {
   const { host, factory } = hostWith();
@@ -1837,7 +1837,7 @@ test("host: only the owner hands an endpoint over; the old owner's attachments e
 
 test("host: a session Shell still awaiting acceptance cannot move", () => {
   const { host } = hostWith();
-  const endpointId = sessionShell("native", "s-timber");
+  const endpointId = sessionShell("native", "s-tech");
   const prepared = host.prepareSessionShell({ ownerId: 1, endpointId, cwd: path.join(home, "Projects", "acme") });
   assert.equal(prepared.started, true);
   assert.throws(() => host.transferOwner({ endpointId, fromOwnerId: 1, toOwnerId: 2 }), /not been accepted/);

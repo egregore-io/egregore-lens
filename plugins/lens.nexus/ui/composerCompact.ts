@@ -1,5 +1,5 @@
 /**
- * T-395: `/compact [note]` typed in the composer compacts the agent's context instead of being
+ * `/compact [note]` typed in the composer compacts the agent's context instead of being
  * sent as a chat message. These helpers carry no UI: they recognise the command, decide how a
  * lane can compact, route the request, and derive the state the composer shows.
  */

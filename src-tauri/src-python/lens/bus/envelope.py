@@ -1,4 +1,4 @@
-"""The one event envelope every lane carries (T-1170 plan §5).
+"""The one event envelope every lane carries (plan §5).
 
 Ids are uuidv7 (time-ordered), the hybrid clock orders events across stores and
 devices without trusting wall clocks, and ``cause`` / ``corr`` let one chain be

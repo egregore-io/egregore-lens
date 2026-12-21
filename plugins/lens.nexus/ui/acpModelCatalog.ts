@@ -22,6 +22,7 @@ export type NativeSwitchFact = {
   modelId: string; observedAt: number; requestedModelId?: string; effort?: string; requestId?: number; bindingId?: string;
   /** Wire producer evidence; a generic rejected slot is not a provider refusal. */
   failure?: "not-sent" | "native-refusal";
+  modelNotFound?: true;
 };
 export type NativeSwitchWait = "waiting_for_turn" | "waiting_for_native_proof" | "waiting_for_composer";
 export type NativeSwitchFacts = { wait?: NativeSwitchWait; requested?: NativeSwitchFact; sent?: NativeSwitchFact; confirmed?: NativeSwitchFact; rejected?: NativeSwitchFact; notSent?: NativeSwitchFact; unconfirmed?: NativeSwitchFact };
@@ -128,6 +129,7 @@ function switchFacts(value: unknown): NativeSwitchFacts {
       );
       facts[slot] = { modelId: fact.modelId, observedAt: Number(fact.observedAt),
         ...(notSent ? { failure: "not-sent" as const } : nativeRefusal ? { failure: "native-refusal" as const } : {}),
+        ...(nativeRefusal && fact.reason === "model_not_found" ? { modelNotFound: true as const } : {}),
         ...(text(fact.requestedModelId) ? { requestedModelId: fact.requestedModelId } : {}),
         ...(typeof fact.effort === "string" ? { effort: fact.effort } : {}),
         ...(text(fact.bindingId) && fact.bindingId.length <= 256 ? { bindingId: fact.bindingId } : {}),

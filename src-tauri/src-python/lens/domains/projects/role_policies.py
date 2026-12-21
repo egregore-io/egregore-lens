@@ -1,11 +1,11 @@
-"""Projects-owned role & policy configuration (T-1297).
+"""Projects-owned role & policy configuration.
 
 Projects is a distinct domain/plugin responsible for project membership, roles, and policies.
 Action Board owns the hooks and follows an item's ``project_id`` link to read these policies.
 For an unlinked item (``project_id is None``), Action Board hooks NEVER call this module to
 guess a project or PM — they apply only the board's own defaults.
 
-D5 settled by Owner (2026-12-12):
+D5 settled by Operator:
 - Coalescing window: 5 seconds (except immediate assignments, which never wait for batching)
 - Verified idle threshold: 15 minutes (900 seconds), configurable per role.
 """
@@ -15,14 +15,14 @@ import json
 import time
 from typing import Any
 
-from lens.stores.board_schema import ensure_board_v2_schema
+from lens.stores.board_schema import ensure_board_schema
 from lens.stores.scaffold_cache import _connect_ui_cache_db
 
 DEFAULT_COALESCE_WINDOW_SEC = 5
-DEFAULT_IDLE_THRESHOLD_SEC = 600  # 10 minutes (D5 settled by Owner, corrected 2026-12-12)
-DEFAULT_INBOX_DIGEST_SEC = 900  # 15 minutes for non-urgent inbox digest (D5 settled by Owner)
+DEFAULT_IDLE_THRESHOLD_SEC = 600  # 10 minutes (D5 settled by Operator, corrected)
+DEFAULT_INBOX_DIGEST_SEC = 900  # 15 minutes for non-urgent inbox digest (D5 settled by Operator)
 
-# Default idle-alert participation by role (v2 spec):
+# Default idle-alert participation by role (revision 2 spec):
 # - Builders participate in idle alerts by default.
 # - Designers, researchers, integrators, assistants do NOT trigger idle alerts by default.
 _NO_IDLE_ALERT_ROLES = frozenset({"designer", "researcher", "integrator", "assistant", "pm"})
@@ -189,7 +189,7 @@ def read_policy_conn(conn: Any, project_id: str | None) -> dict[str, Any] | None
 def get_policy(project_id: str) -> dict[str, Any]:
     conn = _connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         return read_policy_conn(conn, project_id) or _normalize_policy({})
     finally:
         conn.close()
@@ -203,7 +203,7 @@ def set_policy(project_id: str, policy: dict[str, Any]) -> dict[str, Any]:
     now = time.time()
     conn = _connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         conn.execute("BEGIN IMMEDIATE")
         existing = conn.execute(
             "SELECT revision FROM project_role_policies WHERE project_id = ?", (pid,)

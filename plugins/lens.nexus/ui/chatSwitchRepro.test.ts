@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
-// T-1082 chat-switch recovery and unrecorded-reply preservation controls:
+// chat-switch recovery and unrecorded-reply preservation controls:
 // - Evicted >100-row lane and warm post-60s-TTL lane switches with exact saved
 //   coverage render newer saved messages at the bottom and resubscribe live tail.
 // - Park a saved head + unrecorded live reply; reopen with an unrelated PACT
 //   append and held, failed, or unchanged observe -> preserve the unrecorded
-//   reply until exact coverage proves retirement (Bravo's T-1082 R1 hold control).
+// reply until exact coverage proves retirement (Reviewer's hold control).
 // - observe_stop carries observerEpoch so delayed stops cannot kill reopened lanes.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PluginContext } from "./plugin-api";
@@ -23,7 +23,7 @@ const authB: NexusSessionLaneAuthority = {
 };
 const viewer = {
   gatewayUrl: gateway,
-  localOperatorName: "Owner",
+  localOperatorName: "Supervisor",
   localOperatorProject: "egregore",
 };
 const instances: NexusUi[] = [];
@@ -126,11 +126,11 @@ describe("chat-switch recovery, observe_stop epoch fence, and unrecorded-reply p
     const newSavedWhileAwayB = [
       savedHook(authB, 111, {
         kind: "user_input",
-        data: { text: "New prompt while Owner was on A", clientMessageId: "cm-new-111" },
+        data: { text: "New prompt while Supervisor was on A", clientMessageId: "cm-new-111" },
       }),
       savedHook(authB, 112, {
         kind: "text",
-        data: { text: "B brand-new reply while Owner was on A", itemId: "msg-b-112" },
+        data: { text: "B brand-new reply while Supervisor was on A", itemId: "msg-b-112" },
       }),
       savedHook(authB, 113, { kind: "turn_end", data: {} }),
     ];
@@ -145,7 +145,7 @@ describe("chat-switch recovery, observe_stop epoch fence, and unrecorded-reply p
           gatewayUrl: gateway,
           recordingMode: "gateway",
           sourceGeneration: "gen-1",
-          localOperatorName: "Owner",
+          localOperatorName: "Supervisor",
           localOperatorProject: "egregore",
         };
       }
@@ -278,11 +278,11 @@ describe("chat-switch recovery, observe_stop epoch fence, and unrecorded-reply p
     await ui.bootstrapSession("beta", authB.sessionId, true, authB);
     try {
       const renderedBodies = ui
-        .sessionConversationRows("beta", "Owner", authB)
+        .sessionConversationRows("beta", "Supervisor", authB)
         .map((row) => row.body);
 
-      expect(renderedBodies.at(-1)).toBe("B brand-new reply while Owner was on A");
-      expect(renderedBodies.at(-2)).toBe("New prompt while Owner was on A");
+      expect(renderedBodies.at(-1)).toBe("B brand-new reply while Supervisor was on A");
+      expect(renderedBodies.at(-2)).toBe("New prompt while Supervisor was on A");
       expect(renderedBodies.filter((body) => body === "B old saved message 110")).toHaveLength(1);
 
       const betaEpochs = observeTailEpochs.filter((e) => e.target === "beta").map((e) => e.epoch);
@@ -300,7 +300,7 @@ describe("chat-switch recovery, observe_stop epoch fence, and unrecorded-reply p
       });
       await vi.advanceTimersByTimeAsync(20);
       const afterPushBodies = ui
-        .sessionConversationRows("beta", "Owner", authB)
+        .sessionConversationRows("beta", "Supervisor", authB)
         .map((row) => row.body);
       expect(afterPushBodies.at(-1)).toBe("B live push after switching back");
     } finally {
@@ -338,7 +338,7 @@ describe("chat-switch recovery, observe_stop epoch fence, and unrecorded-reply p
           gatewayUrl: gateway,
           recordingMode: "gateway",
           sourceGeneration: "gen-1",
-          localOperatorName: "Owner",
+          localOperatorName: "Supervisor",
           localOperatorProject: "egregore",
         };
       }
@@ -438,7 +438,7 @@ describe("chat-switch recovery, observe_stop epoch fence, and unrecorded-reply p
     await ui.bootstrapSession("beta", authB.sessionId, true, authB);
     try {
       const renderedBodies = ui
-        .sessionConversationRows("beta", "Owner", authB)
+        .sessionConversationRows("beta", "Supervisor", authB)
         .map((row) => row.body);
       expect(renderedBodies.at(-1)).toBe("B new reply after TTL");
       expect(renderedBodies.at(-2)).toBe("B new prompt after TTL");
@@ -506,7 +506,7 @@ describe("chat-switch recovery, observe_stop epoch fence, and unrecorded-reply p
             gatewayUrl: gateway,
             recordingMode: "gateway",
             sourceGeneration: "gen-1",
-            localOperatorName: "Owner",
+            localOperatorName: "Supervisor",
             localOperatorProject: "egregore",
           };
         }
@@ -659,7 +659,7 @@ describe("chat-switch recovery, observe_stop epoch fence, and unrecorded-reply p
           // Allow early PACT paint to settle while observe_tail remains held.
           for (let i = 0; i < 6; i += 1) await Promise.resolve();
           const earlyBodies = ui
-            .sessionConversationRows("beta", "Owner", authB)
+            .sessionConversationRows("beta", "Supervisor", authB)
             .map((row) => row.body);
           expect(earlyBodies).toContain("Unrelated PACT append");
           expect(earlyBodies).toContain("Unrecorded live reply still lagging PACT");
@@ -679,7 +679,7 @@ describe("chat-switch recovery, observe_stop epoch fence, and unrecorded-reply p
         }
 
         const reopenedBodies = ui
-          .sessionConversationRows("beta", "Owner", authB)
+          .sessionConversationRows("beta", "Supervisor", authB)
           .map((row) => row.body);
         expect(reopenedBodies).toContain("Unrelated PACT append");
         expect(reopenedBodies).toContain("Unrecorded live reply still lagging PACT");
@@ -688,7 +688,7 @@ describe("chat-switch recovery, observe_stop epoch fence, and unrecorded-reply p
         phase = "exact_coverage";
         await ui.bootstrapSession("beta", authB.sessionId, false, authB);
         const coveredBodies = ui
-          .sessionConversationRows("beta", "Owner", authB)
+          .sessionConversationRows("beta", "Supervisor", authB)
           .map((row) => row.body);
         expect(
           coveredBodies.filter((body) => body === "Unrecorded live reply still lagging PACT"),
@@ -719,7 +719,7 @@ describe("chat-switch recovery, observe_stop epoch fence, and unrecorded-reply p
           gatewayUrl: gateway,
           recordingMode: "gateway",
           sourceGeneration: "gen-1",
-          localOperatorName: "Owner",
+          localOperatorName: "Supervisor",
           localOperatorProject: "egregore",
         };
       }
@@ -784,7 +784,7 @@ describe("chat-switch recovery, observe_stop epoch fence, and unrecorded-reply p
           gatewayUrl: gateway,
           recordingMode: "gateway",
           sourceGeneration: "gen-1",
-          localOperatorName: "Owner",
+          localOperatorName: "Supervisor",
           localOperatorProject: "egregore",
         };
       }
@@ -879,7 +879,7 @@ describe("chat-switch recovery, observe_stop epoch fence, and unrecorded-reply p
     await ui.bootstrapSession("beta", authB.sessionId, true, authB);
     try {
       const bodies = ui
-        .sessionConversationRows("beta", "Owner", authB)
+        .sessionConversationRows("beta", "Supervisor", authB)
         .map((row) => row.body);
       expect(bodies).toContain("Live push while B was parked");
     } finally {
@@ -910,11 +910,11 @@ describe("chat-switch recovery, observe_stop epoch fence, and unrecorded-reply p
     const newSavedWhileAwayB = [
       savedHook(authB, 111, {
         kind: "user_input",
-        data: { text: "New prompt while Owner was on A", clientMessageId: "cm-unanchored-111" },
+        data: { text: "New prompt while Supervisor was on A", clientMessageId: "cm-unanchored-111" },
       }),
       savedHook(authB, 112, {
         kind: "text",
-        data: { text: "B brand-new reply while Owner was on A" },
+        data: { text: "B brand-new reply while Supervisor was on A" },
       }),
       savedHook(authB, 113, { kind: "turn_end", data: {} }),
     ];
@@ -928,7 +928,7 @@ describe("chat-switch recovery, observe_stop epoch fence, and unrecorded-reply p
           gatewayUrl: gateway,
           recordingMode: "gateway",
           sourceGeneration: "gen-1",
-          localOperatorName: "Owner",
+          localOperatorName: "Supervisor",
           localOperatorProject: "egregore",
         };
       }
@@ -1052,12 +1052,12 @@ describe("chat-switch recovery, observe_stop epoch fence, and unrecorded-reply p
     await ui.bootstrapSession("beta", authB.sessionId, true, authB);
     try {
       const renderedBodies = ui
-        .sessionConversationRows("beta", "Owner", authB)
+        .sessionConversationRows("beta", "Supervisor", authB)
         .map((row) => row.body);
 
       // Newer saved messages render at the bottom (not buried above old rows).
-      expect(renderedBodies.at(-1)).toBe("B brand-new reply while Owner was on A");
-      expect(renderedBodies.at(-2)).toBe("New prompt while Owner was on A");
+      expect(renderedBodies.at(-1)).toBe("B brand-new reply while Supervisor was on A");
+      expect(renderedBodies.at(-2)).toBe("New prompt while Supervisor was on A");
       // Direct PACT reload replaces the evicted lane directly from PACT without
       // injecting stale SQLite session_transcript_cached rows.
       expect(renderedBodies.join("\n")).toContain("B old saved message 110");
@@ -1075,7 +1075,7 @@ describe("chat-switch recovery, observe_stop epoch fence, and unrecorded-reply p
       });
       await vi.advanceTimersByTimeAsync(20);
       const afterPushBodies = ui
-        .sessionConversationRows("beta", "Owner", authB)
+        .sessionConversationRows("beta", "Supervisor", authB)
         .map((row) => row.body);
       expect(afterPushBodies.at(-1)).toBe("B fresh live push after unanchored switch");
     } finally {
@@ -1110,7 +1110,7 @@ describe("chat-switch recovery, observe_stop epoch fence, and unrecorded-reply p
           gatewayUrl: gateway,
           recordingMode: "gateway",
           sourceGeneration: "gen-1",
-          localOperatorName: "Owner",
+          localOperatorName: "Supervisor",
           localOperatorProject: "egregore",
         };
       }
@@ -1204,7 +1204,7 @@ describe("chat-switch recovery, observe_stop epoch fence, and unrecorded-reply p
     await ui.bootstrapSession("beta", authB.sessionId, true, authB);
     try {
       const renderedBodies = ui
-        .sessionConversationRows("beta", "Owner", authB)
+        .sessionConversationRows("beta", "Supervisor", authB)
         .map((row) => row.body);
       expect(renderedBodies.at(-1)).toBe("B new reply after TTL");
       expect(renderedBodies.at(-2)).toBe("B new prompt after TTL");
@@ -1238,7 +1238,7 @@ describe("chat-switch recovery, observe_stop epoch fence, and unrecorded-reply p
           gatewayUrl: gateway,
           recordingMode: "gateway",
           sourceGeneration: "gen-1",
-          localOperatorName: "Owner",
+          localOperatorName: "Supervisor",
           localOperatorProject: "egregore",
         };
       }
@@ -1307,11 +1307,11 @@ describe("chat-switch recovery, observe_stop epoch fence, and unrecorded-reply p
     await ui.bootstrapSession("beta", authB.sessionId, true, authB);
     try {
       const renderedBodies = ui
-        .sessionConversationRows("beta", "Owner", authB)
+        .sessionConversationRows("beta", "Supervisor", authB)
         .map((row) => row.body);
       expect(renderedBodies.at(-1)).toBe("Fresh saved reply 202");
       expect(renderedBodies.at(-2)).toBe("Fresh saved prompt 201");
-      // T-1605: direct PACT load never injects stale SQLite cache rows on desktop cold open.
+      // direct PACT load never injects stale SQLite cache rows on desktop cold open.
       expect(renderedBodies).not.toContain("Stale live row from anchorOnly cache");
       expect(invoke.mock.calls.some(([verb]) => verb === "session_transcript_cached")).toBe(false);
     } finally {
@@ -1360,7 +1360,7 @@ describe("chat-switch recovery, observe_stop epoch fence, and unrecorded-reply p
           gatewayUrl: gateway,
           recordingMode: "gateway",
           sourceGeneration: "gen-1",
-          localOperatorName: "Owner",
+          localOperatorName: "Supervisor",
           localOperatorProject: "egregore",
         };
       }
@@ -1460,7 +1460,7 @@ describe("chat-switch recovery, observe_stop epoch fence, and unrecorded-reply p
     await ui.bootstrapSession("beta", authB.sessionId, true, authB);
     try {
       const reopenedBodies = ui
-        .sessionConversationRows("beta", "Owner", authB)
+        .sessionConversationRows("beta", "Supervisor", authB)
         .map((row) => row.body);
       expect(reopenedBodies).toContain("Unrecorded live reply preserved across fresh empty tail");
       expect(reopenedBodies.at(-1)).toBe("Unrelated PACT append");
@@ -1468,7 +1468,7 @@ describe("chat-switch recovery, observe_stop epoch fence, and unrecorded-reply p
       phase = "exact_coverage";
       await ui.bootstrapSession("beta", authB.sessionId, false, authB);
       const coveredBodies = ui
-        .sessionConversationRows("beta", "Owner", authB)
+        .sessionConversationRows("beta", "Supervisor", authB)
         .map((row) => row.body);
       expect(
         coveredBodies.filter((body) => body === "Unrecorded live reply preserved across fresh empty tail"),
@@ -1506,7 +1506,7 @@ describe("chat-switch recovery, observe_stop epoch fence, and unrecorded-reply p
           gatewayUrl: gateway,
           recordingMode: "gateway",
           sourceGeneration: "gen-1",
-          localOperatorName: "Owner",
+          localOperatorName: "Supervisor",
           localOperatorProject: "egregore",
         };
       }
@@ -1590,7 +1590,7 @@ describe("chat-switch recovery, observe_stop epoch fence, and unrecorded-reply p
     await ui.bootstrapSession("beta", authB.sessionId, true, authB);
     try {
       const bodies = ui
-        .sessionConversationRows("beta", "Owner", authB)
+        .sessionConversationRows("beta", "Supervisor", authB)
         .map((row) => row.body);
       expect(bodies.at(-2)).toBe("Prompt 2 lagging into PACT");
       expect(bodies.at(-1)).toBe("Live reply still witnessed by fresh observe_tail");

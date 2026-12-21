@@ -1,4 +1,4 @@
-"""T-1170 B0: the renderer's door (lanes.subscribe / unsubscribe / status)."""
+"""B0: the renderer's door (lanes.subscribe / unsubscribe / status)."""
 
 from __future__ import annotations
 

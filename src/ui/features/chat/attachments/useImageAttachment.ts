@@ -177,10 +177,10 @@ export function useImageAttachment({
   const runtime = useLensRuntimeOptional();
   const [localAttachments, setAttachments] = useState<ComposerImageAttachment[]>([]);
   const attachments = draftStore?.getSnapshot().attachments ?? localAttachments;
-  // T-969: an attachment error belongs to the draft (session) it was raised
+  // an attachment error belongs to the draft (session) it was raised
   // for. A host that switches sessions without remounting never shows A's
   // error in B's composer, not even for one render. It is held on the draft
-  // itself, so it stays with A while A's draft is retained (T-910 story 3:
+  // itself, so it stays with A while A's draft is retained (story 3:
   // a retargeted host releases the seats it no longer shows).
   const [localError, setLocalError] = useState<string | null>(null);
   const attachmentError = draftStore ? draftStore.getSnapshot().attachmentError : localError;
@@ -399,6 +399,26 @@ export function useImageAttachment({
     });
   }, [draftStore]);
 
+  /** Send owns these from the tap until it settles: out of the box at once,
+   *  given back on failure, released on success. */
+  const takeAttachments = useCallback((ids: readonly string[]): ComposerImageAttachment[] => {
+    if (!ids.length) return [];
+    if (draftStore) return draftStore.takeAttachments(ids);
+    const taken = attachmentsRef.current.filter((item) => ids.includes(item.id));
+    if (taken.length) {
+      attachmentsRef.current = attachmentsRef.current.filter((item) => !taken.includes(item));
+      setAttachments((current) => current.filter((item) => !taken.includes(item)));
+    }
+    return taken;
+  }, [draftStore]);
+
+  const restoreAttachments = useCallback((items: readonly ComposerImageAttachment[]) => {
+    if (!items.length) return;
+    if (draftStore) return draftStore.restoreAttachments(items);
+    attachmentsRef.current = [...items, ...attachmentsRef.current];
+    setAttachments((current) => [...items, ...current]);
+  }, [draftStore]);
+
   const clearAttachments = useCallback(() => {
     if (draftStore) {
       for (const item of draftStore.getSnapshot().attachments) draftStore.removeAttachment(item.id);
@@ -435,6 +455,8 @@ export function useImageAttachment({
     handlePaste,
     outgoingAttachments,
     removeAttachment,
+    restoreAttachments,
+    takeAttachments,
   };
 }
 

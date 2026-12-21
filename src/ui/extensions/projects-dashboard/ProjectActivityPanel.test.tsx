@@ -32,7 +32,7 @@ function makeEntry(overrides: Partial<ProjectActivityEntry> = {}): ProjectActivi
     source_kind: overrides.source_kind ?? "action_item_update",
     kind: overrides.kind ?? "started",
     auto: overrides.auto ?? false,
-    actor: overrides.actor ?? "quartz",
+    actor: overrides.actor ?? "scribe",
     summary: overrides.summary ?? "Started implementing the activity feed",
     created_at: overrides.created_at ?? Date.now() - 5 * 60_000,
     target_kind: overrides.target_kind ?? "ticket",
@@ -51,7 +51,7 @@ function makeAction(overrides: Partial<PersistedActionItem> = {}): PersistedActi
     description: "",
     status: overrides.status ?? "in_progress",
     priority: "medium",
-    assignee: overrides.assignee ?? { id: "quartz", type: "profile" },
+    assignee: overrides.assignee ?? { id: "scribe", type: "profile" },
     egregoreProjectId: "proj-1",
     createdAt: Date.now() - 3_600_000,
     updatedAt: Date.now() - 60_000,
@@ -66,7 +66,7 @@ function makeLinkMember(overrides: Partial<ProjectFleetLinkMember> = {}): Projec
     linkId: overrides.linkId ?? "lnk-1",
     extensionId: "lens.nexus",
     integrationId: "nexus",
-    label: overrides.label ?? "quartz",
+    label: overrides.label ?? "scribe",
     kindLabel: "Nexus agent",
     providerTitle: "Nexus",
     state: overrides.state ?? "online",
@@ -83,7 +83,7 @@ function makeSessionMember(overrides: Partial<ProjectFleetSessionMember> = {}): 
     kind: "session",
     id: overrides.id ?? "sess-1",
     title: overrides.title ?? "Fix gateway hang",
-    agentLabel: overrides.agentLabel ?? "prism",
+    agentLabel: overrides.agentLabel ?? "peer",
     contextLabel: "repo · claude",
     profileLabel: "claude",
     repoLabel: "repo",
@@ -109,7 +109,7 @@ describe("ProjectActivityPanel", () => {
     const kinds = ["sent_to_review", "passed", "held", "blocked", "note"];
     const fetcher = async (): Promise<ProjectActivityListResult> => ({
       items: kinds.map(kind => makeEntry({ id: kind, kind, summary: kind })),
-      actors: ["quartz"], kinds, has_more: true, next_cursor: "older",
+      actors: ["scribe"], kinds, has_more: true, next_cursor: "older",
     });
     render(<ProjectActivityPanel projectId="proj-1" members={[makeSessionMember()]}
       actions={[]} onOpenSession={vi.fn()} fetcher={fetcher} />);
@@ -130,7 +130,7 @@ describe("ProjectActivityPanel", () => {
       items: [makeEntry()], actors: [], kinds: [], has_more: false, next_cursor: null,
     });
     render(<ProjectActivityPanel projectId="proj-1" members={[]} actions={[]} onOpenSession={vi.fn()} fetcher={fetcher} />);
-    const actor = await screen.findByTitle("quartz");
+    const actor = await screen.findByTitle("scribe");
     expect(actor.closest("button")).toBeNull();
     fireEvent.click(actor);
     expect(mockOpenTaskTab).not.toHaveBeenCalled();
@@ -142,7 +142,7 @@ describe("ProjectActivityPanel", () => {
     const kinds = ["sent_to_review", "passed", "held", "blocked", "note"];
     const fetcher = async (): Promise<ProjectActivityListResult> => ({
       items: kinds.map(kind => makeEntry({ id: kind, kind, summary: kind })),
-      actors: ["quartz"], kinds, has_more: true, next_cursor: "older",
+      actors: ["scribe"], kinds, has_more: true, next_cursor: "older",
     });
     render(<ProjectActivityPanel projectId="proj-1" members={[makeSessionMember()]}
       actions={[]} onOpenSession={vi.fn()} fetcher={fetcher} />);
@@ -175,21 +175,21 @@ describe("ProjectActivityPanel", () => {
       items: [makeEntry()],
       has_more: false,
       next_cursor: null,
-      actors: ["quartz"],
+      actors: ["scribe"],
       kinds: ["started"],
     }));
 
     const members = [
-      makeLinkMember({ id: "l1", linkId: "lnk-1", label: "quartz", state: "online", activity: "working" }),
+      makeLinkMember({ id: "l1", linkId: "lnk-1", label: "scribe", state: "online", activity: "working" }),
       makeLinkMember({ id: "l2", linkId: "lnk-2", label: "triage", state: "online", activity: "waiting" }),
       makeLinkMember({ id: "l3", linkId: "lnk-3", label: "idle-link", state: "online", activity: "idle" }),
       makeLinkMember({ id: "l4", linkId: "lnk-4", label: "offline-link", state: "offline", activity: "working" }),
-      makeSessionMember({ id: "s1", agentLabel: "prism", status: "running" }),
+      makeSessionMember({ id: "s1", agentLabel: "peer", status: "running" }),
       makeSessionMember({ id: "s2", agentLabel: "idle-sess", status: "idle" }),
     ];
 
     const actions = [
-      makeAction({ id: "item-1", ref: "T-306", title: "Activity feed", status: "in_progress", assignee: { id: "quartz", type: "profile" } }),
+      makeAction({ id: "item-1", ref: "T-306", title: "Activity feed", status: "in_progress", assignee: { id: "scribe", type: "profile" } }),
       makeAction({ id: "item-2", ref: "T-299", title: "Review schema", status: "blocked", assignee: { id: "triage", type: "profile" } }),
     ];
 
@@ -205,25 +205,25 @@ describe("ProjectActivityPanel", () => {
     );
 
     const workingList = await screen.findByRole("list", { name: "Agents working now" });
-    expect(within(workingList).getByText("quartz")).toBeTruthy();
+    expect(within(workingList).getByText("scribe")).toBeTruthy();
     expect(within(workingList).getByText("triage")).toBeTruthy();
-    expect(Boolean(within(workingList).queryByText("prism"))).toBe(enabled);
+    expect(Boolean(within(workingList).queryByText("peer"))).toBe(enabled);
     expect(within(workingList).queryByText("idle-link")).toBeNull();
     expect(within(workingList).queryByText("offline-link")).toBeNull();
     expect(within(workingList).queryByText("idle-sess")).toBeNull();
 
     // State labels
     expect(within(workingList).getAllByText("working")).toHaveLength(enabled ? 2 : 1);
-    expect(within(workingList).getByText("waiting on Owner").dataset.activityTone).toBe("warning");
+    expect(within(workingList).getByText("waiting on the operator").dataset.activityTone).toBe("warning");
 
-    // Ticket chip for quartz opens T-306 in right rail without triggering link open
+    // Ticket chip for guest opens T-42 in right rail without triggering link open
     const ticketBtn = within(workingList).getByRole("button", { name: /Open T-306/i });
     fireEvent.click(ticketBtn);
     expect(mockOpenTaskTab).toHaveBeenCalledWith("T-306");
     expect(onOpenLinkMember).not.toHaveBeenCalled();
 
     // Clicking the linked agent row opens the linked agent
-    const authorRow = within(workingList).getByRole("button", { name: /^quill,/ });
+    const authorRow = within(workingList).getByRole("button", { name: /^scribe,/ });
     fireEvent.click(authorRow);
     expect(onOpenLinkMember).toHaveBeenCalledWith(expect.objectContaining({ linkId: "lnk-1" }));
   });
@@ -233,7 +233,7 @@ describe("ProjectActivityPanel", () => {
       items: [makeEntry({ summary: "Shipped the parser" })],
       has_more: false,
       next_cursor: null,
-      actors: ["quartz"],
+      actors: ["scribe"],
       kinds: ["started"],
     }));
 
@@ -259,13 +259,13 @@ describe("ProjectActivityPanel", () => {
 
     const fetcher = vi.fn(async (): Promise<ProjectActivityListResult> => ({
       items: [
-        makeEntry({ id: "upd:1", kind: "shipped", summary: "Merged activity feed", created_at: todayTs, actor: "quartz", target_ref: "T-306", ticket_ref: "T-306" }),
-        makeEntry({ id: "upd:2", kind: "status_change", auto: true, summary: "Moved to in_review", created_at: yesterdayTs, actor: "prism", target_ref: "T-306", ticket_ref: "T-306" }),
+        makeEntry({ id: "upd:1", kind: "shipped", summary: "Merged activity feed", created_at: todayTs, actor: "scribe", target_ref: "T-306", ticket_ref: "T-306" }),
+        makeEntry({ id: "upd:2", kind: "status_change", auto: true, summary: "Moved to in_review", created_at: yesterdayTs, actor: "peer", target_ref: "T-306", ticket_ref: "T-306" }),
         makeEntry({ id: "dec:1", kind: "decision_asked", summary: "Asked: Ship now?", created_at: olderTs, actor: "triage", target_kind: "decision", target_id: "d1", target_ref: "D-7", ticket_id: null, ticket_ref: null }),
       ],
       has_more: false,
       next_cursor: null,
-      actors: ["prism", "quartz", "triage"],
+      actors: ["peer", "scribe", "triage"],
       kinds: ["decision_asked", "shipped", "status_change"],
     }));
 
@@ -303,36 +303,36 @@ describe("ProjectActivityPanel", () => {
       calls.push(input);
       if (input.before_cursor === "cur-page-2") {
         return {
-          items: [makeEntry({ id: "upd:older", summary: "Older row from page 2", actor: "prism" })],
+          items: [makeEntry({ id: "upd:older", summary: "Older row from page 2", actor: "peer" })],
           has_more: false,
           next_cursor: null,
-          actors: ["prism", "quartz"],
+          actors: ["peer", "scribe"],
           kinds: ["started", "shipped"],
         };
       }
-      if (input.actor === "prism") {
+      if (input.actor === "peer") {
         return {
-          items: [makeEntry({ id: "upd:prism", summary: "Prism only row", actor: "prism" })],
+          items: [makeEntry({ id: "upd:peer", summary: "Peer only row", actor: "peer" })],
           has_more: false,
           next_cursor: null,
-          actors: ["prism", "quartz"],
+          actors: ["peer", "scribe"],
           kinds: ["started", "shipped"],
         };
       }
       if (input.kind === "shipped") {
         return {
-          items: [makeEntry({ id: "upd:ship", kind: "shipped", summary: "Shipped only row", actor: "quartz" })],
+          items: [makeEntry({ id: "upd:ship", kind: "shipped", summary: "Shipped only row", actor: "scribe" })],
           has_more: false,
           next_cursor: null,
-          actors: ["prism", "quartz"],
+          actors: ["peer", "scribe"],
           kinds: ["started", "shipped"],
         };
       }
       return {
-        items: [makeEntry({ id: "upd:p1", summary: "Newest row page 1", actor: "quartz" })],
+        items: [makeEntry({ id: "upd:p1", summary: "Newest row page 1", actor: "scribe" })],
         has_more: true,
         next_cursor: "cur-page-2",
-        actors: ["prism", "quartz"],
+        actors: ["peer", "scribe"],
         kinds: ["started", "shipped"],
       };
     });
@@ -355,14 +355,14 @@ describe("ProjectActivityPanel", () => {
     expect(screen.getByText("Newest row page 1")).toBeTruthy();
 
     // Filter by actor
-    fireEvent.change(screen.getByLabelText("Filter by agent"), { target: { value: "prism" } });
-    expect(await screen.findByText("Prism only row")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Filter by agent"), { target: { value: "peer" } });
+    expect(await screen.findByText("Peer only row")).toBeTruthy();
 
     // Clear actor, filter by kind
     fireEvent.change(screen.getByLabelText("Filter by agent"), { target: { value: "" } });
     fireEvent.change(screen.getByLabelText("Filter by kind"), { target: { value: "shipped" } });
     expect(await screen.findByText("Shipped only row")).toBeTruthy();
-    expect(calls.some((c) => c.actor === "prism")).toBe(true);
+    expect(calls.some((c) => c.actor === "peer")).toBe(true);
     expect(calls.some((c) => c.kind === "shipped")).toBe(true);
   });
 
@@ -377,7 +377,7 @@ describe("ProjectActivityPanel", () => {
       ],
       has_more: false,
       next_cursor: null,
-      actors: ["quartz"],
+      actors: ["scribe"],
       kinds: ["started", "decision_asked", "discussion_opened"],
     }));
 
@@ -414,7 +414,7 @@ describe("ProjectActivityPanel", () => {
         items: [makeEntry({ id: `upd:${callCount}`, summary: `Live item ${callCount}` })],
         has_more: false,
         next_cursor: null,
-        actors: ["quartz"],
+        actors: ["scribe"],
         kinds: ["started"],
       };
     });

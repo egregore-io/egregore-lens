@@ -1,4 +1,4 @@
-// A conversation item's AskUser question set (T-1648), answered in the
+// A conversation item's AskUser question set, answered in the
 // Needs you badge with the chat's own AskUser card. Answers travel exactly as
 // a direct chat's do: the same answers message, sent as the operator's DM to
 // the asking agent's exact id, fenced to the Gateway the item names

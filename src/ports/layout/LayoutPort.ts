@@ -25,7 +25,7 @@ import type {
 // no longer the owner of structural tiling.
 //
 // There is deliberately no `closeRegion("main")` overload. `main` is permanent.
-// See docs/plans/surface-tiling-multiplexer/03-layout-port.md.
+// See the design notes.
 // ---------------------------------------------------------------------------
 
 export type LayoutPort = {
@@ -41,19 +41,19 @@ export type LayoutPort = {
   restoreLayout(state: WorkbenchLayoutState): void;
 
   openSurface(input: SurfaceOpenInput): string;
-  /** T-910: open as a tab in the work area (one instance per thing; the
+  /** open as a tab in the work area (one instance per thing; the
    *  kind's default pane unless `options.target` names one). Focuses and
    *  flashes the existing tab when the thing is already open. */
   openTab?(input: SurfaceOpenInput, options?: OpenTabOptions): string;
-  /** T-910: move an open tab onto a pane's strip or a pane's edge. */
+  /** move an open tab onto a pane's strip or a pane's edge. */
   moveTab?(surfaceId: string, target: TabDropTarget): void;
-  /** T-1806: the OS window this layout belongs to ("main" or a pop-out's id). */
+  /** the OS window this layout belongs to ("main" or a pop-out's id). */
   readonly windowId?: string;
-  /** T-1806: tabs arriving from another OS window (each keeps its surface id). */
+  /** tabs arriving from another OS window (each keeps its surface id). */
   adoptTabs?(inputs: SurfaceOpenInput[]): string[];
-  /** T-1806: tabs that now live in another OS window leave this one entirely. */
+  /** tabs that now live in another OS window leave this one entirely. */
   releaseTabs?(surfaceIds: string[]): void;
-  /** T-1806: a closing pop-out stops saving its layout (with `discard`, without a last save). */
+  /** a closing pop-out stops saving its layout (with `discard`, without a last save). */
   suspendPersistence?(options?: { discard?: boolean }): void;
   // Merge params into a mounted surface (e.g. dashboard scope navigation).
   updateSurfaceParams(
@@ -81,7 +81,7 @@ export type LayoutPort = {
   ): void;
   /** Swap the companion (second) leaf of a rail split with another open surface in the same rail region. */
   swapSplitCompanion?(splitId: string, nextSurfaceId: string): void;
-  /** v23 rail pair (B-083): clear the pair, returning the companion to its partner's tabs without closing it. */
+  /** rail pair (B-083): clear the pair, returning the companion to its partner's tabs without closing it. */
   unpairSurface?(companionSurfaceId: string): void;
   closeSurface(surfaceId: string): void;
   moveSurface(
@@ -99,7 +99,7 @@ export type LayoutPort = {
   closeRegion(regionId: OptionalRegionId): void;
   /** Clean-slate reset of the transient regions (right + bottom): close AND
    * drop their trees including previousTree. New-chat drafts start clean
-   * (Owner 2026-07-09); main and the left rail are untouched. */
+   *; main and the left rail are untouched. */
   cleanTransientRegions(): void;
   collapseRegion(regionId: OptionalRegionId): void;
   restoreRegion(regionId: OptionalRegionId): void;
@@ -120,7 +120,7 @@ export type LayoutPort = {
   snapSurface(surfaceId: string, target: FloatingDockTarget): void;
 
   // Left-rail panes and collapsible-spine chrome owned directly by LayoutStore
-  // (T-639 Step 5 — retires legacy WindowStore & separate railShell persistence).
+  // (Step 5 — retires legacy WindowStore & separate railShell persistence).
   // Always provided by LayoutStoreProvider; optional on the type for narrow test mocks.
   openLeftRailPanes?(inputs: OpenPaneInput[], closePaneIds?: string[]): string[];
   closeLeftRailPanes?(paneIds: string[]): void;

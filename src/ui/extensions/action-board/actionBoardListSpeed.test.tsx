@@ -123,7 +123,7 @@ function makeLargeBoardItems(count: number): ActionItem[] {
         id: `u-${i}`,
         kind: "note",
         body: "U".repeat(260),
-        author: "vector",
+        author: "verifier",
         auto: false,
         createdAt: 1_700_000_000_000 + i,
       },

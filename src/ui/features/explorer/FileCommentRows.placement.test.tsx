@@ -36,7 +36,7 @@ const DOC = [
   "",
   "| Step | Owner |", // 3: header row
   "| ---- | ----- |", // 4
-  "| Build | Alpha |", // 5
+  "| Build | Ace |", // 5
   "| Test | Grace |", // 6
   "| Ship | Linus |", // 7
   "",
@@ -53,8 +53,8 @@ const COORDINATOR: CommentDeliveryTarget = {
 };
 const WORKER: CommentDeliveryTarget = {
   linkId: "link-b",
-  label: "bravo",
-  recipient: { projectId: "p1", kind: "nexus-agent", source: "http://127.0.0.1:4100", targetId: "a_bravo" },
+  label: "bot",
+  recipient: { projectId: "p1", kind: "nexus-agent", source: "http://127.0.0.1:4100", targetId: "a_bot" },
   state: "online",
 };
 
@@ -113,9 +113,9 @@ const opened = () => backend.state.calls.filter((call) => call.command === "comm
 const composer = () => screen.findByRole("textbox", { name: "Start a comment thread" }) as Promise<HTMLTextAreaElement>;
 const save = () => screen.getByRole("button", { name: "Save comment" }) as HTMLButtonElement;
 /**
- * T-981 slice 3: there is no recipient picker. The explicit choice is an @mention of bravo
- * picked from the list: the draft keeps "@bravo" (drawn as bravo's chip in the field) and the
- * send action names bravo. Its name is kept in `bravoSend` for the checks that it is restored.
+ * slice 3: there is no recipient picker. The explicit choice is an @mention of reviewer
+ * picked from the list: the draft keeps "@reviewer" (drawn as reviewer's chip in the field) and the
+ * send action names reviewer. Keep the original name to verify restoration.
  */
 let workerSend = "";
 const NO_JOIN = /later comments|joins/i;
@@ -127,15 +127,15 @@ async function chooseWorker() {
   field.setSelectionRange(text.length, text.length);
   fireEvent.change(field, { target: { value: text } });
   fireEvent.keyDown(field, { key: "Enter" });
-  expect(field.value).toBe(`${text.slice(0, -2)}bravo `);
-  // The owner's chip (triage's, when she owns the file) leads the field apart from the mentions.
+  expect(field.value).toBe(`${text.slice(0, -2)}bot `);
+  // The owner's chip (manager's, when she owns the file) leads the field apart from the mentions.
   expect([...field.closest(".lens-comments-mention-field")!.querySelectorAll(".lens-comments-mention-ink .lens-comments-mention-chip:not([data-owner='true'])")]
-    .map((chip) => chip.getAttribute("data-mention"))).toEqual(["bravo"]);
+    .map((chip) => chip.getAttribute("data-mention"))).toEqual(["bot"]);
   workerSend = await waitFor(() => {
     const label = screen.getAllByRole("button").map((button) => button.getAttribute("aria-label") ?? "")
-      .find((name) => /^Send to /.test(name) && /\bbob\b/.test(name));
+      .find((name) => /^Send to /.test(name) && /\bbot\b/.test(name));
     expect(label).toBeTruthy();
-    // Owner 12-10: no sticky membership, so no Send says bravo joins the thread it opens.
+    //: no sticky membership, so no Send says reviewer joins the thread it opens.
     expect(screen.getByRole("button", { name: label! }).getAttribute("title") ?? "").not.toMatch(NO_JOIN);
     return label!;
   });
@@ -364,7 +364,7 @@ describe("the placement a person chose", () => {
   it("review: an exact row found only in a fenced code example cannot silently become a table comment there", async () => {
     const view = render(<Reader contents={DOC}/>);
     fireEvent.click(await screen.findByRole("button", {name:"Comment on this row (L5)"}));
-    const changed = "# Notes\n\n```md\n| Build | Alpha |\n```\n";
+    const changed = "# Notes\n\n```md\n| Build | Ace |\n```\n";
     view.rerender(<Reader contents={changed}/>);
     await remeasure(); await settle();
     fireEvent.change(await composer(), { target:{ value:"This was a table row" } });
@@ -388,7 +388,7 @@ describe("the placement a person chose", () => {
 
   it("keeps its own draft and recipient choice, and coming back to it restores both", async () => {
     const delivery: CommentDelivery = {
-      // Owner 12-10: triage is the file's owner (every comment goes to her plus its mentions); the PM is no default.
+      //: manager is the file's owner (every comment goes to her plus its mentions); the PM is no default.
     targets: [COORDINATOR, WORKER], projectManagerLinkId: COORDINATOR.linkId, ownerLinkId: COORDINATOR.linkId, unavailableReason: null,
       send: vi.fn(async () => ({ status: "accepted" as const, providerId: "lens.nexus", messageId: "m_1" })),
     };
@@ -403,7 +403,7 @@ describe("the placement a person chose", () => {
     expect((await screen.findByRole("button", { name: "Send to triage" })).getAttribute("title") ?? "").not.toMatch(NO_JOIN);
 
     await chooseRows("Comment on this header row (L3)", "Comment on this row (L5)");
-    expect((await composer()).value).toBe("For 3–5 only @bravo ");
+    expect((await composer()).value).toBe("For 3–5 only @bot ");
     expect(await screen.findByRole("button", { name: workerSend })).toBeTruthy();
   });
 
@@ -426,9 +426,9 @@ describe("the placement a person chose", () => {
     const view = render(<Reader contents={DOC} onFocus={onFocus} />);
     await chooseRows("Comment on this row (L5)", "Comment on this row (L6)");
     fireEvent.change(await composer(), { target: { value: "Check these" } });
-    const changed = DOC.replace("| Build | Alpha |", "| Build | Alpha Lovelace |");
+    const changed = DOC.replace("| Build | Ace |", "| Build | Ace Lovelace |");
     view.rerender(<Reader contents={changed} onFocus={onFocus} />);
-    await screen.findByText("Alpha Lovelace");
+    await screen.findByText("Ace Lovelace");
     await remeasure();
     const kept = onFocus.mock.lastCall![0] as Extract<FileCommentFocus, { kind: "place" }>;
     expect(kept.placement).toEqual({ startLine: 5, endLine: 6, block: "table", anchor: lineText(DOC, 5, 6) });
@@ -527,7 +527,7 @@ describe("rows that cannot be stored whole", () => {
   });
 
   it("refuses rows that together exceed an anchor, and takes each of them alone", async () => {
-    const wide = DOC.replace("| Build | Alpha |", `| Build | ${"a".repeat(3000)} |`)
+    const wide = DOC.replace("| Build | Ace |", `| Build | ${"a".repeat(3000)} |`)
       .replace("| Test | Grace |", `| Test | ${"g".repeat(3000)} |`);
     render(<Reader contents={wide} />);
     await chooseRows("Comment on this row (L5)", "Comment on this row (L6)");
@@ -617,7 +617,7 @@ describe("a placement's own identity", () => {
     await chooseWorker();
     view.rerender(<Reader contents={DOC} delivery={host}/>);
     await remeasure(); await settle();
-    expect.soft((await composer()).value).toBe("The heading @bravo ");
+    expect.soft((await composer()).value).toBe("The heading @bot ");
     expect(screen.queryByRole("button", {name:workerSend})).not.toBeNull();
   });
   it("Worker probe: two distinct drafts on identical rows do not both collapse onto the survivor", async () => {
@@ -659,11 +659,11 @@ describe("a placement's own identity", () => {
     view.rerender(<Reader contents={DOC} marginKey="second" delivery={host}/>);
     await remeasure(); await settle();
     fireEvent.click(await screen.findByRole("button", {name:"Comment on this row (L6)"}));
-    expect.soft((await composer()).value).toBe("For Grace @bravo ");
+    expect.soft((await composer()).value).toBe("For Grace @bot ");
     expect(screen.queryByRole("button", {name:workerSend})).not.toBeNull();
   });
   const delivery = (): CommentDelivery => ({
-    // Owner 12-10: triage is the file's owner (every comment goes to her plus its mentions); the PM is no default.
+    //: manager is the file's owner (every comment goes to her plus its mentions); the PM is no default.
     targets: [COORDINATOR, WORKER], projectManagerLinkId: COORDINATOR.linkId, ownerLinkId: COORDINATOR.linkId, unavailableReason: null,
     send: vi.fn(async () => ({ status: "accepted" as const, providerId: "lens.nexus", messageId: "m_1" })),
   });
@@ -674,12 +674,12 @@ describe("a placement's own identity", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Comment on this row (L6)" }));
     fireEvent.change(await composer(), { target: { value: "for Grace" } });
     await chooseWorker();
-    const moved = DOC.replace("| Build | Alpha |", "| New | Here |\n| Build | Alpha |");
+    const moved = DOC.replace("| Build | Ace |", "| New | Here |\n| Build | Ace |");
     view.rerender(<Reader contents={moved} delivery={host} />);
     await screen.findByText("New");
     await remeasure();
     expect(screen.getByText("L7")).toBeTruthy();
-    expect((await composer()).value).toBe("for Grace @bravo ");
+    expect((await composer()).value).toBe("for Grace @bot ");
     expect(screen.getByRole("button", { name: workerSend })).toBeTruthy();
     // The row now at L6 is another row: its own empty draft, the default recipient.
     fireEvent.click(screen.getByRole("button", { name: "Comment on this row (L6)" }));
@@ -691,7 +691,7 @@ describe("a placement's own identity", () => {
     const view = render(<Reader contents={DOC} />);
     fireEvent.click(await screen.findByRole("button", { name: "Comment on this row (L6)" }));
     fireEvent.change(await composer(), { target: { value: "for Grace" } });
-    const twin = DOC.replace("| Build | Alpha |", "| Test | Grace |\n| Build | Alpha |");
+    const twin = DOC.replace("| Build | Ace |", "| Test | Grace |\n| Build | Ace |");
     view.rerender(<Reader contents={twin} />);
     await waitFor(() => expect(screen.getAllByText("Grace")).toHaveLength(2));
     await remeasure();
@@ -746,7 +746,7 @@ describe("a placement's own identity", () => {
   it("opens nothing when a proved move happens while a save's read is pending; the draft stays and the next save goes to the moved row", async () => {
     let resolve!: (value: Saved) => void;
     let reads = 0;
-    const moved = DOC.replace("| Build | Alpha |", "| New | Here |\n| Build | Alpha |");
+    const moved = DOC.replace("| Build | Ace |", "| New | Here |\n| Build | Ace |");
     const readSaved = vi.fn(() => {
       reads += 1;
       return reads === 1
@@ -869,7 +869,7 @@ describe("a placement's own identity", () => {
     await settle();
     // The second pick (open) is refused, its words kept.
     expect(screen.getByRole("img", { name: CODE_LINE_REFUSALS.changed })).toBeTruthy();
-    expect((await composer()).value).toBe("for second only @bravo ");
+    expect((await composer()).value).toBe("for second only @bot ");
     fireEvent.keyDown(await composer(), { key: "Enter", ctrlKey: true });
     await settle();
     expect(opened()).toEqual([]);

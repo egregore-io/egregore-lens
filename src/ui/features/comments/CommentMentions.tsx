@@ -1,15 +1,15 @@
-// @mentions in a comment composer (v27, the ticket's comment dock; register
-// rows A-137 to A-140, C-123 and C-124; ruling 4 of 2026-12-02, whose
-// not-added case is superseded by T-968 / TH-364: see C40, "Sending to an
+// @mentions in a comment composer (the ticket's comment dock; register
+// rows A-137 to A-140, C-123 and C-124; ruling 4 in the earlier design, whose
+// not-added case is superseded by the prior implementation / TH-364: see C40, "Sending to an
 // agent", explicit membership actions).
 //
 // - Typing @ (or pressing the @ button) opens a list of the project's linked
 //   agents, filtered by what follows the @; Enter or Tab picks, Escape closes.
 // - A picked name is written into the draft as "@name". Every known agent's
-//   @mention is drawn as that agent's chip INSIDE the field (T-981: a mirror
+// @mention is drawn as that agent's chip INSIDE the field (a mirror
 //   layer over the field, which keeps the plain text that is saved and sent).
-//   The owner's chip LEADS the field (Owner 12-10). There is no recipient picker.
-// - Owner's rule (12-10): a comment goes ONLY to the agents it @mentions, plus the
+// The owner's chip LEADS the field. There is no recipient picker.
+// - the rule (12-10): a comment goes ONLY to the agents it @mentions, plus the
 //   owner. A mention never adds anyone to the thread for later comments. One
 //   tokenizer (`mentionSpans`) decides what is a mention, for the chip, the route
 //   and the saved text alike.
@@ -62,7 +62,7 @@ export type CommentMentionControl = {
   candidates: readonly MentionCandidate[];
   /** For a mentioned agent: will this comment notify them, and if not, why. */
   reachOf(key: string): MentionReach;
-  /** The subject's owner (Owner 12-10): every comment goes to them; their chip leads the field. */
+  /** The subject's owner: every comment goes to them; their chip leads the field. */
   owner?: MentionCandidate | null;
   /** The owner chip's hover text. */
   ownerTitle?: string;
@@ -96,7 +96,7 @@ const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&
  * THE mention tokenizer's rules (H2: one rule set for the chip, the route and the saved
  * text): "@" at the start or after a space or an opening bracket or quote ("(@ray)"),
  * the name matched case-insensitively ("@RAY"), and not followed by more name: the
- * dotted name in @bravo.ops@agent-box is not @bravo, and an email is never a mention. A
+ * dotted name in @reviewer.ops@agent-box is not @reviewer, and an email is never a mention. A
  * final period, with no name characters after it, is sentence punctuation.
  */
 export const MENTION_START = "(^|[\\s(\\[{<\"'`])";
@@ -132,7 +132,7 @@ export function mentionedIn(text: string, candidates: readonly MentionCandidate[
 }
 
 /**
- * Owner 12-10: the owner leads the saved text ("@triage I need this to change"), so the
+ *: the owner leads the saved text ("@manager I need this to change"), so the
  * comment itself says who it goes to. Text that already mentions the owner keeps them
  * where they were written.
  */
@@ -211,7 +211,7 @@ function mentionParts(
 }
 
 /**
- * T-981: saved text with every @mention of a known agent shown as that agent's chip.
+ * saved text with every @mention of a known agent shown as that agent's chip.
  * Unknown or qualified names stay plain text.
  */
 export function MentionText({ text, candidates }: { text: string; candidates: readonly MentionCandidate[] }) {
@@ -227,8 +227,8 @@ const MIRRORED = [
 ] as const;
 
 /**
- * T-981: the field's text drawn again over it, with every known @mention as the agent
- * chip and the owner's chip LEADING (Owner 12-10; the field's first line is indented by
+ * the field's text drawn again over it, with every known @mention as the agent
+ * chip and the owner's chip LEADING (the field's first line is indented by
  * the chip's width, so every character still sits where the field draws it). The field
  * keeps its text (it is what is saved and sent) but draws it transparent while this layer
  * shows. The layer never scrolls itself: its content is moved by exactly the field's
@@ -466,7 +466,7 @@ export function useCommentMentions({
   // Always the same tree around the field, with or without anyone to mention:
   // the field is never remounted (and its text and focus lost) when the
   // project's agents arrive.
-  // T-981: the field sits in a holder with its mirror, so each mention is the chip inside it.
+  // the field sits in a holder with its mirror, so each mention is the chip inside it.
   const list = (anchor: ReactNode) => (
     <Popover open={open} onOpenChange={(next) => { if (!next) setAt(null); }}>
       <PopoverAnchor asChild>
@@ -551,7 +551,7 @@ export function useCommentMentions({
 
   const mentioned = control ? mentionedIn(value, candidates) : [];
   const rawReaches = mentioned.map((candidate) => ({ candidate, reach: control!.reachOf(candidate.key) }));
-  // T-978 defensive dedupe: never count the same @name twice if a caller supplies duplicate
+  // defensive dedupe: never count the same @name twice if a caller supplies duplicate
   // labels (preferring a notified identity).
   const reaches: Array<{ candidate: MentionCandidate; reach: MentionReach }> = [];
   const reachIndexByLabel = new Map<string, number>();
@@ -566,7 +566,7 @@ export function useCommentMentions({
     }
   }
   const notified = reaches.filter(({ reach }) => reach.notified).map(({ candidate }) => candidate.label);
-  // T-981: the chips are inside the field; only a mention that will NOT notify is said under
+  // the chips are inside the field; only a mention that will NOT notify is said under
   // it (why), so what a mention does is never hidden.
   const status = reaches.some(({ reach }) => !reach.notified) ? (
     <p className="lens-comments-mention-hint" title={MENTION_SEND_TO_ONLY} role="status">

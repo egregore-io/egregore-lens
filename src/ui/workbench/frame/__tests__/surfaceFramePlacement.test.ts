@@ -25,7 +25,7 @@ it("refuses an occupied move destination before dispatch; a rail singleton's Spl
   move.run();
   expect(port.moveSurface).not.toHaveBeenCalled();
   // The rail's Split pairs with another tab or, alone, a New pane picker: it
-  // never duplicates the one-per-region surface (Bravo, gate 1 code hold 5).
+  // never duplicates the one-per-region surface (Reviewer, gate 1 code hold 5).
   for (const id of ["split-right", "split-down"]) {
     const action = actions.find((candidate) => candidate.id === id)!;
     expect(action.enabled, id).toBe(true);

@@ -59,7 +59,7 @@ function makeDetail(id: string, linkId = "l1"): ProjectDetail {
     role: "related",
     created_at: 1,
     updated_at: 1,
-    metadata: { label: "Alpha" },
+    metadata: { label: "Ace" },
     provider_id: null,
     integration_id: null,
   };
@@ -121,7 +121,7 @@ function makeActivity(id: string, ts: number): ProjectActivityListResult {
         source_kind: "action_item_update",
         kind: "status_change",
         auto: false,
-        actor: "vector",
+        actor: "verifier",
         summary: `Updated ${id}`,
         created_at: ts,
         target_kind: "ticket",

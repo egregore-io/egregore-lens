@@ -119,7 +119,7 @@ const HOME_PANE: WorkbenchPane = {
   extensionId: PLUGIN_ID,
   extensionSurfaceId: "home",
   surfaceId: "home-1",
-  params: { target: "bravo" },
+  params: { target: "bot" },
 };
 
 function Header() {
@@ -177,7 +177,7 @@ describe("C36 manifest header descriptor seat", () => {
   });
 
   it("renders the bound descriptor after lazy activation, beside HeaderRightControls", async () => {
-    const provider = innerProvider(() => ({ title: "bravo", subtitle: "claude" }));
+    const provider = innerProvider(() => ({ title: "bot", subtitle: "claude" }));
     const extension = register(
       manifest({ header: "descriptor", headerRightControls: true }),
       plugin((ctx) => ctx.surfaces.bind("home", () => <div />, {
@@ -186,8 +186,8 @@ describe("C36 manifest header descriptor seat", () => {
       })),
     );
     render(<Header />);
-    await waitFor(() => expect(chip()).toBe("bravo|claude"));
-    expect(provider.factory).toHaveBeenCalledWith({ surfaceInstanceId: "home-1", params: { target: "bravo" } });
+    await waitFor(() => expect(chip()).toBe("bot|claude"));
+    expect(provider.factory).toHaveBeenCalledWith({ surfaceInstanceId: "home-1", params: { target: "bot" } });
     const Right = extension.surfaces.find((surface) => surface.id === "home")!.HeaderRightControls!;
     render(<Right pane={HOME_PANE} updateParams={() => {}} />);
     await waitFor(() => expect(screen.getByText("right-controls")).toBeTruthy());
@@ -230,7 +230,7 @@ describe("C36 manifest header descriptor seat", () => {
   });
 
   it("retires the provider handle exactly once on deactivation", async () => {
-    const provider = innerProvider(() => ({ title: "bravo" }));
+    const provider = innerProvider(() => ({ title: "bot" }));
     register(
       manifest({ header: "descriptor" }),
       plugin((ctx) => ctx.surfaces.bind("home", () => <div />, { header: provider.factory })),
@@ -238,7 +238,7 @@ describe("C36 manifest header descriptor seat", () => {
     // Resolve the seat while registered; the chrome would unmount it after.
     const HeaderControls = resolvePaneContribution(HOME_PANE)!.HeaderControls!;
     const view = render(<HeaderControls pane={HOME_PANE} paneId="home-1" slot="main" />);
-    await waitFor(() => expect(chip()).toBe("bravo"));
+    await waitFor(() => expect(chip()).toBe("bot"));
     await act(async () => {
       await unregisterExtension(PLUGIN_ID);
     });

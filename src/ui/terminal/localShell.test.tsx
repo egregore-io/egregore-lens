@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-970: "+" (New pane) → Terminal, and the ">_" Shell buttons, open the user's own shell as a
+// "+" (New pane) → Terminal, and the ">_" Shell buttons, open the user's own shell as a
 // REAL PTY (login shell, project folder) through the SAME TerminalPane as agent terminals —
 // never the static scaffold prompt ("user:~/.nexus/agents/…$") that took no input. While the
 // project's folder is still being read they wait; home only when there is truly no folder.
@@ -131,12 +131,12 @@ function asSurface(input: SurfaceOpenInput, id = "surface-shell"): SurfaceInstan
 const PROJECT_LANE = {
   id: "lane-1",
   kind: "extension",
-  title: "alpha",
+  title: "ace",
   closePolicy: "locked",
   regionAffinity: "main",
   extensionId: "lens.nexus",
   extensionSurfaceId: "nexus-conversation",
-  params: { projectId: "p1", target: "alpha" },
+  params: { projectId: "p1", target: "ace" },
 };
 
 function layoutState(main: Record<string, unknown> | null) {
@@ -247,7 +247,7 @@ describe("Shell tab is a live PTY", () => {
     mountSurface(asSurface(input));
     await waitFor(() => expect(bridge.terminalAttach).toHaveBeenCalledTimes(1));
     const attach = bridge.terminalAttach.mock.calls[0]![0];
-    // Only the profile and folder: Lens main resolves the login shell, argv and env (T-975 L1).
+    // Only the profile and folder: Lens main resolves the login shell, argv and env (L1).
     expect(attach).toEqual({
       endpointId: "local-shell:/home/u/Projects/acme",
       profile: "user-shell",
@@ -287,7 +287,7 @@ describe("Shell tab is a live PTY", () => {
     const shellPane = surfaceToPane(asSurface(await clickShellCard()), true);
     const agentPane = surfaceToPane(
       asSurface(
-        { kind: "terminal", title: "alpha", terminalBinding: { endpoint: agentTerminalEndpoint("alpha") } },
+        { kind: "terminal", title: "ace", terminalBinding: { endpoint: agentTerminalEndpoint("ace") } },
         "surface-agent",
       ),
       true,
@@ -297,7 +297,7 @@ describe("Shell tab is a live PTY", () => {
     expect(resolvePaneContribution(shellPane)?.id).toBe("terminal");
   });
 
-  // T-910 story 3: replaces "the >_ Shell button opens the live project terminal in the
+  // story 3: replaces "the >_ Shell button opens the live project terminal in the
   // World drawer": the drawer is retired; the no-session Shell is the window's Main shell tab.
   it("the >_ Shell button opens the live project terminal as the Main shell tab in the bottom split, not the scaffold prompt", async () => {
     const { bridge } = installBridge();
@@ -430,7 +430,7 @@ describe("Shell tab is a live PTY", () => {
 
   it("A→B→A with A's folder changed meanwhile: a click before A's new read opens nothing, then the new folder", async () => {
     const { bridge } = installBridge();
-    const laneB = { ...PROJECT_LANE, id: "lane-2", params: { projectId: "p2", target: "beacon" } };
+    const laneB = { ...PROJECT_LANE, id: "lane-2", params: { projectId: "p2", target: "builder" } };
     mocks.getProject.mockReset();
     mocks.getProject.mockResolvedValueOnce({ resources: [folder("/home/u/Projects/a-old")] });
     const view = render(<NewPanePicker {...pickerProps()} />);

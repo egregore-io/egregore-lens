@@ -1,4 +1,4 @@
-// Manager · Identities, Proxy & tools, Secrets and the provider-missing state (v5).
+// Manager · Identities, Proxy & tools, Secrets and the provider-missing state.
 import { AccessLead, NodeDiagram, InsetBox } from "./access/AccessKit";
 import { useEffect, useState } from "react";
 import {
@@ -150,7 +150,7 @@ function clock(stamp: number) {
 
 type ProxyRoute = {
   sessionId: string | null;
-  /** Null when the Gateway saw the session's traffic but no agent owns it (T-1620). */
+  /** Null when the Gateway saw the session's traffic but no agent owns it. */
   agentId: string | null;
   agentName: string | null;
   harness: string | null;
@@ -185,7 +185,7 @@ const unassignedLabel = (route: ProxyRoute) => {
 const isProxyPolicy = (v: unknown): v is ProxyPolicy =>
   !!v && typeof v === "object" && (v as ProxyPolicy).available === true && Array.isArray((v as ProxyPolicy).rules);
 
-/** Proxy traffic and policy (T-1529), read only; null keeps the not-available state. */
+/** Proxy traffic and policy, read only; null keeps the not-available state. */
 function useProxyReads(backend: PluginBackend | undefined) {
   const [activity, setActivity] = useState<ProxyActivity | null>(null);
   const [policy, setPolicy] = useState<ProxyPolicy | null>(null);
@@ -399,7 +399,7 @@ function isVault(value: unknown): value is { available: true; secrets: VaultSecr
 
 const agentCount = (n: number) => `Available to ${n === 1 ? "one agent" : n === 2 ? "two agents" : `${n} agents`}`;
 
-/** Tool & API secrets (T-1530): the Gateway vault inventory, merged with the
+/** Tool & API secrets: the Gateway vault inventory, merged with the
  * plugin's own voice references. Values never reach this view. */
 export function SecretReferences({
   backend,

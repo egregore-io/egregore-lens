@@ -15,7 +15,7 @@ import time
 # Keep real page boundaries so the oldest kept record always has a valid
 # Gateway cursor. Opaque cursors cannot be constructed for arbitrary rows.
 # Disk copy retention (MAX_RECORDS / MAX_COPY_BYTES) is separated from live
-# T-616 catch-up fetch budgets (MAX_CATCHUP_RECORDS / MAX_CATCHUP_BYTES) so
+# catch-up fetch budgets (MAX_CATCHUP_RECORDS / MAX_CATCHUP_BYTES) so
 # bounded SQLite storage never shrinks live contiguous burst catch-up.
 MAX_RECORDS = 300
 MAX_CATCHUP_RECORDS = 2000
@@ -939,7 +939,7 @@ def keep_live(
     newer_writer = store._is_newer_writer(
         writer_id, write_epoch, stored_writer_id, stored_write_epoch
     )
-    prefix = "v3:" + hashlib.sha256(encoded([lane, events])).hexdigest() + ":"
+    prefix = hashlib.sha256(encoded([lane, events])).hexdigest() + ":"
     header = store.read(lane, "live", header=True)
     if held and held == header and held.startswith(prefix):
         if not stale_writer:

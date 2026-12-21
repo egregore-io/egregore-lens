@@ -1,4 +1,4 @@
-"""T-1518: verify ObserveReader rotates immediately onto a refreshed bearer without sleeping."""
+"""verify ObserveReader rotates immediately onto a refreshed bearer without sleeping."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from lens_nexus_plugin.projections.observe import ObserveReader, _FatalAuthError
 @pytest.mark.asyncio
 async def test_fatal_auth_error_rotates_immediately_when_headers_already_refreshed(monkeypatch):
     reader = ObserveReader.__new__(ObserveReader)
-    reader.name = "Timber"
+    reader.name = "Stylist"
     reader._stop = threading.Event()
     reader._headers = {"Authorization": "Bearer fresh-token-2"}
     reader._last_connect_bearer = "stale-token-1"
@@ -28,7 +28,7 @@ async def test_fatal_auth_error_rotates_immediately_when_headers_already_refresh
         calls += 1
         if calls == 1:
             reader._last_connect_bearer = "stale-token-1"
-            raise _FatalAuthError("observe queue lane failed for Timber (events): invalid bearer token")
+            raise _FatalAuthError("observe queue lane failed for Stylist (events): invalid bearer token")
         reader._stop.set()
 
     sleep_calls: list[float] = []
@@ -49,7 +49,7 @@ async def test_fatal_auth_error_rotates_immediately_when_headers_already_refresh
 @pytest.mark.asyncio
 async def test_fatal_auth_error_wakes_backoff_when_new_bearer_arrives(monkeypatch):
     reader = ObserveReader.__new__(ObserveReader)
-    reader.name = "Timber"
+    reader.name = "Stylist"
     reader._stop = threading.Event()
     reader._headers = {"Authorization": "Bearer stale-token-1"}
     reader._last_connect_bearer = "stale-token-1"
@@ -71,7 +71,7 @@ async def test_fatal_auth_error_wakes_backoff_when_new_bearer_arrives(monkeypatc
         calls += 1
         if calls == 1:
             reader._last_connect_bearer = "stale-token-1"
-            raise _FatalAuthError("observe queue lane failed for Timber (events): invalid bearer token")
+            raise _FatalAuthError("observe queue lane failed for Stylist (events): invalid bearer token")
         reader._stop.set()
 
     sleep_calls: list[float] = []
@@ -101,12 +101,12 @@ def test_lens_nexus_chat_source_registered_and_receives_chat_events(tmp_path):
     cache_root = tmp_path / "cache"
     emit_lens_nexus_event(
         event="chat.observe.reattach",
-        summary="observe websocket for Timber reattaching without cursor",
+        summary="observe websocket for Stylist reattaching without cursor",
         level="warn",
         component=LENS_NEXUS_CHAT_COMPONENT,
         outcome="held",
-        agent="Timber",
-        session_id="s_timber",
+        agent="Stylist",
+        session_id="s_stylist",
         data={"reason": "cursor_rejected"},
         logs_root=logs_root,
     )
@@ -121,8 +121,8 @@ def test_lens_nexus_chat_source_registered_and_receives_chat_events(tmp_path):
     )
     assert len(lines) == 1
     assert lines[0].component == "lens.nexus.chat"
-    assert lines[0].agent_id == "Timber"
-    assert lines[0].session_id == "s_timber"
+    assert lines[0].agent_id == "Stylist"
+    assert lines[0].session_id == "s_stylist"
 
 
 @pytest.mark.asyncio

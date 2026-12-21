@@ -5,13 +5,13 @@ every field is checked and bounded, unknown fields are refused, and the
 encoded subject is at most 16 KiB. Unknown kinds and versions are refused.
 Adding a kind is a code change here; the table needs no migration.
 
-``task`` v1: ``{kind: "task", v: 1, taskId}``, the task's stable primary id.
+``task`` revision 1: ``{kind: "task", v: 1, taskId}``, the task's stable primary id.
 
-``decision`` v1: ``{kind: "decision", v: 1, decisionId}``, an Action Board
+``decision`` revision 1: ``{kind: "decision", v: 1, decisionId}``, an Action Board
 decision's stable primary id (C43). Like a task, it carries no project: the
 thread's project is the decision's own, read when the thread opens.
 
-``file_range`` v1: a CAPTURED reference to a span of a file. It is not
+``file_range`` revision 1: a CAPTURED reference to a span of a file. It is not
 permission to read the path and not proof that the file still matches; the
 ``quote`` is kept so the comment stays meaningful after the file changes.
 
@@ -32,7 +32,7 @@ permission to read the path and not proof that the file still matches; the
 - ``headingPath?``: markdown heading titles enclosing the range.
 - ``language?``: a language or mime-like token.
 
-``file`` v1: a comment placed in the file reader on a local file, located
+``file`` revision 1: a comment placed in the file reader on a local file, located
 the way crit locates comments (``lens.domains.comments.file_anchors``):
 
 - ``path``: the absolute, normalised POSIX path the reader opened.

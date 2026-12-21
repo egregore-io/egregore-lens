@@ -369,7 +369,7 @@ async def test_historical_proof_transport_uses_captured_auth_scope(tmp_path, mon
     assert calls[0][1]["captured_scope"] == (client.configured_gateway, client.auth)
 
 
-def _make_local_operator_backend(tmp_path, token: str, identity=("Owner", "lens"), gateway: str = "http://localhost:19999"):
+def _make_local_operator_backend(tmp_path, token: str, identity=("Director", "lens"), gateway: str = "http://localhost:19999"):
     from lens_nexus_plugin.recording_auth import RecordingAuthScope
 
     class _Operator:
@@ -440,7 +440,7 @@ async def test_local_operator_submission_scope_survives_token_rotation_and_recon
     assert started1._submission_scope("http://localhost:19999") == started2._submission_scope("http://localhost:19999")
 
     # Different operator, different gateway, or unproved operator stay isolated.
-    other_operator = _make_local_operator_backend(tmp_path, "token-other", identity=("Ray", "lens"))
+    other_operator = _make_local_operator_backend(tmp_path, "token-other", identity=("Relayer", "lens"))
     unproved = _make_local_operator_backend(tmp_path, "token-start-1", identity=None)
     assert other_operator._submission_scope("http://localhost:19999") != started2._submission_scope("http://localhost:19999")
     assert unproved._submission_scope("http://localhost:19999") != started2._submission_scope("http://localhost:19999")

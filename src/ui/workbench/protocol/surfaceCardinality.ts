@@ -94,7 +94,7 @@ export function regionHasExclusiveOccupant(
 }
 
 /**
- * T-910 railfix r3: the ONE check for a default (untargeted) open of the
+ * railfix r3: the ONE check for a default (untargeted) open of the
  * window's Files or Browser tab into the right rail. A rail the view keeps
  * closed, or one held by a takeover (an exclusive claim, e.g. the Coding
  * view's Changes and Tasks), keeps its owner: the tab floats instead, as the

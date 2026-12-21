@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-1773: Save as new version writes <stem>-edit-N.html and its edits.json beside the reviewed file,
+// Save as new version writes <stem>-edit-N.html and its edits.json beside the reviewed file,
 // never the reviewed file; Send builds one message with full paths, plain words, selectors and keys.
 import { describe, expect, it, vi } from "vitest";
 import { addChange, emptyDraft, styleChange, textChange, type ElementInfo } from "./elementEditModel";
@@ -47,7 +47,7 @@ describe("Save as new version", () => {
         return { path: input.copyPath!, status: "saved", message: null };
       }),
     };
-    const saved = await saveEditVersion({ workspace, sourcePath: source, draft, savedBy: "Operator", owner: "Maintainer" });
+    const saved = await saveEditVersion({ workspace, sourcePath: source, draft, savedBy: "Director", owner: "Orator" });
     expect(saved).toMatchObject({ savedPath: `${root}/integrations-v2-edit-1.html`, editsPath: `${root}/integrations-v2-edit-1.html.edits.json`, number: 1, count: 2, scripted: true });
     expect(writes.map((w) => w.copyPath)).toEqual([`${root}/integrations-v2-edit-1.html`, `${root}/integrations-v2-edit-1.html.edits.json`]);
     // Every write is a new file; the reviewed file is only ever the source the copy is made beside.
@@ -66,14 +66,14 @@ describe("Save as new version", () => {
       { n: 2, kind: "style", selector: "div.actions", key: "element:2.5.0.2", quote: "Services", before: { gap: "8px" }, after: { gap: "12px" },
         instruction: edits.instructions[1].slice(3), viewport: "desktop 1360", note: { number: 2, text: "Sync now and Configure are too close together." } },
     ]);
-    expect(edits).toMatchObject({ schema: "lens.mockup-edits.v1", source: "integrations-v2.html", source_hash: "78b172b4", saved_as: "integrations-v2-edit-1.html", saved_by: "Operator", owner: "Maintainer", replay: "script" });
+    expect(edits).toMatchObject({ schema: "lens.mockup-edits.v1", source: "integrations-v2.html", source_hash: "78b172b4", saved_as: "integrations-v2-edit-1.html", saved_by: "Director", owner: "Orator", replay: "script" });
   });
 
   it("stops before writing when the page cannot be read whole", async () => {
     const save = vi.fn();
     await expect(saveEditVersion({
       workspace: { readFile: async () => ({ path: source, contents: "x", truncated: true, binary: false }), readTree: async () => ({ root: {} }), saveBinaryFileCopy: save },
-      sourcePath: source, draft, savedBy: "Operator", owner: null,
+      sourcePath: source, draft, savedBy: "Director", owner: null,
     })).rejects.toThrow(/too large/);
     expect(save).not.toHaveBeenCalled();
   });
@@ -82,8 +82,8 @@ describe("Save as new version", () => {
 describe("Send to the owner", () => {
   it("one message: full paths, the steps in plain words, each selector and review key, the view, and Operator's line", () => {
     const saved = { sourcePath: source, savedPath: `${root}/integrations-v2-edit-1.html`, editsPath: `${root}/integrations-v2-edit-1.html.edits.json`, number: 1, count: 2, scripted: true };
-    const text = buildSendMessage({ by: "Operator", title: "integrations-v2.html", saved, ops: draft.ops, extra: "Keep the gap on the phone layout too." });
-    expect(text).toContain("Operator edited integrations-v2.html and saved it as a new version (2 changes).");
+    const text = buildSendMessage({ by: "Director", title: "integrations-v2.html", saved, ops: draft.ops, extra: "Keep the gap on the phone layout too." });
+    expect(text).toContain("Director edited integrations-v2.html and saved it as a new version (2 changes).");
     expect(text).toContain("The page builds its markup in its script, so change it there");
     expect(text).toContain(`Reviewed file, unchanged: ${source}`);
     expect(text).toContain(`Edited copy: ${root}/integrations-v2-edit-1.html`);
@@ -94,8 +94,8 @@ describe("Send to the owner", () => {
     expect(text).toContain('This answers note #2: "Sync now and Configure are too close together."');
     expect(text).toContain("   div.actions · key element:2.5.0.2");
     expect(text).toContain("Made in the desktop view (1360 px). The page uses one file for both views.");
-    expect(text).toContain('Operator adds: "Keep the gap on the phone layout too."');
-    expect(buildEditsJson({ sourcePath: source, savedPath: saved.savedPath, sourceHash: "", savedBy: "Operator", owner: null, scripted: false, ops: [] }).replay).toBe("load");
+    expect(text).toContain('Director adds: "Keep the gap on the phone layout too."');
+    expect(buildEditsJson({ sourcePath: source, savedPath: saved.savedPath, sourceHash: "", savedBy: "Director", owner: null, scripted: false, ops: [] }).replay).toBe("load");
   });
 });
 

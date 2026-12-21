@@ -1,4 +1,4 @@
-"""T-1170 B3: the Action Board on lens.action-board/items.
+"""B3: the Action Board on lens.action-board/items.
 
 Every board write queues its lane event in the SAME SQLite transaction as the
 data (ui-cache.sqlite3), the changed row's ``last_seq`` is the event's seq, a
@@ -147,6 +147,9 @@ def test_create_queues_one_event_in_the_same_transaction_and_sets_last_seq(board
     ]
     assert events[0].payload == {"id": item.id, "created": True}
     assert events[1].payload["itemId"] == item.id
+    assert isinstance(events[1].payload.get("item"), dict)
+    assert events[1].payload["item"]["id"] == item.id
+    assert events[1].payload["item"]["title"] == "First"
     assert _last_seq(board["db"], "action_items", item.id) == events[0].seq
     assert [n for n, _ in board["notices"] if n == "action_items_changed"] == []   # the old notice is gone
 
@@ -162,6 +165,8 @@ def test_update_and_delete_move_last_seq_and_leave_a_tombstone(board):
     ]
     updated = update_events[0]
     assert updated.payload["updated"] is True
+    assert isinstance(update_events[1].payload.get("item"), dict)
+    assert update_events[1].payload["item"]["title"] == "Second, renamed"
     assert _last_seq(board["db"], "action_items", item.id) == updated.seq
     after_update = len(board["events"])
     _delete(item.id)
@@ -174,6 +179,44 @@ def test_update_and_delete_move_last_seq_and_leave_a_tombstone(board):
     assert deleted.payload == {"id": item.id, "deleted": True}
     tombstones = board["bus"].tombstones_since(LANE, updated.seq)
     assert [t["key"] for t in tombstones["items"]] == [f"item:{item.id}"]
+
+
+def test_status_change_bus_event_carries_hydrated_item_without_bloating_audit_log(board):
+    item = _create("Status check")
+    after_create = len(board["events"])
+    _update(item.id, {"status": "done"})
+    status_events = [e for e in board["events"][after_create:] if e.type == "item.status_changed"]
+    assert len(status_events) == 1
+    assert status_events[0].payload["itemId"] == item.id
+    assert isinstance(status_events[0].payload.get("item"), dict)
+    assert status_events[0].payload["item"]["id"] == item.id
+    assert status_events[0].payload["item"]["status"] == "done"
+    conn = sqlite3.connect(board["db"])
+    try:
+        row = conn.execute(
+            "SELECT payload_json FROM board_events WHERE item_key = ? AND event_type = 'item.status_changed' ORDER BY created_at DESC LIMIT 1",
+            (item.id,),
+        ).fetchone()
+    finally:
+        conn.close()
+    assert row is not None
+    persisted = json.loads(row[0])
+    assert "item" not in persisted
+
+
+def test_planning_move_bus_event_carries_hydrated_item(board):
+    from lens.domains.board.store import move_item_planning
+
+    item = _create("Planning check")
+    _update(item.id, {"status": "todo"})
+    after = len(board["events"])
+    move_item_planning(item.id, "backlog")
+    moved = [e for e in board["events"][after:] if e.type == "item.planning_moved"]
+    assert len(moved) == 1
+    assert moved[0].payload["itemId"] == item.id
+    assert isinstance(moved[0].payload.get("item"), dict)
+    assert moved[0].payload["item"]["id"] == item.id
+    assert moved[0].payload["item"]["status"] == "backlog"
 
 
 def test_a_rolled_back_write_queues_nothing(board):

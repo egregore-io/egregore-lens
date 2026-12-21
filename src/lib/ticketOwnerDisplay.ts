@@ -1,4 +1,4 @@
-// THE resolver for an owner's stored exact id (T-981 r2/r2.1), shared by the Action Board's
+// THE resolver for an owner's stored exact id (r2.1), shared by the Action Board's
 // owner views (re-exported from actionBoardModel) and the comment send's "owner isn't
 // reachable" line, so no surface ever shows a raw agent id inline.
 

@@ -74,7 +74,19 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+// Workspace has no launcher; every other rail tab keeps it in its header.
 function launcher() {
+  if (!screen.queryByRole("button", { name: "Open a tab" })) {
+    const bar = within(screen.getByRole("toolbar", { name: "Rail tabs" }));
+    const tab = ["Nexus", "Projects", "Plugins"]
+      .map((name) => bar.queryByRole("button", { name }))
+      .find(Boolean);
+    if (tab) fireEvent.click(tab);
+    else {
+      fireEvent.click(bar.getByRole("button", { name: /^More tabs/ }));
+      fireEvent.click(within(screen.getByRole("dialog", { name: "More tabs" })).getByRole("button", { name: "Projects" }));
+    }
+  }
   fireEvent.click(screen.getByRole("button", { name: "Open a tab" }));
   return within(screen.getByRole("dialog", { name: "Open a tab" }));
 }

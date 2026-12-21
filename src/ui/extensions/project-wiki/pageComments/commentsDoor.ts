@@ -1,4 +1,4 @@
-// The one place page comments reach the core file-reader comments (T-660,
+// The one place page comments reach the core file-reader comments (
 // iteration 7), through the extension host's comments door: a page comment is
 // a file comment on the page's path.
 export {

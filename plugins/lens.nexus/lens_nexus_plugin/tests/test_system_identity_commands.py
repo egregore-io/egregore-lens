@@ -1,4 +1,4 @@
-"""Script system identities (T-1661): Gateway routes, kept shape, refusals read as unavailable."""
+"""Script system identities: Gateway routes, kept shape, refusals read as unavailable."""
 from __future__ import annotations
 
 import pytest
@@ -36,7 +36,7 @@ def _commands(transport: _Transport) -> SystemIdentityCommands:
 
 
 ROW = {
-    "agentId": "a_pm", "name": "pm-notice", "owner": "Owner", "state": "active",
+    "agentId": "a_pm", "name": "pm-notice", "owner": "Director", "state": "active",
     "fingerprint": {"path": "/home/e/bin/pm_notice.py", "sha256": "9c2e41d7aa"},
     "lastSeenAt": 1_797_400_000_000, "createdAt": 1_796_000_000_000,
 }

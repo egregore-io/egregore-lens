@@ -37,7 +37,7 @@ export function useRuntimeSnapshot(
     const initial = createRuntimeSnapshotState(target);
     let live = true;
     const remember = (next: RuntimeSnapshotState, value: Record<string, unknown>) => {
-        // T-1159: Persist accepted runtime snapshots in memory (debounced to storage)
+        // Persist accepted runtime snapshots in memory (debounced to storage)
         // isolated by (gatewayUrl, viewerKey, agentId, runtimeId) so Session Brief
         // and chat headers paint immediately on open, reload, or reconnect.
         if (targetViewerKey !== undefined) {
@@ -83,7 +83,7 @@ export function useRuntimeSnapshot(
         return { owner, state: next };
       });
     };
-    // T-910 r2.2: on join, the shared watch hands the state an always-on
+    // on join, the shared watch hands the state an always-on
     // consumer with this binding holds (the same reducer, folded by the hub).
     const seed = (state: RuntimeSnapshotState) => {
       if (!live) return;
@@ -96,7 +96,7 @@ export function useRuntimeSnapshot(
         ? restartRuntimeSnapshotState(previous.state)
         : initial }));
     };
-    // T-910 story 2 r2: one shared watch per agent lane (runtimeWatchHub);
+    // story 2 r2: one shared watch per agent lane (runtimeWatchHub);
     // this consumer only reduces its events for its own runtime and viewer.
     awaitSnapshot();
     const release = acquireRuntimeWatch(

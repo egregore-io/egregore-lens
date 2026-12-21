@@ -1,4 +1,4 @@
-// T-1774: the ticket a mock-up's Approve preselects, and the order of the fallback picker.
+// the ticket a mock-up's Approve preselects, and the order of the fallback picker.
 import type { ActionItemDocument, PersistedActionItem } from "@/runtime/types/projects";
 import { findTicketByIdOrRef, normalizeMockupPath, ticketMockupLinks } from "./mockupApproval";
 import { mockupTopicFolder } from "./mockupPaths";
@@ -28,7 +28,7 @@ export function mockupFolderOf(path: string, runRoot?: string | null): string {
   return mockupTopicFolder(norm) ?? norm.slice(0, Math.max(0, norm.lastIndexOf("/")));
 }
 
-/** `t1765-docked-notes-mockups` → `T-1765`. Only a leading `t<digits>-` counts. */
+/** `docked-notes-mockups` → ``. Only a leading `t<digits>-` counts. */
 export function folderTicketRef(folder: string): string | null {
   const name = normalizeMockupPath(folder).split("/").pop() ?? "";
   const match = /^t(\d+)-/i.exec(name);
@@ -127,7 +127,7 @@ export function orderTicketOptions(
 }
 
 /**
- * The picker's search: a ref (`T-1765`, `t1765`, or `1765`; a prefix of the number matches) or
+ * The picker's search: a ref (``, ``, or `1765`; a prefix of the number matches) or
  * words that all appear in the title or ref. Order is kept.
  */
 export function filterTicketOptions<T extends { ref: string; title: string }>(options: readonly T[], query: string): T[] {

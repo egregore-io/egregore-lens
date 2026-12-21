@@ -171,7 +171,7 @@ describe("project fleet: provider-linked members", () => {
   it("contains a throwing or over-bound detailMark to its own row", () => {
     const mark = { id: "codex", label: "Codex, online", tooltip: "Online", emphasis: "normal" } as const;
     const throwing = {
-      linkId: "l1", label: "alpha", state: "online", detail: "codex",
+      linkId: "l1", label: "ace", state: "online", detail: "codex",
       get detailMark(): never { throw new Error("broken mark"); },
     } as unknown as ProjectFleetLinkRow;
     const members = buildProjectFleetLinkMembers({
@@ -214,7 +214,7 @@ describe("project fleet: provider-linked members", () => {
       projectId: "p1",
       links: [link("l1"), link("l2", { target_id: "a_two" }), link("l3", { target_id: "a_three" })],
       providers: [provider([
-        { linkId: "l1", label: "alpha", state: "online", detail: "codex", detailMark: mark },
+        { linkId: "l1", label: "ace", state: "online", detail: "codex", detailMark: mark },
         { linkId: "l2", label: "bo", state: "online", detail: "codex", detailMark: { ...mark, label: "l".repeat(81) } as never },
         { linkId: "l3", label: "cy", state: "online", detail: "codex", detailMark: { ...mark, onClick: "x" } as never },
       ])],
@@ -232,7 +232,7 @@ describe("project fleet: provider-linked members", () => {
     const members = buildProjectFleetLinkMembers({
       projectId: "p1",
       links: [link("l1", { provider_id: null, integration_id: null })],
-      providers: [provider([{ linkId: "l1", label: "alpha", state: "online", detail: "reviewing" }])],
+      providers: [provider([{ linkId: "l1", label: "ace", state: "online", detail: "reviewing" }])],
     });
     expect(members).toEqual([
       {
@@ -241,7 +241,7 @@ describe("project fleet: provider-linked members", () => {
         linkId: "l1",
         extensionId: "lens.provider",
         integrationId: "nexus",
-        label: "alpha",
+        label: "ace",
         kindLabel: "Linked agent",
         providerTitle: "Provider",
         state: "online",
@@ -259,14 +259,14 @@ describe("project fleet: provider-linked members", () => {
       links: [link("l1"), link("l2", { target_id: "a_two" })],
       providers: [
         provider([
-          { linkId: "l1", label: "alpha", state: "online" },
-          { linkId: "l2", label: "alpha", state: "offline" },
+          { linkId: "l1", label: "ace", state: "online" },
+          { linkId: "l2", label: "ace", state: "offline" },
         ]),
       ],
     });
     expect(members.map((member) => [member.linkId, member.label, member.state])).toEqual([
-      ["l1", "alpha", "online"],
-      ["l2", "alpha", "offline"],
+      ["l1", "ace", "online"],
+      ["l2", "ace", "offline"],
     ]);
   });
 
@@ -278,12 +278,12 @@ describe("project fleet: provider-linked members", () => {
         provider([
           { linkId: "other", label: "intruder", state: "online" },
           { linkId: "made-up", label: "ghost", state: "online" },
-          { linkId: "l1", label: "alpha", state: "online" },
+          { linkId: "l1", label: "ace", state: "online" },
         ]),
       ],
     });
     expect(members.map((member) => member.linkId)).toEqual(["l1"]);
-    expect(members.map((member) => member.label)).toEqual(["alpha"]);
+    expect(members.map((member) => member.label)).toEqual(["ace"]);
   });
 
   it("never lists a link kind the provider did not declare (threads are not agents)", () => {
@@ -293,7 +293,7 @@ describe("project fleet: provider-linked members", () => {
       providers: [
         provider([
           { linkId: "thread", label: "ops", state: "online" },
-          { linkId: "l1", label: "alpha", state: "online" },
+          { linkId: "l1", label: "ace", state: "online" },
         ]),
       ],
     });
@@ -303,7 +303,7 @@ describe("project fleet: provider-linked members", () => {
   it("falls back to the stored label, provider title and unavailable when the provider cannot project", () => {
     const members = buildProjectFleetLinkMembers({
       projectId: "p1",
-      links: [link("l1", { metadata: { label: "alpha" } }), link("l2", { metadata: {} })],
+      links: [link("l1", { metadata: { label: "ace" } }), link("l2", { metadata: {} })],
       providers: [provider(null)],
     });
     expect(
@@ -315,7 +315,7 @@ describe("project fleet: provider-linked members", () => {
         openable,
       })),
     ).toEqual([
-      { label: "alpha", state: "unavailable", statusLabel: "Provider unavailable", live: false, openable: true },
+      { label: "ace", state: "unavailable", statusLabel: "Provider unavailable", live: false, openable: true },
       { label: "Linked agent", state: "unavailable", statusLabel: "Provider unavailable", live: false, openable: true },
     ]);
   });
@@ -323,17 +323,17 @@ describe("project fleet: provider-linked members", () => {
   it("marks a null-source link unresolved whatever the provider says, and never opens it", () => {
     const [member] = buildProjectFleetLinkMembers({
       projectId: "p1",
-      links: [link("l1", { source: null, metadata: { label: "alpha" } })],
-      providers: [provider([{ linkId: "l1", label: "alpha", state: "online" }])],
+      links: [link("l1", { source: null, metadata: { label: "ace" } })],
+      providers: [provider([{ linkId: "l1", label: "ace", state: "online" }])],
     });
-    expect(member).toMatchObject({ state: "unresolved", live: false, openable: false, label: "alpha" });
+    expect(member).toMatchObject({ state: "unresolved", live: false, openable: false, label: "ace" });
   });
 
   it("reads an unknown provider state as unavailable and an unreported link as not live", () => {
     const members = buildProjectFleetLinkMembers({
       projectId: "p1",
       links: [link("l1"), link("l2")],
-      providers: [provider([{ linkId: "l1", label: "alpha", state: "working" as ProjectFleetLinkRow["state"] }])],
+      providers: [provider([{ linkId: "l1", label: "ace", state: "working" as ProjectFleetLinkRow["state"] }])],
     });
     expect(members.find((member) => member.linkId === "l1")).toMatchObject({ state: "unavailable", live: true });
     expect(members.find((member) => member.linkId === "l2")).toMatchObject({
@@ -350,7 +350,7 @@ describe("project fleet: provider-linked members", () => {
       links: [link("l1"), link("l2")],
       providers: [
         provider([
-          { linkId: "l1", label: "alpha", state: "online" },
+          { linkId: "l1", label: "ace", state: "online" },
           { linkId: "l2", label: "bo", state: "offline" },
         ]),
       ],
@@ -475,8 +475,8 @@ function projectDetail(projectId: string, sessions: SessionMeta[]): ProjectDetai
 it("admits bounded work text only for a live online link; a broken description cannot hide its row", () => {
   const links = [link("busy"), link("off"), link("broken")];
   const rows: ProjectFleetLinkRow[] = [
-    { linkId: "busy", state: "online", label: "Alpha", currentWork: "x".repeat(600) },
-    { linkId: "off", state: "offline", label: "Bravo", currentWork: "old turn" },
+    { linkId: "busy", state: "online", label: "Ace", currentWork: "x".repeat(600) },
+    { linkId: "off", state: "offline", label: "Bot", currentWork: "old turn" },
     { linkId: "broken", state: "online", label: "Cy", get currentWork(): string { throw new Error("failed"); } },
   ];
   const members = buildProjectFleetLinkMembers({ links, providers: [provider(rows)], projectId: "p1" });

@@ -45,7 +45,7 @@ def events(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, d
     monkeypatch.setattr(appspace_mod, "CACHE_ROOT", tmp_path / "cache")
     monkeypatch.setattr(helpers_mod, "LENS_DATA_HOME", tmp_path)
     monkeypatch.setattr("lens.domains.projects.crud.emit_change", lambda *a, **k: None)
-    # T-1170 B3 (stale: the action_items_changed notice became the lane event
+    # B3 (stale: the action_items_changed notice became the lane event
     # with the same payload): record the board lane's events, (type, payload).
     from lens.domains.projects.tests import board_lane_support as lane_support
 

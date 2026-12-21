@@ -23,7 +23,7 @@ registerChatRowRenderer(NEXUS_HARNESS_NOTICE_KIND, HarnessNoticeTurn);
 
 const query = new URLSearchParams(window.location.search);
 const width = Number(query.get("width")) || 900;
-const ME = "s_012345670fe458c16a759e6e76591338";
+const ME = "s_01234567000362983e6b3eff47989095";
 const T0 = new Date(2026, 10, 25, 14, 0).getTime();
 const at = (minutes: number) => T0 + minutes * 60_000;
 
@@ -31,35 +31,35 @@ const bus = (attrs: Record<string, string>, body: string) =>
   `<nexus ${Object.entries(attrs).map(([key, value]) => `${key}="${value}"`).join(" ")}>${body}</nexus>`;
 const batch = (...blocks: string[]) => `<nexus-batch total="${blocks.length}" receiver="${ME}">\n${blocks.join("\n")}\n</nexus-batch>`;
 const dm = (from: string, id: string, body: string) => bus({ from, kind: "agent", scope: "dm", id, target: `dm:${ME}` }, body);
-const LONG = "Official c41b7476 HELD on three P1s, sent to discussion with full independent controls: literal block draft loss; unsafe retry after partial clear drops original ownership; incoherent screen pairs classified Empty. Receipt private docs 6588896c, reviews/2026-11-25-t242-c41b7476-prism.md, SHA256 a8f5042831a87c58ca57a9fc4cfd00650fa2c2852dd4c9143aa43da10cf863e9; sibling unresolved R1-R3 Crit.";
+const LONG = "Official b1c2d3e4 HELD on three points, sent to the builder with the full list of checks: a typed draft is lost on reload; an unsafe retry after a partial clear drops the first owner; two screens that disagree are read as empty. Receipt in the review folder, notes/example-review-of-the-draft-check-b1c2d3e4.md, SHA256 012345670090f32f0d78b58e1f070c2a012345670090f32f0d78b58e1f070c2a; the related list is still open.";
 
 let n = 0;
 const input = (when: number, body: string): NexusConversationRow =>
-  ({ key: `in${n++}`, author: "Operator", authorKind: "human", sessionId: ME, mine: true, when, body, projection: "live-aggregate" });
+  ({ key: `in${n++}`, author: "Operator One", authorKind: "human", sessionId: ME, mine: true, when, body, projection: "live-aggregate" });
 const said = (when: number, body: string): NexusConversationRow =>
-  ({ key: `out${n++}`, author: "coordinator", authorKind: "claude", sessionId: ME, mine: false, when, body, projection: "live-aggregate" });
+  ({ key: `out${n++}`, author: "translator", authorKind: "claude", sessionId: ME, mine: false, when, body, projection: "live-aggregate" });
 const tool = (when: number, command: string): NexusConversationRow =>
-  ({ key: `tool${n++}`, author: "coordinator", authorKind: "claude", sessionId: ME, mine: false, when, body: "",
+  ({ key: `tool${n++}`, author: "translator", authorKind: "claude", sessionId: ME, mine: false, when, body: "",
     tool: { id: `t${n}`, name: "Bash", status: "done", args: JSON.stringify({ command }), result: "ok" } });
 
-const PARAGRAPH = "discussion is working and has found the real cause of the refused deliveries (T-242), with a fix being built now for prism's review. The daemon filters out dimmed text before checking for a draft, so it missed the live empty prompt.";
+const PARAGRAPH = "The builder is working and has found the real cause of the refused deliveries (T-101), with a fix being written now for the reviewer. The reader skips faded text before it looks for a draft, so it missed the empty prompt on the screen.";
 
 const rows: NexusConversationRow[] = [
   said(at(1), PARAGRAPH),
   tool(at(2), "git log --oneline -3"),
-  input(at(30), batch(bus({ from: "Operator", kind: "agent", scope: "thread", id: "m_owner", target: "thread:Nexus", thread: "Nexus" }, "any way can I restart"))),
+  input(at(30), batch(bus({ from: "Operator One", kind: "agent", scope: "thread", id: "m_director", target: "thread:Nexus", thread: "Nexus" }, "any way can I restart"))),
   said(at(31), PARAGRAPH),
-  input(at(39), batch(dm("discussion", "m_nimbus1", "T-242 / T-243 (agy empty composer false-positive draft) is BUILT"), dm("writer", "m_quartz", "Reconciled eca09384 vs 16b90f86 and rebased writer/editor-read-edit-20261125"), dm("discussion", "m_nimbus2", "Update on T-242 / T-243"))),
+  input(at(39), batch(dm("moderator", "m_moderator1", "T-101 / T-102 (empty composer read as a saved draft) is BUILT"), dm("quartermaster", "m_quartermaster", "Compared a1b2c3d4 with d4c3b2a1 and rebased example/editor-read-edit-branch"), dm("moderator", "m_moderator2", "Update on T-101 / T-102"))),
   tool(at(40), "nexus inbox"),
   said(at(41), PARAGRAPH),
-  input(at(48), bus({ from: "nexus", kind: "notification", scope: "dm", id: "m_fail" }, "Delivery to discussion (s_0123456704309581fa9cfdce835bc508) failed (contract_error): headed raw PTY did not show the pasted turn in its composer within 5s; refusing to send Enter.")),
-  input(at(51), batch(dm("Bravo", "m_bravo", "Early install-scope finding: the existing s1d install.sh explicitly restarts nexus-gateway.service for install and rollback"), dm("discussion", "m_nimbus3", "Never received the review request for fix/session-lane-pasted-wrapper-20261125"), dm("prism", "m_prism", LONG))),
-  input(at(58), bus({ from: "pr-watch", kind: "notification", scope: "dm", id: "m_pr" }, "PR #32 Approvals: verify passed. 14 checks green on a1c")),
-  input(at(59), bus({ from: "stale-check-reminder", kind: "notification", scope: "dm", id: "m_rem" }, "Hourly reminder (set by Operator 2026-11-22): have a subagent check for stale branches and worktrees")),
+  input(at(48), bus({ from: "nexus", kind: "notification", scope: "dm", id: "m_fail" }, "Delivery to builder (s_00000000000000000000000000000001) failed (contract_error): the terminal did not show the pasted turn in its composer within 5s; refusing to send Enter.")),
+  input(at(51), batch(dm("Clerk", "m_clerk", "Early finding on the installer: the example install script restarts the gateway service for both install and rollback"), dm("moderator", "m_moderator3", "Never received the review request for example/pasted-text-wrapper-branch"), dm("proctor", "m_proctor", LONG))),
+  input(at(58), bus({ from: "pr-watch", kind: "notification", scope: "dm", id: "m_pr" }, "PR #12 Approvals: verify passed. 14 checks green on b2d")),
+  input(at(59), bus({ from: "stale-check-reminder", kind: "notification", scope: "dm", id: "m_rem" }, "Hourly reminder (set by the operator): have a helper check for stale branches and folders")),
   // A builder's (subagent's) report: a quiet folded row, never the user's.
   input(at(59.5), QUEUED_AGENT_MESSAGE_TURN),
   said(at(60), PARAGRAPH),
-  said(at(61), "writer needs you: its hand check hit a 60s command-approval timeout on the `systemd-run` command that starts lens-lane-review."),
+  said(at(61), "The planner needs you: its hand check hit a 60s command-approval timeout on the `example-run` command that starts the review app."),
 ];
 
 const READS: InboxReads = { since: at(45), read: new Set(), dismissed: new Set() };
@@ -71,7 +71,7 @@ function Lane() {
   const [reads, setReads] = useState(READS);
   const landings = useMemo(() => new Map<string, string>(), []);
   const contract = useMemo(() => buildNexusChatContract({
-    chatPlane: createChatPlaneContract(), mode: "session", target: "coordinator", operatorName: "Operator",
+    chatPlane: createChatPlaneContract(), mode: "session", target: "translator", operatorName: "Operator One",
     rows, inFlight: false, onSubmit: async () => {}, landings,
   }), [landings]);
   return (
@@ -82,7 +82,7 @@ function Lane() {
           className="nx-chat-plane"
           overlays={
             <LaneInbox
-              owner="coordinator"
+              owner="translator"
               items={items}
               reads={reads}
               state={inbox.state}

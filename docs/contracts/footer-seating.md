@@ -1,10 +1,9 @@
 # Footer / Status Contract — standard-contract spec
 
-Status: RATIFIED (liv, 2026-07-04) · authored beatrice
-Tracker row: L3 in `internal/trackers/missing-contracts-hunt.md`
-Reference implementation of the pattern: `internal/design/header-contract.md`
-> **Tracker** · row L3 · stage: **🟩 DONE** · spec: beatrice · build: beatrice
-> 🟩 ENFORCED — merged 095f1b6; 10/10 L3 tests + 83 chat suite + tsc; pixel-identical wire boot (liv gate)
+Status: RATIFIED (editor, 2026-07-04) · authored reviewer
+Tracker row: L3
+> **Tracker** · row L3 · stage: **🟩 DONE** · spec: reviewer · build: reviewer
+> 🟩 ENFORCED — merged 095f1b6; 10/10 L3 tests + 83 chat suite + tsc; pixel-identical wire boot (editor gate)
 > Hub: [00-index.md](./00-index.md) · Burn-down: [PROD-READINESS.md](./PROD-READINESS.md)
 
 ## 0. Decision — new builder for the ChatPanel footer/status seam

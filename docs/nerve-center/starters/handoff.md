@@ -17,6 +17,6 @@ Keep a handoff readable when a new session takes over. The names below are examp
 
 ## Tasks
 
-<Local name="Handoff" version="1" agent="Timber" task="the reader" />
+<Local name="Handoff" version="1" agent="Sender" task="the reader" />
 
-<Local name="Handoff" version="1" agent="triage" task="review" />
+<Local name="Handoff" version="1" agent="manager" task="review" />

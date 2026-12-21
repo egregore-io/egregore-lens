@@ -427,8 +427,8 @@ def test_native_restart_receipt_read_does_not_hold_facade_lock(tmp_path, monkeyp
         return receipt()
     monkeypatch.setattr(pact_recorder, "_recorded_receipt", native_read)
     recorder = pact_recorder.PactRecorder(tmp_path)
-    recorder.bind_source("osprey", GATEWAY, "agent-exact", "session-exact")
-    read = threading.Thread(target=lambda: recorder.recording_state("osprey"))
+    recorder.bind_source("organizer", GATEWAY, "agent-exact", "session-exact")
+    read = threading.Thread(target=lambda: recorder.recording_state("organizer"))
     read.start()
     assert held.wait(.5)
     other_admitted = threading.Event()
@@ -460,13 +460,13 @@ def test_held_receipt_read_treats_orderly_worker_retirement_as_not_ready(tmp_pat
         return True
     monkeypatch.setattr(pact_recorder, "_recorded_receipt", native_read)
     recorder = pact_recorder.PactRecorder(tmp_path)
-    recorder._recorders["osprey"] = SimpleNamespace(
+    recorder._recorders["organizer"] = SimpleNamespace(
         _worker=SimpleNamespace(is_alive=lambda: alive[0]), pending=False,
         last_activity=0, error=lambda session: None, stop=orderly_stop)
     outcomes = []
     def read():
         try:
-            outcomes.append(recorder.recording_state("osprey"))
+            outcomes.append(recorder.recording_state("organizer"))
         except Exception as error:
             outcomes.append(error)
     reading = threading.Thread(target=read)
@@ -476,7 +476,7 @@ def test_held_receipt_read_treats_orderly_worker_retirement_as_not_ready(tmp_pat
     retiring.start()
     try:
         assert process_exited.wait(.5)
-        assert "osprey" in recorder._retiring and "osprey" in recorder._recorders
+        assert "organizer" in recorder._retiring and "organizer" in recorder._recorders
         release_read.set()
         reading.join(.5)
         assert outcomes == [{"ready": False, "receipt": None}]
@@ -485,7 +485,7 @@ def test_held_receipt_read_treats_orderly_worker_retirement_as_not_ready(tmp_pat
         release_retirement.set()
         reading.join()
         retiring.join()
-    assert recorder.error("osprey") is None and "osprey" not in recorder._recorders
+    assert recorder.error("organizer") is None and "organizer" not in recorder._recorders
 
 
 @pytest.mark.parametrize("change", ["replaced", "dead", "closed", "source", "failure"])
@@ -495,27 +495,27 @@ def test_receipt_read_rechecks_owner_and_failure_fences(tmp_path, monkeypatch, c
     alive = [True]
     worker = SimpleNamespace(_worker=SimpleNamespace(is_alive=lambda: alive[0]),
                              pending=False, error=lambda session: None)
-    recorder._recorders["osprey"] = worker
+    recorder._recorders["organizer"] = worker
     def native_read(*args, **kwargs):
         if change == "replaced":
-            recorder._recorders["osprey"] = SimpleNamespace(
+            recorder._recorders["organizer"] = SimpleNamespace(
                 _worker=SimpleNamespace(is_alive=lambda: False), pending=False, error=lambda session: None)
         elif change == "dead":
             alive[0] = False
         elif change == "closed":
             recorder._closed = True
         elif change == "source":
-            recorder._sources["osprey"] = "another-source"
+            recorder._sources["organizer"] = "another-source"
         else:
-            recorder.report_failure("osprey", "quarantined writer")
+            recorder.report_failure("organizer", "quarantined writer")
         return receipt()
     monkeypatch.setattr(pact_recorder, "_recorded_receipt", native_read)
     if change == "replaced":
-        assert recorder.recording_state("osprey") == {"ready": False, "receipt": None}
+        assert recorder.recording_state("organizer") == {"ready": False, "receipt": None}
     else:
         reason = {"dead": "exited", "closed": "stopped", "source": "source changed", "failure": "quarantined"}[change]
         with pytest.raises(RuntimeError, match=reason):
-            recorder.recording_state("osprey")
+            recorder.recording_state("organizer")
 
 
 def test_slow_native_receipt_does_not_block_recording_cancellation_or_controls():
@@ -577,7 +577,7 @@ def test_confirmed_new_capability_requires_fresh_reconnect_and_reconfirmation():
 
 def test_real_recorder_restart_keeps_file_and_saved_rows(tmp_path):
     import pactree
-    path = tmp_path / "osprey" / "pact" / "session.pact"
+    path = tmp_path / "organizer" / "pact" / "session.pact"
     path.parent.mkdir(parents=True)
     first = AppendWriter(path, source=SOURCE)
     old = first.append("old", rows("saved"), _opaque_cursor("boot-A", 40))
@@ -742,10 +742,10 @@ def test_cancellation_stays_responsive_while_old_native_commit_pending():
 
 def test_recorder_lane_readiness_is_read_only_and_failure_sensitive(tmp_path):
     recorder = pact_recorder.PactRecorder(tmp_path)
-    recorder.bind_source("osprey", GATEWAY, "agent-exact", "session-exact")
-    assert recorder.recording_state("osprey") == {"ready": True, "receipt": None}
+    recorder.bind_source("organizer", GATEWAY, "agent-exact", "session-exact")
+    assert recorder.recording_state("organizer") == {"ready": True, "receipt": None}
     assert recorder._recorders == {} and not list(tmp_path.iterdir())
-    recorder.report_failure("osprey", "failed writer")
+    recorder.report_failure("organizer", "failed writer")
     with pytest.raises(RuntimeError, match="failed writer"):
-        recorder.recording_state("osprey")
+        recorder.recording_state("organizer")
     assert recorder.recording_state("other") == {"ready": True, "receipt": None}

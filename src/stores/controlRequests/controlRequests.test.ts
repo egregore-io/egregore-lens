@@ -118,7 +118,7 @@ describe("applyControlResolution", () => {
     let entries = upsertControlRequest([], BASE_REQUEST, 1_000);
     entries = applyControlResolution(
       entries,
-      { request_id: "req-1", action: "wait", source: "user:owner", success: true },
+      { request_id: "req-1", action: "wait", source: "user:host", success: true },
       2_000,
     );
     entries = applyControlResolution(
@@ -127,7 +127,7 @@ describe("applyControlResolution", () => {
       3_000,
     );
     expect(entries[0]!.resolution!.action).toBe("wait");
-    expect(entries[0]!.resolution!.source).toBe("user:owner");
+    expect(entries[0]!.resolution!.source).toBe("user:host");
   });
 
   it("ignores resolutions for unknown requests", () => {

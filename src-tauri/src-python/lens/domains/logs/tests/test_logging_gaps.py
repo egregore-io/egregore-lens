@@ -1,4 +1,4 @@
-"""Focused tests for T-1886, T-1888, and T-1890 Lens logging gaps."""
+"""Focused tests for, and Lens logging gaps."""
 from __future__ import annotations
 
 import asyncio
@@ -11,7 +11,7 @@ from unittest.mock import patch
 from urllib import error as urllib_error
 
 from lens import electron_bridge
-from lens.domains.board.attribution import ensure_board_v2_schema, evaluate_r1_branch_naming_conn
+from lens.domains.board.attribution import ensure_board_schema, evaluate_r1_branch_naming_conn
 from lens.domains.logs.service import LogsService
 from lens.schemas.logs import (
     LogAppendInteractionsArgs,
@@ -67,7 +67,7 @@ def test_emit_lens_nexus_event_posts_to_gateway_without_touching_logs_db(tmp_pat
             component="lens.delivery",
             outcome="ok",
             trace_id="tr_lens_unified_01",
-            agent="rover",
+            agent="researcher",
             session_id="s_test_1",
             client_message_id="cmsg_42",
             duration_ms=17,
@@ -94,7 +94,7 @@ def test_emit_lens_nexus_event_posts_to_gateway_without_touching_logs_db(tmp_pat
     assert "secret_abc123456" not in rec["summary"]
     assert rec["outcome"] == "ok"
     assert rec["trace_id"] == "tr_lens_unified_01"
-    assert rec["agent"] == "rover"
+    assert rec["agent"] == "researcher"
     assert rec["session_id"] == "s_test_1"
     assert rec["client_message_id"] == "cmsg_42"
     assert rec["duration_ms"] == 17
@@ -284,7 +284,7 @@ def test_append_perf_marks_accepts_responsiveness_kinds_and_forwards(tmp_path: P
 def test_branch_naming_routes_to_log_bridge_and_deduplicates_inbox_dms(tmp_path: Path) -> None:
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
-    ensure_board_v2_schema(conn)
+    ensure_board_schema(conn)
     captured: list[dict] = []
 
     def fake_emit(**kwargs):
@@ -294,23 +294,23 @@ def test_branch_naming_routes_to_log_bridge_and_deduplicates_inbox_dms(tmp_path:
     with patch("lens.trace_context.emit_lens_nexus_event", side_effect=fake_emit):
         first = evaluate_r1_branch_naming_conn(
             conn,
-            branch="int/lens-batch-v11-rover",
+            branch="int/lens-batch-v11-researcher",
             session_id="s_1",
             ticket_id="item_1",
             ticket_ref="T-586",
-            agent_id="rover",
-            agent_name="rover",
+            agent_id="researcher",
+            agent_name="researcher",
             now_ms=1_000_000,
         )
         # Advance past reminder rate-limit window (e.g. +24h) for the same non-conforming branch.
         second = evaluate_r1_branch_naming_conn(
             conn,
-            branch="int/lens-batch-v11-rover",
+            branch="int/lens-batch-v11-researcher",
             session_id="s_1",
             ticket_id="item_1",
             ticket_ref="T-586",
-            agent_id="rover",
-            agent_name="rover",
+            agent_id="researcher",
+            agent_name="researcher",
             now_ms=1_000_000 + 86_400_000,
         )
 
@@ -322,7 +322,7 @@ def test_branch_naming_routes_to_log_bridge_and_deduplicates_inbox_dms(tmp_path:
         "SELECT topic, recipient_id, delivery_key FROM board_inbox_messages WHERE topic = 'branch_naming'"
     ).fetchall()
     assert len(inbox_rows) == 1
-    assert inbox_rows[0]["delivery_key"] == "r1:rover:int/lens-batch-v11-rover"
+    assert inbox_rows[0]["delivery_key"] == "r1:researcher:int/lens-batch-v11-researcher"
 
 
 def test_emit_lens_nexus_event_mints_trace_id_for_background_events(tmp_path: Path) -> None:

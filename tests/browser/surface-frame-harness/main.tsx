@@ -32,13 +32,13 @@ const width = Number(new URLSearchParams(location.search).get("width") ?? "630")
 const ALL: SurfaceFrameActionId[] = ["expand", "split-right", "split-down", "move-to-main", "pop-out", "copy-link", "keep-open", "close", "close-others"];
 const handlers = Object.fromEntries(ALL.map((id) => [id, () => { document.body.dataset.ran = id; }]));
 
-const folder = "/home/developer/.nexus/agents/a_s_0123456777b3191ca1fbe08d84b9d3eb/sessions/s_01234567744e4586d3846f789d0966f3";
+const folder = "/home/operator/.nexus/agents/a_s_2222222200025865b5f9a91c2944b4f4/sessions/s_2222222200025865b5f9a91c2944b4f4";
 
 function laneDecl(): SurfaceHeaderDeclaration {
-  const member = { agentId: "a_triage", name: "triage", sessionId: "s_be8bb634", agent: "claude", role: null, presence: "online", currentWork: null };
+  const member = { agentId: "a_triage", name: "triage", sessionId: "s_22222222", agent: "claude", role: null, presence: "online", currentWork: null };
   return buildLaneHeader({
     member,
-    runtime: { agentId: "a_triage", runtimeId: "s_be8bb634", presence: "online", harness: "claude", transport: "pty", cwd: folder, model: "claude-fable-5-2" },
+    runtime: { agentId: "a_triage", runtimeId: "s_22222222", presence: "online", harness: "claude", transport: "pty", cwd: folder, model: "claude-fable-5-2" },
     turnActive: true,
     workingSince: Date.now() - 125_000,
     now: Date.now(),
@@ -46,28 +46,28 @@ function laneDecl(): SurfaceHeaderDeclaration {
     setFace: () => {},
     onInterrupt: () => {},
     avatarSeed: "triage",
-    card: <LaneDetailsCard name="triage" avatarSeed="triage" harness="Claude Code" headed state="working 2m" model="claude-fable-5-2" folder={folder} session="s_01234567744e4586d3846f789d0966f3" />,
+    card: <LaneDetailsCard name="triage" avatarSeed="triage" harness="Claude Code" headed state="working 2m" model="claude-fable-5-2" folder={folder} session="s_2222222200025865b5f9a91c2944b4f4" />,
   });
 }
 
 function ticketDecl(): SurfaceHeaderDeclaration {
   const task = {
     id: "t156", ref: "T-156", title: "Direct chat prompt dispatch latency and busy-agent 30s -32011 hang",
-    status: "in_review", priority: "urgent", assignee: { type: "agent", id: "nimbus" }, egregoreProjectId: "",
+    status: "in_review", priority: "urgent", assignee: { type: "agent", id: "navigator" }, egregoreProjectId: "",
   } as unknown as ActionItem;
   return ticketHeaderDeclaration({ task, onEdit: () => {}, popOut: () => {}, keepOpen: { kept: false, onToggle: () => {} } });
 }
 
 function fileDecl(): SurfaceHeaderDeclaration {
   return fileFrameDeclaration({
-    path: "/home/developer/Projects/egregore-project/egregore-lens/internal/research/2026-11-25-surface-architecture-review.md",
+    path: "/home/operator/Projects/egregore-project/egregore-lens/internal/research/2026-11-25-surface-architecture-review.md",
     editing: true, dirty: true, busy: false, findAvailable: true, editDisabledReason: null,
     onFind: () => {}, onRead: () => {}, onEdit: () => {},
   });
 }
 
 function channelDecl(): SurfaceHeaderDeclaration {
-  const names = ["prism", "nimbus", "bravo", "ray", "triage", "falcon", "warden"];
+  const names = ["peer", "navigator", "bot", "ray", "triage", "fixer", "writer"];
   return {
     identity: { mark: <Hash aria-hidden="true" />, title: "Nexus" },
     items: [{

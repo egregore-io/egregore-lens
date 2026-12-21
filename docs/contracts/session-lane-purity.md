@@ -1,16 +1,16 @@
 # Session-Lane Purity Contract — standard-contract spec
 
-Status: RATIFIED (liv, 2026-07-04) · authored cara
-Tracker row: C10 in /home/developer/Projects/egregore-lens/internal/trackers/missing-contracts-hunt.md
-Origin: "liv's blessed shape" comment + Owner's ruling (session lanes are
+Status: RATIFIED (editor, 2026-07-04) · authored author
+Tracker row: C10
+Origin: "editor's blessed shape" comment + Operator's ruling (session lanes are
 regular chats), previously enforced only by comment + one test.
-> **Tracker** · row C10 · stage: **🟩 ENFORCED** · spec: cara · build: cara
+> **Tracker** · row C10 · stage: **🟩 ENFORCED** · spec: author · build: author
 > 🟩 enforced at `src/ui/workbench/contracts/chatLanePurity.ts` (DEV hard-error in `buildChatContract`); gates `src/ui/workbench/contracts/chatLanePurity.test.ts`
 > Hub: [00-index.md](./00-index.md) · Burn-down: [PROD-READINESS.md](./PROD-READINESS.md)
 
-## 0.a Amendment — D5 signal tiles (Owner, 2026-07-05)
+## 0.a Amendment — D5 signal tiles (Operator, 2026-07-05)
 
-Owner's D5 ruling post-dates ratification: session-lane turns that carry
+Operator's D5 ruling post-dates ratification: session-lane turns that carry
 `<nexus ...>` bus blocks render as D5 signal tiles — a per-ROW plugin
 renderKind inside a `presentation: "conversation"` lane. The LAW is amended:
 
@@ -20,11 +20,11 @@ renderKind inside a `presentation: "conversation"` lane. The LAW is amended:
 // registry-gated (C3 fallback), lane chrome (composer add-ons) is not.
 ```
 
-I1 below is superseded accordingly; I2 stands. Ratifier (liv) notified.
+I1 below is superseded accordingly; I2 stands. Ratifier (editor) notified.
 
-## 0.b Amendment — the lane inbox (Owner, 2026-11-25, card T-248)
+## 0.b Amendment — the lane inbox (Operator, 2026-11-25, card T-248)
 
-Owner: "nexus comments come as tool chips; I don't want it to look like a
+Operator: "nexus comments come as tool chips; I don't want it to look like a
 tool chip, instead we put it in something like an inbox". This supersedes
 0.a for the turns Nexus DELIVERS into an agent's session lane:
 
@@ -36,7 +36,7 @@ tool chip, instead we put it in something like an inbox". This supersedes
   is not one and stays whole as written. One classification
   (`sessionDelivery`) feeds both the conversation and the inbox. A delivered
   turn is no longer drawn as a D5 signal tile, nor as any row: no pill,
-  icon or line in the conversation (Owner, 2026-11-25). Where it arrived is
+  icon or line in the conversation (Operator, 2026-11-25). Where it arrived is
   a quiet mark in the gutter right of the conversation column, level with
   the message row that follows it (the sender's 14 px avatar, a tiny count
   when more than one): an overlay of the inbox that adds no height to the
@@ -51,7 +51,7 @@ tool chip, instead we put it in something like an inbox". This supersedes
   MESSAGES (DMs to the agent), CHANNELS (posts in channels it received,
   each marked with its channel) and NOTIFICATIONS (everything else;
   `kind="notification"` decides before `scope`), each with its own count
-  and tab (Owner, 2026-11-25: channel posts are not DMs).
+  and tab (Operator, 2026-11-25: channel posts are not DMs).
 - The agent program's own events (a task notification, a subagent's
   report) are not Nexus deliveries: they stay in the conversation as
   harness notice rows. A subagent's report is folded by default (D-45):
@@ -67,7 +67,7 @@ tool chip, instead we put it in something like an inbox". This supersedes
   the rail unread marks (`rail-read-marks.sqlite3`; commands
   `nexus.inbox_marks`, `nexus.inbox_seen`) and survives a restart.
 
-Pins: /home/developer/Projects/egregore-project/egregore-lens-inbox/plugins/lens.nexus/ui/laneInbox.test.ts
+Pins: /home/operator/Projects/egregore-project/egregore-lens-inbox/plugins/lens.nexus/ui/laneInbox.test.ts
 (classification, counts, read state, held and failed),
 laneInboxLandings.test.ts (a delivery draws no row; where it arrived),
 LaneInbox.test.tsx (tab, peek, panel, focus, narrow, the gutter mark),
@@ -85,7 +85,7 @@ declared presentations) may carry plugin render kinds or composer add-ons.
 
 Prime-law note: this invariant is expressed GENERICALLY — core never names a
 plugin kind. "Plugin render kind" means: any `renderKind` that is not in the
-built-in set of /home/developer/Projects/egregore-lens/src/ui/features/chat/rendering/chatRenderRegistry.ts
+built-in set of src/ui/features/chat/rendering/chatRenderRegistry.ts
 (the registry knows built-in vs registered without naming either).
 
 ## 1. The derived record
@@ -105,7 +105,7 @@ type LanePurity = {
 
 - Producers (core chat, any plugin contract builder) stamp `renderKind` and
   `addOns.custom` ONLY under a non-conversation presentation. Evidence of the
-  compliant shape: /home/developer/Projects/egregore-lens/plugins/lens.nexus/ui/chatContract.ts
+  compliant shape: plugins/lens.nexus/ui/chatContract.ts
   (thread mode stamps `channel_message` + the posting-identity chip; session
   mode leaves rows and add-ons plain — with tests).
 - The check is derivable purely from the contract object — no renderer
@@ -120,7 +120,7 @@ type LanePurity = {
   `buildChatContract` or the adapter seam) — fail-safe, not render-time.
 - **I4**: plugin suites keep their own positive/negative pins (nexus:
   thread stamps, session stays plain — existing tests in
-  /home/developer/Projects/egregore-lens/plugins/lens.nexus/ui/chatContract.test.ts).
+  plugins/lens.nexus/ui/chatContract.test.ts).
 
 ## 4. Silent-violation mode this kills
 
@@ -132,4 +132,4 @@ stops looking like a chat. Caught today only by human review.
 
 New presentations (each future presentation declares its OWN allowed
 decoration set when introduced); renderer fallback behavior (owned by
-/home/developer/Projects/egregore-lens/docs/contracts/chat-row-renderer-registry.md).
+docs/contracts/chat-row-renderer-registry.md).

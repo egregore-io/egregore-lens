@@ -72,7 +72,7 @@ _LEGACY_ITEM_A = {
     "egregoreProjectId": "",
     "createdAt": 1000,
     "updatedAt": 2000,
-    "metadata": {"waiting_on": "Owner"},
+    "metadata": {"waiting_on": "Operator"},
 }
 _LEGACY_ITEM_B = {
     "id": "item-b",
@@ -95,7 +95,7 @@ _LEGACY_ACTION_ROWS = [
     (
         "item-a", "Legacy loose task", "", "todo", "medium",
         '{"id":"","type":"user"}', "", '{"id":"","type":"user"}', None,
-        None, "", '{"waiting_on":"Owner"}', _item_json(_LEGACY_ITEM_A),
+        None, "", '{"waiting_on":"Operator"}', _item_json(_LEGACY_ITEM_A),
         1.0, 2.0, None,
     ),
     (
@@ -110,7 +110,7 @@ _LEGACY_PROJECT_ROWS = [
 ]
 _LEGACY_RUNTIME_LINK_ROWS = [
     ("link-legacy", "proj-1", "nexus-thread", None, "ops", "related", "{}", 1.0, 2.0, None, None),
-    ("link-scoped", "proj-1", "nexus-agent", "http://127.0.0.1:8765", "triage", "related",
+    ("link-scoped", "proj-1", "nexus-agent", "http://127.0.0.1:8765", "triager", "related",
      '{"nested":{"k":[1,2]}}', 3.0, 4.0, "lens.nexus", "agents"),
 ]
 
@@ -260,7 +260,7 @@ def test_fresh_store_creates_action_board_tables(db_path: Path) -> None:
 def test_fresh_store_gives_action_items_a_nullable_track_column(db_path: Path) -> None:
     _open_store()
     columns = _columns(db_path, "action_items")
-    # T-1170 B3 adds last_seq (nullable INTEGER); T-1335 adds nullable archive metadata columns.
+    # B3 adds last_seq (nullable INTEGER); adds nullable archive metadata columns.
     assert [row[1] for row in columns] == [
         *_PREVIOUS_ACTION_ITEM_COLUMNS,
         "track_id",
@@ -492,7 +492,7 @@ def test_previous_action_items_read_back_with_no_track(db_path: Path, monkeypatc
     assert set(by_id) == {"item-a", "item-b"}
     assert by_id["item-a"].trackId is None
     assert by_id["item-a"].egregoreProjectId == ""
-    assert by_id["item-a"].metadata == {"waiting_on": "Owner"}
+    assert by_id["item-a"].metadata == {"waiting_on": "Operator"}
     assert by_id["item-b"].trackId is None
     assert by_id["item-b"].egregoreProjectId == "proj-1"
     assert by_id["item-b"].description == "line one\nline two"

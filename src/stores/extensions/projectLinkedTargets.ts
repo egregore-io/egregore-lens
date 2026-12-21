@@ -1,4 +1,4 @@
-// A project's linked agents as comment targets, READ ONLY (T-981 r3, prism's note): the
+// A project's linked agents as comment targets, READ ONLY (maintainer's note): the
 // runtime links of each registered integration's declared Fleet kinds that it can deliver
 // to, named and stated by its Fleet source. No relink, no roster, no send: those are
 // `useProjectCommentDelivery`'s (commentDelivery.ts), which builds on this. A view that only
@@ -52,7 +52,7 @@ export function readRows(provider: Provider, links: readonly ProjectRuntimeLink[
 /**
  * A project's linked agents as targets (their Fleet names and presence), READ ONLY: no relink,
  * no roster and no send. `useProjectCommentDelivery` builds on it; a view that only shows names
- * (the ticket owner resolver, T-981 r3) reads it alone.
+ * (the ticket owner resolver) reads it alone.
  */
 export function useProjectLinkedTargets(projectId: string | null) {
   const runtime = useLensRuntimeOptional();

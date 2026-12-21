@@ -216,7 +216,7 @@ it("omits phone speakers, paragraph controls and Play menu items for delivered o
 
 it("respects links and selections and requires a separate Play tap on the phone", async () => {
   document.documentElement.setAttribute("data-lens-phone", "");
-  render(<MessageVoice ui={ui}><ChannelMessageTurn role="assistant" metadata={{ author: { name: "Bravo", kind: "agent" } }}
+  render(<MessageVoice ui={ui}><ChannelMessageTurn role="assistant" metadata={{ author: { name: "Implementer", kind: "agent" } }}
     content={"First [label](https://example.org)\n\nLast"} /></MessageVoice>);
   const link = await screen.findByText("label");
   const p = link.closest("p")!;
@@ -356,7 +356,7 @@ it("offers playback only on settled assistant replies, including channel and DM 
       <ChannelMessageTurn role="user" content="Post" metadata={{ nexus: { mode: "thread" } }} />
       <ChannelMessageTurn role="assistant" content="Other human" metadata={{ author: { name: "Operator", kind: "human" } }} />
       <ChannelMessageTurn role="assistant" content="Alert" metadata={{ author: { name: "Board", kind: "notification" } }} />
-      <ChannelMessageTurn role="assistant" content="Direct" metadata={{ nexus: { mode: "dm" }, author: { name: "Bravo", kind: "agent" } }} />
+      <ChannelMessageTurn role="assistant" content="Direct" metadata={{ nexus: { mode: "dm" }, author: { name: "Implementer", kind: "agent" } }} />
     </MessageVoice>
   </>);
   expect(play()).toHaveLength(2);
@@ -398,7 +398,7 @@ it("stops a pending request, replaces another row and disposes on unmount", asyn
   });
   const view = render(<MessageVoice ui={ui}>
     <ChatTurn role="assistant" content="One" />
-    <ChannelMessageTurn role="assistant" content="Two" metadata={{ author: { name: "Bravo", kind: "agent" } }} />
+    <ChannelMessageTurn role="assistant" content="Two" metadata={{ author: { name: "Implementer", kind: "agent" } }} />
   </MessageVoice>);
   fireEvent.click(play()[0]!);
   await waitFor(() => expect(speak).toHaveBeenCalledOnce());

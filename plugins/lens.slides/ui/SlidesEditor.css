@@ -1022,7 +1022,7 @@
   color: var(--lens-text-primary);
 }
 
-/* Container Queries — Exact v4 Polish Refinements (820px & 560px) */
+/* Container Queries — Exact revision 4 Polish Refinements (820px & 560px) */
 @container sl-editor (max-width: 820px) {
   .sl-filmstrip {
     width: 136px;

@@ -15,11 +15,11 @@ export const PROJECT_OVERVIEW_WIDGETS = Object.freeze([
   { id: "action-board", title: "Action Board", slot: "main" },
   { id: "trackers", title: "Trackers", slot: "below" },
   { id: "activity", title: "Activity", slot: "below" },
-  // One "needs you" (Owner 2026-11-25): open decisions are Actionables rows at
+  // One "needs you": open decisions are Actionables rows at
   // the top of the Action Board widget, so this panel is off the Overview by
   // default (the Decisions tab keeps it; the Add widget tray brings it back).
   { id: "needs-you", title: "Open decisions", slot: "rail", hiddenByDefault: true },
-  // Lives in the Projects bar (under Fleet) since 2026-11-23; still in the
+  // Lives in the Projects bar (under Fleet) in the earlier design; still in the
   // Add widget tray, hidden unless a person adds it back.
   { id: "agents", title: "Agents and channels", slot: "rail", hiddenByDefault: true, inProjectsBar: true },
   // Folders, repos and media: the widget id stays "repos" (stored layouts use it).

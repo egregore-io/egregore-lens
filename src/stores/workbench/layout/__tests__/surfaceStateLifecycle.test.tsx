@@ -83,13 +83,14 @@ describe("layout-owned surface state lifecycle", () => {
     window.dispatchEvent(new Event("lens:before-asset-reload"));
     const saved = localStorage.getItem(TILING_LAYOUT_STORAGE_KEY);
     const restored = deserializeLayout(saved, { resumeActivePage: true });
-    expect(deserializeLayout(saved)?.regions.right.mode).toBe("closed");
+    // The rail restores as left, whether or not this is an asset reload.
+    expect(deserializeLayout(saved)?.regions.right.mode).toBe("open");
     localStorage.removeItem(TILING_LAYOUT_STORAGE_KEY);
     expect(restored?.activeSurfaceId).toBe(layout.state.activeSurfaceId);
     expect(restored?.regions.right.activeSurfaceId).toBe(layout.state.regions.right.activeSurfaceId);
   });
 
-  it("preserves live Browser surface state across floating pop-out and snap-back without persisting transient fields (regression )", () => {
+  it("preserves live Browser surface state across floating pop-out and snap-back without persisting transient fields", () => {
     let engine!: ReturnType<typeof useWorkbenchEngine>;
     let layout!: ReturnType<typeof useLayoutPort>;
     function Controller() {

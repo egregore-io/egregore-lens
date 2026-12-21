@@ -3,7 +3,7 @@
 Status: ENFORCED (2026-07-22)
 Tracker row: C32 in [00-index.md](./00-index.md)
 Design:
-[Nexus Plugin SDK-Shaped Internals](../superpowers/specs/2026-07-22-nexus-plugin-sdk-shaped-internals-design.md)
+[Nexus Plugin SDK-Shaped Internals](../superpowers/specs/nexus-plugin-sdk-shaped-internals-design.md)
 
 ## Decision
 
@@ -86,7 +86,7 @@ source/boot/cursor envelope. A chunked native manifest remains unchanged in
 `entry.processing`. Lens never reads native chunks or files itself.
 
 Producer compatibility follows the frozen generic
-`processing.producers.json` at `c61d407849225b6345a680ad43b34febdecf326e`.
+`processing.producers.v1.json` at `c61d407849225b6345a680ad43b34febdecf326e`.
 A plan requires `text` (string), `entries` (list), or both; every present field
 validates independently. Both are content-editable only with exact presence
 preserved. Tool `id` is any portable string, including empty/whitespace/control
@@ -149,6 +149,12 @@ session lookup after restart; absence from the online-only roster is not proof
 that this binding was removed. Presence does not grant live control authority:
 active-agent inventory still filters offline members, and history entry still
 requires the exact Gateway, agent and session binding.
+
+The Agents rail, directory and dashboard count only agent candidates. Exclude
+human and service kinds, human IDs, human harnesses and system-tier rows.
+A missing or literal `other` harness needs a concrete agent harness on the
+same node, agent and session. Preserve named custom harnesses and offline agents.
+Channel membership, history and identity administration retain the full roster.
 
 History and recording health are independent: a stopped/error/gap writer does
 not hide committed evidence. Mounted exact lanes poll bounded history/status

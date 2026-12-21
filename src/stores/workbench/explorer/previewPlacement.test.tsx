@@ -320,7 +320,7 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
           instanceState: contract,
           surfaceId,
         }),
-      { initialProps: { sessionId: "chat-ivory" } },
+      { initialProps: { sessionId: "chat-intern" } },
     );
 
     await act(async () => {
@@ -330,7 +330,7 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
     expect(result.current.openPaths).toContain(deck.path);
     const pinnedVisitId = result.current.editOwner;
 
-    // Pin preview, then switch chat session from chat-ivory -> chat-nel!
+    // Pin preview, then switch chat session from chat-coordinator -> chat-nel!
     act(() => {
       setPreviewPlacement("pinned");
     });
@@ -1096,7 +1096,7 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
     function WorkbenchHost() {
       port = useLayoutPort();
       usePaneActivationEvents();
-      // T-910: the main pane draws its own row (no app header seat).
+      // the main pane draws its own row (no app header seat).
       return (
         <>
           <TiledLayout
@@ -1130,7 +1130,7 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
     act(() => {
       openFileInApp(deck.path);
     });
-    // A file click opens in the right rail (Owner, 2026-12-02; T-910 railfix 2026-12-10 restores it after story 1 sent it to main); Pop out floats it.
+    // A file click opens in the right rail (railfix restores it after story 1 sent it to main); Pop out floats it.
     await waitFor(() => expect(port.state.regions.right.mode).toBe("open"));
     expect(port.state.floating).toHaveLength(0);
     const railFilesId = surfaceIdsInTree(port.state.regions.right.tree).find((id) => port.state.surfaces[id]?.kind === "files")!;
@@ -1250,7 +1250,7 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
     function WorkbenchHost() {
       port = useLayoutPort();
       usePaneActivationEvents();
-      // T-910: the main pane draws its own row (no app header seat).
+      // the main pane draws its own row (no app header seat).
       return (
         <>
           <TiledLayout
@@ -1284,7 +1284,7 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
     act(() => {
       openFileInApp(deck.path);
     });
-    // A file click opens in the right rail (Owner, 2026-12-02; T-910 railfix 2026-12-10 restores it after story 1 sent it to main); Pop out floats it.
+    // A file click opens in the right rail (railfix restores it after story 1 sent it to main); Pop out floats it.
     await waitFor(() => expect(port.state.regions.right.mode).toBe("open"));
     expect(port.state.floating).toHaveLength(0);
     const railFilesId = surfaceIdsInTree(port.state.regions.right.tree).find((id) => port.state.surfaces[id]?.kind === "files")!;
@@ -1293,7 +1293,7 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
     const filesId = port.state.floating[0]!.ref.surfaceId;
 
     const clickFrameMoreAction = async (actionId: string) => {
-      // In the rail the row is seated in the tab strip (v23), tagged with the id.
+      // In the rail the row is seated in the tab strip, tagged with the id.
       const row = (document.querySelector<HTMLElement>(
         `[data-surface-id="${filesId}"] [data-surface-frame-row]`,
       ) ?? document.querySelector<HTMLElement>(
@@ -1806,14 +1806,14 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
 
     expect(getPreviewPlacement()).toBe("auto");
 
-    // 1. Open an agent chat (Bravo) in the right rail while main holds Triage's chat.
+    // 1. Open an agent chat (Reviewer) in the right rail while main holds Manager's chat.
     const mainChatId = port.state.regions.main.activeSurfaceId!;
     let rightChatId = "";
     act(() => {
       rightChatId = port.openSurface({
         kind: "chat",
-        title: "Bravo",
-        sessionId: "s_bravo",
+        title: "Bot",
+        sessionId: "s_bot",
         regionAffinity: "right",
         closePolicy: "close-leaf",
       });

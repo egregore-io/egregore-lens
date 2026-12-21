@@ -1,4 +1,4 @@
-"""T-1419 regression tests: Nerve Center writing standards, auto-slugs, D-92 auto-rename + Nexus notice, and decision links."""
+"""regression tests: Nerve Center writing standards, auto-slugs, D-92 auto-rename + Nexus notice, and decision links."""
 from __future__ import annotations
 
 import asyncio
@@ -62,8 +62,8 @@ def test_title_rules_and_suggested_fix():
     assert suggest_fixed_title("Egregore Lens — Complete Screen Inventory") == "Egregore Lens: complete screen inventory"
     assert slug_from_title("Screen inventory for Egregore Lens") == "screen-inventory-for-egregore-lens"
     assert (
-        slug_from_title("Record times in PACT: direction and Bravo's analysis")
-        == "record-times-in-pact-direction-and-bobs-analysis"
+        slug_from_title("Record times in PACT: direction and Builder's analysis")
+        == "record-times-in-pact-direction-and-builders-analysis"
     )
 
     # Titles over 60 chars fail and suggest a <= 60 char fix.
@@ -105,7 +105,7 @@ def test_headings_code_soup_raw_paths_and_decision_cards():
     raw_path = (
         "---\ntitle: Local path check\nsection: docs\n---\n\n"
         "## What it is\n\n"
-        "Read file:///home/developer/secret.md for details.\n"
+        "Read file:///home/operator/secret.md for details.\n"
     )
     assert any(i.rule == "references" and i.level == "error" for i in check_page(raw_path, page_kind="docs"))
 
@@ -130,7 +130,7 @@ def test_advisory_hints_never_block_save_and_missing_links_fail(project: str):
     # Create without passing a slug: Lens generates the slug from the title automatically!
     created = _ok(
         "projects.project_doc_write",
-        {"project_id": project, "kind": "reports", "content": brief_report, "create_only": True, "author": "kernel"},
+        {"project_id": project, "kind": "reports", "content": brief_report, "create_only": True, "author": "engineer"},
     )
     assert created["slug"] == "short-status-update"
     assert created["title"] == "Short status update"
@@ -173,15 +173,15 @@ def test_advisory_hints_never_block_save_and_missing_links_fail(project: str):
 
 
 def test_d92_auto_rename_on_title_change_keeps_redirect_and_notifies_agent(project: str):
-    legacyDlpmcg = "---\ntitle: First draft plan\nsection: plans\n---\n\n## Goal\n\nInitial version.\n"
+    first_rev = "---\ntitle: First draft plan\nsection: plans\n---\n\n## Goal\n\nInitial version.\n"
     created = _ok(
         "projects.project_doc_write",
-        {"project_id": project, "kind": "plans", "content": legacyDlpmcg, "create_only": True, "author": "kernel"},
+        {"project_id": project, "kind": "plans", "content": first_rev, "create_only": True, "author": "engineer"},
     )
     assert created["slug"] == "first-draft-plan"
 
     # Saving an edit with a changed title auto-renames the slug, keeps a redirect, and sends a Nexus DM notice.
-    legacyPlaenm = "---\ntitle: Final rollout plan\nsection: plans\n---\n\n## Goal\n\nUpdated version.\n"
+    second_rev = "---\ntitle: Final rollout plan\nsection: plans\n---\n\n## Goal\n\nUpdated version.\n"
     mock_notify = AsyncMock(return_value="m_notice_1")
     with patch.object(board_delivery, "deliver_via_lens_nexus_async", mock_notify):
         updated = _ok(
@@ -190,9 +190,9 @@ def test_d92_auto_rename_on_title_change_keeps_redirect_and_notifies_agent(proje
                 "project_id": project,
                 "kind": "plans",
                 "slug": "first-draft-plan",
-                "content": legacyPlaenm,
+                "content": second_rev,
                 "expected_sha256": created["sha256"],
-                "author": "kernel",
+                "author": "engineer",
             },
         )
     assert updated["slug"] == "final-rollout-plan"
@@ -208,16 +208,16 @@ def test_d92_auto_rename_on_title_change_keeps_redirect_and_notifies_agent(proje
     # Nexus DM notice fired for the agent with clear guidance.
     mock_notify.assert_awaited_once()
     args, kwargs = mock_notify.call_args
-    assert args[1] == "kernel"
+    assert args[1] == "engineer"
     assert "first-draft-plan" in args[2] and "final-rollout-plan" in args[2]
     assert kwargs["idempotency_key"]
 
 
 def test_rename_without_new_slug_generates_from_title_and_decision_rejects_bare_paths(project: str):
-    legacyDlpmcg = "---\ntitle: Early spec\nsection: docs\n---\n\n## What it is\n\nDetails.\n"
+    first_rev = "---\ntitle: Early spec\nsection: docs\n---\n\n## What it is\n\nDetails.\n"
     created = _ok(
         "projects.project_doc_write",
-        {"project_id": project, "kind": "docs", "content": legacyDlpmcg, "create_only": True},
+        {"project_id": project, "kind": "docs", "content": first_rev, "create_only": True},
     )
     renamed = _ok(
         "projects.project_doc_rename",
@@ -234,7 +234,7 @@ def test_rename_without_new_slug_generates_from_title_and_decision_rejects_bare_
 
     # Decision referencing a bare file path is refused; lens:// URI succeeds.
     assert check_decision_links("See plans/foo.md") is not None
-    assert check_decision_links("See file:///home/owner/plan.md") is not None
+    assert check_decision_links("See file:///home/operator/plan.md") is not None
     assert check_decision_links(f"See [Spec](lens://project/{project}/docs/refined-architecture-spec)") is None
 
     bad_dec = _bridge(

@@ -1,5 +1,5 @@
 /**
- * Nexus MCP Hub access management (T-1156):
+ * Nexus MCP Hub access management:
  *  - "Can X call Y?" effective access explanation (`mcp_grants_effective`)
  *  - By-agent & By-tool views with 3-state Allow / Deny / Default controls
  *  - Reset to default (single target or all overrides for an agent)
@@ -11,6 +11,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
+  Globe,
+  Lock,
   Plug,
   RefreshCw,
   RotateCcw,
@@ -28,11 +30,15 @@ import {
   formatAuditOp,
   formatAuditTarget,
   formatAuditTimestamp,
+  formatBlockedByReason,
   formatDefaultPolicy,
   formatMcpGrantsError,
+  isEffectiveGrantLocked,
+  subscribeMcpHubChanged,
   type McpGrantAuditEntry,
   type McpGrantControlState,
   type McpGrantEffectiveResponse,
+  type McpGrantGlobalResponse,
   type McpGrantListResponse,
 } from "../mcpGrantsApi";
 import { BackButton } from "./access/AccessKit";
@@ -47,14 +53,15 @@ import {
 } from "./kit";
 import "./mcpAccess.css";
 
-export type McpAccessTab = "by-agent" | "by-tool" | "history";
+export type McpAccessTab = "global" | "by-agent" | "by-tool" | "history";
 
 export function normalizeMcpAccessTab(raw: unknown): McpAccessTab {
-  if (raw === "by-tool" || raw === "history") return raw;
+  if (raw === "global" || raw === "by-tool" || raw === "history") return raw;
   return "by-agent";
 }
 
 const VIEW_TABS: readonly { id: McpAccessTab; label: string }[] = [
+  { id: "global", label: "Global" },
   { id: "by-agent", label: "By agent" },
   { id: "by-tool", label: "By tool" },
   { id: "history", label: "History" },
@@ -69,11 +76,15 @@ type AgentOption = Readonly<{
 function TriStateControl({
   value,
   disabled,
+  allowDisabled = false,
+  allowTitle,
   label,
   onSelect,
 }: {
   value: McpGrantControlState;
   disabled: boolean;
+  allowDisabled?: boolean;
+  allowTitle?: string;
   label: string;
   onSelect: (next: McpGrantControlState) => void;
 }) {
@@ -84,20 +95,24 @@ function TriStateControl({
   ];
   return (
     <span className="nx-mcp-tri" role="group" aria-label={label}>
-      {choices.map(([choice, text]) => (
-        <button
-          key={choice}
-          type="button"
-          data-choice={choice}
-          aria-pressed={value === choice}
-          disabled={disabled}
-          onClick={() => {
-            if (choice !== value) onSelect(choice);
-          }}
-        >
-          {text}
-        </button>
-      ))}
+      {choices.map(([choice, text]) => {
+        const isLockedChoice = choice === "allow" && allowDisabled;
+        return (
+          <button
+            key={choice}
+            type="button"
+            data-choice={choice}
+            aria-pressed={value === choice}
+            disabled={disabled || isLockedChoice}
+            title={isLockedChoice ? allowTitle : undefined}
+            onClick={() => {
+              if (choice !== value) onSelect(choice);
+            }}
+          >
+            {text}
+          </button>
+        );
+      })}
     </span>
   );
 }
@@ -132,6 +147,8 @@ export function McpAccessView({
 
   const [tab, setTab] = useState<McpAccessTab>(initialTab ?? "by-agent");
   const [grantsList, setGrantsList] = useState<McpGrantListResponse | null>(null);
+  const [globalState, setGlobalState] = useState<McpGrantGlobalResponse | null>(null);
+  const [globalLoading, setGlobalLoading] = useState(false);
   const [effectiveByAgent, setEffectiveByAgent] = useState<
     Readonly<Record<string, McpGrantEffectiveResponse>>
   >({});
@@ -152,6 +169,7 @@ export function McpAccessView({
 
   const mounted = useRef(true);
   const listSeq = useRef(0);
+  const globalSeq = useRef(0);
   const effSeq = useRef(0);
   const auditSeq = useRef(0);
 
@@ -256,6 +274,27 @@ export function McpAccessView({
     [client, offline],
   );
 
+  const loadGlobal = useCallback(async (opts?: { preserveError?: boolean }) => {
+    if (offline) return null;
+    const seq = ++globalSeq.current;
+    setGlobalLoading(true);
+    try {
+      const res = await client.global();
+      if (!mounted.current || seq !== globalSeq.current) return null;
+      if (res && Array.isArray(res.providers)) {
+        setGlobalState(res);
+      }
+      if (!opts?.preserveError) setError(null);
+      return res;
+    } catch (err) {
+      if (!mounted.current || seq !== globalSeq.current) return null;
+      if (!opts?.preserveError) setError(formatMcpGrantsError(err));
+      return null;
+    } finally {
+      if (mounted.current && seq === globalSeq.current) setGlobalLoading(false);
+    }
+  }, [client, offline]);
+
   const loadAudit = useCallback(async (opts?: { preserveError?: boolean }) => {
     if (offline) return;
     const seq = ++auditSeq.current;
@@ -276,10 +315,18 @@ export function McpAccessView({
   // Initial load on mount / gateway change.
   useEffect(() => {
     setGrantsList(null);
+    setGlobalState(null);
     setEffectiveByAgent({});
     setAuditEntries(null);
     void loadGrantsList();
   }, [loadGrantsList]);
+
+  // Load global switches when entering Global tab.
+  useEffect(() => {
+    if (tab === "global") {
+      void loadGlobal();
+    }
+  }, [tab, loadGlobal]);
 
   // Ensure the selected & check agents' effective reports are loaded.
   useEffect(() => {
@@ -326,11 +373,12 @@ export function McpAccessView({
   const currentRevision = useMemo(() => {
     const revisions: number[] = [];
     if (typeof grantsList?.revision === "number") revisions.push(grantsList.revision);
+    if (typeof globalState?.revision === "number") revisions.push(globalState.revision);
     for (const report of Object.values(effectiveByAgent)) {
       if (typeof report.revision === "number") revisions.push(report.revision);
     }
     return revisions.length ? Math.max(...revisions) : undefined;
-  }, [grantsList, effectiveByAgent]);
+  }, [grantsList, globalState, effectiveByAgent]);
 
   const refreshAll = useCallback(async (opts?: { preserveError?: boolean }) => {
     await loadGrantsList(opts);
@@ -339,8 +387,38 @@ export function McpAccessView({
         ? agents.slice(0, 24).map((a) => a.agentId)
         : [activeAgentId, activeCheckAgentId];
     await loadEffectiveForAgents(targets);
+    if (tab === "global") await loadGlobal(opts);
     if (tab === "history") await loadAudit(opts);
-  }, [loadGrantsList, loadEffectiveForAgents, loadAudit, tab, agents, activeAgentId, activeCheckAgentId]);
+  }, [loadGrantsList, loadEffectiveForAgents, loadGlobal, loadAudit, tab, agents, activeAgentId, activeCheckAgentId]);
+
+  // Live event-driven refresh on `mcp_hub.changed` (zero polling).
+  useEffect(() => {
+    if (offline) return;
+    return subscribeMcpHubChanged(() => {
+      void refreshAll({ preserveError: true });
+    });
+  }, [offline, refreshAll]);
+
+  const toggleGlobal = async (target: string, enabled: boolean) => {
+    if (!target || target === "*" || offline) return;
+    const key = `global:${target}`;
+    setBusyKey(key);
+    setError(null);
+    try {
+      await client.setGlobal({
+        target,
+        enabled,
+        expectedRevision: globalState?.revision ?? currentRevision,
+      });
+      await loadGlobal();
+      await loadEffectiveForAgents([activeAgentId, activeCheckAgentId]);
+    } catch (err) {
+      setError(formatMcpGrantsError(err));
+      await refreshAll({ preserveError: true });
+    } finally {
+      if (mounted.current) setBusyKey(null);
+    }
+  };
 
   const applyChoice = async (
     agentId: string,
@@ -473,6 +551,17 @@ export function McpAccessView({
     );
   }, [auditEntries, q]);
 
+  const filteredGlobalProviders = useMemo(() => {
+    const providers = globalState?.providers ?? [];
+    if (!q) return providers;
+    return providers.filter(
+      (p) =>
+        p.providerId.toLowerCase().includes(q) ||
+        p.displayName.toLowerCase().includes(q) ||
+        p.tools.some((t) => t.toolId.toLowerCase().includes(q)),
+    );
+  }, [globalState, q]);
+
   const isBusy = busyKey !== null;
 
   return (
@@ -595,11 +684,18 @@ export function McpAccessView({
                     </StatusPill>
                     <strong>{checkAnswer.headline}</strong>
                   </div>
-                  <small>{checkAnswer.detail}</small>
+                  <small>
+                    {checkAnswer.detail}
+                    {formatBlockedByReason(checkAnswer.blockedBy, checkAnswer.globalEnabled)
+                      ? ` · ${formatBlockedByReason(checkAnswer.blockedBy, checkAnswer.globalEnabled)}`
+                      : ""}
+                  </small>
                 </div>
                 <TriStateControl
                   value={checkControlState}
                   disabled={isBusy}
+                  allowDisabled={isEffectiveGrantLocked(checkAnswer)}
+                  allowTitle={formatBlockedByReason(checkAnswer.blockedBy, checkAnswer.globalEnabled) ?? undefined}
                   label={`Access for ${agentLabelById.get(activeCheckAgentId) ?? activeCheckAgentId} on ${checkAnswer.target}`}
                   onSelect={(next) => void applyChoice(activeCheckAgentId, checkAnswer.target, next)}
                 />
@@ -623,7 +719,183 @@ export function McpAccessView({
             }}
           />
 
-          {tab === "by-agent" ? (
+          {tab === "global" ? (
+            <Panel title="Global MCP Hub switches" data-testid="nexus-mcp-global">
+              <div className="nx-mcp-toolbar">
+                <div className="nx-mcp-toolbar-controls">
+                  <SearchField
+                    value={search}
+                    onChange={setSearch}
+                    label="Filter global servers or tools"
+                    placeholder="Filter global servers or tools"
+                  />
+                </div>
+                <div className="nx-mcp-toolbar-meta">
+                  {globalState ? (
+                    <>
+                      <StatusPill tone="default">
+                        {formatDefaultPolicy(globalState.defaultPolicy)}
+                      </StatusPill>
+                      {globalState.enforceDenyAll ? (
+                        <StatusPill tone="warning">Deny-all enforced</StatusPill>
+                      ) : null}
+                      <StatusPill tone="default">r{globalState.revision}</StatusPill>
+                    </>
+                  ) : null}
+                </div>
+              </div>
+
+              {globalLoading && !globalState ? (
+                <StatePanel tone="loading" title="Loading global MCP Hub switches…" />
+              ) : !globalState ? (
+                <StatePanel
+                  title="Global switches unavailable"
+                  body="Could not read global MCP Hub enablement from Nexus."
+                />
+              ) : filteredGlobalProviders.length === 0 ? (
+                <StatePanel
+                  title={q ? "No matching servers or tools" : "No Hub servers reported"}
+                  body={
+                    q
+                      ? "Try a different server or tool name."
+                      : "Start or connect an MCP provider in Nexus MCP Hub to manage global switches."
+                  }
+                />
+              ) : (
+                <div className="nx-mcp-list">
+                  {filteredGlobalProviders.map((provider) => {
+                    const open = expandedProviders.has(`global:${provider.providerId}`) || Boolean(q);
+                    return (
+                      <article
+                        key={provider.providerId}
+                        className="nx-mcp-card"
+                        data-testid={`nexus-mcp-global-provider-${provider.providerId}`}
+                      >
+                        <div className="nx-mcp-row">
+                          <div className="nx-mcp-row-main">
+                            <div className="nx-mcp-row-title">
+                              <Globe size={15} aria-hidden="true" />
+                              <strong>{provider.displayName || provider.providerId}</strong>
+                              {provider.displayName && provider.displayName !== provider.providerId ? (
+                                <code>{provider.providerId}</code>
+                              ) : null}
+                              <StatusPill tone={provider.enabled ? "good" : "warning"}>
+                                {provider.enabled ? "Enabled" : "Disabled globally"}
+                              </StatusPill>
+                              {!provider.online ? (
+                                <StatusPill tone="default">Offline</StatusPill>
+                              ) : null}
+                            </div>
+                            <span className="nx-mcp-row-sub">
+                              {provider.pluginDisplayName || provider.pluginId || provider.source || "MCP Hub provider"}
+                              {!provider.enabled ? " · Blocks all agents while disabled" : ""}
+                            </span>
+                          </div>
+                          <span className="nx-mcp-tri" role="group" aria-label={`Global ${provider.providerId} switch`}>
+                            <button
+                              type="button"
+                              data-choice="allow"
+                              aria-pressed={provider.enabled}
+                              disabled={isBusy}
+                              onClick={() => {
+                                if (!provider.enabled) void toggleGlobal(provider.providerId, true);
+                              }}
+                            >
+                              Enabled
+                            </button>
+                            <button
+                              type="button"
+                              data-choice="deny"
+                              aria-pressed={!provider.enabled}
+                              disabled={isBusy}
+                              onClick={() => {
+                                if (provider.enabled) void toggleGlobal(provider.providerId, false);
+                              }}
+                            >
+                              Disabled
+                            </button>
+                          </span>
+                        </div>
+                        {provider.tools.length > 0 ? (
+                          <>
+                            <button
+                              type="button"
+                              className="nx-mcp-disclosure"
+                              aria-expanded={open}
+                              onClick={() => toggleProviderOpen(`global:${provider.providerId}`)}
+                            >
+                              {open ? (
+                                <ChevronDown size={14} aria-hidden="true" />
+                              ) : (
+                                <ChevronRight size={14} aria-hidden="true" />
+                              )}
+                              {provider.tools.length}{" "}
+                              {provider.tools.length === 1 ? "tool" : "tools"}
+                            </button>
+                            {open ? (
+                              <div className="nx-mcp-tools">
+                                {provider.tools.map((tool) => {
+                                  const target = `${provider.providerId}/${tool.toolId}`;
+                                  const toolEffectivelyOn = provider.enabled && tool.enabled;
+                                  return (
+                                    <div
+                                      key={target}
+                                      className="nx-mcp-tool-row"
+                                      data-testid={`nexus-mcp-global-tool-${provider.providerId}-${tool.toolId}`}
+                                    >
+                                      <div className="nx-mcp-row-main">
+                                        <div className="nx-mcp-row-title">
+                                          <code>{tool.toolId}</code>
+                                          <StatusPill tone={toolEffectivelyOn ? "good" : "warning"}>
+                                            {toolEffectivelyOn
+                                              ? "Enabled"
+                                              : !provider.enabled
+                                                ? "Provider disabled"
+                                                : "Disabled globally"}
+                                          </StatusPill>
+                                        </div>
+                                        <span className="nx-mcp-row-sub">{tool.wireName}</span>
+                                      </div>
+                                      <span className="nx-mcp-tri" role="group" aria-label={`Global ${target} switch`}>
+                                        <button
+                                          type="button"
+                                          data-choice="allow"
+                                          aria-pressed={tool.enabled}
+                                          disabled={isBusy || !provider.enabled}
+                                          title={!provider.enabled ? "Enable provider globally first" : undefined}
+                                          onClick={() => {
+                                            if (!tool.enabled) void toggleGlobal(target, true);
+                                          }}
+                                        >
+                                          Enabled
+                                        </button>
+                                        <button
+                                          type="button"
+                                          data-choice="deny"
+                                          aria-pressed={!tool.enabled}
+                                          disabled={isBusy || !provider.enabled}
+                                          title={!provider.enabled ? "Provider is disabled globally" : undefined}
+                                          onClick={() => {
+                                            if (tool.enabled) void toggleGlobal(target, false);
+                                          }}
+                                        >
+                                          Disabled
+                                        </button>
+                                      </span>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            ) : null}
+                          </>
+                        ) : null}
+                      </article>
+                    );
+                  })}
+                </div>
+              )}
+            </Panel>
+          ) : tab === "by-agent" ? (
             <Panel title="Access by agent" data-testid="nexus-mcp-by-agent">
               <div className="nx-mcp-toolbar">
                 <div className="nx-mcp-toolbar-controls">
@@ -701,6 +973,11 @@ export function McpAccessView({
                       provider.providerId,
                     );
                     const open = expandedProviders.has(provider.providerId) || Boolean(q);
+                    const providerLocked = isEffectiveGrantLocked(provider);
+                    const providerBlockReason = formatBlockedByReason(
+                      provider.blockedBy,
+                      provider.globalEnabled,
+                    );
                     return (
                       <article
                         key={provider.providerId}
@@ -718,6 +995,11 @@ export function McpAccessView({
                               <StatusPill tone={provider.allowed ? "good" : "warning"}>
                                 {provider.allowed ? "Allowed" : "Denied"}
                               </StatusPill>
+                              {providerLocked ? (
+                                <StatusPill tone="default">
+                                  <Lock size={11} aria-hidden="true" /> {providerBlockReason ?? "Locked"}
+                                </StatusPill>
+                              ) : null}
                               {!provider.online ? (
                                 <StatusPill tone="default">Offline</StatusPill>
                               ) : null}
@@ -730,6 +1012,8 @@ export function McpAccessView({
                           <TriStateControl
                             value={state}
                             disabled={isBusy}
+                            allowDisabled={providerLocked}
+                            allowTitle={providerBlockReason ?? undefined}
                             label={`${provider.providerId} access`}
                             onSelect={(next) =>
                               void applyChoice(activeAgentId, provider.providerId, next)
@@ -760,6 +1044,11 @@ export function McpAccessView({
                                     agentEffective.overrides,
                                     target,
                                   );
+                                  const toolLocked = isEffectiveGrantLocked(tool);
+                                  const toolBlockReason = formatBlockedByReason(
+                                    tool.blockedBy,
+                                    tool.globalEnabled,
+                                  );
                                   return (
                                     <div
                                       key={target}
@@ -772,6 +1061,11 @@ export function McpAccessView({
                                           <StatusPill tone={tool.allowed ? "good" : "warning"}>
                                             {tool.allowed ? "Allowed" : "Denied"}
                                           </StatusPill>
+                                          {toolLocked ? (
+                                            <StatusPill tone="default">
+                                              <Lock size={11} aria-hidden="true" /> {toolBlockReason ?? "Locked"}
+                                            </StatusPill>
+                                          ) : null}
                                         </div>
                                         <span className="nx-mcp-row-sub">
                                           {tool.reason}
@@ -781,6 +1075,8 @@ export function McpAccessView({
                                       <TriStateControl
                                         value={toolState}
                                         disabled={isBusy}
+                                        allowDisabled={toolLocked}
+                                        allowTitle={toolBlockReason ?? undefined}
                                         label={`${target} access`}
                                         onSelect={(next) =>
                                           void applyChoice(activeAgentId, target, next)
@@ -954,6 +1250,12 @@ export function McpAccessView({
                           <TriStateControl
                             value={state}
                             disabled={isBusy}
+                            allowDisabled={explanation ? isEffectiveGrantLocked(explanation) : false}
+                            allowTitle={
+                              explanation
+                                ? formatBlockedByReason(explanation.blockedBy, explanation.globalEnabled) ?? undefined
+                                : undefined
+                            }
                             label={`${agent.name} access to ${selectedToolTarget}`}
                             onSelect={(next) =>
                               void applyChoice(agent.agentId, selectedToolTarget, next)

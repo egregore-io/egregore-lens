@@ -4,7 +4,7 @@
  * gate, and hand the surface plane a declarative list it can render BEFORE any
  * plugin code loads.
  *
- * WAVE-2 SEAM (deliberate, liv-flagged): the glob is one `ManifestSource`
+ * WAVE-2 SEAM (deliberate, editor-flagged): the glob is one `ManifestSource`
  * implementation. Runtime/marketplace installs provide another source later —
  * the loader shape does not change.
  *
@@ -53,7 +53,7 @@ export function loadManifests(source: ManifestSource): LoadedPluginManifest[] {
   const loaded: LoadedPluginManifest[] = [];
   for (const { folder, raw } of source()) {
     // Fail ALONE: a promotion crash on one manifest must never abort the
-    // pass (beatrice's pre-merge audit — the fail-alone invariant applies to
+    // pass (reviewer's pre-merge audit — the fail-alone invariant applies to
     // the loader itself, not just to registration).
     try {
       loaded.push(promoteManifest(folder, raw));

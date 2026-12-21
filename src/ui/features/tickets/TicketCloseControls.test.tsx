@@ -90,8 +90,8 @@ function makeTicket(patch: Partial<ActionItem> = {}): ActionItem {
     title: "Fix login timeout",
     description: "**Now:** Investigate timeout handling.",
     status: "in_progress",
-    // T-981 r3: the owner is stored by its exact id (names never match).
-    assignee: { type: "user", id: "a_bravo" },
+    // the owner is stored by its exact id (names never match).
+    assignee: { type: "user", id: "a_bot" },
     egregoreProjectId: "p1",
     project: "Lens",
     createdAt: 1_700_000_000_000,
@@ -188,9 +188,9 @@ beforeEach(() => {
   storedTickets = { "t-42": makeTicket() as PersistedActionItem };
   deliveryMocks.send.mockReset();
   deliveryMocks.send.mockResolvedValue({ status: "accepted", messageId: "msg-1" });
-  deliveryMocks.links = [makeLink("bravo", "Bravo", "a_bravo"), makeLink("triage", "triage", "a_triage")];
+  deliveryMocks.links = [makeLink("bot", "Bot", "a_bot"), makeLink("triage", "triage", "a_triage")];
   deliveryMocks.fleetRows = [
-    { linkId: "link-bravo", label: "Bravo", state: "online" },
+    { linkId: "link-bot", label: "Bot", state: "online" },
     { linkId: "link-triage", label: "triage", state: "online" },
   ];
   __actionColumnsTest.reset();
@@ -214,11 +214,11 @@ describe("ticket close helpers & owner resolution", () => {
     expect(key).toMatch(C35_KEY_RE);
   });
 
-  // T-981 r3 (Owner): exact target id only; a name (even a unique linked label) is no owner.
+  // (Operator): exact target id only; a name (even a unique linked label) is no owner.
   it("matches the exact targetId only, never a label, never guesses between links or falls back to PM", () => {
-    const worker = makeTarget("bravo", "Bravo", "a_bravo");
+    const worker = makeTarget("bot", "Bot", "a_bot");
     const coordinator = makeTarget("triage", "triage", "a_triage");
-    const workerTwin = makeTarget("bravo2", "Bravo", "a_bravo");
+    const workerTwin = makeTarget("bot2", "Bot", "a_bot");
     const baseDelivery: CommentDelivery = {
       loading: false,
       targets: [worker, coordinator],
@@ -228,30 +228,30 @@ describe("ticket close helpers & owner resolution", () => {
       send: vi.fn(),
     };
 
-    expect(resolveTicketOwnerTarget("a_bravo", baseDelivery)).toMatchObject({ status: "ready", target: worker });
-    expect(resolveTicketOwnerTarget("Bravo", baseDelivery)).toMatchObject({ status: "unavailable", owner: "Bravo" });
-    expect(resolveTicketOwnerTarget("owner", baseDelivery)).toMatchObject({ status: "person" });
+    expect(resolveTicketOwnerTarget("a_bot", baseDelivery)).toMatchObject({ status: "ready", target: worker });
+    expect(resolveTicketOwnerTarget("Bot", baseDelivery)).toMatchObject({ status: "unavailable", owner: "Bot" });
+    expect(resolveTicketOwnerTarget("operator", baseDelivery)).toMatchObject({ status: "person" });
     expect(resolveTicketOwnerTarget("", baseDelivery)).toMatchObject({ status: "none" });
-    // Unlinked owner must NEVER fall back to PM (triage)
-    expect(resolveTicketOwnerTarget("vector", baseDelivery)).toMatchObject({ status: "unavailable", owner: "vector" });
+    // Unlinked owner must NEVER fall back to PM (manager)
+    expect(resolveTicketOwnerTarget("verifier", baseDelivery)).toMatchObject({ status: "unavailable", owner: "verifier" });
     // Two links to the same id must NEVER guess
     expect(
-      resolveTicketOwnerTarget("a_bravo", { ...baseDelivery, targets: [worker, workerTwin, coordinator] }),
-    ).toMatchObject({ status: "ambiguous", owner: "a_bravo" });
+      resolveTicketOwnerTarget("a_bot", { ...baseDelivery, targets: [worker, workerTwin, coordinator] }),
+    ).toMatchObject({ status: "ambiguous", owner: "a_bot" });
   });
 });
 
-// T-981 r3 (Owner): owners are exact ids only, never matched by name: a ticket whose stored
+// (Operator): owners are exact ids only, never matched by name: a ticket whose stored
 // owner is only a name is not notified on close, even when one linked agent has that name.
 describe("ticket close: a stored name is no owner", () => {
   it("a unique linked label does not resolve the owner; the exact id does", () => {
-    const worker = makeTarget("bravo", "Bravo", "a_bravo");
+    const worker = makeTarget("bot", "Bot", "a_bot");
     const delivery: CommentDelivery = {
       loading: false, targets: [worker], projectManagerLinkId: null, ownerLinkId: null, unavailableReason: null, send: vi.fn(),
     };
-    expect(resolveTicketOwnerTarget("Bravo", delivery)).toMatchObject({ status: "unavailable", owner: "Bravo" });
-    expect(resolveTicketOwnerTarget("bravo", delivery)).toMatchObject({ status: "unavailable" });
-    expect(resolveTicketOwnerTarget("a_bravo", delivery)).toMatchObject({ status: "ready", target: worker });
+    expect(resolveTicketOwnerTarget("Bot", delivery)).toMatchObject({ status: "unavailable", owner: "Bot" });
+    expect(resolveTicketOwnerTarget("bot", delivery)).toMatchObject({ status: "unavailable" });
+    expect(resolveTicketOwnerTarget("a_bot", delivery)).toMatchObject({ status: "ready", target: worker });
   });
 });
 
@@ -285,7 +285,7 @@ describe("Seat 1: Ticket Card (ActionDetail)", () => {
     renderCard(item);
 
     fireEvent.click(screen.getByRole("button", { name: "Close ticket" }));
-    await waitFor(() => expect(screen.getByText("Notifies Bravo")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("Notifies Bot")).toBeTruthy());
 
     const noteInput = screen.getByLabelText("Closing note (optional)");
     fireEvent.change(noteInput, { target: { value: "Merged and verified in r5" } });
@@ -299,7 +299,7 @@ describe("Seat 1: Ticket Card (ActionDetail)", () => {
 
     await waitFor(() => expect(deliveryMocks.send).toHaveBeenCalledTimes(1));
     const sent = deliveryMocks.send.mock.calls[0][0];
-    expect(sent.link.target_id).toBe("a_bravo");
+    expect(sent.link.target_id).toBe("a_bot");
     expect(sent.idempotencyKey).toMatch(C35_KEY_RE);
     expect(sent.message).toContain("T-42");
     expect(sent.message).toContain("Done");
@@ -311,7 +311,7 @@ describe("Seat 1: Ticket Card (ActionDetail)", () => {
     renderCard(item);
 
     fireEvent.click(screen.getByRole("button", { name: "Close ticket" }));
-    await waitFor(() => expect(screen.getByText("Notifies Bravo")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("Notifies Bot")).toBeTruthy());
 
     fireEvent.click(screen.getByRole("button", { name: "Abandon" }));
     fireEvent.change(screen.getByLabelText("Closing note (optional)"), {
@@ -370,7 +370,7 @@ describe("Seat 1: Ticket Card (ActionDetail)", () => {
     const { unmount } = renderCard(item, failUpdate);
 
     fireEvent.click(screen.getByRole("button", { name: "Close ticket" }));
-    await waitFor(() => expect(screen.getByText("Notifies Bravo")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("Notifies Bot")).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: "Close as Done" }));
 
     await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("This ticket changed."));
@@ -383,7 +383,7 @@ describe("Seat 1: Ticket Card (ActionDetail)", () => {
       .mockResolvedValueOnce({ status: "accepted", messageId: "msg-2" });
     renderCard(item);
     fireEvent.click(screen.getByRole("button", { name: "Close ticket" }));
-    await waitFor(() => expect(screen.getByText("Notifies Bravo")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("Notifies Bot")).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: "Close as Done" }));
 
     const retry = await screen.findByRole("button", { name: /Retry notify/i });
@@ -444,7 +444,7 @@ describe("Seat 2: Board Row Menu (ActionBoardList & TickTickActionList)", () => 
     fireEvent.click(closeItem);
 
     const dialog = await screen.findByRole("dialog", { name: /Close T-42/i });
-    await waitFor(() => expect(within(dialog).getByText("Notifies Bravo")).toBeTruthy());
+    await waitFor(() => expect(within(dialog).getByText("Notifies Bot")).toBeTruthy());
     fireEvent.click(within(dialog).getByRole("button", { name: "Abandon" }));
     fireEvent.change(within(dialog).getByLabelText("Closing note (optional)"), {
       target: { value: "No longer needed" },
@@ -577,7 +577,7 @@ describe("Seat 3: Ticket Peek (ReferenceText -> TicketPeek)", () => {
     await waitFor(() => expect(peek.textContent).toContain("Fix login timeout"));
 
     fireEvent.click(within(peek).getByRole("button", { name: "Close ticket" }));
-    await waitFor(() => expect(within(peek).getByText("Notifies Bravo")).toBeTruthy());
+    await waitFor(() => expect(within(peek).getByText("Notifies Bot")).toBeTruthy());
 
     fireEvent.change(within(peek).getByLabelText("Closing note (optional)"), {
       target: { value: "Fixed via peek" },

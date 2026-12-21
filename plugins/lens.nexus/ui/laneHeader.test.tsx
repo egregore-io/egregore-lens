@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /**
- * The agent lane's header items (surface header v2, screens 6 and 7):
+ * The agent lane's header items (surface header revision 2, screens 6 and 7):
  * avatar, name with a details card (no attach), harness mark, state, and for
  * a HEADED agent a Chat | Terminal switch that flips the lane in place on the
  * existing openAgentTerminal endpoint. Disabled with a reason when offline.
@@ -17,9 +17,9 @@ afterEach(() => {
 });
 
 const member = (over: Partial<NexusMember> = {}): NexusMember => ({
-  agentId: "a_triage",
-  name: "triage",
-  sessionId: "s_triage",
+  agentId: "a_coordinator",
+  name: "coordinator",
+  sessionId: "s_coordinator",
   agent: "claude",
   role: null,
   presence: "online",
@@ -28,12 +28,12 @@ const member = (over: Partial<NexusMember> = {}): NexusMember => ({
 });
 
 const runtime = (over: Partial<NexusRuntime> = {}): NexusRuntime => ({
-  agentId: "a_triage",
-  runtimeId: "s_triage",
+  agentId: "a_coordinator",
+  runtimeId: "s_coordinator",
   presence: "online",
   harness: "claude",
   transport: "pty",
-  cwd: "/home/developer/.nexus/agents/a_triage/sessions/s_triage",
+  cwd: "/home/localuser/.nexus/agents/a_coordinator/sessions/s_coordinator",
   model: "claude-fable-5-2",
   ...over,
 });
@@ -48,7 +48,7 @@ function header(over: Partial<Parameters<typeof buildLaneHeader>[0]> = {}) {
     face: "chat",
     setFace: vi.fn(),
     onInterrupt: vi.fn(),
-    avatarSeed: "triage",
+    avatarSeed: "coordinator",
     model: "claude-fable-5-2",
     ...over,
   });
@@ -66,26 +66,26 @@ describe("the lane's terminal door (v23 A-056..A-063, B-117..B-121)", () => {
   it("shows a leading ← Chat button and '{agent} · Terminal' title when on the terminal face", () => {
     const setFace = vi.fn();
     const decl = header({ face: "terminal", setFace });
-    expect(decl.identity?.title).toBe("triage · Terminal");
+    expect(decl.identity?.title).toBe("coordinator · Terminal");
     expect(decl.identity?.leading).toBeTruthy();
   });
 
   it("uses the same endpoint as the existing Open terminal path", () => {
-    expect(agentTerminalEndpoint("triage")).toEqual({
+    expect(agentTerminalEndpoint("coordinator")).toEqual({
       providerId: "lens.plugins.nexus.terminal",
-      endpointId: "triage",
-      title: "triage",
+      endpointId: "coordinator",
+      title: "coordinator",
       writable: true,
       resizePty: true,
     });
   });
 
   it("keeps the same exact endpoint on phones without input or resize authority", () => {
-    const lane = { gatewayUrl: "http://gw", agentId: "a_triage", sessionId: "s_triage" };
-    const desktop = agentTerminalEndpoint("triage", lane);
+    const lane = { gatewayUrl: "http://gw", agentId: "a_coordinator", sessionId: "s_coordinator" };
+    const desktop = agentTerminalEndpoint("coordinator", lane);
     document.documentElement.setAttribute("data-lens-phone", "");
     try {
-      expect(agentTerminalEndpoint("triage", lane)).toEqual({ ...desktop, writable: false, resizePty: false });
+      expect(agentTerminalEndpoint("coordinator", lane)).toEqual({ ...desktop, writable: false, resizePty: false });
     } finally {
       document.documentElement.removeAttribute("data-lens-phone");
     }
@@ -95,9 +95,9 @@ describe("the lane's terminal door (v23 A-056..A-063, B-117..B-121)", () => {
 describe("the lane's identity and state", () => {
   it("names the agent, draws its avatar, and links as @name", () => {
     const decl = header();
-    expect(decl.identity?.title).toBe("triage");
+    expect(decl.identity?.title).toBe("coordinator");
     expect(decl.identity?.mark).toBeTruthy();
-    expect(decl.link).toBe("@triage");
+    expect(decl.link).toBe("@coordinator");
   });
 
   it("states: working, idle, waiting on you, offline", () => {
@@ -122,7 +122,7 @@ describe("the lane's identity and state", () => {
     expect(item(decl, "chat-tools")).toMatchObject({ kind: "center" });
   });
 
-  // T-910 story 2 (main-v4 "Timber ●"): the same state dot is the chat tab's
+  // story 2 (main design "Sender ●"): the same state dot is the chat tab's
   // presence; only it is marked for the tab.
   it("marks its state dot, and only it, for the chat's tab", () => {
     const decl = header();
@@ -155,14 +155,14 @@ describe("the lane's identity and state", () => {
 
 describe("the details card", () => {
   it("is details only: name, harness, state, session; no duplicate model/folder or attach (v23 A-163, A-166)", () => {
-    render(<LaneDetailsCard name="triage" avatarSeed="triage" harness="Claude Code" headed state="working 2m"
-      session="s_triage" />);
+    render(<LaneDetailsCard name="coordinator" avatarSeed="coordinator" harness="Claude Code" headed state="working 2m"
+      session="s_coordinator" />);
     const card = screen.getByTestId("nexus-lane-details");
     const text = card.textContent ?? "";
-    expect(text).toContain("triage");
+    expect(text).toContain("coordinator");
     expect(text).toContain("Claude Code");
     expect(text).toContain("headed");
-    expect(text).toContain("s_triage");
+    expect(text).toContain("s_coordinator");
     expect(text.toLowerCase()).not.toContain("attach");
     expect(within(card).getAllByRole("button", { name: /^Copy / })).toHaveLength(1);
     fireEvent.click(within(card).getByRole("button", { name: "Copy session" }));
@@ -173,15 +173,15 @@ describe("the details card", () => {
     const path = await import("node:path");
     const setAutoContinueEnabled = vi.fn();
     const ui = { isAutoContinueEnabled: () => false, setAutoContinueEnabled } as unknown as NexusUi;
-    render(<LaneDetailsCard name="triage" avatarSeed="triage" harness="Claude Code" headed state="idle"
-      session="s_triage" autoApprove={<AgentAutoContinueToggle ui={ui} agentKey="triage" laneKey="lane" />} />);
+    render(<LaneDetailsCard name="coordinator" avatarSeed="coordinator" harness="Claude Code" headed state="idle"
+      session="s_coordinator" autoApprove={<AgentAutoContinueToggle ui={ui} agentKey="coordinator" laneKey="lane" />} />);
     const toggle = screen.getByRole<HTMLInputElement>("switch", { name: "Auto-continue on API error" });
     const row = toggle.closest(".nx-auto-approve-label");
     expect(row).not.toBeNull();
     expect(row?.querySelector(".nx-agent-setting-text")?.textContent).toBe("Auto-continue on API error");
     expect(row?.querySelectorAll(".nx-auto-approve-label")).toHaveLength(0);
     fireEvent.click(toggle);
-    expect(setAutoContinueEnabled).toHaveBeenCalledWith("triage", true, "lane");
+    expect(setAutoContinueEnabled).toHaveBeenCalledWith("coordinator", true, "lane");
 
     const css = fs.readFileSync(path.resolve(__dirname, "./nexus.css"), "utf8");
     const rule = /\.nx-auto-approve-label \{([^}]*)\}/.exec(css)?.[1] ?? "";
@@ -212,14 +212,14 @@ function fakeUi(presence = "online", transport = "pty"): NexusUi {
   const snapshot = {
     status: { connected: true, configured: true, gatewayUrl: "http://gw" },
     members: [member({ presence })],
-    threads: [{ name: "Nexus", members: ["triage"], lastAt: null }],
+    threads: [{ name: "Nexus", members: ["coordinator"], lastAt: null }],
     avatars: new Map(),
     errors: {},
   };
   return {
     store: { getSnapshot: () => snapshot, subscribe: () => () => {}, refresh: async () => {} },
     laneSourceCurrent: () => true,
-    memberForAgent: (name: string) => (name === "triage" ? snapshot.members[0] : null),
+    memberForAgent: (name: string) => (name === "coordinator" ? snapshot.members[0] : null),
     sessionLaneKey: (target: string) => target,
     sessionStream: { subscribe: () => () => {}, getSnapshot: () => ({ turnActive: false }) },
     interruptSession: vi.fn(async () => {}),
@@ -262,7 +262,7 @@ async function openTerminalThroughDoor() {
 function renderLane(ui: NexusUi, params: Record<string, unknown>, chatBinding?: SurfaceRenderProps["chatBinding"]) {
   const Framed = makeFramedConversation(ui, Chat as never);
   return render(
-    <SurfaceFrame frameKey="lane-1" placement="rail" title="triage" policy={() => ({ placement: "rail", title: "triage", handlers: {} })}>
+    <SurfaceFrame frameKey="lane-1" placement="rail" title="coordinator" policy={() => ({ placement: "rail", title: "coordinator", handlers: {} })}>
       <Framed {...({ params, chatBinding, active: true, updateParams: () => {} } as unknown as SurfaceRenderProps)} />
     </SurfaceFrame>,
   );
@@ -272,11 +272,11 @@ describe("the lane in its frame", () => {
   afterEach(() => resetSurfaceHeadersForTest());
 
   it("opens terminal through confirmation dialog, keeps chat mounted, and returns via ← Chat, Esc, or Detach", async () => {
-    renderLane(fakeUi(), { mode: "session", target: "triage" });
+    renderLane(fakeUi(), { mode: "session", target: "coordinator" });
     const door = await screen.findByTestId("composer-monitor-door");
     door.focus();
     fireEvent.click(door);
-    const dialog = screen.getByRole("dialog", { name: "Open triage's terminal?" });
+    const dialog = screen.getByRole("dialog", { name: "Open coordinator's terminal?" });
     // Cancel closes the dialog and restores focus without opening the terminal.
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -284,10 +284,10 @@ describe("the lane in its frame", () => {
 
     // Opening with "Don't ask again" persists preference and mounts the terminal while keeping chat mounted.
     fireEvent.click(door);
-    const secondDialog = screen.getByRole("dialog", { name: "Open triage's terminal?" });
+    const secondDialog = screen.getByRole("dialog", { name: "Open coordinator's terminal?" });
     fireEvent.click(within(secondDialog).getByRole("checkbox", { name: /Don't ask again/i }));
     fireEvent.click(within(secondDialog).getByRole("button", { name: "Open terminal" }));
-    expect((await screen.findByTestId("terminal-pane-stub")).textContent).toBe('session:["http://gw","a_triage","s_triage"]');
+    expect((await screen.findByTestId("terminal-pane-stub")).textContent).toBe('session:["http://gw","a_coordinator","s_coordinator"]');
     expect(screen.getByTestId("chat-face").closest("[hidden]")).not.toBeNull();
     expect(screen.getAllByRole("button", { name: "Back to chat" }).length).toBeGreaterThanOrEqual(2);
     expect(screen.getByTestId("nexus-lane-terminal-clear")).toBeTruthy();
@@ -308,7 +308,7 @@ describe("the lane in its frame", () => {
   });
 
   it("does not return the Monitor to chat when Escape is pressed in a different pane", async () => {
-    renderLane(fakeUi(), { mode: "session", target: "triage" });
+    renderLane(fakeUi(), { mode: "session", target: "coordinator" });
     render(<button type="button">Another pane control</button>);
     await openTerminalThroughDoor();
     expect(await screen.findByTestId("terminal-pane-stub")).toBeTruthy();
@@ -320,50 +320,50 @@ describe("the lane in its frame", () => {
 
   it("pins an unlinked pane's Interrupt to the displayed Gateway, agent and session", async () => {
     const ui = fakeUi("busy");
-    renderLane(ui, { mode: "session", target: "triage" });
-    const more = await screen.findByRole("button", { name: "More for triage" });
-    expect(screen.queryByRole("button", { name: "Interrupt triage" })).toBeNull();
+    renderLane(ui, { mode: "session", target: "coordinator" });
+    const more = await screen.findByRole("button", { name: "More for coordinator" });
+    expect(screen.queryByRole("button", { name: "Interrupt coordinator" })).toBeNull();
     fireEvent.keyDown(more, { key: "ArrowDown" });
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Interrupt triage" }));
-    expect(ui.interruptSession).toHaveBeenCalledWith("triage", undefined, {
-      gatewayUrl: "http://gw", agentId: "a_triage", sessionId: "s_triage",
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Interrupt coordinator" }));
+    expect(ui.interruptSession).toHaveBeenCalledWith("coordinator", undefined, {
+      gatewayUrl: "http://gw", agentId: "a_coordinator", sessionId: "s_coordinator",
     });
   });
 
   it.each([
     [{ gatewayUrl: "http://gw" }, undefined],
-    [{ agentId: "a_triage" }, undefined],
+    [{ agentId: "a_coordinator" }, undefined],
     [{ me: "other" }, undefined],
-    [{ gatewayUrl: "http://gw", agentId: "a_triage", sessionId: "s_triage" },
-      { resolverId: "lens.nexus.conversation", target: { mode: "session", target: "triage", gatewayUrl: "http://other", agentId: "a_triage", sessionId: "s_triage" } }],
-    [{}, { resolverId: "lens.nexus.conversation", target: { mode: "session", target: "triage", agentId: "a_other" } }],
-    [{ gatewayUrl: "http://other", agentId: "a_triage", sessionId: "s_triage" }, undefined],
+    [{ gatewayUrl: "http://gw", agentId: "a_coordinator", sessionId: "s_coordinator" },
+      { resolverId: "lens.nexus.conversation", target: { mode: "session", target: "coordinator", gatewayUrl: "http://other", agentId: "a_coordinator", sessionId: "s_coordinator" } }],
+    [{}, { resolverId: "lens.nexus.conversation", target: { mode: "session", target: "coordinator", agentId: "a_other" } }],
+    [{ gatewayUrl: "http://other", agentId: "a_coordinator", sessionId: "s_coordinator" }, undefined],
     [{}, { resolverId: "lens.nexus.conversation", target: { mode: "session", gatewayUrl: "http://gw", agentId: "a_other", sessionId: "s_other" } }],
   ] as const)("refuses pane controls on incomplete or conflicting bindings %j", async (params, binding) => {
     const ui = fakeUi("busy");
-    renderLane(ui, { mode: "session", target: "triage", ...params }, binding);
+    renderLane(ui, { mode: "session", target: "coordinator", ...params }, binding);
     expect(ui.ctx.backend.invoke).not.toHaveBeenCalled();
-    expect(screen.queryByRole("button", { name: "Interrupt triage" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Interrupt coordinator" })).toBeNull();
     expect(screen.queryByTestId("composer-monitor-door")).toBeNull();
   });
 
   it("withholds controls when a failed roster read retains the previous Gateway's members", () => {
     const ui = fakeUi("busy");
     Object.assign(ui.store.getSnapshot().errors, { members: "read failed" });
-    renderLane(ui, { mode: "session", target: "triage" });
+    renderLane(ui, { mode: "session", target: "coordinator" });
     expect(ui.ctx.backend.invoke).not.toHaveBeenCalled();
-    expect(screen.queryByRole("button", { name: "Interrupt triage" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Interrupt coordinator" })).toBeNull();
   });
 
   it("shows waiting only for the exact lane's live, answerable question", async () => {
-    renderLane(fakeUi("busy"), { mode: "session", target: "triage" });
-    const endpoint = agentTerminalEndpoint("triage", { gatewayUrl: "http://gw", agentId: "a_triage", sessionId: "s_triage" });
+    renderLane(fakeUi("busy"), { mode: "session", target: "coordinator" });
+    const endpoint = agentTerminalEndpoint("coordinator", { gatewayUrl: "http://gw", agentId: "a_coordinator", sessionId: "s_coordinator" });
     const props: ComponentProps<typeof LaneQuestionStatus> = {
       endpointId: endpoint.endpointId,
       question: {
         id: "ask_1", type: "lens.ask_user", ownerKey: "lane-test", rowId: "question", mode: "interactive",
-        host: { ownerLabel: "triage" }, payload: {
-          agentName: "triage", resolution: null,
+        host: { ownerLabel: "coordinator" }, payload: {
+          agentName: "coordinator", resolution: null,
           set: { mode: "interactive", setId: "ask_1", expiresAt: null, questions: [] },
         },
       },
@@ -378,7 +378,7 @@ describe("the lane in its frame", () => {
 
   it("follows the attached session's explicit delivery hold and clear notices", async () => {
     const { createNexusTerminalProvider } = await import("./terminalProvider");
-    const endpoint = agentTerminalEndpoint("triage", { gatewayUrl: "http://gw", agentId: "a_triage", sessionId: "s_triage" });
+    const endpoint = agentTerminalEndpoint("coordinator", { gatewayUrl: "http://gw", agentId: "a_coordinator", sessionId: "s_coordinator" });
     const notice = "\x1b]0;Nexus: bus message waiting: pausing while you type\x07\x1b]9;Nexus: bus message waiting: pausing while you type\x07";
     let emit!: (event: unknown) => void;
     const provider = createNexusTerminalProvider({
@@ -388,7 +388,7 @@ describe("the lane in its frame", () => {
       }) },
       events: { on: (_stream, handler) => { emit = handler; return () => {}; } },
     } as Parameters<typeof createNexusTerminalProvider>[0]);
-    renderLane(fakeUi("busy"), { mode: "session", target: "triage" });
+    renderLane(fakeUi("busy"), { mode: "session", target: "coordinator" });
     const connection = await act(() => provider.connect(endpoint));
     expect(await screen.findByRole("img", { name: /^held/ })).toBeTruthy();
     const title = (text: string, attachId = "bound") => act(() => emit({ attachId, seq: 1, kind: "output", chunk: btoa(text) }));
@@ -405,7 +405,7 @@ describe("the lane in its frame", () => {
   });
 
   it("offers no terminal for an agent that is not headed", async () => {
-    renderLane(fakeUi("online", "acp"), { mode: "session", target: "triage" });
+    renderLane(fakeUi("online", "acp"), { mode: "session", target: "coordinator" });
     await screen.findByRole("img", { name: /^idle/ });
     expect(screen.queryByTestId("composer-monitor-door")).toBeNull();
   });
@@ -434,7 +434,7 @@ it("keeps the selected terminal and can flip back to it during a proved Gateway 
   const listeners = new Set<() => void>();
   ui.store.getSnapshot = () => snapshot;
   ui.store.subscribe = listener => { listeners.add(listener); return () => listeners.delete(listener); };
-  renderLane(ui, {mode:"session", target:"triage", gatewayUrl:"http://gw", agentId:"a_triage", sessionId:"s_triage"});
+  renderLane(ui, {mode:"session", target:"coordinator", gatewayUrl:"http://gw", agentId:"a_coordinator", sessionId:"s_coordinator"});
   await openTerminalThroughDoor();
   const terminal = await screen.findByTestId("terminal-pane-stub");
   act(() => {
@@ -442,7 +442,7 @@ it("keeps the selected terminal and can flip back to it during a proved Gateway 
     for (const listener of listeners) listener();
   });
   expect(screen.queryByTestId("terminal-pane-stub")).toBe(terminal);
-  expect(screen.queryByRole("button", {name:"Interrupt triage"})).toBeNull();
+  expect(screen.queryByRole("button", {name:"Interrupt coordinator"})).toBeNull();
   fireEvent.click(screen.getAllByRole("button", { name: "Back to chat" })[0]!);
   expect(screen.queryByTestId("terminal-pane-stub")).toBeNull();
   await openTerminalThroughDoor();
@@ -459,9 +459,9 @@ it.each(["source", "viewer", "session"])("retires a held terminal on %s replacem
   const listeners = new Set<() => void>();
   ui.store.getSnapshot = () => snapshot;
   ui.store.subscribe = listener => {listeners.add(listener); return () => listeners.delete(listener);};
-  const params = {mode:"session", target:"triage", gatewayUrl:"http://gw", agentId:"a_triage", sessionId:"s_triage"};
+  const params = {mode:"session", target:"coordinator", gatewayUrl:"http://gw", agentId:"a_coordinator", sessionId:"s_coordinator"};
   const Framed = makeFramedConversation(ui, Chat as never);
-  const pane = (values: typeof params) => <SurfaceFrame frameKey="held-lane" placement="rail" title="triage" policy={() => ({placement:"rail",title:"triage",handlers:{}})}>
+  const pane = (values: typeof params) => <SurfaceFrame frameKey="held-lane" placement="rail" title="coordinator" policy={() => ({placement:"rail",title:"coordinator",handlers:{}})}>
     <Framed {...({params:values,active:true,updateParams:()=>{}} as unknown as SurfaceRenderProps)} />
   </SurfaceFrame>;
   const view = render(pane(params));
@@ -488,21 +488,21 @@ it.each(["source", "viewer", "session"])("retires a held terminal on %s replacem
 
 it("revokes an open terminal confirmation when its lane is retargeted, and never opens the new lane's terminal", async () => {
   const ui = fakeUi();
-  const params = {mode:"session", target:"triage", gatewayUrl:"http://gw", agentId:"a_triage", sessionId:"s_triage"};
+  const params = {mode:"session", target:"coordinator", gatewayUrl:"http://gw", agentId:"a_coordinator", sessionId:"s_coordinator"};
   const Framed = makeFramedConversation(ui, Chat as never);
-  const pane = (values: typeof params) => <SurfaceFrame frameKey="confirm-lane" placement="rail" title="triage" policy={() => ({placement:"rail",title:"triage",handlers:{}})}>
+  const pane = (values: typeof params) => <SurfaceFrame frameKey="confirm-lane" placement="rail" title="coordinator" policy={() => ({placement:"rail",title:"coordinator",handlers:{}})}>
     <Framed {...({params:values,active:true,updateParams:()=>{}} as unknown as SurfaceRenderProps)} />
   </SurfaceFrame>;
   const view = render(pane(params));
   fireEvent.click(await screen.findByTestId("composer-monitor-door"));
-  expect(screen.getByRole("dialog", { name: "Open triage's terminal?" })).toBeTruthy();
+  expect(screen.getByRole("dialog", { name: "Open coordinator's terminal?" })).toBeTruthy();
   // The lane moves to another session while the confirmation is open.
   view.rerender(pane({...params, sessionId:"s_replaced"}));
-  expect(screen.queryByRole("dialog", { name: "Open triage's terminal?" })).toBeNull();
+  expect(screen.queryByRole("dialog", { name: "Open coordinator's terminal?" })).toBeNull();
   expect(screen.queryByTestId("terminal-pane-stub")).toBeNull();
   // Back on the original labels, the old confirmation does not come back or attach.
   view.rerender(pane(params));
-  expect(screen.queryByRole("dialog", { name: "Open triage's terminal?" })).toBeNull();
+  expect(screen.queryByRole("dialog", { name: "Open coordinator's terminal?" })).toBeNull();
   expect(screen.queryByTestId("terminal-pane-stub")).toBeNull();
 });
 
@@ -515,7 +515,7 @@ it("keeps an authenticated daemon terminal when stale-PID Gateway status clears 
   const listeners = new Set<() => void>();
   ui.store.getSnapshot = () => snapshot;
   ui.store.subscribe = listener => {listeners.add(listener); return () => listeners.delete(listener);};
-  renderLane(ui, {mode:"session",target:"triage",gatewayUrl:"http://gw",agentId:"a_triage",sessionId:"s_triage"});
+  renderLane(ui, {mode:"session",target:"coordinator",gatewayUrl:"http://gw",agentId:"a_coordinator",sessionId:"s_coordinator"});
   await openTerminalThroughDoor();
   const terminal = await screen.findByTestId("terminal-pane-stub");
   act(() => {
@@ -524,7 +524,7 @@ it("keeps an authenticated daemon terminal when stale-PID Gateway status clears 
     for (const listener of listeners) listener();
   });
   expect(screen.queryByTestId("terminal-pane-stub")).toBe(terminal);
-  expect(screen.queryByRole("button", {name:"Interrupt triage"})).toBeNull();
+  expect(screen.queryByRole("button", {name:"Interrupt coordinator"})).toBeNull();
   await act(async () => { viewer = "proved viewer"; snapshot = online; for (const listener of listeners) listener(); });
   expect(screen.queryByTestId("terminal-pane-stub")).toBe(terminal);
 });
@@ -534,7 +534,7 @@ it.each(["legacy pair, same source", "different offline source"])("review %s", a
   const ui=fakeUi(); const initial=ui.store.getSnapshot(); let snap=initial; const listeners=new Set<()=>void>();
   ui.store.getSnapshot=()=>snap; ui.store.subscribe=f=>{listeners.add(f);return ()=>listeners.delete(f)};
   let viewer:string|null="viewer A"; Object.defineProperty(ui.store,"cacheAuthority",{get:()=>viewer});
-  renderLane(ui,{mode:"session",target:"triage",agentId:"a_triage",sessionId:"s_triage",...(scenario==="different offline source"?{gatewayUrl:"http://gw"}:{})});
+  renderLane(ui,{mode:"session",target:"coordinator",agentId:"a_coordinator",sessionId:"s_coordinator",...(scenario==="different offline source"?{gatewayUrl:"http://gw"}:{})});
   await openTerminalThroughDoor();
   const old=await screen.findByTestId("terminal-pane-stub");
   act(()=>{viewer=null;snap={...initial,members:[],status:{configured:false,connected:false,offlineGatewayUrl:scenario==="different offline source"?"http://gw-b":"http://gw"}};for(const fn of listeners) fn()});
@@ -558,7 +558,7 @@ it.each(["fresh capability", "explicit reselect"])("same-name session replacemen
     return {runtimes:[runtime({runtimeId:session, ...(session === "s_new" && scenario === "fresh capability"
       ? {transport:"acp", capabilities:["prompt","observe"]} : {})})]};
   }) as typeof ui.ctx.backend.invoke);
-  renderLane(ui, {mode:"session",target:"triage"});
+  renderLane(ui, {mode:"session",target:"coordinator"});
   await openTerminalThroughDoor();
   expect(await screen.findByTestId("terminal-pane-stub")).toBeTruthy();
   const publish = (s: typeof initial) => { snap=s; for (const fn of listeners) fn(); };
@@ -587,7 +587,7 @@ it("keeps approval settings out of the header", () => {
     face: "chat" as const,
     setFace: () => {},
     onInterrupt: () => {},
-    avatarSeed: "triage",
+    avatarSeed: "coordinator",
   };
   expect(buildLaneHeader(base).items.some(item => item.id === "auto-approve")).toBe(false);
 });
@@ -598,13 +598,13 @@ it("exposes Restart/Stop/Resume/Kill in chat header overflow only for authorized
   const onResume = vi.fn();
   const onKill = vi.fn();
   const base = {
-    member: member({ name: "Bravo", agent: "codex" }),
+    member: member({ name: "Implementer", agent: "codex" }),
     runtime: runtime(),
     turnActive: false,
     face: "chat" as const,
     setFace: () => {},
     onInterrupt: () => {},
-    avatarSeed: "bravo",
+    avatarSeed: "implementer",
   };
 
   // Unauthorized / non-operator (no lifecycleActions): never offered.

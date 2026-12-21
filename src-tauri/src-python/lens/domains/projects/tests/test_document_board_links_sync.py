@@ -1,4 +1,4 @@
-"""T-1454 regression tests: sync action_item_document_add/remove to board_links documented_by."""
+"""regression tests: sync action_item_document_add/remove to board_links documented_by."""
 from __future__ import annotations
 
 import asyncio
@@ -25,7 +25,7 @@ from lens.schemas import (
     ActionItemDocumentAddArgs,
     ActionItemDocumentRemoveArgs,
 )
-from lens.stores.board_schema import ensure_board_v2_schema
+from lens.stores.board_schema import ensure_board_schema
 
 
 class _FakeHandle:
@@ -81,7 +81,7 @@ def test_action_item_document_add_and_remove_sync_to_board_links_and_item_get(en
                 kind="file",
                 target=str(plan_file),
                 label="Implementation plan",
-                created_by="kernel",
+                created_by="engineer",
             ),
             _FakeHandle(),
         )
@@ -93,7 +93,7 @@ def test_action_item_document_add_and_remove_sync_to_board_links_and_item_get(en
                 kind="url",
                 target="https://example.com/rca",
                 label="RCA link",
-                created_by="kernel",
+                created_by="engineer",
             ),
             _FakeHandle(),
         )
@@ -138,7 +138,7 @@ def test_action_item_document_add_and_remove_sync_to_board_links_and_item_get(en
                 kind="file",
                 target=str(plan_file),
                 label="Implementation plan v2",
-                created_by="kernel",
+                created_by="engineer",
             ),
             _FakeHandle(),
         )
@@ -193,7 +193,7 @@ def test_deleting_ticket_prunes_mirrored_document_links_and_startup_backfills_le
         row = conn.execute("SELECT state FROM board_links WHERE id = ?", (doc.id,)).fetchone()
         assert row is not None and row[0] == "pruned"
 
-    # Simulate an already-v2 DB containing an unmirrored action_item_documents row before T-1454.
+    # Simulate an already-revision 2 DB containing an unmirrored action_item_documents row before.
     ticket2 = _create_ticket("Legacy unmirrored doc")
     legacy_path = env["home"] / "legacy.md"
     legacy_path.write_text("# Legacy\n", encoding="utf-8")
@@ -202,13 +202,13 @@ def test_deleting_ticket_prunes_mirrored_document_links_and_startup_backfills_le
         conn.execute(
             """
             INSERT INTO action_item_documents (id, item_id, kind, target, label, created_at, created_by)
-            VALUES ('doc_legacy123456', ?, 'file', ?, 'Legacy doc', ?, 'kernel')
+            VALUES ('doc_legacy123456', ?, 'file', ?, 'Legacy doc', ?, 'engineer')
             """,
             (ticket2.id, str(legacy_path), now),
         )
         conn.execute("DELETE FROM board_meta WHERE key = 'board_v2_doc_links_synced'")
         conn.commit()
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
 
     fetched2 = _get_item_lens(ticket2.id)
     assert fetched2 is not None

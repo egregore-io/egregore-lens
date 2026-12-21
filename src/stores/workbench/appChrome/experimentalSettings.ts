@@ -7,7 +7,7 @@ export type ExperimentalSettings = {
   // ignore both). Vim needs both on.
   editorPreview: boolean;
   editorVim: boolean;
-  // T-1561 rollback switch: off, Mock-ups reads no design-run.json and every board file opens in
+  // rollback switch: off, Mock-ups reads no design-run.json and every board file opens in
   // ordinary file review. Manifests, revisions, threads and approval evidence stay on disk.
   designRuns: boolean;
 };

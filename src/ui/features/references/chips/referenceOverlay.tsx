@@ -1,4 +1,4 @@
-// The reference overlay (Owner 2026-11-25: "Modal overlay" for some
+// The reference overlay ("Modal overlay" for some
 // entities; "tasks are good"). Clicking a ticket, decision or Nexus message
 // reference anywhere (a chat, a channel, a lane, a description, a comment,
 // the inbox) opens it over the window, never in a split of the surface it
@@ -9,7 +9,7 @@
 // - a message with a few messages before and after it and "Go to
 //   conversation" (kind: "reference-overlay").
 // All modals render through the single centralized OverlayHost + escapeCoordinator
-// (T-639 Step 6: zero separate createPortal or ReferenceOverlayRoot).
+// (Step 6: zero separate createPortal or ReferenceOverlayRoot).
 import { loadPeekCardsModule } from "./peekCardsLoader";
 import { AgentLaneOpened, ReferenceRailAvailable } from "@/ui/features/references/ReferenceScope";
 import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
@@ -289,7 +289,7 @@ export function ReferenceOverlayModal({
 }
 
 /**
- * Ticket overlay opener state machine (T-510):
+ * Ticket overlay opener state machine:
  *
  * States:
  *   - `opening`    : waiting on lookup for `alias` (either outer chat click

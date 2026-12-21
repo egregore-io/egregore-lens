@@ -23,13 +23,13 @@ vi.mock("@/stores/userActions", () => ({
 
 const GATEWAY = "http://127.0.0.1:4100";
 const PHONE_REANCHOR_LANE: NexusSessionLaneAuthority = {
-  agentId: "a_s_0123456777b3191ca1fbe08d84b9d3eb",
-  sessionId: "s_012345670fe458c16a759e6e76591338",
+  agentId: "a_s_2222222200025865b5f9a91c2944b4f4",
+  sessionId: "s_01234567000362983e6b3eff47989095",
   gatewayUrl: GATEWAY,
 };
 const CODEX_LANE: NexusSessionLaneAuthority = {
-  agentId: "a_s_01234567df76a4f5cc73f44fdd220519",
-  sessionId: "s_012345670bf7d4719ce6f1f28175c574",
+  agentId: "a_s_1111111100899fc3988d980b1b0cf77a",
+  sessionId: "s_33333333008a61e1913ff19e8344b177",
   gatewayUrl: GATEWAY,
 };
 
@@ -92,8 +92,8 @@ function makeHarness(options: {
           connected: true,
           gatewayUrl: GATEWAY,
           recordingMode: "gateway",
-          operator: "Owner",
-          me: "Owner",
+          operator: "Supervisor",
+          me: "Supervisor",
           writeAuthenticated: true,
         };
       case "members":
@@ -187,7 +187,7 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
       const twoHoursEarlier = baseTs - 2 * 60 * 60 * 1000; // ~09:00Z
       const totalSaved = SESSION_STREAM_ROW_LIMIT;
 
-      // Build 300 saved PACT rows (11:00Z..11:25Z) including nexus-occurrence:v1:* text & bus:m_* user_input.
+      // Build 300 saved PACT rows (11:00Z..11:25Z) including nexus-occurrence:revision 1:* text & bus:m_* user_input.
       const savedRows: NexusStreamRow[] = [];
       for (let i = 1; i <= totalSaved; i += 1) {
         const ts = baseTs + i * 5000;
@@ -203,7 +203,7 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
                 },
               },
               ts,
-              "file-triage",
+              "file-planner",
             ),
           );
         } else if (i === 3) {
@@ -218,7 +218,7 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
                 },
               },
               ts,
-              "file-triage",
+              "file-planner",
             ),
           );
         } else if (i === totalSaved) {
@@ -233,7 +233,7 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
                 },
               },
               ts,
-              "file-triage",
+              "file-planner",
             ),
           );
         } else {
@@ -242,7 +242,7 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
               i,
               { kind: "text", data: { itemId: `item-${i}`, text: `Saved ${i}` } },
               ts,
-              "file-triage",
+              "file-planner",
             ),
           );
         }
@@ -250,7 +250,7 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
 
       const transcriptCalls: Array<Record<string, unknown>> = [];
       const { ui } = makeHarness({
-        agentName: "triage",
+        agentName: "planner",
         lane: PHONE_REANCHOR_LANE,
         onTranscript: (args) => {
           transcriptCalls.push(args);
@@ -262,12 +262,12 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
                   totalSaved + 1,
                   { kind: "text", data: { itemId: "item-new-301", text: "New delta 301" } },
                   baseTs + (totalSaved + 1) * 5000,
-                  "file-triage",
+                  "file-planner",
                 ),
               ],
               has_before: true,
               has_after: false,
-              head: { root_id: "file-triage", revision: totalSaved + 1 },
+              head: { root_id: "file-planner", revision: totalSaved + 1 },
               cursors: { after: { row_id: `opaque-a${totalSaved + 1}`, seq: totalSaved + 1 } },
             };
           }
@@ -276,7 +276,7 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
             events: savedRows.slice(-40),
             has_before: true,
             has_after: false,
-            head: { root_id: "file-triage", revision: totalSaved },
+            head: { root_id: "file-planner", revision: totalSaved },
             cursors: {
               before: { row_id: `opaque-b${totalSaved - 39}`, seq: totalSaved - 39 },
               after: { row_id: `opaque-a${totalSaved}`, seq: totalSaved },
@@ -300,8 +300,8 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
         }),
       });
       await ui.store.refresh();
-      const key = ui.sessionLaneKey("triage", PHONE_REANCHOR_LANE);
-      const release = ui.retainSessionObserver("triage", PHONE_REANCHOR_LANE.sessionId, PHONE_REANCHOR_LANE);
+      const key = ui.sessionLaneKey("planner", PHONE_REANCHOR_LANE);
+      const release = ui.retainSessionObserver("planner", PHONE_REANCHOR_LANE.sessionId, PHONE_REANCHOR_LANE);
       try {
         ui.sessionStream.bindRuntimeSession(key, PHONE_REANCHOR_LANE.sessionId);
         // Step A: Seed 296 saved PACT rows + 4 live copies (at the 300-row cap),
@@ -334,9 +334,9 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
             {
               id: "live-orphan-0932",
               occurrenceId: "live-orphan-0932",
-              messageId: "lens:nexus:triage:mxu7y3b6:qx83buhh",
+              messageId: "lens:nexus:planner:mxu7y3b6:qx83buhh",
               role: "operator",
-              text: "Owner 09:32Z message",
+              text: "Supervisor 09:32Z message",
               when: twoHoursEarlier,
               settled: true,
             },
@@ -361,7 +361,7 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
             hasAfter: false,
             beforeCursor: { rowId: "opaque-b1", seq: 1 },
             afterCursor: { rowId: `opaque-a${totalSaved}`, seq: totalSaved },
-            headRootId: "file-triage",
+            headRootId: "file-planner",
             headRevision: totalSaved,
           },
         );
@@ -388,14 +388,14 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
         expect(snapAfterTrim.rows.has("live-orphan-0932")).toBe(false);
         expect(snapAfterTrim.beforeCursorSynthetic).toBe(true);
 
-        // Live nexus-occurrence:v1:live-dup-reply must collapse with its PACT twin (count === 1, zero duplicate!).
-        const projected = ui.sessionConversationRows("triage", "Owner", PHONE_REANCHOR_LANE);
+        // Live nexus-occurrence:revision 1:live-dup-reply must collapse with its PACT twin (count === 1, zero duplicate!).
+        const projected = ui.sessionConversationRows("planner", "Supervisor", PHONE_REANCHOR_LANE);
         expect(projected.filter((r) => r.body === "bq never wedge")).toHaveLength(1);
 
         // Next live refresh on active (non-cached-only) lane must use warm incremental direction="after"
         // (NO clean_reanchor_forced loop, NO wiping 299 rows down to 40!).
         const rowsBeforeDelta = snapAfterTrim.rows.size;
-        await ui.refreshSessionDelta("triage", PHONE_REANCHOR_LANE);
+        await ui.refreshSessionDelta("planner", PHONE_REANCHOR_LANE);
         expect(transcriptCalls).toHaveLength(1);
         expect(transcriptCalls[0]).toMatchObject({
           direction: "after",
@@ -417,7 +417,7 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
             rowSource: "pact",
             when: baseTs + 10_000,
             body: "11:00:10 reply",
-            author: "triage",
+            author: "planner",
             authorKind: "claude",
             mine: false,
             order: { kind: "pact", rev: 100, ordinal: 0 },
@@ -427,7 +427,7 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
             rowSource: "pact",
             when: baseTs + 120_000,
             body: "11:02:00 reply",
-            author: "triage",
+            author: "planner",
             authorKind: "claude",
             mine: false,
             order: { kind: "pact", rev: 101, ordinal: 0 },
@@ -436,8 +436,8 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
             key: "old-user",
             rowSource: "live",
             when: twoHoursEarlier,
-            body: "Owner 09:32Z message",
-            author: "Owner",
+            body: "Supervisor 09:32Z message",
+            author: "Supervisor",
             authorKind: "human",
             mine: true,
             order: {
@@ -467,7 +467,7 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
           1 + i,
           { kind: "text", data: { itemId: `old-${1 + i}`, text: `Older ${1 + i}` } },
           baseTs + (1 + i) * 1000,
-          "file-timber",
+          "file-drafter",
         ),
       );
       const newestTail = Array.from({ length: 40 }, (_, i) =>
@@ -475,14 +475,14 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
           501 + i,
           { kind: "text", data: { itemId: `tail-${501 + i}`, text: `Tail ${501 + i}` } },
           baseTs + (501 + i) * 1000,
-          "file-timber",
+          "file-drafter",
         ),
       );
 
       let resolveObserve!: (value: unknown) => void;
       let transcriptCalls = 0;
       const { ui, emit } = makeHarness({
-        agentName: "Timber",
+        agentName: "Drafter",
         lane: CODEX_LANE,
         harnessKind: "codex",
         onTranscript: () => {
@@ -492,7 +492,7 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
             events: newestTail,
             has_before: true,
             has_after: false,
-            head: { root_id: "file-timber", revision: 540 },
+            head: { root_id: "file-drafter", revision: 540 },
             cursors: {
               before: { row_id: "opaque-b501", seq: 501 },
               after: { row_id: "opaque-a540", seq: 540 },
@@ -505,8 +505,8 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
           }),
       });
       await ui.store.refresh();
-      const key = ui.sessionLaneKey("Timber", CODEX_LANE);
-      const release = ui.retainSessionObserver("Timber", CODEX_LANE.sessionId, CODEX_LANE);
+      const key = ui.sessionLaneKey("Drafter", CODEX_LANE);
+      const release = ui.retainSessionObserver("Drafter", CODEX_LANE.sessionId, CODEX_LANE);
       try {
         ui.sessionStream.bindRuntimeSession(key, CODEX_LANE.sessionId);
         // Simulate scrolled-up window where prependPage set hasAfter=true.
@@ -517,14 +517,14 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
           hasAfter: true,
           beforeCursor: { rowId: "opaque-b1", seq: 1 },
           afterCursor: { rowId: "opaque-a40", seq: 40 },
-          headRootId: "file-timber",
+          headRootId: "file-drafter",
           headRevision: 540,
         });
 
         // Background transcript_updated push arrives while hasAfter=true:
         // must NOT trigger hydrateLatestSessionPage or wipe olderPage!
         emit("nexus.session_stream", {
-          session: "Timber",
+          session: "Drafter",
           agentId: CODEX_LANE.agentId,
           runtimeSessionId: CODEX_LANE.sessionId,
           op: "transcript_updated",
@@ -554,14 +554,14 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
           hasAfter: false,
           beforeCursor: { rowId: "opaque-b501", seq: 501 },
           afterCursor: { rowId: "opaque-a540", seq: 540 },
-          headRootId: "file-timber",
+          headRootId: "file-drafter",
           headRevision: 540,
         });
         const snapshotsSeen: number[] = [];
         const unsub = ui.sessionStream.subscribe(() => {
           snapshotsSeen.push(ui.sessionStream.getSnapshot(key).rows.size);
         });
-        const refreshPromise = ui.refreshSessionDelta("Timber", CODEX_LANE);
+        const refreshPromise = ui.refreshSessionDelta("Drafter", CODEX_LANE);
         // Let pact.then microtasks flush while observe is still pending.
         await new Promise((r) => setTimeout(r, 10));
         // Zero early-paint wipe while observe is still in flight!
@@ -594,7 +594,7 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
         overrides: Partial<NonNullable<LensChatViewModel["pagination"]>>,
       ): LensChatViewModel =>
         ({
-          chatId: "timber-codex",
+          chatId: "drafter-codex",
           sessionId: CODEX_LANE.sessionId,
           messages: [
             {
@@ -644,7 +644,7 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
     const baseTs = 1_797_681_700_000;
     // Build 85 live observe_tail rows:
     // - live[0..72]: older live rows predating the 40-record PACT window
-    // - live[73]: nexus-occurrence:v1:987b665e (started early in live, settled AFTER idx 76..83 in PACT!)
+    // - live[73]: nexus-occurrence:revision 1:987b665e (started early in live, settled AFTER idx 76..83 in PACT!)
     // - live[74..75]: older live rows right before idx 76
     // - live[76..83]: matched in PACT at savedRows[0..7]
     // - live[84]: matched in PACT at savedRows[9] (after live[73] at savedRows[8])
@@ -707,15 +707,15 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
 
     // PACT tail window covers live[76..83], THEN late-completed tool live[73], THEN live[84].
     const pactTail: NexusStreamRow[] = [
-      savedHookRow(100, { kind: "text", data: { itemId: "acp_msg_db40581a", text: "Reply 76" } }, baseTs + 76_000, "file-timber"),
-      savedHookRow(101, { kind: "user_input", data: { messageId: "bus:m_3d4ab5b7", text: "Prompt 77" } }, baseTs + 77_000, "file-timber"),
+      savedHookRow(100, { kind: "text", data: { itemId: "acp_msg_db40581a", text: "Reply 76" } }, baseTs + 76_000, "file-drafter"),
+      savedHookRow(101, { kind: "user_input", data: { messageId: "bus:m_3d4ab5b7", text: "Prompt 77" } }, baseTs + 77_000, "file-drafter"),
       ...Array.from({ length: 6 }, (_, offset) => {
         const idx = 78 + offset;
         return savedHookRow(
           102 + offset,
           { kind: "text", data: { occurrenceId: `nexus-occurrence:v1:tail-${idx}`, text: `Tail text ${idx}` } },
           baseTs + idx * 1000,
-          "file-timber",
+          "file-drafter",
         );
       }),
       // Late-completed tool call from live[73] lands AFTER idx 83 in PACT!
@@ -723,19 +723,19 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
         108,
         { kind: "tool_call", data: { id: "call_987b665e", tool: "shell", status: "done", input: "git status", content: "ok" } },
         baseTs + 83_500,
-        "file-timber",
+        "file-drafter",
         "nexus-occurrence:v1:987b665e",
       ),
       savedHookRow(
         109,
         { kind: "text", data: { occurrenceId: "nexus-occurrence:v1:tail-84", text: "Tail text 84" } },
         baseTs + 84_000,
-        "file-timber",
+        "file-drafter",
       ),
     ];
 
     const { ui } = makeHarness({
-      agentName: "Timber",
+      agentName: "Drafter",
       lane: CODEX_LANE,
       harnessKind: "codex",
       onTranscript: () => ({
@@ -743,7 +743,7 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
         events: pactTail,
         has_before: true,
         has_after: false,
-        head: { root_id: "file-timber", revision: 109 },
+        head: { root_id: "file-drafter", revision: 109 },
         cursors: {
           before: { row_id: "opaque-b100", seq: 100 },
           after: { row_id: "opaque-a109", seq: 109 },
@@ -752,13 +752,13 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
       onObserveTail: () => ({ events: liveEvents, live: true, turnActive: false }),
     });
     await ui.store.refresh();
-    const key = ui.sessionLaneKey("Timber", CODEX_LANE);
-    const release = ui.retainSessionObserver("Timber", CODEX_LANE.sessionId, CODEX_LANE);
+    const key = ui.sessionLaneKey("Drafter", CODEX_LANE);
+    const release = ui.retainSessionObserver("Drafter", CODEX_LANE.sessionId, CODEX_LANE);
     try {
       ui.sessionStream.bindRuntimeSession(key, CODEX_LANE.sessionId);
       // Phase 1: observe_tail arrives first on cold/reattach pane.
       ui.sessionStream.seed(key, liveEvents, false, 0);
-      const beforePact = ui.sessionConversationRows("Timber", "Owner", CODEX_LANE);
+      const beforePact = ui.sessionConversationRows("Drafter", "Supervisor", CODEX_LANE);
       const auditor = new SessionOrderAuditor();
       auditor.observe(beforePact, { session: CODEX_LANE.sessionId, viewerId: "main", harness: "codex" });
       const idx76Before = beforePact.findIndex((r) => r.body === "Reply 76");
@@ -772,11 +772,11 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
         hasAfter: false,
         beforeCursor: { rowId: "opaque-b100", seq: 100 },
         afterCursor: { rowId: "opaque-a109", seq: 109 },
-        headRootId: "file-timber",
+        headRootId: "file-drafter",
         headRevision: 109,
         liveRowIds: liveEvents.map((r) => r.id!),
       });
-      const afterPact = ui.sessionConversationRows("Timber", "Owner", CODEX_LANE);
+      const afterPact = ui.sessionConversationRows("Drafter", "Supervisor", CODEX_LANE);
       const idx76After = afterPact.findIndex((r) => r.body === "Reply 76");
       const idx77After = afterPact.findIndex((r) => r.body === "Prompt 77");
       const idx0After = afterPact.findIndex((r) => r.body === "Older live 0");
@@ -788,7 +788,7 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
       expect(idx72After).toBe(72);
       expect(idx76After).toBeGreaterThan(idx72After);
       expect(idx77After).toBe(idx76After + 1);
-      // Zero duplicate nexus-occurrence:v1:* rows after PACT settle.
+      // Zero duplicate nexus-occurrence:revision 1:* rows after PACT settle.
       expect(afterPact.filter((r) => r.body === "Tail text 78")).toHaveLength(1);
       expect(afterPact.filter((r) => r.body === "Tail text 84")).toHaveLength(1);
     } finally {
@@ -802,15 +802,15 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
     try {
       const baseTs = 1_797_679_000_000;
       const page1 = Array.from({ length: 40 }, (_, i) =>
-        savedHookRow(1 + i, { kind: "text", data: { itemId: `p1-${1 + i}`, text: `Earlier ${1 + i}` } }, baseTs + (1 + i) * 1000, "file-triage"),
+        savedHookRow(1 + i, { kind: "text", data: { itemId: `p1-${1 + i}`, text: `Earlier ${1 + i}` } }, baseTs + (1 + i) * 1000, "file-planner"),
       );
       const page2 = Array.from({ length: 40 }, (_, i) =>
-        savedHookRow(41 + i, { kind: "text", data: { itemId: `p2-${41 + i}`, text: `Tail ${41 + i}` } }, baseTs + (41 + i) * 1000, "file-triage"),
+        savedHookRow(41 + i, { kind: "text", data: { itemId: `p2-${41 + i}`, text: `Tail ${41 + i}` } }, baseTs + (41 + i) * 1000, "file-planner"),
       );
 
       const calls: Array<Record<string, unknown>> = [];
       const { ui } = makeHarness({
-        agentName: "triage",
+        agentName: "planner",
         lane: PHONE_REANCHOR_LANE,
         onTranscript: (args) => {
           calls.push(args);
@@ -825,7 +825,7 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
               events: page1,
               has_before: false,
               has_after: true,
-              head: { root_id: "file-triage", revision: 80 },
+              head: { root_id: "file-planner", revision: 80 },
               cursors: {
                 before: { row_id: "fresh-cursor-1", seq: 1 },
                 after: { row_id: "fresh-after-40", seq: 40 },
@@ -837,7 +837,7 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
             events: page2,
             has_before: true,
             has_after: false,
-            head: { root_id: "file-triage", revision: 80 },
+            head: { root_id: "file-planner", revision: 80 },
             cursors: {
               before: { row_id: "fresh-cursor-41", seq: 41 },
               after: { row_id: "fresh-after-80", seq: 80 },
@@ -846,8 +846,8 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
         },
       });
       await ui.store.refresh();
-      const key = ui.sessionLaneKey("triage", PHONE_REANCHOR_LANE);
-      const release = ui.retainSessionObserver("triage", PHONE_REANCHOR_LANE.sessionId, PHONE_REANCHOR_LANE);
+      const key = ui.sessionLaneKey("planner", PHONE_REANCHOR_LANE);
+      const release = ui.retainSessionObserver("planner", PHONE_REANCHOR_LANE.sessionId, PHONE_REANCHOR_LANE);
       const publishedErrors: Array<string | null> = [];
       const unsubErr = ui.subscribeSessionHistory(key, (detail) => publishedErrors.push(detail));
       try {
@@ -859,13 +859,13 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
           hasAfter: false,
           beforeCursor: { rowId: "expired-cursor-41", seq: 41 },
           afterCursor: { rowId: "fresh-after-80", seq: 80 },
-          headRootId: "file-triage",
+          headRootId: "file-planner",
           headRevision: 80,
         });
 
         // One loadEarlierSessionPage hits HTTP 400 invalid_cursor -> logs warn -> rebases ->
         // retries once with fresh-cursor-41 -> loads page1 cleanly with ZERO user error!
-        await ui.loadEarlierSessionPage("triage", PHONE_REANCHOR_LANE);
+        await ui.loadEarlierSessionPage("planner", PHONE_REANCHOR_LANE);
         expect(calls.map((c) => c.anchorRowId ?? "syncLatest")).toEqual([
           "expired-cursor-41",
           "syncLatest",
@@ -885,11 +885,11 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
         // Banner sanitizer never leaks raw GatewayError (HTTP 400: invalid_cursor).
         expect(
           formatLoadErrorBanner(
-            "Could not load history for triage",
+            "Could not load history for planner",
             "Gateway saved history unavailable: GatewayError (HTTP 400: invalid_cursor)",
           ),
         ).toEqual({
-          message: "Could not load history for triage",
+          message: "Could not load history for planner",
           detail: "Saved history could not be loaded right now.",
         });
 
@@ -946,7 +946,7 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
     );
 
     const { ui } = makeHarness({
-      agentName: "triage",
+      agentName: "planner",
       lane: PHONE_REANCHOR_LANE,
       onTranscript: (args) => {
         if (args.direction === "after") {
@@ -987,8 +987,8 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
       onObserveTail: () => ({ events: [liveRow21], live: true, turnActive: false }),
     });
     await ui.store.refresh();
-    const key = ui.sessionLaneKey("triage", PHONE_REANCHOR_LANE);
-    const release = ui.retainSessionObserver("triage", PHONE_REANCHOR_LANE.sessionId, PHONE_REANCHOR_LANE);
+    const key = ui.sessionLaneKey("planner", PHONE_REANCHOR_LANE);
+    const release = ui.retainSessionObserver("planner", PHONE_REANCHOR_LANE.sessionId, PHONE_REANCHOR_LANE);
     const visibleTailSnapshots: string[][] = [];
     const expectedTailBodies = [...tail.map((_, i) => `Tail ${11 + i}`), "Live reply 21"];
     try {
@@ -1007,7 +1007,7 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
       });
       const recordBottomTail = () => {
         const bodies = ui
-          .sessionConversationRows("triage", "Owner", PHONE_REANCHOR_LANE)
+          .sessionConversationRows("planner", "Supervisor", PHONE_REANCHOR_LANE)
           .filter((r) => !r.evidence)
           .map((r) => r.body);
         visibleTailSnapshots.push(bodies.slice(-expectedTailBodies.length));
@@ -1016,10 +1016,10 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
       const unsub = ui.sessionStream.subscribe(() => recordBottomTail());
 
       // Step A: Reconcile live row 21 with PACT via incremental reload.
-      await ui.refreshSessionDelta("triage", PHONE_REANCHOR_LANE);
+      await ui.refreshSessionDelta("planner", PHONE_REANCHOR_LANE);
 
       // Step B: Page older history upward (1..10).
-      await ui.loadEarlierSessionPage("triage", PHONE_REANCHOR_LANE);
+      await ui.loadEarlierSessionPage("planner", PHONE_REANCHOR_LANE);
       unsub();
 
       // Every single intermediate and final snapshot must preserve the exact
@@ -1030,7 +1030,7 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
       }
       // Older history extended strictly upward above the stable tail.
       const finalBodies = ui
-        .sessionConversationRows("triage", "Owner", PHONE_REANCHOR_LANE)
+        .sessionConversationRows("planner", "Supervisor", PHONE_REANCHOR_LANE)
         .filter((r) => !r.evidence)
         .map((r) => r.body);
       expect(finalBodies).toEqual([
@@ -1076,7 +1076,7 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
     let transcriptFetches = 0;
     let beforeFetches = 0;
     const { ui, emit } = makeHarness({
-      agentName: "Timber",
+      agentName: "Drafter",
       lane: CODEX_LANE,
       harnessKind: "codex",
       onTranscript: (args) => {
@@ -1115,16 +1115,16 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
       onObserveTail: () => ({ events: [], live: true, turnActive: false }),
     });
     await ui.store.refresh();
-    const key = ui.sessionLaneKey("Timber", CODEX_LANE);
-    const release = ui.retainSessionObserver("Timber", CODEX_LANE.sessionId, CODEX_LANE);
+    const key = ui.sessionLaneKey("Drafter", CODEX_LANE);
+    const release = ui.retainSessionObserver("Drafter", CODEX_LANE.sessionId, CODEX_LANE);
     try {
-      await ui.bootstrapSession("Timber", CODEX_LANE.sessionId, true, CODEX_LANE);
+      await ui.bootstrapSession("Drafter", CODEX_LANE.sessionId, true, CODEX_LANE);
       expect(transcriptFetches).toBe(1);
 
       const buildVm = (): LensChatViewModel => {
         const snap = ui.sessionStream.getSnapshot(key);
         const visible = ui
-          .sessionConversationRows("Timber", "Owner", CODEX_LANE)
+          .sessionConversationRows("Drafter", "Supervisor", CODEX_LANE)
           .filter((r) => !r.evidence)
           .map((r) => ({
             id: r.key,
@@ -1134,7 +1134,7 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
             timestamp: r.when,
           }));
         return {
-          chatId: "timber-codex-dense",
+          chatId: "drafter-codex-dense",
           sessionId: CODEX_LANE.sessionId,
           messages: visible,
           rows: visible,
@@ -1148,7 +1148,7 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
             canAutoFillBefore:
               !snap.hasAfter && snap.rows.size + 80 <= SESSION_STREAM_ROW_LIMIT,
             loadingBefore: snap.loadingBefore,
-            loadBefore: () => ui.loadEarlierSessionPage("Timber", CODEX_LANE),
+            loadBefore: () => ui.loadEarlierSessionPage("Drafter", CODEX_LANE),
           },
         } as unknown as LensChatViewModel;
       };
@@ -1168,7 +1168,7 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
         await new Promise((r) => setTimeout(r, 10));
         rerender(<LensMessageView viewModel={buildVm()} />);
         emit("nexus.session_stream", {
-          session: "Timber",
+          session: "Drafter",
           agentId: CODEX_LANE.agentId,
           runtimeSessionId: CODEX_LANE.sessionId,
           op: "transcript_updated",
@@ -1308,12 +1308,18 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
       expect(ids(store)).toEqual([A.id, B.id]);
       return store;
     };
-    const upsert = { op: "upsert" as const, session: "lane", row: L };
+    // Replaying the version that retired does not bring it back (no churn).
+    const same = retired();
+    same.applyBatch([{ op: "upsert" as const, session: "lane", row: { ...L } }], { session: "lane", rowIds: ["L"] });
+    same.seed("lane", [{ ...L }], false, same.getSnapshot("lane").revision);
+    expect(ids(same)).toEqual([A.id, B.id]);
+    // A changed version returns to its old slot.
+    const upsert = { op: "upsert" as const, session: "lane", row: { ...L, text: "overlay v2" } };
     const batch = retired();
     batch.applyBatch([upsert], { session: "lane", rowIds: ["L"] });
     expect(ids(batch)).toEqual([A.id, L.id, B.id]);
     const replay = retired();
-    replay.seed("lane", [L], false, replay.getSnapshot("lane").revision);
+    replay.seed("lane", [upsert.row], false, replay.getSnapshot("lane").revision);
     expect(ids(replay)).toEqual([A.id, L.id, B.id]);
     const direct = retired();
     direct.apply(upsert);
@@ -1328,23 +1334,23 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
   });
 
   it("replays a 16:45:46Z agy front-eviction: never bulk-retires visible rows above bottom tool rows (no 300->136 collapse)", async () => {
-    const INTEGRATOR_LANE: NexusSessionLaneAuthority = {
-      agentId: "a_s_vector_agy",
-      sessionId: "s_01234567db3f0fd8434de1e89e6e67ae",
+    const AGY_LANE: NexusSessionLaneAuthority = {
+      agentId: "a_s_prober_agy",
+      sessionId: "s_01234567008be3d2610e831a30010f25",
       gatewayUrl: GATEWAY,
     };
     const logs = captureLogs();
     try {
       const { ui } = makeHarness({
-        agentName: "vector",
-        lane: INTEGRATOR_LANE,
+        agentName: "prober",
+        lane: AGY_LANE,
         onTranscript: () => ({ rows: [], hasBefore: false, hasAfter: false }),
       });
       await ui.store.refresh();
-      const key = ui.sessionLaneKey("vector", INTEGRATOR_LANE);
-      const baseTs = 1_797_785_146_000; // 2026-12-19T16:45:46Z
+      const key = ui.sessionLaneKey("prober", AGY_LANE);
+      const baseTs = 1_797_785_146_000; // T16:45:46Z
 
-      // Construct 300 rows matching vector's live 16:45:46Z agy snapshot (136 saved + 164 live thoughts):
+      // Construct 300 rows matching worker's live 16:45:46Z agy snapshot (136 saved + 164 live thoughts):
       // - 4 older saved PACT rows at the front (evicted when 4 fresh PACT rows arrive)
       // - 140 off-screen live acp_thought_* rows (11 min older than minKeptSavedWhen)
       // - 112 middle saved PACT rows (when >= baseTs, establishing minKeptSavedWhen = baseTs)
@@ -1355,7 +1361,7 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
           i + 1,
           { kind: "tool_call", data: { id: `old-tool-${i + 1}`, name: "shell", status: "done", args: "{}" } },
           baseTs - 15 * 60_000 + i * 1000,
-          "file-vector",
+          "file-prober",
         ),
       );
       const offscreenThoughts: NexusStreamRow[] = Array.from({ length: 140 }, (_, i) => ({
@@ -1372,7 +1378,7 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
           100 + i,
           { kind: "tool_call", data: { id: `mid-tool-${i}`, name: "shell", status: "done", args: "{}" } },
           baseTs + i * 500,
-          "file-vector",
+          "file-prober",
         ),
       );
       const visibleTailThoughts: NexusStreamRow[] = Array.from({ length: 24 }, (_, i) => ({
@@ -1389,7 +1395,7 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
           220 + i,
           { kind: "tool_call", data: { id: `recent-tool-${i}`, name: "shell", status: "done", args: "{}" } },
           baseTs + 120_000 + i * 1000,
-          "file-vector",
+          "file-prober",
         ),
       );
 
@@ -1408,17 +1414,17 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
         canonicalContent: allSaved,
         hasBefore: true,
         hasAfter: false,
-        beforeCursor: { rowId: "opaque-vector-b1", seq: 1 },
-        afterCursor: { rowId: "opaque-vector-a239", seq: 239 },
-        headRootId: "file-vector",
+        beforeCursor: { rowId: "opaque-prober-b1", seq: 1 },
+        afterCursor: { rowId: "opaque-prober-a239", seq: 239 },
+        headRootId: "file-prober",
         headRevision: 239,
       });
 
       // Capture the visible bottom-tail thought rows that sit right above the bottom tool rows.
       const visibleThoughtIds = visibleTailThoughts.map((r) => r.id!);
       const auditor = new SessionOrderAuditor();
-      const beforeProjected = ui.sessionConversationRows("vector", "Owner", INTEGRATOR_LANE);
-      auditor.observe(beforeProjected, { session: "vector", harness: "agy" });
+      const beforeProjected = ui.sessionConversationRows("prober", "Supervisor", AGY_LANE);
+      auditor.observe(beforeProjected, { session: "prober", harness: "agy" });
 
       // transcript.updated seq=891 appends 4 new saved PACT tool_call rows,
       // front-evicting the 4 older saved rows so minKeptSavedWhen advances to baseTs
@@ -1428,7 +1434,7 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
           240 + i,
           { kind: "tool_call", data: { id: `new-tool-${i}`, name: "shell", status: "done", args: "{}" } },
           baseTs + 180_000 + i * 1000,
-          "file-vector",
+          "file-prober",
         ),
       );
       const appended = ui.sessionStream.appendPage(key, incoming4, {
@@ -1436,9 +1442,9 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
         canonicalContent: incoming4,
         hasBefore: true,
         hasAfter: false,
-        beforeCursor: { rowId: "opaque-vector-b1", seq: 1 },
-        afterCursor: { rowId: "opaque-vector-a243", seq: 243 },
-        headRootId: "file-vector",
+        beforeCursor: { rowId: "opaque-prober-b1", seq: 1 },
+        afterCursor: { rowId: "opaque-prober-a243", seq: 243 },
+        headRootId: "file-prober",
         headRevision: 243,
       });
       expect(appended).toBe(true);
@@ -1451,8 +1457,8 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
         expect(snapAfter.rows.has(id)).toBe(true);
       }
       // Every recent saved tool row MUST stay present and stationary relative to visible thoughts.
-      const afterProjected = ui.sessionConversationRows("vector", "Owner", INTEGRATOR_LANE);
-      const audit = auditor.observe(afterProjected, { session: "vector", harness: "agy" });
+      const afterProjected = ui.sessionConversationRows("prober", "Supervisor", AGY_LANE);
+      const audit = auditor.observe(afterProjected, { session: "prober", harness: "agy" });
       expect(audit.every((e) => e.stepMovedBy === 0)).toBe(true);
 
       logs.flush();
@@ -1473,17 +1479,17 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
       // the 24 visible live thoughts inside the bottom 48 viewport window must
       // STILL be 100% protected when front-eviction advances minKeptSavedWhen.
       const TAIL_ONLY_AGY_LANE: NexusSessionLaneAuthority = {
-        agentId: "a_s_vector_agy_2",
-        sessionId: "s_vector_tail_only_protect",
+        agentId: "a_s_prober_agy_2",
+        sessionId: "s_prober_tail_only_protect",
         gatewayUrl: GATEWAY,
       };
-      const key2 = ui.sessionLaneKey("vector-tail-only", TAIL_ONLY_AGY_LANE);
+      const key2 = ui.sessionLaneKey("prober-tail-only", TAIL_ONLY_AGY_LANE);
       const olderSaved2: NexusStreamRow[] = Array.from({ length: 4 }, (_, i) =>
         savedHookRow(
           i + 1,
           { kind: "tool_call", data: { id: `old2-tool-${i + 1}`, name: "shell", status: "done", args: "{}" } },
           baseTs - 15 * 60_000 + i * 1000,
-          "file-vector-2",
+          "file-prober-2",
         ),
       );
       const saved252: NexusStreamRow[] = Array.from({ length: 252 }, (_, i) =>
@@ -1491,7 +1497,7 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
           500 + i,
           { kind: "tool_call", data: { id: `mid2-tool-${i}`, name: "shell", status: "done", args: "{}" } },
           baseTs + i * 200,
-          "file-vector-2",
+          "file-prober-2",
         ),
       );
       const bottomSaved2: NexusStreamRow[] = Array.from({ length: 20 }, (_, i) =>
@@ -1499,7 +1505,7 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
           760 + i,
           { kind: "tool_call", data: { id: `bot2-tool-${i}`, name: "shell", status: "done", args: "{}" } },
           baseTs + 120_000 + i * 1000,
-          "file-vector-2",
+          "file-prober-2",
         ),
       );
       const incoming4_2: NexusStreamRow[] = Array.from({ length: 4 }, (_, i) =>
@@ -1507,7 +1513,7 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
           790 + i,
           { kind: "tool_call", data: { id: `new2-tool-${i}`, name: "shell", status: "done", args: "{}" } },
           baseTs + 180_000 + i * 1000,
-          "file-vector-2",
+          "file-prober-2",
         ),
       );
       const tailOnly300 = [
@@ -1525,7 +1531,7 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
         hasAfter: false,
         beforeCursor: { rowId: "opaque-v2-b1", seq: 1 },
         afterCursor: { rowId: "opaque-v2-a779", seq: 779 },
-        headRootId: "file-vector-2",
+        headRootId: "file-prober-2",
         headRevision: 779,
       });
       const appended2 = ui.sessionStream.appendPage(key2, incoming4_2, {
@@ -1535,7 +1541,7 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
         hasAfter: false,
         beforeCursor: { rowId: "opaque-v2-b1", seq: 1 },
         afterCursor: { rowId: "opaque-v2-a793", seq: 793 },
-        headRootId: "file-vector-2",
+        headRootId: "file-prober-2",
         headRevision: 793,
       });
       expect(appended2).toBe(true);

@@ -12,14 +12,14 @@ async def test_original_id_lookup_preserves_exact_binding_and_does_not_send():
     requests = []
     def handler(request):
         requests.append(request)
-        return httpx.Response(200, json={"target":"Bravo", "sessionId":"s_bravo", "seq":5, "revision":5,
-            "commands":[{"commandId":"cmd_original", "clientMessageId":"same", "sessionId":"s_bravo", "state":"started", "mode":"queue", "seq":5, "revision":2, "correlationOwned":True}]})
+        return httpx.Response(200, json={"target":"Courier", "sessionId":"s_courier", "seq":5, "revision":5,
+            "commands":[{"commandId":"cmd_original", "clientMessageId":"same", "sessionId":"s_courier", "state":"started", "mode":"queue", "seq":5, "revision":2, "correlationOwned":True}]})
     nexus = Nexus(gateway="http://127.0.0.1:4551", bearer="token", client_transport=httpx.MockTransport(handler))
-    original = nexus.sessions.bind(agent_id="a_bravo", session_id="s_bravo")
+    original = nexus.sessions.bind(agent_id="a_courier", session_id="s_courier")
     original.stream.enqueue_input("original", client_message_id="same")
-    await nexus.sessions.queue_snapshot(name="Bravo", agent_id="a_bravo", session_id="s_bravo", gateway="http://127.0.0.1:4551", client_message_id="same")
+    await nexus.sessions.queue_snapshot(name="Courier", agent_id="a_courier", session_id="s_courier", gateway="http://127.0.0.1:4551", client_message_id="same")
     assert len(requests) == 1 and requests[0].method == "GET"
-    assert dict(requests[0].url.params) == {"name":"Bravo", "agentId":"a_bravo", "expectedSessionId":"s_bravo", "clientMessageId":"same"}
+    assert dict(requests[0].url.params) == {"name":"Courier", "agentId":"a_courier", "expectedSessionId":"s_courier", "clientMessageId":"same"}
     assert original.stream.prompt_outcome("same").receipt.state == "started"
     original.stream.requeue_pending()
     assert original.stream.outbound_size == 0
@@ -27,13 +27,13 @@ async def test_original_id_lookup_preserves_exact_binding_and_does_not_send():
 
 @pytest.mark.asyncio
 async def test_exact_http_terminal_reconciles_only_existing_bound_streams():
-    payload = {"target":"Bravo","sessionId":"s_bravo","seq":2,"revision":2,"commands":[{"commandId":"cmd","clientMessageId":"same","sessionId":"s_bravo","state":"failed","seq":2,"revision":2,"errorCode":-32011,"correlationOwned":True}]}
+    payload = {"target":"Courier","sessionId":"s_courier","seq":2,"revision":2,"commands":[{"commandId":"cmd","clientMessageId":"same","sessionId":"s_courier","state":"failed","seq":2,"revision":2,"errorCode":-32011,"correlationOwned":True}]}
     nexus = Nexus(gateway="http://127.0.0.1:4551", bearer="token", client_transport=httpx.MockTransport(lambda request: httpx.Response(200,json=payload)))
-    original = nexus.sessions.bind(agent_id="a_bravo",session_id="s_bravo")
-    other = nexus.sessions.bind(agent_id="a_other",session_id="s_bravo")
+    original = nexus.sessions.bind(agent_id="a_courier",session_id="s_courier")
+    other = nexus.sessions.bind(agent_id="a_other",session_id="s_courier")
     original.stream.enqueue_input("original",client_message_id="same")
     other.stream.enqueue_input("other",client_message_id="same")
-    await nexus.sessions.queue_snapshot(name="Bravo",agent_id="a_bravo",session_id="s_bravo",gateway="http://127.0.0.1:4551")
+    await nexus.sessions.queue_snapshot(name="Courier",agent_id="a_courier",session_id="s_courier",gateway="http://127.0.0.1:4551")
     assert original.stream.pending_ids == ()
     assert other.stream.pending_ids == ("same",)
     assert original.stream.queue_snapshot() is None, "HTTP recovery is not WS hydration"
@@ -48,33 +48,33 @@ async def test_nexus_exposes_typed_resource_clients_over_one_gateway() -> None:
         path = request.url.path
         payloads = {
             "/api/v1/whoami": {
-                "name": "Owner",
-                "sessionId": "s_owner",
-                "principalId": "h_owner",
+                "name": "Overseer",
+                "sessionId": "s_overseer",
+                "principalId": "h_overseer",
                 "kind": "local.human",
             },
             "/api/v1/members": {
                 "members": [
                     {
-                        "agentId": "a_bravo",
+                        "agentId": "a_courier",
                         "kind": "local.agent",
-                        "name": "Bravo",
-                        "sessionId": "s_bravo",
+                        "name": "Courier",
+                        "sessionId": "s_courier",
                         "presence": "online",
                     }
                 ]
             },
             "/api/v1/agents": {
                 "agents": [
-                    {"agentId": "a_bravo", "name": "Bravo", "disabled": False}
+                    {"agentId": "a_courier", "name": "Courier", "disabled": False}
                 ]
             },
-            "/api/v1/agents/a_bravo": {
-                "agent": {"agentId": "a_bravo", "name": "Bravo", "disabled": False},
+            "/api/v1/agents/a_courier": {
+                "agent": {"agentId": "a_courier", "name": "Courier", "disabled": False},
                 "runtimes": [
                     {
-                        "runtimeId": "r_bravo",
-                        "agentId": "a_bravo",
+                        "runtimeId": "r_courier",
+                        "agentId": "a_courier",
                         "presence": "online",
                         "harness": "codex",
                     }
@@ -83,29 +83,29 @@ async def test_nexus_exposes_typed_resource_clients_over_one_gateway() -> None:
             "/api/v1/runtimes": {
                 "runtimes": [
                     {
-                        "runtimeId": "r_bravo",
-                        "agentId": "a_bravo",
+                        "runtimeId": "r_courier",
+                        "agentId": "a_courier",
                         "presence": "online",
                         "harness": "codex",
                     }
                 ]
             },
             "/api/v1/threads": {
-                "threads": [{"name": "core", "members": ["a_bravo"], "lastAt": 9}]
+                "threads": [{"name": "core", "members": ["a_courier"], "lastAt": 9}]
             },
             "/api/v1/threads/core/history": {
                 "entries": [
-                    {"messageId": "m_1", "from": "Bravo", "when": 10, "body": "hi"}
+                    {"messageId": "m_1", "from": "Courier", "when": 10, "body": "hi"}
                 ]
             },
-            "/api/v1/dms/Bravo/history": {
+            "/api/v1/dms/Courier/history": {
                 "entries": [
-                    {"messageId": "m_2", "from": "Bravo", "when": 11, "body": "dm"}
+                    {"messageId": "m_2", "from": "Courier", "when": 11, "body": "dm"}
                 ]
             },
             "/api/v1/messages/m_1": {
                 "id": "m_1",
-                "from": "Bravo",
+                "from": "Courier",
                 "scope": "thread",
                 "thread": "core",
                 "body": "hi",
@@ -113,8 +113,8 @@ async def test_nexus_exposes_typed_resource_clients_over_one_gateway() -> None:
             },
             "/api/v1/search": {"hits": [{"kind": "message", "id": "m_1"}]},
             "/api/conversation/prompt": {
-                "target": "Bravo",
-                "sessionId": "s_bravo",
+                "target": "Courier",
+                "sessionId": "s_courier",
                 "turnActive": False,
                 "steerCapability": "native_steer",
                 "commands": [],
@@ -133,31 +133,31 @@ async def test_nexus_exposes_typed_resource_clients_over_one_gateway() -> None:
     identity = await nexus.identity.whoami()
     members = await nexus.members.list()
     agents = await nexus.agents.list()
-    agent = await nexus.agents.show("a_bravo")
-    runtimes = await nexus.agents.runtimes("a_bravo")
+    agent = await nexus.agents.show("a_courier")
+    runtimes = await nexus.agents.runtimes("a_courier")
     threads = await nexus.threads.list()
     history = await nexus.threads.history("core", limit=20)
-    dm_history = await nexus.messages.dm_history("Bravo", me="a_alice", limit=20)
+    dm_history = await nexus.messages.dm_history("Courier", me="a_approver", limit=20)
     message = await nexus.messages.read("m_1")
     search = await nexus.messages.search("hi", limit=3)
     await nexus.messages.post("core", "hello")
-    await nexus.messages.dm("Bravo", "hello")
+    await nexus.messages.dm("Courier", "hello")
     snapshot = await nexus.sessions.queue_snapshot(
-        name="Bravo", agent_id="a_bravo"
+        name="Courier", agent_id="a_courier"
     )
 
-    assert identity.principal_id == "h_owner"
-    assert members.members[0].agent_id == "a_bravo"
-    assert agents[0].name == "Bravo"
-    assert agent.runtimes[0].runtime_id == "r_bravo"
+    assert identity.principal_id == "h_overseer"
+    assert members.members[0].agent_id == "a_courier"
+    assert agents[0].name == "Courier"
+    assert agent.runtimes[0].runtime_id == "r_courier"
     assert runtimes.runtimes[0].harness == "codex"
     assert threads.threads[0].name == "core"
     assert history.entries[0].message_id == "m_1"
     assert dm_history.entries[0].message_id == "m_2"
     assert message.body == "hi"
     assert search.hits == [{"kind": "message", "id": "m_1"}]
-    assert snapshot.session_id == "s_bravo"
-    assert ("GET", "/api/v1/dms/Bravo/history", {"me": "a_alice", "limit": "20"}) in requests
+    assert snapshot.session_id == "s_courier"
+    assert ("GET", "/api/v1/dms/Courier/history", {"me": "a_approver", "limit": "20"}) in requests
     assert [path for method, path, _params in requests if method == "POST"] == [
         "/api/v1/messages",
         "/api/v1/messages",
@@ -180,7 +180,7 @@ async def test_dm_agent_addresses_the_stable_agent_id_and_returns_the_message_id
         client_transport=httpx.MockTransport(handler),
     )
     sent = await nexus.messages.dm_agent(
-        "a_bravo", "hello", name="Bravo", idempotency_key="lens-comment:s1"
+        "a_courier", "hello", name="Courier", idempotency_key="lens-comment:s1"
     )
 
     assert sent.message_id == "m_42"
@@ -188,7 +188,7 @@ async def test_dm_agent_addresses_the_stable_agent_id_and_returns_the_message_id
         "POST",
         "/api/v1/messages",
         {
-            "to": {"verb": "dm", "agentId": "a_bravo", "name": "Bravo"},
+            "to": {"verb": "dm", "agentId": "a_courier", "name": "Courier"},
             "body": "hello",
             "idempotencyKey": "lens-comment:s1",
         },
@@ -207,30 +207,30 @@ async def test_dm_agent_without_a_message_id_is_a_protocol_error() -> None:
         ),
     )
     with pytest.raises(NexusProtocolError):
-        await nexus.messages.dm_agent("a_bravo", "hello")
+        await nexus.messages.dm_agent("a_courier", "hello")
 
 
 def test_session_binding_is_exact_and_never_name_only() -> None:
     nexus = Nexus(gateway="http://127.0.0.1:4551", bearer="token")
 
     session = nexus.sessions.bind(
-        name="Bravo", agent_id="a_bravo", session_id="s_bravo"
+        name="Courier", agent_id="a_courier", session_id="s_courier"
     )
 
     assert session.target.gateway == "http://127.0.0.1:4551"
-    assert session.target.name == "Bravo"
-    assert session.target.agent_id == "a_bravo"
-    assert session.target.session_id == "s_bravo"
+    assert session.target.name == "Courier"
+    assert session.target.agent_id == "a_courier"
+    assert session.target.session_id == "s_courier"
 
     with pytest.raises(ValueError, match="stable agent_id"):
-        nexus.sessions.bind(name="Bravo", agent_id="", session_id="s_bravo")
+        nexus.sessions.bind(name="Courier", agent_id="", session_id="s_courier")
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("action,success", [("kill", "removed"), ("evict", "evicted"), ("delete", "deleted")])
 async def test_agent_lifecycle_requires_an_action_specific_success(action, success):
     results = [
-        (200, {"name": "Bravo", "status": success}),
+        (200, {"name": "Courier", "status": success}),
         (200, {"status": "not_found"}),
         (404, {"error": "agent absent"}),
         (403, {"error": "scope required"}),
@@ -250,7 +250,7 @@ async def test_agent_lifecycle_requires_an_action_specific_success(action, succe
         client_transport=httpx.MockTransport(handler),
     )
     lifecycle = getattr(nexus.agents, action)
-    assert (await lifecycle("a_bravo")).ok
+    assert (await lifecycle("a_courier")).ok
     for kind, message in (
         ("user", "That agent no longer exists"),
         ("user", "That agent no longer exists"),
@@ -259,10 +259,10 @@ async def test_agent_lifecycle_requires_an_action_specific_success(action, succe
         ("upstream", "invalid agent lifecycle result"),
     ):
         with pytest.raises(NexusError, match=message) as failure:
-            await lifecycle("a_bravo")
+            await lifecycle("a_courier")
         assert failure.value.kind == kind
     assert [(r.method, r.url.path, dict(r.url.params)) for r in requests] == [
-        ("DELETE", "/api/v1/agents/a_bravo", {action: "1"})
+        ("DELETE", "/api/v1/agents/a_courier", {action: "1"})
     ] * 6
 
 
@@ -284,7 +284,7 @@ async def test_members_list_rejects_malformed_roster_payloads(payload):
     [
         ({"members": []}, 0),
         ([], 0),
-        ([{"agentId": "a_bravo", "name": "Bravo", "sessionId": "s_bravo", "presence": "online"}], 1),
+        ([{"agentId": "a_courier", "name": "Courier", "sessionId": "s_courier", "presence": "online"}], 1),
     ],
 )
 async def test_members_list_preserves_empty_and_legacy_array_formats(payload, expected):
@@ -301,7 +301,7 @@ async def test_members_list_preserves_empty_and_legacy_array_formats(payload, ex
 @pytest.mark.parametrize("wrapped", [False, True])
 async def test_members_includes_offline_exact_sessions_after_restart(wrapped):
     seen = []
-    offline = {"name": "Bravo", "agentId": "a_bravo", "sessionId": "s_bravo", "kind": "agent", "presence": "offline"}
+    offline = {"name": "Courier", "agentId": "a_courier", "sessionId": "s_courier", "kind": "agent", "presence": "offline"}
 
     def handler(request):
         seen.append(request)
@@ -311,7 +311,7 @@ async def test_members_includes_offline_exact_sessions_after_restart(wrapped):
     nexus = Nexus(gateway="http://127.0.0.1:4551", bearer="token",
                   client_transport=httpx.MockTransport(handler))
     page = await nexus.members.list()
-    assert [(row.agent_id, row.session_id, row.presence) for row in page.members] == [("a_bravo", "s_bravo", "offline")]
+    assert [(row.agent_id, row.session_id, row.presence) for row in page.members] == [("a_courier", "s_courier", "offline")]
     assert len(seen) == 1
     assert dict(seen[0].url.params) == {"includeOffline": "true"}
 
@@ -323,28 +323,28 @@ async def test_dm_recency_one_request_both_directions() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append((request.url.path, dict(request.url.params)))
         return httpx.Response(200, json={"peers": [
-            {"name": "bravo", "when": 1700, "fromMe": True},
-            {"name": "bravo", "when": 1300, "fromMe": False},
-            {"name": "atlas", "when": 1100, "fromMe": False},
+            {"name": "courier", "when": 1700, "fromMe": True},
+            {"name": "courier", "when": 1300, "fromMe": False},
+            {"name": "assessor", "when": 1100, "fromMe": False},
         ]}, request=request)
 
     nexus = Nexus(gateway="http://127.0.0.1:4551", bearer="token", client_transport=httpx.MockTransport(handler))
-    assert await nexus.messages.dm_recency("owner") == {"bravo": 1700, "atlas": 1100}
-    assert seen == [("/api/v1/dms/recency", {"me": "owner"})]
+    assert await nexus.messages.dm_recency("overseer") == {"courier": 1700, "assessor": 1100}
+    assert seen == [("/api/v1/dms/recency", {"me": "overseer"})]
 
 
 @pytest.mark.asyncio
 async def test_dm_recency_peers_preserves_message_and_direction_fields() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"peers": [
-            {"name": "bravo", "agentId": "a_bravo", "when": 1700, "messageId": "m_2", "fromMe": False},
-            {"name": "atlas", "agentId": None, "when": 1100, "messageId": "m_1", "fromMe": True},
+            {"name": "courier", "agentId": "a_courier", "when": 1700, "messageId": "m_2", "fromMe": False},
+            {"name": "assessor", "agentId": None, "when": 1100, "messageId": "m_1", "fromMe": True},
         ]}, request=request)
 
     nexus = Nexus(gateway="http://127.0.0.1:4551", bearer="token", client_transport=httpx.MockTransport(handler))
-    peers = await nexus.messages.dm_recency_peers("owner")
+    peers = await nexus.messages.dm_recency_peers("overseer")
 
     assert peers == [
-        {"name": "bravo", "agentId": "a_bravo", "when": 1700, "messageId": "m_2", "fromMe": False},
-        {"name": "atlas", "agentId": None, "when": 1100, "messageId": "m_1", "fromMe": True},
+        {"name": "courier", "agentId": "a_courier", "when": 1700, "messageId": "m_2", "fromMe": False},
+        {"name": "assessor", "agentId": None, "when": 1100, "messageId": "m_1", "fromMe": True},
     ]

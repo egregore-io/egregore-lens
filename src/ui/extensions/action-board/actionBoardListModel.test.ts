@@ -121,7 +121,7 @@ describe("time in status", () => {
 
 describe("Needs you (the Overview's Actionables rule, one source)", () => {
   it("keeps approved and deferred installs open without re-asking until the captured window", () => {
-    const item = ticket("todo", { ...owner("owner"), description: "**Now:** Install the reviewed build",
+    const item = ticket("todo", { ...owner("operator"), description: "**Now:** Install the reviewed build",
       scheduledStart: new Date(NOW + HOUR).toISOString(), scheduledEnd: new Date(NOW + 2 * HOUR).toISOString() });
     const deferred = { ...item, metadata: installWindowReviewMetadata(item, "deferred") };
     expect(listSignals(ctx()).needsYou(deferred)).toBeNull();
@@ -132,21 +132,21 @@ describe("Needs you (the Overview's Actionables rule, one source)", () => {
   });
 
   it("takes tickets assigned to the person whose status is not terminal, the backlog too", () => {
-    expect(isPersonAssignee("owner")).toBe(true);
-    expect(isPersonAssignee("Owner")).toBe(true);
-    expect(isPersonAssignee("prism")).toBe(false);
-    expect(needsYouReason(ticket("in_review", owner("owner")), null)).toBe("owner");
-    expect(needsYouReason(ticket("todo", owner("owner")), null)).toBe("owner");
-    expect(needsYouReason(ticket("backlog", owner("owner")), null)).toBe("owner");
-    expect(needsYouReason(ticket("done", owner("owner")), null)).toBeNull();
-    expect(needsYouReason(ticket("cancelled", owner("owner")), null)).toBeNull();
-    expect(needsYouReason(ticket("in_review", owner("prism")), null)).toBeNull();
+    expect(isPersonAssignee("operator")).toBe(true);
+    expect(isPersonAssignee("Operator")).toBe(true);
+    expect(isPersonAssignee("peer")).toBe(false);
+    expect(needsYouReason(ticket("in_review", owner("operator")), null)).toBe("owner");
+    expect(needsYouReason(ticket("todo", owner("operator")), null)).toBe("owner");
+    expect(needsYouReason(ticket("backlog", owner("operator")), null)).toBe("owner");
+    expect(needsYouReason(ticket("done", owner("operator")), null)).toBeNull();
+    expect(needsYouReason(ticket("cancelled", owner("operator")), null)).toBeNull();
+    expect(needsYouReason(ticket("in_review", owner("peer")), null)).toBeNull();
   });
 
-  // The real board, 2026-11-25: agents' progress lines moved into discussions made 50
+  // The real board, agents' progress lines moved into discussions made 50
   // rows of YOU. Only an entry sent TO the person, still the last word, is a question.
   it("takes a discussion only when its last entry was addressed to the person and they have not answered", () => {
-    const at = { id: "e3", preview: "Is 4 GB per agent?", author: { kind: "agent", label: "nimbus" }, createdAt: NOW - HOUR };
+    const at = { id: "e3", preview: "Is 4 GB per agent?", author: { kind: "agent", label: "navigator" }, createdAt: NOW - HOUR };
     const note = discussionState({ taskId: "x", count: 3, state: "open", latest: at } as never)!;
     const asked = discussionState({ taskId: "x", count: 3, state: "open", latest: { ...at, addressedToPerson: true } } as never)!;
     const answered = discussionState({
@@ -158,17 +158,17 @@ describe("Needs you (the Overview's Actionables rule, one source)", () => {
     expect(asked.waitingOnYou).toBe(true);
     expect(answered.waitingOnYou).toBe(false);
     expect(closed.waitingOnYou).toBe(false);
-    expect(needsYouReason(ticket("todo", owner("nimbus")), note)).toBeNull();
-    expect(needsYouReason(ticket("backlog", owner("nimbus")), asked)).toBe("question");
-    expect(needsYouReason(ticket("todo", owner("nimbus")), answered)).toBeNull();
-    expect(needsYouReason(ticket("done", owner("nimbus")), asked)).toBeNull();
+    expect(needsYouReason(ticket("todo", owner("navigator")), note)).toBeNull();
+    expect(needsYouReason(ticket("backlog", owner("navigator")), asked)).toBe("question");
+    expect(needsYouReason(ticket("todo", owner("navigator")), answered)).toBeNull();
+    expect(needsYouReason(ticket("done", owner("navigator")), asked)).toBeNull();
   });
 });
 
 describe("the latest-update line", () => {
   it("is the description's Now line, clean, and nothing when there is none", () => {
-    expect(nowLine(ticket("todo", { description: "**Now:** Round 3 by pulse (41807fb) with prism\n\n**Left:**\n- review" })))
-      .toBe("Round 3 by pulse (41807fb) with prism");
+    expect(nowLine(ticket("todo", { description: "**Now:** Round 3 by pilot (41807fb) with peer\n\n**Left:**\n- review" })))
+      .toBe("Round 3 by pilot (41807fb) with peer");
     expect(nowLine(ticket("todo", { description: "Now: In the backlog; not started." }))).toBe("In the backlog; not started.");
     expect(nowLine(ticket("todo", { description: "Just a description." }))).toBeNull();
     expect(nowLine(ticket("todo", { description: "" }))).toBeNull();
@@ -176,10 +176,10 @@ describe("the latest-update line", () => {
 });
 
 describe("the second line", () => {
-  const update = (body: string, auto = false) => ticket("todo", { latestUpdate: { id: "u", kind: "progress", body, author: "nimbus", auto, createdAt: NOW } } as never);
+  const update = (body: string, auto = false) => ticket("todo", { latestUpdate: { id: "u", kind: "progress", body, author: "navigator", auto, createdAt: NOW } } as never);
   it("is the latest real update from the Updates log, as one plain line", () => {
     expect(updateLine(update("2026-11-25 18:22 PHT — Packaged into immutable **Daemon r5** (`f75b5b71`)."))).toBe("Packaged into immutable Daemon r5 (f75b5b71).");
-    expect(updateLine(update("## Revised 100% Standard ACP v1 Mapping\n\n- Per [Owner's rule](https://x.test) try 100%"))).toBe("Revised 100% Standard ACP v1 Mapping · Per Owner's rule try 100%");
+    expect(updateLine(update("## Revised 100% Standard ACP v1 Mapping\n\n- Per [Host's rule](https://x.test) try 100%"))).toBe("Revised 100% Standard ACP v1 Mapping · Per Host's rule try 100%");
     expect(updateLine(update("2026-11-25: Passed round 4"))).toBe("Passed round 4");
     expect(updateLine(update("2026-11-25 — Built, sealed"))).toBe("Built, sealed");
     expect(updateLine(update("> quoted\n\n\n  spaced   out  "))).toBe("quoted · spaced out");
@@ -195,9 +195,9 @@ describe("grouping by status", () => {
   const board = () => {
     const rows = [
       ticket("backlog"), ticket("backlog"),
-      ticket("todo"), ticket("todo", owner("owner")),
+      ticket("todo"), ticket("todo", owner("operator")),
       ticket("in_progress", { statusChangedAt: NOW - 30 * HOUR }),
-      ticket("in_review", owner("prism")), ticket("in_review", owner("owner")),
+      ticket("in_review", owner("peer")), ticket("in_review", owner("operator")),
       ticket("blocked"),
       ticket("done"), ticket("done"), ticket("cancelled"),
     ];
@@ -227,9 +227,9 @@ describe("grouping by status", () => {
 describe("the summary strip", () => {
   it("counts need you, in review, blocked and stale over every ticket, subtasks too", () => {
     const rows = [
-      ticket("in_review", owner("owner")), ticket("in_review", { statusChangedAt: NOW - 6 * HOUR }),
+      ticket("in_review", owner("operator")), ticket("in_review", { statusChangedAt: NOW - 6 * HOUR }),
       ticket("blocked"), ticket("blocked", { parent_id: "t1" }),
-      ticket("in_progress", { statusChangedAt: NOW - 2 * 24 * HOUR }), ticket("done", owner("owner")),
+      ticket("in_progress", { statusChangedAt: NOW - 2 * 24 * HOUR }), ticket("done", owner("operator")),
     ];
     // C-097: "All" counts the stories and tickets every total counts (the subtask is under its story).
     expect(summaryCounts(rows, ctx())).toEqual({ all: 5, uncounted: 0, needYou: 1, inReview: 2, blocked: 2, stale: 2 });
@@ -238,8 +238,8 @@ describe("the summary strip", () => {
 
 describe("grouping by assignee", () => {
   it("includes every owner's finished and open tickets, with unassigned tickets last", () => {
-    const rows = [ticket("todo", owner("owner")), ticket("done", owner("nimbus")), ticket("todo")];
-    expect(assigneeGroups(rows).map(group => group.label)).toEqual(["You", "nimbus", "No one"]);
+    const rows = [ticket("todo", owner("operator")), ticket("done", owner("navigator")), ticket("todo")];
+    expect(assigneeGroups(rows).map(group => group.label)).toEqual(["You", "navigator", "No one"]);
   });
 });
 
@@ -252,15 +252,15 @@ describe("grouping by priority", () => {
 
 describe("filters", () => {
   it("keep tickets by type, assignee and priority, and the summary chips filter too", () => {
-    const bug = ticket("todo", { labels: ["type:bug"], priority: "urgent", ...owner("prism") });
-    const feature = ticket("todo", { labels: ["type:feature"], priority: "low", ...owner("nimbus") });
-    const mine = ticket("in_review", { ...owner("owner") });
+    const bug = ticket("todo", { labels: ["type:bug"], priority: "urgent", ...owner("peer") });
+    const feature = ticket("todo", { labels: ["type:feature"], priority: "low", ...owner("navigator") });
+    const mine = ticket("in_review", { ...owner("operator") });
     const all = [bug, feature, mine];
     const ids = (filter: Partial<typeof EMPTY_LIST_FILTER>) =>
       filterListItems(all, { ...EMPTY_LIST_FILTER, ...filter }, ctx()).map((row) => row.id);
     expect(ids({})).toEqual([bug.id, feature.id, mine.id]);
     expect(ids({ types: new Set(["bug"]) })).toEqual([bug.id]);
-    expect(ids({ assignees: new Set(["nimbus", "owner"]) })).toEqual([feature.id, mine.id]);
+    expect(ids({ assignees: new Set(["navigator", "operator"]) })).toEqual([feature.id, mine.id]);
     expect(ids({ priorities: new Set(["urgent", "low"] as const) })).toEqual([bug.id, feature.id]);
     expect(ids({ summary: "you" })).toEqual([mine.id]);
     expect(ids({ summary: "review" })).toEqual([mine.id]);
@@ -269,12 +269,12 @@ describe("filters", () => {
 
   it("intersects reviewer, HOLD and stuck signals from the current review only", () => {
     const held = ticket("in_progress", {
-      activeReview: { roundRef: "r3", round: 3, reviewerId: "nimbus", verdict: "HOLD" },
+      activeReview: { roundRef: "r3", round: 3, reviewerId: "navigator", verdict: "HOLD" },
     });
     const passed = ticket("in_review", {
-      activeReview: { roundRef: "r4", round: 4, reviewerId: "nimbus", verdict: "PASS" },
+      activeReview: { roundRef: "r4", round: 4, reviewerId: "navigator", verdict: "PASS" },
     });
-    const facets = { Reviewer: new Set(["nimbus"]), "Has HOLD": new Set(["Yes"]), "Possibly stuck": new Set(["Yes"]) };
+    const facets = { Reviewer: new Set(["navigator"]), "Has HOLD": new Set(["Yes"]), "Possibly stuck": new Set(["Yes"]) };
     expect(filterListItems([held, passed], { ...EMPTY_LIST_FILTER, facets }, ctx())).toEqual([held]);
   });
 });

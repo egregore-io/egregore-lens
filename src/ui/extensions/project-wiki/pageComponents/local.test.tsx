@@ -13,7 +13,7 @@ it("previews a pinned composition with two independently filled instances", () =
     '\n\n<Local name="Handoff" version="1" agent="triage" task="approval" />');
   expect(result.errors).toEqual([]);
   render(<PageSourcePreview page={result.page} />);
-  expect(screen.getByText("Timber owns the reader.")).toBeTruthy();
+  expect(screen.getByText("Reviewer owns the reader.")).toBeTruthy();
   expect(screen.getByText("triage owns approval.")).toBeTruthy();
   expect(screen.getAllByText(/Stage 2 of 3/)).toHaveLength(2);
 });
@@ -21,8 +21,8 @@ it("previews a pinned composition with two independently filled instances", () =
 it.each([
   ['source="page"', 'source="network"'],
   ['<StageTrack />','<Ticket id="T-1" />'],
-  ['agent="Timber"', 'agent="Timber" extra="a"'],
-  ['agent="Timber"', 'agent="<script>"'],
+  ['agent="Reviewer"', 'agent="Reviewer" extra="a"'],
+  ['agent="Reviewer"', 'agent="<script>"'],
   ['version="1"', 'version="2"'],
   ['{{agent}}', '{{other}}'],
   ['task="the reader"', 'task={alert(1)}'],
@@ -31,7 +31,7 @@ it.each([
   expect(result.errors.length).toBeGreaterThan(0);
   render(<PageSourcePreview page={result.page}/>);
   expect(screen.getByText("After")).toBeTruthy();
-  expect(screen.queryByText("Timber owns the reader.")).toBeNull();
+  expect(screen.queryByText("Reviewer owns the reader.")).toBeNull();
 });
 
 it("isolates definitions across pages and ignores fenced examples", () => {

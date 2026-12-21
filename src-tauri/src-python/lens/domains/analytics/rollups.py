@@ -1,4 +1,4 @@
-"""Durable, body-free 90-day incremental daily rollup store for Lens analytics (T-1662 / T-1790).
+"""Durable, body-free 90-day incremental daily rollup store for Lens analytics.
 
 Maintains compact per-day aggregate counts in `<LENS_DATA_HOME>/analytics-rollups.sqlite3`
 for both Nexus Proxy (`daily_usage_rollups`) and deduplicated Codex direct-harness sessions

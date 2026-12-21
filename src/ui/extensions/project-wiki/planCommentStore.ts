@@ -136,7 +136,7 @@ const refusalWords = (error: unknown): string =>
 
 /**
  * Keep a plan's "reply to N plan comments" ticket on its project's board
- * (board successor 2, Bravo 2026-11-24): completion by column KIND for writers.
+ * (board successor 2): completion by column KIND for writers.
  * - Open comments, no ticket: created in the board's fallback column.
  * - Open comments, a ticket in a done-kind column: reopened into the fallback
  *   column. Any other column: its text is refreshed, its column kept.

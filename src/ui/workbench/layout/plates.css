@@ -1,5 +1,5 @@
 /*
- * v23 plates (redesign Iteration 1, register B-004 to B-006).
+ * plates (redesign Iteration 1, register B-004 to B-006).
  *
  * The tiled workbench is a lit STAGE; the left rail, the centre and the right
  * rail (and the bottom dock) are separate PLATES on it, --lens-plate-gap apart,
@@ -172,7 +172,7 @@
 /* --- "Where you are" in the left rail ------------------------------------ */
 
 /* A selected row in the left rail: accent wash and a 3px bar at the plate's
-   inner edge (v23 B-006). Other selected rows elsewhere keep their neutral
+   inner edge (B-006). Other selected rows elsewhere keep their neutral
    selection. */
 .lens-tiled-rail .lens-styled-row[data-selected] {
   position: relative;
@@ -348,7 +348,7 @@
   color: var(--lens-text-primary);
 }
 
-/* Hotfix (Owner, 2026-12-02: "the Projects tab is not clickable"): the app
+/* Hotfix ("the Projects tab is not clickable"): the app
    header's edge slots are empty once their controls live in the title bar,
    but they kept their rail-wide box and caught every press over the top of
    the left rail (the spine's first buttons). They let presses through; only

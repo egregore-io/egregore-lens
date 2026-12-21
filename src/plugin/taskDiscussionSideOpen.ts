@@ -99,7 +99,7 @@ function releaseActionBoardDetailFromRightRail(
 /** The same door without a hook (a reference opened from any surface that has the layout). */
 export function openTaskTab(layout: LayoutPort, taskRef: string, target?: "rail"): void {
   // Board selections name the rail even before there is a tab to replace.
-  // References retain T-910 placement and existing tickets still focus in place.
+  // References retain placement and existing tickets still focus in place.
   const refs = taskDiscussionRefs({ taskRef });
   const [input] = refs
     ? buildExtensionSurfaceOpenInputs({

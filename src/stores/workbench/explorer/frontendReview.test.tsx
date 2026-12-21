@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Bravo's frontend review scenarios (file-save-front-review). Setup and actions are his,
+// Reviewer's frontend review scenarios (file-save-front-review). Setup and actions are his,
 // verbatim; his file documented the broken outcomes, so only the expectations (and the
 // titles) are inverted to the fenced behaviour.
 import { act, renderHook } from "@testing-library/react";

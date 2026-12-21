@@ -2343,7 +2343,7 @@ function ProjectHero({
         {glance?.working && <i className="lens-glance-working-dot" />}
       </span>
       {settings ? <h2 className="lens-projects-title">{project?.name ?? fallbackName}</h2> : glance ? (
-        // v27 hero: a kicker, the project's name, then its purpose in full.
+        // hero: a kicker, the project's name, then its purpose in full.
         <div className="lens-glance-heading">
           <div className="lens-glance-kicker">Project Control Center</div>
           {title}

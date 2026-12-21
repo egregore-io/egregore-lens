@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 //
-// T-969: the main chat's draft owns its project choice for one draft visit.
+// the main chat's draft owns its project choice for one draft visit.
 // The production newChat (useSessionNavigationActions) can reset one
 // sessionless draft to another without the session id changing; the picker
 // must follow that reset, and the old draft's intent must not suppress a

@@ -78,7 +78,7 @@ def _extract_clock_time(schedule: str | None) -> tuple[int, int]:
 
 
 def apply_weekdays_to_schedule(schedule: str | None, weekdays: list[str] | None) -> str | None:
-    """Build canonical schedule text when explicit `weekdays` are provided (T-1528)."""
+    """Build canonical schedule text when explicit `weekdays` are provided."""
     if weekdays is None:
         return schedule
     normalized = normalize_weekdays(weekdays)
@@ -116,7 +116,7 @@ def format_systemd_on_calendar(schedule: str, time_zone: str | None = None) -> s
         return f"*-*-* {h:02d}:{m:02d}:00{tz_suffix}"
     return f"{schedule}{tz_suffix}" if not schedule.endswith(tz_suffix) else schedule
 _DURABLE_AGENT_ID_RE = re.compile(r"^(?:a_s_|a_|agt_)[A-Za-z0-9_-]{4,}$")
-_OPERATOR_IDS = frozenset({"user", "operator", "earl", "local_user", "you"})
+_OPERATOR_IDS = frozenset({"user", "operator", "local_user", "you"})
 _SCHEDULE_HELP = (
     "Use a plain schedule such as Every 30 minutes, Every hour at :30, "
     "Every 6 hours, Daily at 3:00 AM, or Mondays at 9:00 AM."
@@ -533,7 +533,7 @@ def strip_agent_prefix(value: str | None) -> str:
 
 
 def canonical_target(target: str | None) -> str | None:
-    """Normalize target string so agent:triage and triage map to one canonical identity."""
+    """Normalize target string so agent:manager and manager map to one canonical identity."""
     if not target:
         return None
     raw = target.strip()
@@ -602,7 +602,7 @@ def normalize_allowed_actors(actors: Any) -> list[str]:
 
 
 def can_manage_job(record: dict[str, Any], actor: dict[str, Any] | None) -> bool:
-    """Enforce T-1415 + D-106: owner, Owner (local operator), or explicitly granted agent."""
+    """Enforce + D-106: owner, Operator (local operator), or explicitly granted agent."""
     if actor is None:
         return True
     kind = str(actor.get("kind") or "").strip().lower()
@@ -632,11 +632,11 @@ def can_manage_job(record: dict[str, Any], actor: dict[str, Any] | None) -> bool
 
 def require_manage_job(record: dict[str, Any], actor: dict[str, Any] | None) -> None:
     if not can_manage_job(record, actor):
-        raise ValueError("Only the job owner, Earl, or an agent granted access can change this job.")
+        raise ValueError("Only the job owner, the operator, or an agent granted access can change this job.")
 
 
 def humanize_unit_name(stem: str, target: str | None = None) -> str:
-    """Turn a systemd unit stem like triage-review-check-reminder into Review check reminder."""
+    """Turn a systemd unit stem like manager-review-check-reminder into Review check reminder."""
     cleaned = stem.strip()
     if not re.fullmatch(r"[a-z0-9]+(?:[-_][a-z0-9]+)+", cleaned, re.I):
         return cleaned

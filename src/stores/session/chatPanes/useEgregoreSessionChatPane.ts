@@ -136,7 +136,7 @@ export function useEgregoreSessionChatPane(options: {
     readViewport,
     readViewport,
   );
-  // T-969: the pane's visit, known at render. A new token whenever the pane
+  // the pane's visit, known at render. A new token whenever the pane
   // starts showing a session (A→B→A is three visits) or the runtime behind it
   // is replaced (same session id, new runtime), so nothing published for an
   // earlier visit can render under a later one, not even for one frame.
@@ -153,7 +153,7 @@ export function useEgregoreSessionChatPane(options: {
     };
   }
   const visitToken = renderVisitRef.current.token;
-  // T-969: every piece of rendered transcript state is owned by a visit.
+  // every piece of rendered transcript state is owned by a visit.
   // The pane renders what was written for THIS visit, or, until something
   // is, the current visit's own keyed source (the PACT viewport for this
   // session, agent and runtime) — never the previous visit's rows, tool
@@ -248,7 +248,7 @@ export function useEgregoreSessionChatPane(options: {
     },
     [],
   );
-  // T-969: the one current-session metadata view: meta only when it is this
+  // the one current-session metadata view: meta only when it is this
   // session's AND was published during this visit (the visit carries the
   // runtime, so retargeting the pane or replacing the runtime never shows the
   // previous tenant's project, not even for one frame). Project, the context
@@ -286,7 +286,7 @@ export function useEgregoreSessionChatPane(options: {
     ? () => operatorProjectRef.current === operatorProject && ownsVisit(operatorProject.visitEpoch)
     : undefined, [operatorProject, ownsVisit]);
 
-  // T-969: a transcript refresh belongs to the visit whose render created it
+  // a transcript refresh belongs to the visit whose render created it
   // (its session, agent and runtime). Called late by an old listener, it
   // publishes nothing, rows or error, into a later visit.
   const refresh = useCallback(async () => {
@@ -327,7 +327,7 @@ export function useEgregoreSessionChatPane(options: {
     }
   }, [agentId, hydrateFromPact, runtime, sessionId, setBootErrorFor, viewportIdentity, viewportStore, visitToken, writeTranscript]);
 
-  // T-969: an earlier-page read belongs to the visit whose render created it:
+  // an earlier-page read belongs to the visit whose render created it:
   // checked before it is requested and again before its rows or its error
   // are published. A reply for a visit the pane has left publishes nothing.
   const loadBefore = useCallback(async () => {
@@ -385,7 +385,7 @@ export function useEgregoreSessionChatPane(options: {
     let disposed = false;
     const subscriptions: (() => void)[] = [];
     const capturedVisitEpoch = visitEpochRef.current;
-    // T-969: the render visit this subscription was made under (session,
+    // the render visit this subscription was made under (session,
     // agent AND runtime). An old runtime's callback still firing while the
     // new runtime takes over carries this token and is refused: it never
     // handles an event, starts a read, or settles one under the new visit.
@@ -523,7 +523,7 @@ export function useEgregoreSessionChatPane(options: {
     let disposed = false;
     let unlisten: (() => void) | undefined;
     const capturedVisitEpoch = visitEpochRef.current;
-    // T-969: live rows belong to the render visit this reader was made under.
+    // live rows belong to the render visit this reader was made under.
     const readerVisit = renderVisitRef.current.token;
     const live = () =>
       !disposed &&
@@ -639,7 +639,7 @@ export function useEgregoreSessionChatPane(options: {
       const originSessionId = sessionId;
       const originAgentId = agentId;
       const originVisitEpoch = visitEpochRef.current;
-      // T-969: the render visit this send started in; its error path may
+      // the render visit this send started in; its error path may
       // only undo running state in that same visit.
       const originVisit = renderVisitRef.current.token;
       const originRosterSeq = rosterSeqRef.current;
@@ -714,7 +714,7 @@ export function useEgregoreSessionChatPane(options: {
     };
   }, [agentId, allControlRequests, runtime, sessionId]);
 
-  // T-969: this pane owns its bound session: its Brief and project actions
+  // this pane owns its bound session: its Brief and project actions
   // act on that session id only, fenced to this visit.
   const ownership = useNativeSessionOwnership({
     sessionId,
@@ -722,11 +722,11 @@ export function useEgregoreSessionChatPane(options: {
     projectKnown: activeSessionMeta !== null,
     visit: visitToken,
   });
-  // T-969: the full composer's session controls, from THIS session only: its
+  // the full composer's session controls, from THIS session only: its
   // context ring reports only what this session's meta proves (no window
   // size, so no remaining percent). Nothing is borrowed from the main chat's
   // telemetry. (A Lens session's shell stays on the pane's Shell button
-  // until terminal tabs land, T-910 story 3; no stand-in door is shown.)
+  // until terminal tabs land, story 3; no stand-in door is shown.)
   const lastInputTokens = activeSessionMeta?.last_input_tokens;
   const boundTelemetry = useMemo(
     () => ({

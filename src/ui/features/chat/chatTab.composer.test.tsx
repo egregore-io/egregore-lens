@@ -155,9 +155,9 @@ vi.mock("./lens-copilot", () => ({
 import { ChatSurface } from "./ChatSurface";
 import type { WorkbenchPane } from "@/ui/workbench/protocol";
 
-// T-910 story 2: a chat tab bound to a native session (the scaffold "chat"
+// story 2: a chat tab bound to a native session (the scaffold "chat"
 // surface in a pane, as story 1 opens it) wears the full composer and owns
-// its session. (Before T-910 these ran against FloatingChatWindow.)
+// its session. (Before these ran against FloatingChatWindow.)
 function ChatTab({ sessionId }: { sessionId: string }) {
   const pane: WorkbenchPane = {
     id: "chat-tab",
@@ -252,7 +252,7 @@ describe("a native chat tab with the real useEgregoreSessionChatPane", () => {
     expect(auxbar).not.toBeNull();
     expect(auxbar?.querySelector("textarea")).not.toBeNull();
     expect(await screen.findByText(/Working for /)).toBeTruthy();
-    // T-969: the one Stop sits beside Send.
+    // the one Stop sits beside Send.
     expect(screen.getAllByRole("button", { name: "Stop" }).length).toBe(1);
 
     // Secondary session pane must not fake or borrow main chat's queue or profile add-ons.
@@ -323,8 +323,8 @@ describe("a native chat tab with the real useEgregoreSessionChatPane", () => {
     );
   });
 
-  // T-1277: single Stop/Send button in the send slot (Stop when empty, Send with a draft);
-  // the working strip has no second Stop (T-969).
+  // single Stop/Send button in the send slot (Stop when empty, Send with a draft);
+  // the working strip has no second Stop.
   it("guards the one Stop button so repeated clicks dispatch once, switches with a draft, and reports rejection", async () => {
     let resolveStop: (() => void) | null = null;
     mockState.runtime.chat.stopSend.mockImplementationOnce(
@@ -362,7 +362,7 @@ describe("a native chat tab with the real useEgregoreSessionChatPane", () => {
       ).toBe(false);
     });
 
-    // A typed draft keeps the draft and switches the single slot from Stop to busy Send (T-1277).
+    // A typed draft keeps the draft and switches the single slot from Stop to busy Send.
     const textarea = document.querySelector("textarea") as HTMLTextAreaElement;
     fireEvent.change(textarea, { target: { value: "follow up note" } });
     expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
@@ -414,7 +414,7 @@ describe("a native chat tab with the real useEgregoreSessionChatPane", () => {
     expect(mockState.runtime.chat.sendMessage).not.toHaveBeenCalled();
     expect(textarea.value).toBe("draft while busy");
 
-    // Working row stays intact with no second Stop while draft text occupies the slot (T-1277);
+    // Working row stays intact with no second Stop while draft text occupies the slot;
     // clearing the draft restores the single Stop in the send slot and dispatches stopSend.
     expect(screen.getByText(/Working for /)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
@@ -426,7 +426,7 @@ describe("a native chat tab with the real useEgregoreSessionChatPane", () => {
     expect(mockState.runtime.chat.stopSend).toHaveBeenCalledWith(TARGET.id);
   });
 
-  // T-969 / T-910 story 2: a chat tab bound to a session owns it and wears
+  // story 2: a chat tab bound to a session owns it and wears
   // the full composer; its Brief and project act on that session only.
   it("gives a bound chat tab the full composer, with its own Brief and project", async () => {
     mockState.layout.openSurface.mockClear();
@@ -454,11 +454,11 @@ describe("a native chat tab with the real useEgregoreSessionChatPane", () => {
     );
   });
 
-  // T-969 project writes, visit fencing and render-time meta fencing:
-  // chatTabSessionOwnership.t969.test.tsx.
+  // project writes, visit fencing and render-time meta fencing:
+  // chatTabSessionOwnership.test.tsx.
 
-  // T-969 P2 / T-910 story 2: the bound session's own Brief and context ring
-  // stay on the bar wide and narrow (only the door and project fold). T-910
+  // P2 / story 2: the bound session's own Brief and context ring
+  // stay on the bar wide and narrow (only the door and project fold).
   // story 3: the Lens session's terminal door is its Shell tab's door, on the
   // bar when wide and folded into More with the project when narrow (it was
   // on the pane's Shell button until terminal tabs landed). The ring reports

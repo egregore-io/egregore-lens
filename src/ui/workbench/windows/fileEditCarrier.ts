@@ -1,5 +1,5 @@
 /**
- * T-1806: a Files tab moving to another OS window keeps its unsaved edits. Closing a
+ * a Files tab moving to another OS window keeps its unsaved edits. Closing a
  * pop-out (its ×, Esc or the OS close) returns its tabs to the main window, so this is
  * the close guard for edits: nothing typed is lost on the way.
  *

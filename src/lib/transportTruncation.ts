@@ -2,7 +2,7 @@
  * The Electron bridge shortens long strings for UI transport and appends this
  * note (`lens/json_safety.py`, `transport_truncation_marker`). A buffer that
  * carries it is a shortened preview: written back, it would cut the file's
- * tail (T-517).
+ * tail.
  */
 const TRANSPORT_TRUNCATION_MARKER =
   /\n\.\.\.\[truncated [0-9,]+ chars for Electron UI transport; backend data unchanged\]/g;

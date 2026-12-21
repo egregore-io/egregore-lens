@@ -14,15 +14,15 @@ import {
 } from "./sessionStreamStore";
 import type { NexusConversationRow } from "./chatContract";
 
-const LANE = "session:a_rover:s_rover";
+const LANE = "session:a_scout:s_scout";
 const GATEWAY = "http://127.0.0.1:4100";
 
 function anchorRow(id = "msg_anchor", when = 1000): NexusConversationRow {
   return {
     key: id,
-    author: "rover",
+    author: "scout",
     authorKind: "agent",
-    sessionId: "s_rover",
+    sessionId: "s_scout",
     mine: false,
     when,
     body: "working on it",
@@ -108,7 +108,7 @@ describe("Event-driven DeliveryStatus confirmation without history rescans", () 
     expect(stream.getSnapshot(LANE).lastDeliveredSeq).toBe(4);
     expect(stream.getSnapshot(LANE).deliveryCursor).toBe("rev_4");
 
-    const projected = outgoing.project(LANE, [anchorRow()], "Owner");
+    const projected = outgoing.project(LANE, [anchorRow()], "Supervisor");
     const sentRows = projected.filter((r) => r.mine);
     expect(sentRows).toHaveLength(4);
     for (const row of sentRows) {
@@ -121,17 +121,17 @@ describe("Event-driven DeliveryStatus confirmation without history rescans", () 
     vi.useFakeTimers();
     const stream = new NexusSessionStreamStore();
     const outgoing = new SessionOutgoingRows({ settleTimeoutMs: 30_000 });
-    stream.bindRuntimeSession(LANE, "s_rover");
+    stream.bindRuntimeSession(LANE, "s_scout");
 
     const msgs = [
-      { cmdId: "cmd_1", clientId: "lens:nexus:rover:mxvaanoa:1", text: "look" },
-      { cmdId: "cmd_2", clientId: "lens:nexus:rover:mxvaanoa:2", text: "at" },
-      { cmdId: "cmd_3", clientId: "lens:nexus:rover:mxvaanoa:3", text: "thi" },
+      { cmdId: "cmd_1", clientId: "lens:nexus:scout:mxvaanoa:1", text: "look" },
+      { cmdId: "cmd_2", clientId: "lens:nexus:scout:mxvaanoa:2", text: "at" },
+      { cmdId: "cmd_3", clientId: "lens:nexus:scout:mxvaanoa:3", text: "thi" },
     ];
 
     stream.apply({
       session: LANE,
-      runtimeSessionId: "s_rover",
+      runtimeSessionId: "s_scout",
       op: "queue_snapshot",
       correlationCurrent: true,
       queueRevision: 3,
@@ -139,7 +139,7 @@ describe("Event-driven DeliveryStatus confirmation without history rescans", () 
       commands: msgs.map((m, idx) => ({
         commandId: m.cmdId,
         clientMessageId: m.clientId,
-        sessionId: "s_rover",
+        sessionId: "s_scout",
         text: m.text,
         state: "completed",
         nativeQueued: true,
@@ -150,7 +150,7 @@ describe("Event-driven DeliveryStatus confirmation without history rescans", () 
         correlationOwned: true,
       })),
       nativeQueue: {
-        sessionId: "s_rover",
+        sessionId: "s_scout",
         revision: 3,
         owner: "owner-1",
         trayObservable: true,
@@ -179,8 +179,8 @@ describe("Event-driven DeliveryStatus confirmation without history rescans", () 
       outgoing.begin(LANE, {
         clientMessageId: m.clientId,
         gateway: GATEWAY,
-        agentId: "a_rover",
-        sessionId: "s_rover",
+        agentId: "a_scout",
+        sessionId: "s_scout",
         text: m.text,
         canonical: [anchorRow()],
         isCurrent: () => true,
@@ -192,15 +192,15 @@ describe("Event-driven DeliveryStatus confirmation without history rescans", () 
     for (let i = 0; i < msgs.length; i += 1) {
       stream.apply({
         session: LANE,
-        runtimeSessionId: "s_rover",
-        agentId: "a_rover",
+        runtimeSessionId: "s_scout",
+        agentId: "a_scout",
         op: "delivery_status",
         delivery: {
           stage: "queued_in_tui",
           transport: "pty",
           harness: "agy",
-          sessionId: "s_rover",
-          agentId: "a_rover",
+          sessionId: "s_scout",
+          agentId: "a_scout",
           clientMessageIds: [msgs[i]!.clientId],
           confirmedBy: "pty_region_count",
           tuiQueueCount: i + 1,
@@ -218,7 +218,7 @@ describe("Event-driven DeliveryStatus confirmation without history rescans", () 
     // Advance well past the 30s settle timeout: 0 items flip to unconfirmed or failed!
     vi.advanceTimersByTime(65_000);
     outgoing.observe(stream);
-    const duringWait = outgoing.project(LANE, [anchorRow()], "Owner").filter((r) => r.mine);
+    const duringWait = outgoing.project(LANE, [anchorRow()], "Supervisor").filter((r) => r.mine);
     for (const row of duringWait) {
       expect(row.outgoingStatus).not.toBe("unconfirmed");
       expect(row.outgoingStatus).not.toBe("failed");
@@ -227,15 +227,15 @@ describe("Event-driven DeliveryStatus confirmation without history rescans", () 
     // agy drains all 3 into 1 <USER_REQUEST> turn -> single batch in_context settles all 3!
     stream.apply({
       session: LANE,
-      runtimeSessionId: "s_rover",
-      agentId: "a_rover",
+      runtimeSessionId: "s_scout",
+      agentId: "a_scout",
       op: "delivery_status",
       delivery: {
         stage: "in_context",
         transport: "pty",
         harness: "agy",
-        sessionId: "s_rover",
-        agentId: "a_rover",
+        sessionId: "s_scout",
+        agentId: "a_scout",
         clientMessageIds: msgs.map((m) => m.clientId),
         batchSize: 3,
         deliveredSeq: 20,
@@ -248,7 +248,7 @@ describe("Event-driven DeliveryStatus confirmation without history rescans", () 
     expect(stream.getSnapshot(LANE).queueCommands.size).toBe(0);
     expect(stream.getSnapshot(LANE).nativeQueue?.trayCount).toBe(0);
 
-    const settled = outgoing.project(LANE, [anchorRow()], "Owner").filter((r) => r.mine);
+    const settled = outgoing.project(LANE, [anchorRow()], "Supervisor").filter((r) => r.mine);
     expect(settled).toHaveLength(3);
     expect(settled.map((r) => r.outgoingStatus)).toEqual([
       "in_context",
@@ -269,7 +269,7 @@ describe("Event-driven DeliveryStatus confirmation without history rescans", () 
     outgoing.begin(LANE, {
       clientMessageId: "cm_lost_1",
       gateway: GATEWAY,
-      agentId: "a_rover",
+      agentId: "a_scout",
       sessionId: "s_old",
       text: "queued before restart",
       canonical: [anchorRow()],
@@ -338,7 +338,7 @@ describe("Event-driven DeliveryStatus confirmation without history rescans", () 
     // Zero automatic redelivery!
     expect(resendCalls).toEqual([]);
 
-    const failedRow = outgoing.project(LANE, [anchorRow()], "Owner").find((r) => r.mine);
+    const failedRow = outgoing.project(LANE, [anchorRow()], "Supervisor").find((r) => r.mine);
     expect(failedRow?.outgoingStatus).toBe("failed");
     expect(failedRow?.outgoingReason).toBe("not delivered, the agent restarted");
     expect(failedRow?.outgoingRetryable).toBe(true);
@@ -351,13 +351,13 @@ describe("Event-driven DeliveryStatus confirmation without history rescans", () 
   it("4. Deferred stage surfaces explicit reason with retry; edit lock respects Section 11 #8", () => {
     const stream = new NexusSessionStreamStore();
     const outgoing = new SessionOutgoingRows({ settleTimeoutMs: 30_000 });
-    stream.bindRuntimeSession(LANE, "s_rover");
+    stream.bindRuntimeSession(LANE, "s_scout");
 
     outgoing.begin(LANE, {
       clientMessageId: "cm_def_1",
       gateway: GATEWAY,
-      agentId: "a_rover",
-      sessionId: "s_rover",
+      agentId: "a_scout",
+      sessionId: "s_scout",
       text: "blocked by modal",
       canonical: [anchorRow()],
       isCurrent: () => true,
@@ -366,20 +366,20 @@ describe("Event-driven DeliveryStatus confirmation without history rescans", () 
 
     const deferredEv: NexusDeliveryStatusEvent = {
       stage: "deferred",
-      sessionId: "s_rover",
+      sessionId: "s_scout",
       clientMessageIds: ["cm_def_1"],
       reason: "Composer unreadable while approval modal is open",
       ts: 2000,
     };
     stream.apply({
       session: LANE,
-      runtimeSessionId: "s_rover",
+      runtimeSessionId: "s_scout",
       op: "delivery_status",
       delivery: deferredEv,
     });
     outgoing.observe(stream);
 
-    const row = outgoing.project(LANE, [anchorRow()], "Owner").find((r) => r.mine);
+    const row = outgoing.project(LANE, [anchorRow()], "Supervisor").find((r) => r.mine);
     expect(row?.outgoingStatus).toBe("failed");
     expect(row?.outgoingReason).toBe("Composer unreadable while approval modal is open");
     expect(row?.outgoingRetryable).toBe(true);
@@ -404,12 +404,12 @@ describe("Event-driven DeliveryStatus confirmation without history rescans", () 
     const phoneOutgoing = new SessionOutgoingRows({ settleTimeoutMs: 30_000 });
 
     for (const [s, o] of [[desktopStream, desktopOutgoing], [phoneStream, phoneOutgoing]] as const) {
-      s.bindRuntimeSession(LANE, "s_rover");
+      s.bindRuntimeSession(LANE, "s_scout");
       o.begin(LANE, {
         clientMessageId: "cm_sync_1",
         gateway: GATEWAY,
-        agentId: "a_rover",
-        sessionId: "s_rover",
+        agentId: "a_scout",
+        sessionId: "s_scout",
         text: "same state on desktop and phone",
         canonical: [anchorRow()],
         isCurrent: () => true,
@@ -417,7 +417,7 @@ describe("Event-driven DeliveryStatus confirmation without history rescans", () 
       });
       s.apply({
         session: LANE,
-        runtimeSessionId: "s_rover",
+        runtimeSessionId: "s_scout",
         op: "queue_snapshot",
         correlationCurrent: true,
         queueRevision: 1,
@@ -426,7 +426,7 @@ describe("Event-driven DeliveryStatus confirmation without history rescans", () 
           {
             commandId: "cmd_sync_1",
             clientMessageId: "cm_sync_1",
-            sessionId: "s_rover",
+            sessionId: "s_scout",
             text: "same state on desktop and phone",
             state: "completed",
             nativeQueued: true,
@@ -440,19 +440,19 @@ describe("Event-driven DeliveryStatus confirmation without history rescans", () 
     }
 
     const stages: NexusDeliveryStatusEvent[] = [
-      { stage: "queued_in_tui", sessionId: "s_rover", clientMessageIds: ["cm_sync_1"], deliveredSeq: 1, ts: 2000 },
-      { stage: "in_context", sessionId: "s_rover", clientMessageIds: ["cm_sync_1"], deliveredSeq: 2, ts: 3000 },
+      { stage: "queued_in_tui", sessionId: "s_scout", clientMessageIds: ["cm_sync_1"], deliveredSeq: 1, ts: 2000 },
+      { stage: "in_context", sessionId: "s_scout", clientMessageIds: ["cm_sync_1"], deliveredSeq: 2, ts: 3000 },
     ];
 
     for (const delivery of stages) {
       for (const [s, o] of [[desktopStream, desktopOutgoing], [phoneStream, phoneOutgoing]] as const) {
-        s.apply({ session: LANE, runtimeSessionId: "s_rover", op: "delivery_status", delivery });
+        s.apply({ session: LANE, runtimeSessionId: "s_scout", op: "delivery_status", delivery });
         o.observe(s);
       }
       expect(desktopStream.getSnapshot(LANE).queueCommands.size)
         .toBe(phoneStream.getSnapshot(LANE).queueCommands.size);
-      expect(desktopOutgoing.project(LANE, [anchorRow()], "Owner").map((r) => [r.key, r.outgoingStatus, r.outgoingTier]))
-        .toEqual(phoneOutgoing.project(LANE, [anchorRow()], "Owner").map((r) => [r.key, r.outgoingStatus, r.outgoingTier]));
+      expect(desktopOutgoing.project(LANE, [anchorRow()], "Supervisor").map((r) => [r.key, r.outgoingStatus, r.outgoingTier]))
+        .toEqual(phoneOutgoing.project(LANE, [anchorRow()], "Supervisor").map((r) => [r.key, r.outgoingStatus, r.outgoingTier]));
     }
   });
 
@@ -464,7 +464,7 @@ describe("Event-driven DeliveryStatus confirmation without history rescans", () 
     outgoing.begin(LANE, {
       clientMessageId: "cm_keep_safe",
       gateway: GATEWAY,
-      agentId: "a_rover",
+      agentId: "a_scout",
       sessionId: "s_old_daemon",
       text: "must not retire on empty id",
       canonical: [anchorRow()],
@@ -526,7 +526,7 @@ describe("Event-driven DeliveryStatus confirmation without history rescans", () 
     outgoing.observe(stream);
     expect(stream.getSnapshot(LANE).deliveryEvents.size).toBe(0);
     expect(stream.getSnapshot(LANE).queueCommands.size).toBe(1);
-    const projected = outgoing.project(LANE, [anchorRow()], "Owner").find((r) => r.mine);
+    const projected = outgoing.project(LANE, [anchorRow()], "Supervisor").find((r) => r.mine);
     expect(projected?.outgoingStatus).not.toBe("in_context");
     expect(projected?.outgoingStatus).not.toBe("delivered");
   });

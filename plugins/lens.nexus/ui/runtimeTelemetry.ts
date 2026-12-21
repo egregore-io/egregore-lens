@@ -168,7 +168,7 @@ function normalizeLenientTelemetrySlot(raw: unknown): Record<string, unknown> | 
 
 /**
  * Normalize a fleet-runtime ``modelReport`` without dropping valid telemetry
- * when optional or newer top-level fields are omitted (T-1821).
+ * when optional or newer top-level fields are omitted.
  *
  * Uses strict ``parseRuntimeModelReport`` first; if a partial/older fleet
  * payload fails strict validation, strips JSON ``null`` fields recursively and

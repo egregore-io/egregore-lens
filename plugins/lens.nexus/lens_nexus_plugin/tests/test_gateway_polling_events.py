@@ -1,4 +1,4 @@
-"""T-1902 regression tests: eliminate Gateway polling/metadata fanout in lens.nexus."""
+"""regression tests: eliminate Gateway polling/metadata fanout in lens.nexus."""
 
 from __future__ import annotations
 
@@ -111,8 +111,8 @@ def test_members_affordance_cache_and_invalidation(
 
     async def _run() -> None:
         # 1. First read: 2 cache misses -> 2 metadata GETs.
-        r1 = await backend.members(NexusMembersArgs(), object())
-        assert [m.project for m in r1.members] == ["proj-a", "proj-b"]
+        initial = await backend.members(NexusMembersArgs(), object())
+        assert [m.project for m in initial.members] == ["proj-a", "proj-b"]
         assert len(meta_calls) == 2
 
         # 2. Next 4 reads: 0 additional metadata GETs (100% cache hit!).
@@ -132,8 +132,8 @@ def test_members_affordance_cache_and_invalidation(
             NexusSetAgentJobRoleArgs(agentRef="a_1", jobRole="architect"),
             object(),
         )
-        r2 = await backend.members(NexusMembersArgs(), object())
-        assert r2.members[0].job_role == "architect"
+        after_role_change = await backend.members(NexusMembersArgs(), object())
+        assert after_role_change.members[0].job_role == "architect"
         assert len(meta_calls) == 3
 
         # 4. Avatar mutation invalidates only a_2 -> 1 metadata GET on next members().
@@ -146,8 +146,8 @@ def test_members_affordance_cache_and_invalidation(
 
         # 5. Patch lens affordances invalidates only a_1 -> 1 metadata GET.
         await backend._patch_lens_agent_affordances("a_1", {"project": "proj-z"})
-        r3 = await backend.members(NexusMembersArgs(), object())
-        assert r3.members[0].project == "proj-z"
+        after_project_change = await backend.members(NexusMembersArgs(), object())
+        assert after_project_change.members[0].project == "proj-z"
         assert len(meta_calls) == 5
 
         # 6. Gateway agent-metadata / resync invalidation clears all cached entries for gateway.
@@ -208,7 +208,7 @@ def test_gateway_recording_trace_header_and_rail_skips_recording_status(
     )
 
     async def _run_recording() -> None:
-        tok = set_trace_id("tr_t1902_probe_12345")
+        tok = set_trace_id("tr_gateway_probe_12345")
         try:
             await gateway_recording.read_history(
                 {"gateway": "http://127.0.0.1:4100", "agentId": "a_1", "sessionId": "s_1"},
@@ -223,7 +223,7 @@ def test_gateway_recording_trace_header_and_rail_skips_recording_status(
 
     asyncio.run(_run_recording())
     assert captured_paths == ["/api/v1/agent-sessions/s_1/history"]
-    assert captured_headers[0].get("x-nexus-trace-id") == "tr_t1902_probe_12345"
+    assert captured_headers[0].get("x-nexus-trace-id") == "tr_gateway_probe_12345"
 
     # Also verify backend.rail_unread and backend.rail_seen invoke _gateway_session_transcript with with_status=False.
     backend = _make_backend(tmp_path, monkeypatch)
@@ -236,7 +236,7 @@ def test_gateway_recording_trace_header_and_rail_skips_recording_status(
     fake_auth = SimpleNamespace(bearer="tok", human_cookie=None, csrf_token=None)
     monkeypatch.setattr(backend, "_captured_source", AsyncMock(return_value=(object(), "http://127.0.0.1:4100", fake_auth)))
     monkeypatch.setattr(backend, "_check_captured_source", AsyncMock())
-    monkeypatch.setattr(backend, "_read_viewer", lambda gw: ("viewer-1", "owner"))
+    monkeypatch.setattr(backend, "_read_viewer", lambda gw: ("viewer-1", "overseer"))
     monkeypatch.setattr(backend, "_rail_current", lambda *a, **kw: (lambda: True))
     monkeypatch.setattr(backend, "_channel_history_viewer", lambda gw: None)
     monkeypatch.setattr(backend, "_gateway_session_transcript", _fake_gst)
@@ -268,7 +268,7 @@ def test_gateway_recording_trace_header_and_rail_skips_recording_status(
 def test_bridge_latency_tail_hub_providers_and_accounts_cache(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """T-1902 bridge latency tail:
+    """bridge latency tail:
     1. _discover_live_hub_providers caches per (gateway, gen, agent) and coalesces
        concurrent probes instead of repeatedly hitting 3.1s stalls.
     2. AccountsManagerCommands.accounts_list caches + single-flights GET /api/v1/accounts
@@ -357,7 +357,7 @@ def test_bridge_latency_tail_hub_providers_and_accounts_cache(
 def test_gateway_history_concurrency_cap_prevents_429_burst(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """T-1902 (8.3.65 429 burst): _gateway_session_transcript caps process-wide
+    """(8.3.65 429 burst): _gateway_session_transcript caps process-wide
     concurrent Gateway /history reads at _GATEWAY_HISTORY_MAX_CONCURRENT (4) and
     _RAIL_CONCURRENCY is lowered to 3 so rail_unread + live pushes never overwhelm
     Gateway recording/service.ts:226."""
@@ -427,7 +427,7 @@ def test_gateway_history_concurrency_cap_prevents_429_burst(
 
 
 def test_inflight_account_read_fenced_across_rename() -> None:
-    """T-1902 r1 HOLD #1 (Timber repro): an in-flight accounts_list read started
+    """HOLD #1 (Sender repro): an in-flight accounts_list read started
     before accounts_rename must be detached and fenced by generation so it cannot
     repopulate stale account data into the 30s cache."""
     from lens_nexus_plugin.accounts_commands import AccountRenameArgs, AccountsManagerCommands
@@ -466,7 +466,7 @@ def test_inflight_account_read_fenced_across_rename() -> None:
 def test_inflight_affordance_read_fenced_across_avatar_change(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """T-1902 r1 HOLD #1 (Timber repro): an in-flight affordance fetch started
+    """HOLD #1 (Sender repro): an in-flight affordance fetch started
     before avatar invalidation must be detached and fenced so it cannot poison
     the 300s cache with stale metadata."""
     b = _make_backend(tmp_path, monkeypatch)
@@ -496,7 +496,7 @@ def test_inflight_affordance_read_fenced_across_avatar_change(
 def test_cross_client_roster_changed_invalidates_metadata_and_accounts_only(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """T-1902 r1 HOLD #2: cross-client Gateway roster_changed events invalidate:
+    """HOLD #2: cross-client Gateway roster_changed events invalidate:
     - affordances on 'agent-metadata' or resync (NOT on plain fleet-roster/runtimes echoes)
     - accounts on 'accounts' or resync (NOT on plain fleet-roster/runtimes echoes)."""
     from lens_nexus_plugin.accounts_commands import AccountsManagerCommands
@@ -938,14 +938,14 @@ def test_cross_thread_invalidation_during_copy_never_publishes_stale_cache(
         m3 = await backend.members(NexusMembersArgs(expectedGatewayUrl=url), object())
         assert m3.members[0].name == "alpha-v2" and members_calls == 2
 
-        r1 = await backend.runtimes(NexusRuntimesArgs(expectedGatewayUrl=url), object())
-        assert r1.runtimes[0].runtime_id == "s_1"
+        initial = await backend.runtimes(NexusRuntimesArgs(expectedGatewayUrl=url), object())
+        assert initial.runtimes[0].runtime_id == "s_1"
         assert len(backend._runtimes_cache) == 0, "stale runtimes snapshot must not be published"
-        r2 = await backend.runtimes(NexusRuntimesArgs(expectedGatewayUrl=url), object())
-        assert r2.runtimes[0].runtime_id == "s_2"
+        refreshed = await backend.runtimes(NexusRuntimesArgs(expectedGatewayUrl=url), object())
+        assert refreshed.runtimes[0].runtime_id == "s_2"
         assert runtimes_calls == 2 and len(backend._runtimes_cache) == 1
-        r3 = await backend.runtimes(NexusRuntimesArgs(expectedGatewayUrl=url), object())
-        assert r3.runtimes[0].runtime_id == "s_2" and runtimes_calls == 2
+        cached = await backend.runtimes(NexusRuntimesArgs(expectedGatewayUrl=url), object())
+        assert cached.runtimes[0].runtime_id == "s_2" and runtimes_calls == 2
 
     asyncio.run(run())
 

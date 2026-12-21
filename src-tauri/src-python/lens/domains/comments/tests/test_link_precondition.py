@@ -1,5 +1,5 @@
-"""Link proofs, enforced in the store (explicit-choice successor 4, Bravo
-2026-11-24): ``comments.recipient_add`` takes an optional ``expected_links``:
+"""Link proofs, enforced in the store (explicit-choice successor 4, Reviewer
+): ``comments.recipient_add`` takes an optional ``expected_links``:
 the exact runtime links the person chose at the click (link id and exact
 identity). Inside the write transaction, before any mutation or event, each
 one must still be the project's CURRENT link for that identity (a link
@@ -8,7 +8,7 @@ have one, and the whole chosen set is checked on every write. Otherwise the
 write refuses with ``comment_link_changed``: nothing is added. Omitted: the
 door is unchanged.
 
-A Send (``comments.entry_address``, T-981) carries no link proof: each row records
+A Send (``comments.entry_address``) carries no link proof: each row records
 the project's current link for the resolved identity at Send, or none.
 """
 from __future__ import annotations
@@ -74,12 +74,12 @@ def _send(entry_id: str, who: list[tuple[dict[str, str], str]]) -> Any:
 
 def _setup(store: dict[str, Any]) -> dict[str, Any]:
     proj = project("Nexus")
-    for target in ("a_ray", "a_bravo", "a_triage"):
+    for target in ("a_ray", "a_builder", "a_triager"):
         link(proj.id, target)
     work = task(proj.id, title="Fix it")
     thread = open_thread(work.id, [])
     entry = append(thread.id, "Please look", kind="note")
-    ids = {target: _link_id(store["db"], proj.id, target) for target in ("a_ray", "a_bravo", "a_triage")}
+    ids = {target: _link_id(store["db"], proj.id, target) for target in ("a_ray", "a_builder", "a_triager")}
     who = {target: identity(proj.id, target) for target in ids}
     return {"project": proj, "thread": thread, "entry": entry, "ids": ids, "who": who}
 
@@ -103,10 +103,10 @@ def _frozen_links(db: Any) -> list[str]:
 
 def test_a_registration_whose_chosen_link_was_replaced_is_refused_with_nothing_added(store):
     s = _setup(store) | {"db": store["db"]}
-    _swap(s, "a_bravo")
+    _swap(s, "a_builder")
     before = len(store["events"])
     with pytest.raises(RuntimeError, match="comment_link_changed") as raised:
-        _add(s["thread"].id, s["who"]["a_bravo"], [_proof(s["ids"]["a_bravo"], s["who"]["a_bravo"])])
+        _add(s["thread"].id, s["who"]["a_builder"], [_proof(s["ids"]["a_builder"], s["who"]["a_builder"])])
     assert getattr(raised.value, "code", None) == "comment_link_changed"
     assert thread_recipients(s["thread"].id) == []
     assert len(store["events"]) == before
@@ -114,26 +114,26 @@ def test_a_registration_whose_chosen_link_was_replaced_is_refused_with_nothing_a
 
 def test_each_registration_checks_the_whole_chosen_set(store):
     s = _setup(store) | {"db": store["db"]}
-    chosen = [_proof(s["ids"][t], s["who"][t]) for t in ("a_triage", "a_bravo")]
-    _unlink(s["project"].id, s["ids"]["a_bravo"])
+    chosen = [_proof(s["ids"][t], s["who"][t]) for t in ("a_triager", "a_builder")]
+    _unlink(s["project"].id, s["ids"]["a_builder"])
     with pytest.raises(RuntimeError, match="comment_link_changed"):
-        _add(s["thread"].id, s["who"]["a_triage"], chosen)
+        _add(s["thread"].id, s["who"]["a_triager"], chosen)
     assert thread_recipients(s["thread"].id) == []
 
 
 def test_a_registration_without_a_proof_for_its_identity_is_refused(store):
     s = _setup(store) | {"db": store["db"]}
     with pytest.raises(RuntimeError, match="comment_link_changed"):
-        _add(s["thread"].id, s["who"]["a_ray"], [_proof(s["ids"]["a_bravo"], s["who"]["a_bravo"])])
+        _add(s["thread"].id, s["who"]["a_ray"], [_proof(s["ids"]["a_builder"], s["who"]["a_builder"])])
     assert thread_recipients(s["thread"].id) == []
 
 
 def test_a_send_after_the_link_was_replaced_records_the_current_link(store):
     """Replaces 'a new admission whose chosen link was replaced is refused and freezes no link'."""
     s = _setup(store) | {"db": store["db"]}
-    _add(s["thread"].id, s["who"]["a_bravo"])
-    fresh = _swap(s, "a_bravo")
-    _send(s["entry"].id, [(s["who"]["a_bravo"], "bravo")])
+    _add(s["thread"].id, s["who"]["a_builder"])
+    fresh = _swap(s, "a_builder")
+    _send(s["entry"].id, [(s["who"]["a_builder"], "builder")])
     assert db_rows(store["db"], "comment_entry_admissions") == []
     assert _frozen_links(store["db"]) == [fresh]
 
@@ -141,35 +141,35 @@ def test_a_send_after_the_link_was_replaced_records_the_current_link(store):
 def test_a_send_needs_no_link_proof_for_any_recipient(store):
     """Replaces 'a new admission needs a proof for every row'."""
     s = _setup(store) | {"db": store["db"]}
-    result = _send(s["entry"].id, [(s["who"]["a_ray"], "ray"), (s["who"]["a_bravo"], "bravo")])
-    assert [r.recipient.target_id for r in result.recipients] == ["a_ray", "a_bravo"]
-    assert _frozen_links(store["db"]) == [s["ids"]["a_ray"], s["ids"]["a_bravo"]]
+    result = _send(s["entry"].id, [(s["who"]["a_ray"], "ray"), (s["who"]["a_builder"], "builder")])
+    assert [r.recipient.target_id for r in result.recipients] == ["a_ray", "a_builder"]
+    assert _frozen_links(store["db"]) == [s["ids"]["a_ray"], s["ids"]["a_builder"]]
 
 
 def test_a_current_proof_adds_and_the_send_records_that_current_link(store):
     """Replaces 'current proofs add and admit and freeze exactly the chosen link'."""
     s = _setup(store) | {"db": store["db"]}
-    proof = [_proof(s["ids"]["a_bravo"], s["who"]["a_bravo"])]
-    _add(s["thread"].id, s["who"]["a_bravo"], proof)
-    _send(s["entry"].id, [(s["who"]["a_bravo"], "bravo")])
-    assert _frozen_links(store["db"]) == [s["ids"]["a_bravo"]]
+    proof = [_proof(s["ids"]["a_builder"], s["who"]["a_builder"])]
+    _add(s["thread"].id, s["who"]["a_builder"], proof)
+    _send(s["entry"].id, [(s["who"]["a_builder"], "builder")])
+    assert _frozen_links(store["db"]) == [s["ids"]["a_builder"]]
 
 
 def test_a_later_send_after_a_link_swap_reuses_the_row_and_its_recorded_link(store):
     """Replaces 'a frozen replay is never refused for its links'."""
     s = _setup(store) | {"db": store["db"]}
-    first = _send(s["entry"].id, [(s["who"]["a_bravo"], "bravo")])
-    _swap(s, "a_bravo")
-    again = _send(s["entry"].id, [(s["who"]["a_bravo"], "bravo")])
+    first = _send(s["entry"].id, [(s["who"]["a_builder"], "builder")])
+    _swap(s, "a_builder")
+    again = _send(s["entry"].id, [(s["who"]["a_builder"], "builder")])
     assert again.recipients[0].snapshot_id == first.recipients[0].snapshot_id
-    assert _frozen_links(store["db"]) == [s["ids"]["a_bravo"]]
+    assert _frozen_links(store["db"]) == [s["ids"]["a_builder"]]
 
 
 def test_a_send_to_an_agent_without_a_link_is_recorded_without_one(store):
     """Replaces 'a row-only retry carries no link so only a frozen admission replays'."""
     s = _setup(store) | {"db": store["db"]}
-    _unlink(s["project"].id, s["ids"]["a_bravo"])
-    (row,) = _send(s["entry"].id, [(s["who"]["a_bravo"], "bravo")]).recipients
-    assert row.recipient.target_id == "a_bravo"
+    _unlink(s["project"].id, s["ids"]["a_builder"])
+    (row,) = _send(s["entry"].id, [(s["who"]["a_builder"], "builder")]).recipients
+    assert row.recipient.target_id == "a_builder"
     assert _frozen_links(store["db"]) == ["None"]
     assert db_rows(store["db"], "comment_entry_admissions") == []

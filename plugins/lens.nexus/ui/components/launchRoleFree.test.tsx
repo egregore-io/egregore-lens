@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-1609: All Nexus launch surfaces stay role-free (omit Role / project-role
+// All Nexus launch surfaces stay role-free (omit Role / project-role
 // UI and omit `role` from `agent_launch`), and Join channels on boot runs only
 // after launch succeeds with per-channel fault isolation.
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -29,7 +29,7 @@ function makeSnapshot(overrides: Partial<NexusSnapshot> = {}): NexusSnapshot {
     sourceEpoch: 0,
     rosterEpoch: 0,
     threads: [
-      { name: "egregore-lens", threadId: "th_1", members: ["indigo"], lastAt: 100 },
+      { name: "egregore-lens", threadId: "th_1", members: ["watcher"], lastAt: 100 },
       { name: "nexus-project", threadId: "th_2", members: [], lastAt: 90 },
       { name: "ops-alerts", threadId: "th_3", members: [], lastAt: 80 },
     ],
@@ -44,7 +44,7 @@ function makeSnapshot(overrides: Partial<NexusSnapshot> = {}): NexusSnapshot {
 
 function makeUi(overrides: Partial<NexusSnapshot> = {}) {
   const snapshot = makeSnapshot(overrides);
-  const invoke = vi.fn().mockResolvedValue({ name: "a_alpha", sessionId: "s_alpha" });
+  const invoke = vi.fn().mockResolvedValue({ name: "a_sender", sessionId: "s_sender" });
   const addThreadMember = vi.fn().mockResolvedValue(undefined);
   const openAgentSession = vi.fn();
   const refresh = vi.fn().mockResolvedValue(undefined);
@@ -76,11 +76,11 @@ describe("Nexus launch surfaces omit Role and project-role info", () => {
     expect(screen.queryByLabelText(/Role/i)).toBeNull();
     expect(document.body.textContent).not.toMatch(/project role/i);
 
-    fireEvent.change(screen.getByLabelText("Agent name"), { target: { value: "alpha" } });
+    fireEvent.change(screen.getByLabelText("Agent name"), { target: { value: "sender" } });
     fireEvent.change(screen.getByLabelText("Folder"), { target: { value: "/repo" } });
     fireEvent.click(screen.getByRole("button", { name: "Launch agent" }));
 
-    await waitFor(() => expect(onLaunched).toHaveBeenCalledWith({ name: "a_alpha", sessionId: "s_alpha" }));
+    await waitFor(() => expect(onLaunched).toHaveBeenCalledWith({ name: "a_sender", sessionId: "s_sender" }));
     expect(invoke).toHaveBeenCalledTimes(1);
     const [verb, payload] = invoke.mock.calls[0]!;
     expect(verb).toBe("agent_launch");
@@ -91,16 +91,16 @@ describe("Nexus launch surfaces omit Role and project-role info", () => {
     let currentSnapshot = makeSnapshot();
     const invoke = vi.fn(async (_verb: string, _body?: Record<string, unknown>) => {
       const launchedMember: NexusMember = {
-        agentId: "a_alpha",
-        name: "Alpha",
-        sessionId: "s_alpha",
+        agentId: "a_sender",
+        name: "Sender",
+        sessionId: "s_sender",
         agent: "claude",
         role: null,
         presence: "online",
         currentWork: null,
       };
       currentSnapshot = makeSnapshot({ members: [launchedMember] });
-      return { name: "Alpha", sessionId: "s_alpha" };
+      return { name: "Sender", sessionId: "s_sender" };
     });
     const addThreadMember = vi
       .fn()
@@ -143,7 +143,7 @@ describe("Nexus launch surfaces omit Role and project-role info", () => {
     expect(within(dialog).queryByLabelText(/Role/i)).toBeNull();
     expect(dialog.textContent).not.toMatch(/project role/i);
 
-    fireEvent.change(within(dialog).getByLabelText("Name"), { target: { value: "Alpha" } });
+    fireEvent.change(within(dialog).getByLabelText("Name"), { target: { value: "Sender" } });
     fireEvent.click(within(dialog).getByRole("checkbox", { name: /#egregore-lens/ }));
     fireEvent.click(within(dialog).getByRole("checkbox", { name: /#nexus-project/ }));
     fireEvent.click(within(dialog).getByRole("button", { name: "Review launch" }));
@@ -159,8 +159,8 @@ describe("Nexus launch surfaces omit Role and project-role info", () => {
     expect(verb).toBe("agent_launch");
     expect(payload).not.toHaveProperty("role");
     expect(addThreadMember.mock.calls.map(([ch, who]) => [ch, who])).toEqual([
-      ["egregore-lens", "Alpha"],
-      ["nexus-project", "Alpha"],
+      ["egregore-lens", "Sender"],
+      ["nexus-project", "Sender"],
     ]);
     expect(within(dialog).getByText("Agent launched")).toBeTruthy();
     expect(within(dialog).getByText(/#egregore-lens · Unconfirmed/)).toBeTruthy();
@@ -186,7 +186,7 @@ describe("Nexus launch surfaces omit Role and project-role info", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /Launch agent/i }));
     const dialog = await screen.findByRole("dialog");
-    fireEvent.change(within(dialog).getByLabelText("Name"), { target: { value: "Alpha" } });
+    fireEvent.change(within(dialog).getByLabelText("Name"), { target: { value: "Sender" } });
     fireEvent.click(within(dialog).getByRole("checkbox", { name: /#egregore-lens/ }));
     fireEvent.click(within(dialog).getByRole("button", { name: "Review launch" }));
     fireEvent.click(within(dialog).getByRole("button", { name: "Launch agent" }));
@@ -205,7 +205,7 @@ describe("Join channels on boot ordering and fault isolation", () => {
     expect(screen.queryByLabelText(/Role/i)).toBeNull();
     expect(document.body.textContent).not.toMatch(/project role/i);
 
-    fireEvent.change(screen.getByLabelText("Agent name"), { target: { value: "alpha" } });
+    fireEvent.change(screen.getByLabelText("Agent name"), { target: { value: "sender" } });
     fireEvent.click(screen.getByLabelText("#egregore-lens"));
     fireEvent.click(screen.getByLabelText("#nexus-project"));
     fireEvent.click(screen.getByRole("button", { name: "Launch agent" }));
@@ -226,19 +226,19 @@ describe("Join channels on boot ordering and fault isolation", () => {
       .mockResolvedValueOnce(undefined);
     render(<NewAgentView ui={ui} />);
 
-    fireEvent.change(screen.getByLabelText("Agent name"), { target: { value: "alpha" } });
+    fireEvent.change(screen.getByLabelText("Agent name"), { target: { value: "sender" } });
     fireEvent.click(screen.getByLabelText("#egregore-lens"));
     fireEvent.click(screen.getByLabelText("#nexus-project"));
     fireEvent.click(screen.getByLabelText("#ops-alerts"));
     fireEvent.click(screen.getByRole("button", { name: "Launch agent" }));
 
-    await waitFor(() => expect(openAgentSession).toHaveBeenCalledWith("a_alpha"));
+    await waitFor(() => expect(openAgentSession).toHaveBeenCalledWith("a_sender"));
     expect(invoke).toHaveBeenCalledTimes(1);
     expect(invoke.mock.calls[0]![1]).not.toHaveProperty("role");
     expect(addThreadMember.mock.calls).toEqual([
-      ["egregore-lens", "a_alpha"],
-      ["nexus-project", "a_alpha"],
-      ["ops-alerts", "a_alpha"],
+      ["egregore-lens", "a_sender"],
+      ["nexus-project", "a_sender"],
+      ["ops-alerts", "a_sender"],
     ]);
     expect(invoke.mock.invocationCallOrder[0]!).toBeLessThan(
       addThreadMember.mock.invocationCallOrder[0]!,
@@ -257,7 +257,7 @@ describe("Join channels on boot ordering and fault isolation", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "+ Join channels on boot" }));
     fireEvent.click(screen.getByRole("button", { name: "#egregore-lens" }));
-    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "alpha" } });
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "sender" } });
     fireEvent.click(screen.getByRole("button", { name: "Launch agent" }));
 
     const alert = await screen.findByRole("alert");
@@ -279,15 +279,15 @@ describe("Join channels on boot ordering and fault isolation", () => {
     fireEvent.click(screen.getByRole("button", { name: "+ Join channels on boot" }));
     fireEvent.click(screen.getByRole("button", { name: "#egregore-lens" }));
     fireEvent.click(screen.getByRole("button", { name: "#nexus-project" }));
-    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "alpha" } });
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "sender" } });
     fireEvent.click(screen.getByRole("button", { name: "Launch agent" }));
 
-    await waitFor(() => expect(onLaunched).toHaveBeenCalledWith("a_alpha"));
+    await waitFor(() => expect(onLaunched).toHaveBeenCalledWith("a_sender"));
     expect(invoke).toHaveBeenCalledTimes(1);
     expect(invoke.mock.calls[0]![1]).not.toHaveProperty("role");
     expect(addThreadMember.mock.calls).toEqual([
-      ["egregore-lens", "a_alpha"],
-      ["nexus-project", "a_alpha"],
+      ["egregore-lens", "a_sender"],
+      ["nexus-project", "a_sender"],
     ]);
     expect(invoke.mock.invocationCallOrder[0]!).toBeLessThan(
       addThreadMember.mock.invocationCallOrder[0]!,

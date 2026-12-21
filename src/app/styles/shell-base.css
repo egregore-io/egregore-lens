@@ -72,7 +72,7 @@
   }
 
   /* srgb, NOT oklch: mixing toward transparent in oklch hue-shifts warm on
-     non-black palettes (One Dark's slate faded through burnt red — Owner). */
+     non-black palettes (One Dark's slate faded through burnt red — Operator). */
   .lens-chat-top-occlusion {
     background: linear-gradient(
       to bottom,
@@ -187,7 +187,7 @@
 
 /* Desktop workbench header chrome lives in @layer lens-features so it beats
    base/components/utilities without !important, keeping only the necessary
-   runtime drag/freeze and container-collapse shell constraints (T-1730). */
+   runtime drag/freeze and container-collapse shell constraints. */
 @layer lens-features {
   .lens-app-header {
     --lens-header-rail-closed-width: max(

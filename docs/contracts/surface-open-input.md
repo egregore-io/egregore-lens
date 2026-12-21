@@ -1,18 +1,18 @@
 # Surface Open-Input Contract — standard-contract spec
 
-Status: RATIFIED (liv, 2026-07-04) · authored cara
-Tracker row: C8 in /home/developer/Projects/egregore-lens/internal/trackers/missing-contracts-hunt.md
+Status: RATIFIED (editor, 2026-07-04) · authored author
+Tracker row: C8
 Origin: the headerInset fail-open family (a contribution-truth value threaded
 through open-input, dropped in one path, surface rendered under the header) —
 generalized to every `SurfaceOpenInput` field. Family sibling of C1
 (rehydration) and C9 (adapter): same disease, the OPEN axis.
-> **Tracker** · row C8 · stage: **🟦 QUEUED** · spec: cara · build: cara
+> **Tracker** · row C8 · stage: **🟦 QUEUED** · spec: author · build: author
 > 🟦 gate queued — exhaustiveness family with C1/C9
 > Hub: [00-index.md](./00-index.md) · Burn-down: [PROD-READINESS.md](./PROD-READINESS.md)
 
 ## 0. Decision — what owns this seam
 
-`SurfaceOpenInput` (/home/developer/Projects/egregore-lens/src/ui/workbench/protocol/tiling.ts)
+`SurfaceOpenInput` (src/ui/workbench/protocol/tiling.ts)
 is a CARRIER, not a source of truth. Every field is classified: per-open
 instance state, registered-truth carried (must byte-match the registered
 contribution at open time), or forbidden. The layout store's `openSurface` is
@@ -37,11 +37,11 @@ Initial classification:
 | Field | Class |
 |---|---|
 | `kind`, `title`, `params`, `sessionId`, `placement`, `regionAffinity`, `focus`, `surfaceId`, `associations`, `closePolicy`, `exit` | per-open |
-| `headerInset`, `regionClaim`, `companionOf`, `detachable`, `ownsHeader`, `presentation`, `cardinality` | registered-carried (extension surfaces: from `ExtensionSurfaceContribution`; native: from `PaneContribution`). `presentation` classified at gate build (percy, ratified by cara): it is declared surface truth, and carrying it from registration hardens C10 — a caller cannot smuggle a thread presentation onto a plain chat open. `cardinality` is per-region registered truth under C31 and cannot be overridden by an opener. |
+| `headerInset`, `regionClaim`, `companionOf`, `detachable`, `ownsHeader`, `presentation`, `cardinality` | registered-carried (extension surfaces: from `ExtensionSurfaceContribution`; native: from `PaneContribution`). `presentation` classified at gate build (maintainer, ratified by author): it is declared surface truth, and carrying it from registration hardens C10 — a caller cannot smuggle a thread presentation onto a plain chat open. `cardinality` is per-region registered truth under C31 and cannot be overridden by an opener. |
 | anything else new | classify before ship (I1 makes omission uncompilable) |
 
 Evidence for the carried set:
-/home/developer/Projects/egregore-lens/src/stores/extensions/extensionStore.tsx
+src/stores/extensions/extensionStore.tsx
 (`buildExtensionSurfaceOpenInput` copies headerInset/regionClaim/companionOf
 from the REGISTERED surface — the compliant shape this contract makes law).
 
@@ -83,7 +83,7 @@ from the REGISTERED surface — the compliant shape this contract makes law).
   (`markDeliberateTabIn`). Tests: `layoutRollback.test.ts`,
   `openInRail.manifest.test.tsx`, `openAsTabInMain.test.tsx`.
   Default placement (no target named) is the one table, paneTabs
-  `DEFAULT_PANE_TARGET`. Owner's ruling of 2026-12-10 (T-910 railfix)
+  `DEFAULT_PANE_TARGET`. Operator's ruling of 2026-12-10 (T-910 railfix)
   overrides main-v3 for the window's two static tabs: the Files tab (a chat
   file link or chip, any untargeted file open) and the Browser open in the
   right rail (`"rail"`), focused where they already are if the user put them

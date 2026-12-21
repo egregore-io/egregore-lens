@@ -91,7 +91,7 @@ def _project_events(store: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _comment_events(store: dict[str, Any]) -> list[dict[str, Any]]:
-    """A ticket discussion's changes, queued on the board lane (T-1170 B3)."""
+    """A ticket discussion's changes, queued on the board lane (B3)."""
     return [payload for _key, payload in thread_changes(store["lane"])]
 
 
@@ -119,9 +119,9 @@ def _snapshot(store: dict[str, Any]) -> dict[str, Any]:
 
 
 def _admitted(store: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
-    """The scenario admitted to prism and bravo (defaults) and carol (mention)."""
+    """The scenario admitted to maintainer and reviewer (defaults) and carol (mention)."""
     s = scenario(store)
-    result = admit(store["db"], s["entry"].id, defaults(s, "prism", "bravo"))
+    result = admit(store["db"], s["entry"].id, defaults(s, "planner", "builder"))
     by = {r.recipient.target_id: r for r in result.recipients}
     return s, by, _links(s["project"].id)
 
@@ -137,7 +137,7 @@ def _execute(db: Path, *statements: str) -> None:
 
 
 def _insert_capability_like(db: Path, template_request_id: str, *, request_id: str, link_id: str | None,
-                            target_id: str = "prism") -> None:
+                            target_id: str = "planner") -> None:
     """A crafted issued capability copied from a real row (storage-level fixture)."""
     conn = sqlite3.connect(db)
     try:
@@ -166,28 +166,28 @@ def _insert_capability_like(db: Path, template_request_id: str, *, request_id: s
 def test_removing_a_link_revokes_only_its_issued_capabilities_in_the_same_transaction(store):
     s, by, links = _admitted(store)
     project_id = s["project"].id
-    token = read_token(by["prism"].credential_path)
+    token = read_token(by["planner"].credential_path)
     before_events = len(store["events"])
 
-    _remove(project_id, links["prism"].id)
+    _remove(project_id, links["planner"].id)
 
     caps = _caps(store["db"])
-    assert caps[by["prism"].request_id][1:3] == ("revoked", "target_deleted")
-    assert caps[by["bravo"].request_id][1] == "issued"
+    assert caps[by["planner"].request_id][1:3] == ("revoked", "target_deleted")
+    assert caps[by["builder"].request_id][1] == "issued"
     assert caps[by["carol"].request_id][1] == "issued"
-    assert not Path(by["prism"].credential_path).exists(), "tidied after commit"
-    assert Path(by["bravo"].credential_path).exists()
+    assert not Path(by["planner"].credential_path).exists(), "tidied after commit"
+    assert Path(by["builder"].credential_path).exists()
     new = store["events"][before_events:]
-    assert new == [("projects_changed", {"id": project_id, "runtime_link_removed": links["prism"].id})]
+    assert new == [("projects_changed", {"id": project_id, "runtime_link_removed": links["planner"].id})]
     from lens.domains.comments.capabilities import ReplyRefused
 
     with pytest.raises(ReplyRefused, match="revoked"):
-        reply(store["db"], by["prism"].request_id, token)
+        reply(store["db"], by["planner"].request_id, token)
 
     _remove(project_id, links["carol"].id)
     caps = _caps(store["db"])
     assert caps[by["carol"].request_id][1:3] == ("revoked", "target_deleted"), "a mention, by its link id"
-    assert caps[by["bravo"].request_id][1] == "issued"
+    assert caps[by["builder"].request_id][1] == "issued"
     assert _comment_events(store)[-1]["change"] == "admitted", "no comments event for a revocation"
 
 
@@ -195,60 +195,60 @@ def test_consumed_and_already_revoked_capabilities_are_untouched(store):
     from lens.domains.comments.capabilities import cancel_reply_capability
 
     s, by, links = _admitted(store)
-    token = read_token(by["prism"].credential_path)
-    receipt = reply(store["db"], by["prism"].request_id, token, "Done.")
-    run(cancel_reply_capability(by["bravo"].request_id, _FakeHandle()))
+    token = read_token(by["planner"].credential_path)
+    receipt = reply(store["db"], by["planner"].request_id, token, "Done.")
+    run(cancel_reply_capability(by["builder"].request_id, _FakeHandle()))
     before = _caps(store["db"])
 
-    _remove(s["project"].id, links["prism"].id)
-    _remove(s["project"].id, links["bravo"].id)
+    _remove(s["project"].id, links["planner"].id)
+    _remove(s["project"].id, links["builder"].id)
 
     after = _caps(store["db"])
-    assert after[by["prism"].request_id] == before[by["prism"].request_id]
-    assert after[by["bravo"].request_id][1:3] == ("revoked", "cancelled")
-    assert reply(store["db"], by["prism"].request_id, token, "Done.") == receipt, "the receipt still recovers"
+    assert after[by["planner"].request_id] == before[by["planner"].request_id]
+    assert after[by["builder"].request_id][1:3] == ("revoked", "cancelled")
+    assert reply(store["db"], by["planner"].request_id, token, "Done.") == receipt, "the receipt still recovers"
 
 
 def test_other_projects_with_the_same_identity_are_untouched(store):
     s, by, links = _admitted(store)
     other = project("Other")
-    link(other.id, "prism")
-    thread = open_thread(task(other.id).id, [identity(other.id, "prism")])
+    link(other.id, "planner")
+    thread = open_thread(task(other.id).id, [identity(other.id, "planner")])
     entry = append(thread.id, "Elsewhere?")
     (target_rec,) = thread_recipients(thread.id)
-    elsewhere = admit(store["db"], entry.id, [{"thread_recipient_id": target_rec.id, "label": "Prism"}])
+    elsewhere = admit(store["db"], entry.id, [{"thread_recipient_id": target_rec.id, "label": "Planner"}])
 
-    _remove(s["project"].id, links["prism"].id)
+    _remove(s["project"].id, links["planner"].id)
 
     caps = _caps(store["db"])
     assert caps[elsewhere.recipients[0].request_id][1] == "issued"
-    assert caps[by["prism"].request_id][1] == "revoked"
+    assert caps[by["planner"].request_id][1] == "revoked"
 
 
 def test_the_identity_branch_needs_a_null_link_id_and_a_null_source_matches_by_id_only(store):
     s, by, links = _admitted(store)
     project_id = s["project"].id
-    # A capability of prism's identity recorded against another link row: the
+    # A capability of maintainer's identity recorded against another link row: the
     # identity branch applies only to rows with no recorded link.
-    _insert_capability_like(store["db"], by["prism"].request_id, request_id="a" * 32, link_id="some-other-link")
-    # A legacy link (source NULL) of prism's kind and target, and a capability
+    _insert_capability_like(store["db"], by["planner"].request_id, request_id="a" * 32, link_id="some-other-link")
+    # A legacy link (source NULL) of maintainer's kind and target, and a capability
     # recorded against that legacy row.
     _execute(store["db"],
              "INSERT INTO project_runtime_links (id, project_id, kind, source, target_id, role, metadata_json,"
-             f" created_at, updated_at) VALUES ('legacy-prism', '{project_id}', 'nexus-agent', NULL, 'prism',"
+             f" created_at, updated_at) VALUES ('legacy-planner', '{project_id}', 'nexus-agent', NULL, 'planner',"
              " 'related', '{}', 1, 1)")
-    _insert_capability_like(store["db"], by["prism"].request_id, request_id="b" * 32, link_id="legacy-prism")
+    _insert_capability_like(store["db"], by["planner"].request_id, request_id="b" * 32, link_id="legacy-planner")
 
-    _remove(project_id, "legacy-prism")
+    _remove(project_id, "legacy-planner")
 
     caps = _caps(store["db"])
     assert caps["b" * 32][1] == "revoked", "the legacy link's own capability, by id"
-    assert caps[by["prism"].request_id][1] == "issued", "a NULL source never matches an identity"
+    assert caps[by["planner"].request_id][1] == "issued", "a NULL source never matches an identity"
     assert caps["a" * 32][1] == "issued"
 
-    _remove(project_id, links["prism"].id)
+    _remove(project_id, links["planner"].id)
     caps = _caps(store["db"])
-    assert caps[by["prism"].request_id][1] == "revoked"
+    assert caps[by["planner"].request_id][1] == "revoked"
     assert caps["a" * 32][1] == "issued", "a recorded link id is never matched by identity"
 
 
@@ -272,9 +272,9 @@ def test_a_degraded_store_with_an_exact_capabilities_table_still_revokes(store):
     finally:
         conn.close()
 
-    _remove(s["project"].id, links["prism"].id)
+    _remove(s["project"].id, links["planner"].id)
 
-    assert _caps(store["db"])[by["prism"].request_id][1:3] == ("revoked", "target_deleted")
+    assert _caps(store["db"])[by["planner"].request_id][1:3] == ("revoked", "target_deleted")
 
 
 @pytest.mark.parametrize(
@@ -295,10 +295,10 @@ def test_an_unrecognised_capabilities_table_refuses_with_no_write_event_or_file_
     before = _snapshot(store)
 
     with pytest.raises(CommentStoreUnavailable, match="^comment store unavailable: "):
-        _remove(s["project"].id, links["prism"].id)
+        _remove(s["project"].id, links["planner"].id)
 
     assert _snapshot(store) == before
-    assert "prism" in _links(s["project"].id)
+    assert "planner" in _links(s["project"].id)
 
 
 @pytest.mark.parametrize("code", ["SQLITE_IOERR", "SQLITE_FULL", "SQLITE_CORRUPT"])
@@ -315,7 +315,7 @@ def test_database_failures_in_the_proof_propagate_unchanged(store, monkeypatch, 
     monkeypatch.setattr(mig, "table_state", failing)
     before = _snapshot(store)
     with pytest.raises(type(error)) as raised:
-        _remove(s["project"].id, links["prism"].id)
+        _remove(s["project"].id, links["planner"].id)
     assert raised.value is error, "never relabelled as a comments-only refusal"
     assert _snapshot(store) == before
 
@@ -348,7 +348,7 @@ def test_the_scoped_path_revokes_and_its_not_found_stays_indistinguishable(store
     with pytest.raises(RuntimeError, match=f"^project runtime link not found: {receipt.id}$"):
         _remove_scoped(project_id, receipt.id, owner={"provider_id": "lens.other", "integration_id": "agents"})
     with pytest.raises(RuntimeError, match="^project runtime link not found: "):
-        _remove_scoped(project_id, _links(project_id)["prism"].id)  # an unstamped row
+        _remove_scoped(project_id, _links(project_id)["planner"].id)  # an unstamped row
     assert _snapshot(store) == before
 
     _remove_scoped(project_id, receipt.id)
@@ -401,33 +401,33 @@ def _promotion(state: Any, successor: Any) -> dict[str, Any]:
 def test_a_promoting_remove_revokes_too_and_emits_one_event_with_the_project_manager(store):
     s, by, links = _admitted(store)
     project_id = s["project"].id
-    pm = _pm_set_to(project_id, "prism")
+    pm = _pm_set_to(project_id, "planner")
     before_events = len(store["events"])
 
-    _remove(project_id, links["prism"].id, promotion=_promotion(pm, links["bravo"]))
+    _remove(project_id, links["planner"].id, promotion=_promotion(pm, links["builder"]))
 
     new = store["events"][before_events:]
     assert len(new) == 1 and new[0][0] == "projects_changed"
     payload = new[0][1]
-    assert payload["runtime_link_removed"] == links["prism"].id
+    assert payload["runtime_link_removed"] == links["planner"].id
     assert payload["project_manager"]["change"] == "promoted"
     assert set(payload) == {"id", "runtime_link_removed", "project_manager"}, "no count, no extra field"
-    assert _caps(store["db"])[by["prism"].request_id][1] == "revoked"
+    assert _caps(store["db"])[by["planner"].request_id][1] == "revoked"
 
 
 def test_a_failed_delete_rolls_back_the_promotion_and_the_revocation(store):
     s, by, links = _admitted(store)
     project_id = s["project"].id
-    pm = _pm_set_to(project_id, "prism")
+    pm = _pm_set_to(project_id, "planner")
     _execute(store["db"], "CREATE TRIGGER trg_block_link_delete BEFORE DELETE ON project_runtime_links"
                           " BEGIN SELECT RAISE(ABORT, 'injected delete failure'); END")
     before = _snapshot(store)
 
     with pytest.raises(sqlite3.IntegrityError, match="injected delete failure"):
-        _remove(project_id, links["prism"].id, promotion=_promotion(pm, links["bravo"]))
+        _remove(project_id, links["planner"].id, promotion=_promotion(pm, links["builder"]))
 
     assert _snapshot(store) == before
-    assert _caps(store["db"])[by["prism"].request_id][1] == "issued"
+    assert _caps(store["db"])[by["planner"].request_id][1] == "issued"
 
 
 # ---------------------------------------------------------------------------
@@ -437,16 +437,16 @@ def test_a_failed_delete_rolls_back_the_promotion_and_the_revocation(store):
 def test_remove_and_re_add_neither_reissues_nor_un_revokes(store):
     s, by, links = _admitted(store)
     project_id = s["project"].id
-    _remove(project_id, links["prism"].id)
+    _remove(project_id, links["planner"].id)
     rows = len(db_rows(store["db"], "comment_reply_capabilities"))
-    link(project_id, "prism")
-    assert _links(project_id)["prism"].id != links["prism"].id
+    link(project_id, "planner")
+    assert _links(project_id)["planner"].id != links["planner"].id
 
-    again = admit(store["db"], s["entry"].id, defaults(s, "prism", "bravo"))
+    again = admit(store["db"], s["entry"].id, defaults(s, "planner", "builder"))
 
     assert again.replayed is True
     states = {r.recipient.target_id: r.capability_state for r in again.recipients}
-    assert states == {"prism": "revoked", "bravo": "issued", "carol": "issued"}
+    assert states == {"planner": "revoked", "builder": "issued", "carol": "issued"}
     assert len(db_rows(store["db"], "comment_reply_capabilities")) == rows
 
 
@@ -460,12 +460,12 @@ def test_a_crash_after_commit_before_tidying_leaves_files_for_reconciliation(sto
     s, by, links = _admitted(store)
     with monkeypatch.context() as crash:
         crash.setattr(caps, "tidy_credentials", lambda request_ids: None)  # the process died
-        _remove(s["project"].id, links["prism"].id)
-    assert Path(by["prism"].credential_path).exists()
+        _remove(s["project"].id, links["planner"].id)
+    assert Path(by["planner"].credential_path).exists()
 
     assert caps.reconcile_reply_credentials().removed == 1
-    assert not Path(by["prism"].credential_path).exists()
-    assert Path(by["bravo"].credential_path).exists()
+    assert not Path(by["planner"].credential_path).exists()
+    assert Path(by["builder"].credential_path).exists()
 
 
 def _secrets_of(by: dict[str, Any], store: dict[str, Any]) -> list[str]:
@@ -500,16 +500,16 @@ def test_a_failed_tidy_is_a_bounded_warning_and_the_remove_still_commits_with_it
     before_events = len(store["events"])
 
     with caplog.at_level(logging.WARNING):
-        detail = _remove(s["project"].id, links["prism"].id)
+        detail = _remove(s["project"].id, links["planner"].id)
 
-    assert "prism" not in {l.target_id for l in detail.runtime_links}
+    assert "planner" not in {l.target_id for l in detail.runtime_links}
     assert [name for name, _ in store["events"][before_events:]] == ["projects_changed"]
-    assert _caps(store["db"])[by["prism"].request_id][1] == "revoked"
+    assert _caps(store["db"])[by["planner"].request_id][1] == "revoked"
     warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
     assert len(warnings) == 1 and "could not tidy 1 " in warnings[0] and len(warnings[0]) <= 200
     for value in secrets:
         assert all(value not in message for message in warnings)
-    assert Path(by["prism"].credential_path).exists(), "left for reconciliation"
+    assert Path(by["planner"].credential_path).exists(), "left for reconciliation"
 
 
 # ---------------------------------------------------------------------------
@@ -567,11 +567,11 @@ def test_an_admission_committed_before_the_delete_has_its_capability_revoked(sto
     s = scenario(store)
     links = _links(s["project"].id)
     paused, release = _pause_after(monkeypatch, caps, "write_credentials")
-    first, admitted = _in_thread(lambda: admit(store["db"], s["entry"].id, defaults(s, "prism")))
-    removed = _blocked_then_released(first, paused, release, lambda: _remove(s["project"].id, links["prism"].id))
+    first, admitted = _in_thread(lambda: admit(store["db"], s["entry"].id, defaults(s, "planner")))
+    removed = _blocked_then_released(first, paused, release, lambda: _remove(s["project"].id, links["planner"].id))
 
     assert "error" not in admitted and "error" not in removed
-    target_rec = next(r for r in admitted["result"].recipients if r.recipient.target_id == "prism")
+    target_rec = next(r for r in admitted["result"].recipients if r.recipient.target_id == "planner")
     assert _caps(store["db"])[target_rec.request_id][1:3] == ("revoked", "target_deleted")
 
 
@@ -583,7 +583,7 @@ def test_a_new_admission_after_the_delete_is_refused(store, monkeypatch):
     paused, release = _pause_after(monkeypatch, caps, "revoke_capabilities_for_runtime_link")
     first, removed = _in_thread(lambda: _remove(s["project"].id, links["carol"].id))
     admitted = _blocked_then_released(
-        first, paused, release, lambda: admit(store["db"], s["entry"].id, defaults(s, "prism")))
+        first, paused, release, lambda: admit(store["db"], s["entry"].id, defaults(s, "planner")))
 
     assert "error" not in removed
     assert isinstance(admitted.get("error"), RuntimeError)
@@ -595,14 +595,14 @@ def test_a_reply_committed_before_the_delete_keeps_its_consumed_receipt(store, m
     import lens.domains.comments.capabilities as caps
 
     s, by, links = _admitted(store)
-    token = read_token(by["prism"].credential_path)
+    token = read_token(by["planner"].credential_path)
     paused, release = _pause_after(monkeypatch, caps, "_read_thread")
-    first, replied = _in_thread(lambda: reply(store["db"], by["prism"].request_id, token, "Done."))
-    removed = _blocked_then_released(first, paused, release, lambda: _remove(s["project"].id, links["prism"].id))
+    first, replied = _in_thread(lambda: reply(store["db"], by["planner"].request_id, token, "Done."))
+    removed = _blocked_then_released(first, paused, release, lambda: _remove(s["project"].id, links["planner"].id))
 
     assert "error" not in replied and "error" not in removed
-    assert _caps(store["db"])[by["prism"].request_id][1:3] == ("consumed", None)
-    assert reply(store["db"], by["prism"].request_id, token, "Done.") == replied["result"]
+    assert _caps(store["db"])[by["planner"].request_id][1:3] == ("consumed", None)
+    assert reply(store["db"], by["planner"].request_id, token, "Done.") == replied["result"]
 
 
 def test_a_reply_after_the_delete_is_refused_as_revoked(store, monkeypatch):
@@ -610,15 +610,15 @@ def test_a_reply_after_the_delete_is_refused_as_revoked(store, monkeypatch):
     from lens.domains.comments.capabilities import ReplyRefused
 
     s, by, links = _admitted(store)
-    token = read_token(by["prism"].credential_path)
+    token = read_token(by["planner"].credential_path)
     paused, release = _pause_after(monkeypatch, caps, "revoke_capabilities_for_runtime_link")
-    first, removed = _in_thread(lambda: _remove(s["project"].id, links["prism"].id))
+    first, removed = _in_thread(lambda: _remove(s["project"].id, links["planner"].id))
     replied = _blocked_then_released(
-        first, paused, release, lambda: reply(store["db"], by["prism"].request_id, token, "Done."))
+        first, paused, release, lambda: reply(store["db"], by["planner"].request_id, token, "Done."))
 
     assert "error" not in removed
     assert isinstance(replied.get("error"), ReplyRefused) and replied["error"].code == "revoked"
-    assert _caps(store["db"])[by["prism"].request_id][1:3] == ("revoked", "target_deleted")
+    assert _caps(store["db"])[by["planner"].request_id][1:3] == ("revoked", "target_deleted")
 
 
 # ---------------------------------------------------------------------------
@@ -632,9 +632,9 @@ def test_a_new_admission_to_a_default_after_its_link_was_deleted_is_refused(stor
     links = _links(s["project"].id)
     plain = append(s["thread"].id, "No mentions")
     paused, release = _pause_after(monkeypatch, caps, "revoke_capabilities_for_runtime_link")
-    first, removed = _in_thread(lambda: _remove(s["project"].id, links["prism"].id))
+    first, removed = _in_thread(lambda: _remove(s["project"].id, links["planner"].id))
     admitted = _blocked_then_released(
-        first, paused, release, lambda: admit(store["db"], plain.id, defaults(s, "prism", "bravo")))
+        first, paused, release, lambda: admit(store["db"], plain.id, defaults(s, "planner", "builder")))
 
     assert "error" not in removed
     assert isinstance(admitted.get("error"), RuntimeError)
@@ -644,13 +644,13 @@ def test_a_new_admission_to_a_default_after_its_link_was_deleted_is_refused(stor
 
 def test_an_existing_default_row_without_a_recorded_link_still_revokes_by_identity(store):
     s, by, links = _admitted(store)
-    assert _caps(store["db"])[by["prism"].request_id][3] == links["prism"].id
+    assert _caps(store["db"])[by["planner"].request_id][3] == links["planner"].id
     # A default capability minted before defaults recorded their link.
-    _insert_capability_like(store["db"], by["prism"].request_id, request_id="c" * 32, link_id=None)
+    _insert_capability_like(store["db"], by["planner"].request_id, request_id="c" * 32, link_id=None)
 
-    _remove(s["project"].id, links["prism"].id)
+    _remove(s["project"].id, links["planner"].id)
 
     caps = _caps(store["db"])
     assert caps["c" * 32][1:3] == ("revoked", "target_deleted")
-    assert caps[by["prism"].request_id][1:3] == ("revoked", "target_deleted")
-    assert caps[by["bravo"].request_id][1] == "issued"
+    assert caps[by["planner"].request_id][1:3] == ("revoked", "target_deleted")
+    assert caps[by["builder"].request_id][1] == "issued"

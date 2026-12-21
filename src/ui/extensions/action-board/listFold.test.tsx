@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// The List view's sections fold (Owner, 2026-11-25): each section header folds
+// The List view's sections fold: each section header folds
 // and unfolds its rows, the count stays, and what is folded is remembered per
 // board in this browser. Storage is a convenience: without it the fold still
 // works for the view.

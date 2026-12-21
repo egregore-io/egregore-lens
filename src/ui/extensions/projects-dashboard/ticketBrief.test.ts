@@ -3,14 +3,14 @@ import { ticketBrief } from "./ProjectNeedActions";
 
 describe("ticketBrief (Operator's tickets)", () => {
   it("reads Now and the numbered Left list", () => {
-    expect(ticketBrief("Now: READY (prism 4a01b62).\nLeft:\n1. Owner runs it.\n2. triage verifies.\n\nWhat it is: x")).toEqual({
-      now: "READY (prism 4a01b62).", left: ["Owner runs it.", "triage verifies."],
+    expect(ticketBrief("Now: READY (peer 4a01b62).\nLeft:\n1. Host runs it.\n2. triage verifies.\n\nWhat it is: x")).toEqual({
+      now: "READY (peer 4a01b62).", left: ["Host runs it.", "triage verifies."],
     });
   });
 
   it("takes a dated Now and a one-line Left", () => {
-    expect(ticketBrief("Owner said so.\n\nNow (2026-11-28 ~19:40): unblocked.\nLeft: Owner runs it (installs are operator-only).")).toEqual({
-      now: "unblocked.", left: ["Owner runs it (installs are operator-only)."],
+    expect(ticketBrief("Host said so.\n\nNow (2026-11-28 ~19:40): unblocked.\nLeft: Host runs it (installs are operator-only).")).toEqual({
+      now: "unblocked.", left: ["Host runs it (installs are operator-only)."],
     });
   });
 

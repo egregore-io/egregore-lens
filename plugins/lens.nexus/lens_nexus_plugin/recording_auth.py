@@ -245,11 +245,17 @@ class ScopedAuth:
         if previous and previous.refresh_expires_at > self._now_ms():
             # Consume before awaiting dispatch: cancellation or ambiguous failure
             # cannot replay this refresh token or mint again inside this call.
+            # Transient transport errors, 5xx, or 401 (e.g. daemon/Gateway restart
+            # invalidating the old family) remain recoverable as TransientAuthError
+            # so callers back off and mint a fresh family instead of permanently
+            # latching auth stopped until restart.
             try:
                 value = await self._request(scope, epoch, is_current, "POST", "/api/v1/auth/tokens/refresh",
                                             payload={"refreshToken": previous.refresh_token})
-            except TransientAuthError as error:
-                raise RecordingAuthError(str(error)) from None
+            except AuthHTTPError as error:
+                if error.status in (401, 502, 503, 504):
+                    raise TransientAuthError(str(error)) from None
+                raise
             result = replace(self._credential(value, previous), lineage=previous.lineage)
         else:
             payload = {"scopes": list(self._scopes), "ttlMs": ACCESS_TTL_MS, "refreshTtlMs": REFRESH_TTL_MS}

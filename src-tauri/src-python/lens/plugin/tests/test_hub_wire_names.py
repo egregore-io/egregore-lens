@@ -1,4 +1,4 @@
-"""T-881: Hub wire-name rules surfaced at the manifest boundary, and Nexus-exact tilde expansion."""
+"""Hub wire-name rules surfaced at the manifest boundary, and Nexus-exact tilde expansion."""
 from __future__ import annotations
 
 import json

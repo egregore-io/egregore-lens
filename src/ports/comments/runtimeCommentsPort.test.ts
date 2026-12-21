@@ -60,7 +60,7 @@ describe("comments port: wire arguments", () => {
     await port.closeThread(parallel.id);
     backend.comments.replyDoorEntry(thread.id, {
       body: "Review complete",
-      author: { type: "agent", id: "prism", label: "Prism" },
+      author: { type: "agent", id: "peer", label: "Peer" },
       replyTo: entry.id,
       capabilityId: "private-provenance-ref",
     });
@@ -69,7 +69,7 @@ describe("comments port: wire arguments", () => {
     expect(summaries).toEqual([{
       taskId: "a1", state: "open", count: 3,
       latest: { id: expect.any(String), createdAt: expect.any(Number), preview: "Review complete",
-        author: { kind: "reply_door", id: "prism", label: "Prism" } },
+        author: { kind: "reply_door", id: "peer", label: "Peer" } },
     }]);
     expect(wire("comments.task_summaries")).toEqual([
       { task_ids: taskIds.slice(0, 200) }, { task_ids: taskIds.slice(200) },
@@ -84,7 +84,7 @@ describe("comments port: wire arguments", () => {
     const body = "🪁".repeat(170);
     await port.appendComment(first.id, "First question");
     const reply = backend.comments.relayEntry(first.id, {
-      body, author: { type: "agent", id: "prism", label: "Prism" },
+      body, author: { type: "agent", id: "peer", label: "Peer" },
     });
     await port.closeThread(first.id);
     const second = await port.openThread(taskSubject);
@@ -101,7 +101,7 @@ describe("comments port: wire arguments", () => {
     expect(rows).toContainEqual({
       taskId: "a1", threadId: first.id, state: "closed", count: 2, createdAt: first.createdAt,
       latest: { id: reply.id, preview: "🪁".repeat(160), createdAt: reply.created_at,
-        author: { id: "prism", label: "Prism", kind: "agent" } },
+        author: { id: "peer", label: "Peer", kind: "agent" } },
     });
     expect(rows).toContainEqual({
       taskId: "a1", threadId: second.id, state: "open", count: 0, createdAt: second.createdAt, latest: null,
@@ -128,7 +128,7 @@ describe("comments port: wire arguments", () => {
     await port.openThread(taskSubject);
     const discussion = await port.openThread(taskSubject);
     const reply = backend.comments.relayEntry(discussion.id, {
-      body: "Ready for review", author: { type: "agent", id: "prism", label: "Prism" },
+      body: "Ready for review", author: { type: "agent", id: "peer", label: "Peer" },
     });
     await port.closeThread(discussion.id);
     const runtime = domainCommentsRuntime();
@@ -142,7 +142,7 @@ describe("comments port: wire arguments", () => {
     const displayed = {
       taskId: "a1", count: 1, latest: {
         id: reply.id, preview: "Ready for review", createdAt: reply.created_at,
-        author: { kind: "agent", id: "prism", label: "Prism" },
+        author: { kind: "agent", id: "peer", label: "Peer" },
       },
     };
     expect(await legacy.listTaskSummaries(["a1"])).toEqual([{ ...displayed, state: "closed" }]);
@@ -205,14 +205,14 @@ describe("comments port: wire arguments", () => {
       projectId: "p1",
       kind: "nexus-agent",
       source: "http://127.0.0.1:8765",
-      targetId: "prism",
+      targetId: "peer",
     });
     expect(await port.listRecipients(thread.id)).toMatchObject([{
       id: added.id,
       projectId: "p1",
       kind: "nexus-agent",
       source: "http://127.0.0.1:8765",
-      targetId: "prism",
+      targetId: "peer",
     }]);
     await port.removeRecipient(thread.id, added.id);
     expect(wire("comments.entries_list")).toEqual([{ thread_id: thread.id, before: 4, limit: 200 }]);
@@ -225,7 +225,7 @@ describe("comments port: wire arguments", () => {
           project_id: "p1",
           kind: "nexus-agent",
           source: "http://127.0.0.1:8765",
-          target_id: "prism",
+          target_id: "peer",
         },
       },
     ]);
@@ -292,7 +292,7 @@ describe("comments port: mapping stored rows", () => {
     const thread = await port.openThread(taskSubject);
     backend.comments.relayEntry(thread.id, {
       body: "Done on my side",
-      author: { type: "agent", id: "prism", label: "Prism" },
+      author: { type: "agent", id: "peer", label: "Peer" },
     });
     backend.comments.storeEntry(thread.id, {
       body: "Claims to be an agent",
@@ -311,7 +311,7 @@ describe("comments port: mapping stored rows", () => {
     const asked = await port.appendComment(thread.id, "Can you check the totals?");
     backend.comments.replyDoorEntry(thread.id, {
       body: "Checked",
-      author: { type: "agent", id: "prism", label: "Prism" },
+      author: { type: "agent", id: "peer", label: "Peer" },
       replyTo: asked.id,
       capabilityId: "capability-secret-1",
     });
@@ -324,7 +324,7 @@ describe("comments port: mapping stored rows", () => {
     const [page] = (await port.listThreads(taskSubject)).threads;
     expect(page.entries.map((entry) => [entry.body, entry.author, entry.provenance])).toEqual([
       ["Can you check the totals?", { kind: "user", label: "User" }, "local"],
-      ["Checked", { kind: "reply_door", label: "Prism", id: "prism" }, "reply_door"],
+      ["Checked", { kind: "reply_door", label: "Peer", id: "peer" }, "reply_door"],
       ["No label captured", { kind: "reply_door", label: "Agent", id: "a_unlabelled" }, "reply_door"],
     ]);
     // The capability id is a provenance reference, never view data.
@@ -336,16 +336,16 @@ describe("comments port: mapping stored rows", () => {
     const asked = await port.appendComment(thread.id, "Question");
     backend.comments.relayEntry(thread.id, {
       body: "relayed",
-      author: { type: "agent", id: "prism", label: "Prism" },
+      author: { type: "agent", id: "peer", label: "Peer" },
       messageId: "message-relay-1",
     });
     backend.comments.relayEntry(thread.id, {
       body: "relayed, no id",
-      author: { type: "agent", id: "", label: "Alpha" },
+      author: { type: "agent", id: "", label: "Ace" },
     });
     backend.comments.replyDoorEntry(thread.id, {
       body: "door",
-      author: { type: "agent", id: "bravo", label: "Bravo" },
+      author: { type: "agent", id: "bot", label: "Bot" },
       replyTo: asked.id,
       capabilityId: "capability-secret-3",
     });
@@ -371,9 +371,9 @@ describe("comments port: mapping stored rows", () => {
     // The user's own row needs no seed: no id.
     expect(authors.Question).toStrictEqual({ kind: "user", label: "User" });
     // Recognised agent rows: the stored author id, never a capability or message id.
-    expect(authors.relayed).toStrictEqual({ kind: "agent", label: "Prism", id: "prism" });
-    expect(authors["relayed, no id"]).toStrictEqual({ kind: "agent", label: "Alpha" });
-    expect(authors.door).toStrictEqual({ kind: "reply_door", label: "Bravo", id: "bravo" });
+    expect(authors.relayed).toStrictEqual({ kind: "agent", label: "Peer", id: "peer" });
+    expect(authors["relayed, no id"]).toStrictEqual({ kind: "agent", label: "Ace" });
+    expect(authors.door).toStrictEqual({ kind: "reply_door", label: "Bot", id: "bot" });
     // Unrecognised rows expose neither a stored id nor a stored label.
     for (const body of ["imported", "relay without ids", "door without its key"]) {
       expect(authors[body]).toStrictEqual({ kind: "unrecognised", label: "" });
@@ -387,7 +387,7 @@ describe("comments port: mapping stored rows", () => {
   it("maps malformed or incomplete door evidence to unrecognised, never the user or an agent", async () => {
     const thread = await port.openThread(taskSubject);
     const asked = await port.appendComment(thread.id, "Question");
-    const researcher = { type: "agent" as const, id: "prism", label: "Prism" };
+    const researcher = { type: "agent" as const, id: "peer", label: "Peer" };
     const door = { kind: "reply" as const, source: "local_reply_door" as const, author: researcher };
     const malformed: Array<Partial<CommentEntry> & Pick<CommentEntry, "body">> = [
       { ...door, body: "no capability", reply_to_entry_id: asked.id },
@@ -445,7 +445,7 @@ describe("comments port: mapping stored rows", () => {
   it("never maps an unknown source, or a relay without its evidence, to the user or an agent", async () => {
     const thread = await port.openThread(taskSubject);
     const user = { type: "user" as const, id: "user", label: "User" };
-    const agent = { type: "agent" as const, id: "prism", label: "Prism" };
+    const agent = { type: "agent" as const, id: "peer", label: "Peer" };
     backend.comments.storeEntry(thread.id, {
       body: "imported",
       source: "imported" as unknown as CommentEntry["source"],
@@ -487,15 +487,15 @@ describe("comments port: mapping stored rows", () => {
     const thread = await port.openThread(taskSubject);
     const entry = await port.appendComment(thread.id, "Ping");
     backend.comments.admit(entry.id, [
-      { target: "prism", state: "accepted_by_bus" },
-      { target: "bravo", state: "delivered" },
-      { target: "atlas", state: null },
+      { target: "peer", state: "accepted_by_bus" },
+      { target: "bot", state: "delivered" },
+      { target: "analyst", state: null },
     ]);
     const [page] = (await port.listThreads(taskSubject)).threads;
     expect(page.entries[0].delivery.map(({ recipientLabel, state, detail }) => ({ recipientLabel, state, detail }))).toEqual([
-      { recipientLabel: "prism", state: "accepted_by_bus", detail: "" },
-      { recipientLabel: "bravo", state: "unknown", detail: "" },
-      { recipientLabel: "atlas", state: null, detail: "" },
+      { recipientLabel: "peer", state: "accepted_by_bus", detail: "" },
+      { recipientLabel: "bot", state: "unknown", detail: "" },
+      { recipientLabel: "analyst", state: null, detail: "" },
     ]);
   });
 
@@ -538,7 +538,7 @@ describe("comments port: the send side", () => {
 
     const addressed = await port.addressEntry(entry.id, [
       { recipient: coordinator, label: "triage" },
-      { recipient: { ...coordinator, projectId: "", kind: "direct-agent:lens.nexus", targetId: '["a_bravo",null]' }, label: "bravo", agentId: "a_bravo" },
+      { recipient: { ...coordinator, projectId: "", kind: "direct-agent:lens.nexus", targetId: '["a_bot",null]' }, label: "bot", agentId: "a_bot" },
     ]);
 
     expect(wire("comments.entry_address")).toEqual([
@@ -547,9 +547,9 @@ describe("comments port: the send side", () => {
         recipients: [
           { recipient: { project_id: "p1", kind: "nexus-agent", source: "http://127.0.0.1:4100", target_id: "a_triage" }, label: "triage" },
           {
-            recipient: { project_id: "", kind: "direct-agent:lens.nexus", source: "http://127.0.0.1:4100", target_id: '["a_bravo",null]' },
-            label: "bravo",
-            agent_id: "a_bravo",
+            recipient: { project_id: "", kind: "direct-agent:lens.nexus", source: "http://127.0.0.1:4100", target_id: '["a_bot",null]' },
+            label: "bot",
+            agent_id: "a_bot",
           },
         ],
       },
@@ -557,7 +557,7 @@ describe("comments port: the send side", () => {
     expect(wire("comments.entry_admit")).toEqual([]);
     expect(addressed.entryId).toBe(entry.id);
     expect(addressed.entryAlias).toBe("TH-1#1");
-    expect(addressed.recipients.map((row) => row.label)).toEqual(["triage", "bravo"]);
+    expect(addressed.recipients.map((row) => row.label)).toEqual(["triage", "bot"]);
     const [recipient] = addressed.recipients;
     expect(recipient).toMatchObject({ label: "triage", recipient: coordinator, deliveryState: null });
     expect(JSON.parse(recipient.message)).toEqual({
@@ -853,11 +853,11 @@ it("projects recorded agent mentions for filtering without exposing delivery add
   backend.comments.storeEntry(thread.id, {
     body: "Question",
     metadata: { v: 1, mentions: [{
-      label: "Timber", recipient: { project_id: "p1", kind: "nexus-agent", source: "gateway", target_id: "agent1" },
+      label: "Tech", recipient: { project_id: "p1", kind: "nexus-agent", source: "gateway", target_id: "agent1" },
     }] },
   });
   const page = await port.listEntries(thread.id);
-  expect(page.entries[0].agentMentions).toEqual([{ projectId: "p1", label: "Timber" }]);
+  expect(page.entries[0].agentMentions).toEqual([{ projectId: "p1", label: "Tech" }]);
 });
 
 describe("project surface threads", () => {

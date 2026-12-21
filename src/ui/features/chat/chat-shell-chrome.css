@@ -93,7 +93,7 @@
     pointer-events: auto;
   }
 
-  /* Bottom-right hidden corner trigger for floating last chat (T-594). */
+  /* Bottom-right hidden corner trigger for floating last chat. */
   .lens-corner-chat-anchor {
     position: absolute;
     inset-block-end: var(--lens-space-8);

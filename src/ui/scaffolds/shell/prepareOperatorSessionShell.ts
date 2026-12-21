@@ -15,7 +15,7 @@ export async function prepareOperatorSessionShellTab({
 }: {
   layout: LayoutPort;
   sessionKey: string;
-  /** The tab's name ("Timber · Shell"). */
+  /** The tab's name ("Sender · Shell"). */
   title?: string;
   cwd?: string;
   isCurrent(): boolean;

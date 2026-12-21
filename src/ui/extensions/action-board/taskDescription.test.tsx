@@ -16,11 +16,11 @@ afterEach(async () => {
 });
 
 const FOUR_PART = [
-  "**Now:** Fix built and passed review (9850cfe7). Owner installs next.",
+  "**Now:** Fix built and passed review (9850cfe7). Host installs next.",
   "",
   "**Left:**",
-  "- Gateway package passes prism's check, see T-185",
-  "- confirm on /home/developer/.local/share/nexus/acp-runtime/20261125-fault2-pathsec-r9",
+  "- Gateway package passes peer's check, see T-185",
+  "- confirm on /home/operator/.local/share/nexus/acp-runtime/20261125-fault2-pathsec-r9",
   "",
   "**What it is:** The check matches `/api/v1//<route>` as written; \"the router drops empty parts\".",
   "",
@@ -46,8 +46,8 @@ describe("the task description", () => {
     expect(lists).toHaveLength(2);
     expect([...lists[0].querySelectorAll(":scope > li")].map((li) => li.textContent?.trim()))
       .toEqual([
-        "Gateway package passes prism's check, see T-185",
-        "confirm on /home/developer/.local/share/nexus/acp-runtime/20261125-fault2-pathsec-r9",
+        "Gateway package passes peer's check, see T-185",
+        "confirm on /home/operator/.local/share/nexus/acp-runtime/20261125-fault2-pathsec-r9",
       ]);
     expect([...root.querySelectorAll("code")].map((node) => node.textContent)).toContain("/api/v1//<route>");
     const paragraph = [...root.querySelectorAll("p")].find((p) => p.textContent?.startsWith("What it is:"));
@@ -60,7 +60,7 @@ describe("the task description", () => {
     const items = root.querySelectorAll("ul")[0].querySelectorAll("li");
     await waitFor(() => expect(items[0].querySelector("button.lens-ref-link[data-kind='ticket']")?.textContent).toBe("T-185"));
     const path = items[1].querySelector("a[href^='/home/']");
-    expect(path?.textContent).toBe("/home/developer/.local/share/nexus/acp-runtime/20261125-fault2-pathsec-r9");
+    expect(path?.textContent).toBe("/home/operator/.local/share/nexus/acp-runtime/20261125-fault2-pathsec-r9");
   });
 
   it("shows relative evidence paths as plain text in prose, inline code and authored links", async () => {
@@ -88,9 +88,9 @@ describe("the task description", () => {
   });
 
   it("draws short headings, a quote, emphasis and an ordered list with one nested level", async () => {
-    const root = await draw("## Plan\n> as Owner said\n1. first *step*\n   - inner\n2. second\n[spec](https://example.org/spec)");
+    const root = await draw("## Plan\n> as Host said\n1. first *step*\n   - inner\n2. second\n[spec](https://example.org/spec)");
     expect(root.querySelector("h2")?.textContent).toBe("Plan");
-    expect(root.querySelector("blockquote")?.textContent).toContain("as Owner said");
+    expect(root.querySelector("blockquote")?.textContent).toContain("as Host said");
     expect(root.querySelector("em")?.textContent).toBe("step");
     expect(root.querySelectorAll("ol > li")).toHaveLength(2);
     expect(root.querySelector("ol li ul li")?.textContent).toBe("inner");
@@ -119,7 +119,7 @@ describe("the folded preview", () => {
     const text = descriptionPreviewText(`# Title\n${FOUR_PART}\n> quoted`);
     expect(text).not.toMatch(/[*`#]|(^|\s)[->] /);
     expect(text.startsWith("Title Now: Fix built")).toBe(true);
-    expect(text).toContain("Left: Gateway package passes prism's check, see T-185 confirm on /home/");
+    expect(text).toContain("Left: Gateway package passes peer's check, see T-185 confirm on /home/");
     expect(text).toContain("/api/v1//<route>");
   });
 

@@ -169,7 +169,7 @@ function fakeCtx(
         ? undefined
         : (overrides.chatPlane ?? createChatPlaneContract()),
   } as unknown as PluginContext;
-  // T-1170 B1: fleet events arrive through ctx.lanes; the shim feeds the agents lane from "fleet".
+  // B1: fleet events arrive through ctx.lanes; the shim feeds the agents lane from "fleet".
   (ctx as { lanes?: unknown }).lanes = fleetLanesFrom(ctx.events as never);
   return {
     ctx,
@@ -191,8 +191,8 @@ describe("Nexus public chat interface", () => {
     expect(ctx.plugins.bind).toHaveBeenCalledWith("lens.nexus.chat", 1, "open", expect.any(Function));
     const handler = vi.mocked(ctx.plugins.bind).mock.calls[0][3];
     invoke.mockClear();
-    await expect(handler({ suggestedName: "alpha" }, { callerPluginId: "test.consumer", signal: new AbortController().signal, deadlineMs: 1000 })).resolves.toEqual({ status: "requested" });
-    expect(ctx.nav.openSurface).toHaveBeenCalledExactlyOnceWith("nexus-context", { suggestedName: "alpha" }, { title: "Nexus" });
+    await expect(handler({ suggestedName: "sender" }, { callerPluginId: "test.consumer", signal: new AbortController().signal, deadlineMs: 1000 })).resolves.toEqual({ status: "requested" });
+    expect(ctx.nav.openSurface).toHaveBeenCalledExactlyOnceWith("nexus-context", { suggestedName: "sender" }, { title: "Nexus" });
     expect(invoke).not.toHaveBeenCalled();
   });
 
@@ -203,7 +203,7 @@ describe("Nexus public chat interface", () => {
     const handler = vi.mocked(ctx.plugins.bind).mock.calls[0][3];
     await expect(handler({}, { callerPluginId: "test.consumer", signal: AbortSignal.abort(), deadlineMs: 1000 })).rejects.toThrow();
     expect(ctx.nav.openSurface).not.toHaveBeenCalled();
-    await handler({ agentId: "forged", sessionId: "forged", gatewayUrl: "http://other", target: "alpha", chatBinding: {} }, { callerPluginId: "test.consumer", signal: new AbortController().signal, deadlineMs: 1000 });
+    await handler({ agentId: "forged", sessionId: "forged", gatewayUrl: "http://other", target: "sender", chatBinding: {} }, { callerPluginId: "test.consumer", signal: new AbortController().signal, deadlineMs: 1000 });
     expect(ctx.nav.openSurface).toHaveBeenCalledExactlyOnceWith("nexus-context", {}, { title: "Nexus" });
   });
 });
@@ -217,13 +217,13 @@ const CONNECTED = {
     recordingMode: "gateway",
   },
   threads: {
-    threads: [{ name: "core-leads", members: ["owner", "harbor"], lastAt: null }],
+    threads: [{ name: "core-leads", members: ["principal", "integrator"], lastAt: null }],
   },
   members: {
     members: [
       {
         agentId: "a1",
-        name: "harbor",
+        name: "integrator",
         sessionId: "s_475",
         agent: "claude",
         role: null,
@@ -232,7 +232,7 @@ const CONNECTED = {
       },
       {
         agentId: "a2",
-        name: "atlas",
+        name: "surveyor",
         sessionId: "e_51",
         agent: "egregore",
         role: null,
@@ -243,7 +243,7 @@ const CONNECTED = {
   },
   runtimes: {
     runtimes: [
-      { name: "harbor", transport: "pty", presence: "online", harness: "claude" },
+      { name: "integrator", transport: "pty", presence: "online", harness: "claude" },
     ],
   },
 };
@@ -251,8 +251,8 @@ const CONNECTED = {
 function channelMessageMetadata(surfaceRole: "main" | "side") {
   return {
     author: {
-      id: "s_harbor",
-      name: "harbor",
+      id: "s_integrator",
+      name: "integrator",
       kind: "agent",
       harness: "claude",
       model: "claude-opus-4.8",
@@ -260,7 +260,7 @@ function channelMessageMetadata(surfaceRole: "main" | "side") {
       summary: "deploy",
       presence: "online",
       lastSeen: Date.now(),
-      sessionId: "s_harbor",
+      sessionId: "s_integrator",
     },
     nexus: {
       mode: "thread",
@@ -302,13 +302,13 @@ function expectedExactConversationIdentity(
 function exactIntegratorStreamMutation<T extends Record<string, unknown>>(
   mutation: T,
 ): T & {
-  session: "harbor";
+  session: "integrator";
   gateway: "http://g";
   agentId: "a1";
   runtimeSessionId: "s_475";
 } {
   return {
-    session: "harbor",
+    session: "integrator",
     gateway: "http://g",
     agentId: "a1",
     runtimeSessionId: "s_475",
@@ -386,7 +386,7 @@ describe("activate", () => {
         "nexus-context",
         "nexus-conversation",
         "nexus-pane",
-        // T-1788: Settings › Nexus (Memory, Devices, Gateway, Voice).
+        // Settings › Nexus (Memory, Devices, Gateway, Voice).
         "nexus-settings",
         "nexus-thread-brief",
       ].sort(),
@@ -524,12 +524,12 @@ describe("activate", () => {
       );
       window.dispatchEvent(
         new CustomEvent("lens:nexus-open-lane", {
-          detail: { mode: "session", target: "harbor" },
+          detail: { mode: "session", target: "integrator" },
         }),
       );
       window.dispatchEvent(
         new CustomEvent("lens:nexus-open-lane", {
-          detail: { mode: "session", target: "atlas", placement: "split" },
+          detail: { mode: "session", target: "surveyor", placement: "split" },
         }),
       );
 
@@ -556,9 +556,9 @@ describe("activate", () => {
       );
       expect(ctx.nav.openSurface).toHaveBeenCalledWith(
         "nexus-conversation",
-        { mode: "session", target: "harbor", gatewayUrl: "http://g", agentId: "a1", sessionId: "s_475" },
+        { mode: "session", target: "integrator", gatewayUrl: "http://g", agentId: "a1", sessionId: "s_475" },
         {
-          title: "harbor",
+          title: "integrator",
           regionAffinity: "right",
           chatBinding: {
             resolverId: "lens.nexus.conversation",
@@ -567,9 +567,9 @@ describe("activate", () => {
               subject: {
                 kind: "lens.plugins.nexus.agent",
                 id: "a1",
-                label: "harbor",
+                label: "integrator",
               },
-              title: "harbor",
+              title: "integrator",
             },
             metadata: { mode: "session", source: "nexus" },
           },
@@ -577,9 +577,9 @@ describe("activate", () => {
       );
       expect(ctx.nav.openSurface).toHaveBeenCalledWith(
         "nexus-conversation",
-        { mode: "session", target: "atlas", gatewayUrl: "http://g", agentId: "a2", sessionId: "e_51" },
+        { mode: "session", target: "surveyor", gatewayUrl: "http://g", agentId: "a2", sessionId: "e_51" },
         expect.objectContaining({
-          title: "atlas",
+          title: "surveyor",
           placement: "split",
           regionAffinity: "right",
           chatBinding: expect.objectContaining({
@@ -631,8 +631,8 @@ describe("activate", () => {
         </ReferenceScope>,
       );
 
-      const trigger = screen.getByRole("button", { name: "Open harbor’s lane" });
-      expect(trigger.getAttribute("title")).toBe("harbor");
+      const trigger = screen.getByRole("button", { name: "Open integrator’s lane" });
+      expect(trigger.getAttribute("title")).toBe("integrator");
       fireEvent.pointerEnter(trigger, { pointerType: "mouse" });
       fireEvent.pointerMove(trigger, { pointerType: "mouse" });
       await act(async () => {
@@ -651,7 +651,7 @@ describe("activate", () => {
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
 
-    ui.openSideChat("session", "harbor");
+    ui.openSideChat("session", "integrator");
     const openCall = (ctx.nav.openSurface as ReturnType<typeof vi.fn>).mock.calls.find(
       ([surfaceId]) => surfaceId === "nexus-conversation",
     );
@@ -659,7 +659,7 @@ describe("activate", () => {
     const openBinding = (openCall![2] as { chatBinding: Parameters<typeof chatPaneBindingSurfaceId>[1] }).chatBinding;
     const projectTarget = exactAgentSideChatTarget(
       { gatewayUrl: "http://g", agentId: "a1", sessionId: "s_475" },
-      "harbor",
+      "integrator",
     );
     const baseSurfaceId = "extension:lens.nexus:nexus-conversation:right";
     expect(chatPaneBindingSurfaceId(baseSurfaceId, openBinding)).toBe(
@@ -677,13 +677,13 @@ describe("activate", () => {
 
     const projectTarget = exactAgentSideChatTarget(
       { gatewayUrl: "http://g", agentId: "a1", sessionId: "s_475" },
-      "harbor",
+      "integrator",
     );
     expect(resolveChatPaneBinding(projectTarget.chatBinding)).toMatchObject({
       chatId: expectedExactConversationIdentity("http://g", "a1", "s_475").chatId,
       agentId: "a1",
       sessionId: "s_475",
-      title: "harbor",
+      title: "integrator",
     });
   });
 });
@@ -697,8 +697,8 @@ describe("rail", () => {
           ...CONNECTED.members.members,
           {
             agentId: "a3",
-            name: "warden",
-            sessionId: "s_wren12345",
+            name: "publisher",
+            sessionId: "s_publisher12345",
             agent: "codex",
             role: null,
             presence: "online",
@@ -706,8 +706,8 @@ describe("rail", () => {
           },
           {
             agentId: "a4",
-            name: "dean",
-            sessionId: "s_dean12345",
+            name: "dealer",
+            sessionId: "s_dealer12345",
             agent: "opencode",
             role: null,
             presence: "offline",
@@ -718,15 +718,15 @@ describe("rail", () => {
     };
     const { ctx, bound } = fakeCtx({
       responses: withAgents,
-      identity: { name: "Operator" },
+      identity: { name: "Principal One" },
     });
     plugin.activate(ctx);
     const Rail = bound.rail.get("nexus-section") as RailRender;
     render(<Rail />);
 
-    await screen.findByText("harbor");
-    expect(screen.getByText("warden")).toBeTruthy();
-    // v5: the rail's filter button opens the Filter agents page, which
+    await screen.findByText("integrator");
+    expect(screen.getByText("publisher")).toBeTruthy();
+    // the rail's filter button opens the Filter agents page, which
     // shares the rail's live filter.
     fireEvent.click(screen.getByRole("button", { name: "Filter agents" }));
     expect(ctx.nav.openSurface).toHaveBeenCalledWith("nexus", { view: "filters" }, { title: "Nexus" });
@@ -735,15 +735,15 @@ describe("rail", () => {
     fireEvent.change(within(page.container).getByLabelText("Harness"), { target: { value: "codex" } });
     page.unmount();
 
-    expect(screen.queryByText("harbor")).toBeNull();
-    expect(screen.getByText("warden")).toBeTruthy();
+    expect(screen.queryByText("integrator")).toBeNull();
+    expect(screen.getByText("publisher")).toBeTruthy();
     expect(screen.getByText("archive review")).toBeTruthy();
   });
 
   it("renames a channel from the context menu inline input", async () => {
     const { ctx, bound, invoke } = fakeCtx({
       responses: CONNECTED,
-      identity: { name: "Operator" },
+      identity: { name: "Principal One" },
     });
     plugin.activate(ctx);
     const Rail = bound.rail.get("nexus-section") as RailRender;
@@ -789,7 +789,7 @@ describe("rail", () => {
   it("deletes a channel from the context menu after confirmation and refreshes the registry", async () => {
     const { ctx, bound, invoke } = fakeCtx({
       responses: CONNECTED,
-      identity: { name: "Operator" },
+      identity: { name: "Principal One" },
     });
     plugin.activate(ctx);
     const Rail = bound.rail.get("nexus-section") as RailRender;
@@ -822,14 +822,14 @@ describe("rail", () => {
       ...CONNECTED,
       threads: {
         threads: [
-          { name: "core-leads", members: ["owner", "harbor"], lastAt: null },
-          { name: "standup", members: ["owner"], lastAt: null },
+          { name: "core-leads", members: ["principal", "integrator"], lastAt: null },
+          { name: "standup", members: ["principal"], lastAt: null },
         ],
       },
     };
     const { ctx, bound, invoke, kv } = fakeCtx({
       responses,
-      identity: { name: "Operator" },
+      identity: { name: "Principal One" },
     });
     plugin.activate(ctx);
     const Rail = bound.rail.get("nexus-section") as RailRender;
@@ -855,8 +855,8 @@ describe("rail", () => {
 describe("dashboard", () => {
   it("opens the dashboard inbox and preserves manager and channel destinations", async () => {
     const {ctx,bound}=fakeCtx({
-      identity:{name:"Owner"},
-      responses:{...CONNECTED,threads:{threads:[{name:"core-leads",members:["owner","harbor"],lastAt:123}]}}
+      identity:{name:"Principal"},
+      responses:{...CONNECTED,threads:{threads:[{name:"core-leads",members:["principal","integrator"],lastAt:123}]}}
     });
     plugin.activate(ctx);
     const Dashboard=bound.surfaces.get("nexus")!;
@@ -874,7 +874,7 @@ describe("dashboard", () => {
   });
 
   it("opens the global Loops view from the dashboard and the Nexus rail", async () => {
-    const { ctx, bound } = fakeCtx({ identity: { name: "Owner" }, responses: { ...CONNECTED,
+    const { ctx, bound } = fakeCtx({ identity: { name: "Principal" }, responses: { ...CONNECTED,
       loops_list: { loops: [], candidates: [], scheduler: "systemd", companion_ready: false },
     } });
     plugin.activate(ctx);
@@ -894,7 +894,7 @@ describe("dashboard", () => {
   it("opens a fresh local-operator profile without a sign-in modal or credential copy", async () => {
     const { ctx, bound, invoke, kv } = fakeCtx({ identity: null, responses: {
       ...CONNECTED, status: { ...CONNECTED.status, writeAuthenticated: true,
-        localOperatorName: "Operator", localOperatorProject: "default" },
+        localOperatorName: "Principal One", localOperatorProject: "default" },
     } });
     plugin.activate(ctx);
     const Dashboard = bound.surfaces.get("nexus")!;
@@ -910,7 +910,7 @@ describe("dashboard", () => {
   it("renders tiles from live reads and hides internal egregore agents", async () => {
     const { ctx, bound } = fakeCtx({
       responses: CONNECTED,
-      identity: { name: "Operator" },
+      identity: { name: "Principal One" },
     });
     plugin.activate(ctx);
     const Dashboard = bound.surfaces.get("nexus")!;
@@ -923,7 +923,7 @@ describe("dashboard", () => {
   });
 
   it("offers sign-in when connected but not write-authenticated, even with a stored renderer identity", async () => {
-    // Owner's candidate repro (thread m_dce1533b): the gateway's member list
+    // Operator's candidate repro (thread m_dce1533b): the gateway's member list
     // shows the same human and the renderer identity echo looks signed-in,
     // but THIS backend holds no cookie+csrf pair for THIS gateway — the
     // composer send would die at the socket. The dashboard must surface a
@@ -938,25 +938,25 @@ describe("dashboard", () => {
           gatewayUrl: "http://g",
           writeAuthenticated: false,
         },
-        login: { ok: true, name: "Operator" },
+        login: { ok: true, name: "Principal One" },
       },
-      identity: { name: "Operator" },
+      identity: { name: "Principal One" },
     });
     plugin.activate(ctx);
     const Dashboard = bound.surfaces.get("nexus")!;
     render(<Dashboard params={{}} updateParams={() => {}} active />);
 
-    // v5 read-only home: "Sign in to send messages" with Sign in / Keep reading.
+    // read-only home: "Sign in to send messages" with Sign in / Keep reading.
     const page = await screen.findByTestId("nexus-home-read-only");
     expect(page.textContent).toContain("Sign in to send messages");
     // No auto-modal: the affordance is a button, the wizard opens on demand
-    // (the modal must never hold the app hostage — Owner, 2026-07-05).
+    // (the modal must never hold the app hostage — ).
     expect(screen.queryByRole("dialog")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
     expect(await screen.findByRole("dialog")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Your name"), {
-      target: { value: "Operator" },
+      target: { value: "Principal One" },
     });
     fireEvent.change(screen.getByLabelText("Password"), {
       target: { value: "hunter2" },
@@ -964,7 +964,7 @@ describe("dashboard", () => {
     fireEvent.click(screen.getByText("Continue"));
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("login", {
-        name: "Operator",
+        name: "Principal One",
         password: "hunter2",
       }),
     );
@@ -981,7 +981,7 @@ describe("dashboard", () => {
           writeAuthenticated: true,
         },
       },
-      identity: { name: "Operator" },
+      identity: { name: "Principal One" },
     });
     plugin.activate(ctx);
     const Dashboard = bound.surfaces.get("nexus")!;
@@ -994,7 +994,7 @@ describe("dashboard", () => {
 
   it("first boot: wizard LOGS IN (name+password) and stores the identity", async () => {
     const { ctx, bound, invoke, kv } = fakeCtx({
-      responses: { ...CONNECTED, login: { ok: true, name: "Operator" } },
+      responses: { ...CONNECTED, login: { ok: true, name: "Principal One" } },
       identity: null,
     });
     plugin.activate(ctx);
@@ -1002,7 +1002,7 @@ describe("dashboard", () => {
     render(<Dashboard params={{}} updateParams={() => {}} active />);
     expect(await screen.findByRole("dialog")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Your name"), {
-      target: { value: "Operator" },
+      target: { value: "Principal One" },
     });
     fireEvent.change(screen.getByLabelText("Password"), {
       target: { value: "hunter2" },
@@ -1010,11 +1010,11 @@ describe("dashboard", () => {
     fireEvent.click(screen.getByText("Continue"));
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("login", {
-        name: "Operator",
+        name: "Principal One",
         password: "hunter2",
       }),
     );
-    expect(kv.get("identity")).toEqual({ name: "Operator", registered: true });
+    expect(kv.get("identity")).toEqual({ name: "Principal One", registered: true });
   });
 
   it("keeps the verified roster and channel navigation available while its Gateway is offline", async () => {
@@ -1022,7 +1022,7 @@ describe("dashboard", () => {
     const { ctx } = fakeCtx({ responses: {
       ...CONNECTED,
       status: () => online
-        ? { ...CONNECTED.status, localOperatorName: "Operator", localOperatorProject: "default" }
+        ? { ...CONNECTED.status, localOperatorName: "Principal One", localOperatorProject: "default" }
         : { configured: false, connected: false, offlineGatewayUrl: "http://g", error: "no healthy nexus gateway" },
     } });
     const ui = new NexusUi(ctx);
@@ -1058,7 +1058,7 @@ describe("dashboard", () => {
           ? CONNECTED.status
           : { configured: true, connected: false, gatewayUrl: "http://g", error: "unreachable" },
       },
-      identity: { name: "Operator" },
+      identity: { name: "Principal One" },
     });
     plugin.activate(ctx);
     const Dashboard = bound.surfaces.get("nexus")!;
@@ -1078,11 +1078,11 @@ describe("dashboard", () => {
   it("launches an agent from the Agents view and opens its terminal", async () => {
     const responses = {
       ...CONNECTED,
-      agent_launch: { name: "alpha", sessionId: "s_alpha" },
+      agent_launch: { name: "sender", sessionId: "s_sender" },
     };
     const { ctx, bound, invoke } = fakeCtx({
       responses,
-      identity: { name: "Operator" },
+      identity: { name: "Principal One" },
     });
     plugin.activate(ctx);
     const Dashboard = bound.surfaces.get("nexus")!;
@@ -1092,7 +1092,7 @@ describe("dashboard", () => {
 
     await screen.findByTestId("nexus-agents");
     fireEvent.click(screen.getByRole("button", { name: "New agent" }));
-    // v5 New agent is its own page, opened through the canonical nav.
+    // New agent is its own page, opened through the canonical nav.
     expect(ctx.nav.openSurface).toHaveBeenCalledWith(
       "nexus",
       { view: "new-agent" },
@@ -1106,14 +1106,14 @@ describe("dashboard", () => {
       target: { value: "codex" },
     });
     fireEvent.change(screen.getByLabelText("Agent name"), {
-      target: { value: "alpha" },
+      target: { value: "sender" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Launch agent" }));
 
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("agent_launch", {
         kind: "codex",
-        name: "alpha",
+        name: "sender",
         initialPrompt: "Load skills: lens-projects, nexus-bus, lens-commands",
         headless: true,
       }),
@@ -1123,10 +1123,10 @@ describe("dashboard", () => {
         invoke.mock.calls.filter(([verb]) => verb === "members"),
       ).toHaveLength(2),
     );
-    // v5 New agent opens the launched agent's conversation (the Brief rail comes with it).
+    // New agent opens the launched agent's conversation (the Brief rail comes with it).
     expect(ctx.nav.openSurface).toHaveBeenCalledWith(
       "nexus-conversation",
-      expect.objectContaining({ target: "alpha" }),
+      expect.objectContaining({ target: "sender" }),
       expect.objectContaining({ moveToRegion: true }),
       expect.anything(),
     );
@@ -1138,7 +1138,7 @@ describe("dashboard", () => {
         ...CONNECTED,
         agent_launch: new Error("name already taken"),
       },
-      identity: { name: "Operator" },
+      identity: { name: "Principal One" },
     });
     plugin.activate(ctx);
     const Dashboard = bound.surfaces.get("nexus")!;
@@ -1153,7 +1153,7 @@ describe("dashboard", () => {
     );
     await screen.findByTestId("nexus-new-agent");
     fireEvent.change(screen.getByLabelText("Agent name"), {
-      target: { value: "alpha" },
+      target: { value: "sender" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Launch agent" }));
 
@@ -1173,13 +1173,13 @@ describe("conversation", () => {
         ...CONNECTED,
         thread_history: {
           entries: [
-            { from: "harbor", when: 1000, summary: null, body: "deploying" },
-            { from: "Operator", when: 2000, summary: null, body: "good" },
+            { from: "integrator", when: 1000, summary: null, body: "deploying" },
+            { from: "Principal One", when: 2000, summary: null, body: "good" },
           ],
         },
         post: { ok: true },
       },
-      identity: { name: "Operator" },
+      identity: { name: "Principal One" },
     });
     plugin.activate(ctx);
     const Conversation = bound.surfaces.get("nexus-conversation")!;
@@ -1250,11 +1250,11 @@ describe("conversation", () => {
         ...CONNECTED,
         thread_history: {
           entries: [
-            { from: "harbor", when: 1000, summary: null, body: "stay visible" },
+            { from: "integrator", when: 1000, summary: null, body: "stay visible" },
           ],
         },
       },
-      identity: { name: "Operator" },
+      identity: { name: "Principal One" },
     });
     plugin.activate(ctx);
     const Conversation = bound.surfaces.get("nexus-conversation")!;
@@ -1291,18 +1291,18 @@ describe("conversation", () => {
         ...CONNECTED,
         dm_history: {
           entries: [
-            { from: "prism", when: 1000, summary: null, body: "incoming" },
+            { from: "inspector", when: 1000, summary: null, body: "incoming" },
           ],
         },
       },
-      identity: { name: "Operator" },
+      identity: { name: "Principal One" },
     });
     plugin.activate(ctx);
     const Conversation = bound.surfaces.get("nexus-conversation")!;
     const intervalSpy = vi.spyOn(window, "setInterval");
     render(
       <Conversation
-        params={{ mode: "dm", target: "prism" }}
+        params={{ mode: "dm", target: "inspector" }}
         updateParams={() => {}}
         active
       />,
@@ -1312,7 +1312,7 @@ describe("conversation", () => {
     const initialReads = invoke.mock.calls.filter(
       ([verb]) => verb === "dm_history",
     ).length;
-    emitEvent("fleet", { kind: "message", dm: "prism" });
+    emitEvent("fleet", { kind: "message", dm: "inspector" });
     await waitFor(() =>
       expect(
         invoke.mock.calls.filter(([verb]) => verb === "dm_history"),
@@ -1335,32 +1335,32 @@ describe("conversation", () => {
         dm_history: { entries: [] },
         dm: { ok: true },
       },
-      identity: { name: "Operator" },
+      identity: { name: "Principal One" },
     });
     plugin.activate(ctx);
     const Conversation = bound.surfaces.get("nexus-conversation")!;
     render(
       <Conversation
-        params={{ mode: "dm", target: "prism" }}
+        params={{ mode: "dm", target: "inspector" }}
         updateParams={() => {}}
         active
       />,
     );
 
-    fireEvent.change(await screen.findByPlaceholderText("DM prism…"), {
+    fireEvent.change(await screen.findByPlaceholderText("DM inspector…"), {
       target: { value: "hello over the wire" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("dm", {
-        name: "prism",
+        name: "inspector",
         message: "hello over the wire",
       }),
     );
   });
 
   it("session surface offers sign-in in place and keeps the composer draft", async () => {
-    // The exact Owner click path (Prism, dm m_4079e6ae + m_20c9ea5a): blocked
+    // The exact Operator click path (Maintainer, dm m_4079e6ae + m_20c9ea5a): blocked
     // IN the conversation, pressing Send while signed out must make ZERO
     // prompt/send calls, keep the draft, and open the visible sign-in; after
     // login flips readiness, the banner/dialog retire, the SAME draft
@@ -1374,12 +1374,12 @@ describe("conversation", () => {
         writeAuthenticated: false,
       },
       observe_tail: { events: [], live: true },
-      login: { ok: true, name: "Operator" },
+      login: { ok: true, name: "Principal One" },
       prompt: { ok: true },
     };
     const { ctx, bound, invoke } = fakeCtx({
       responses,
-      identity: { name: "Operator" },
+      identity: { name: "Principal One" },
     });
     plugin.activate(ctx);
     const Conversation = bound.surfaces.get("nexus-conversation")!;
@@ -1387,7 +1387,7 @@ describe("conversation", () => {
       <Conversation
         params={{
           mode: "session",
-          target: "harbor",
+          target: "integrator",
           agentId: "a1",
           sessionId: "s_475",
           view: "chat",
@@ -1399,7 +1399,7 @@ describe("conversation", () => {
 
     await screen.findByTestId("nexus-signin");
     const input = screen.getByPlaceholderText(
-      "Prompt session — injects a turn into harbor's session… · / for commands",
+      "Prompt session — injects a turn into integrator's session… · / for commands",
     ) as HTMLTextAreaElement;
     fireEvent.change(input, { target: { value: "hello candidate" } });
 
@@ -1412,7 +1412,7 @@ describe("conversation", () => {
     expect(
       (
         screen.getByPlaceholderText(
-          "Prompt session — injects a turn into harbor's session… · / for commands",
+          "Prompt session — injects a turn into integrator's session… · / for commands",
         ) as HTMLTextAreaElement
       ).value,
     ).toBe("hello candidate");
@@ -1425,7 +1425,7 @@ describe("conversation", () => {
       writeAuthenticated: true,
     };
     fireEvent.change(screen.getByLabelText("Your name"), {
-      target: { value: "Operator" },
+      target: { value: "Principal One" },
     });
     fireEvent.change(screen.getByLabelText("Password"), {
       target: { value: "hunter2" },
@@ -1433,7 +1433,7 @@ describe("conversation", () => {
     fireEvent.click(screen.getByText("Continue"));
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("login", {
-        name: "Operator",
+        name: "Principal One",
         password: "hunter2",
       }),
     );
@@ -1442,7 +1442,7 @@ describe("conversation", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(screen.queryByTestId("nexus-signin")).toBeNull();
     const after = screen.getByPlaceholderText(
-      "Prompt session — injects a turn into harbor's session… · / for commands",
+      "Prompt session — injects a turn into integrator's session… · / for commands",
     ) as HTMLTextAreaElement;
     expect(after.value).toBe("hello candidate");
 
@@ -1455,13 +1455,13 @@ describe("conversation", () => {
     );
     expect(invoke).toHaveBeenCalledWith(
       "prompt",
-      expect.objectContaining({ name: "harbor", message: "hello candidate" }),
+      expect.objectContaining({ name: "integrator", message: "hello candidate" }),
     );
   });
 
   it("disconnected status never sends and keeps the draft", async () => {
     // A chat mutation must never race ahead of authoritative write
-    // readiness (Prism, dm m_b8b8ecc5): with status unknown (read failed) or
+    // readiness (Maintainer, dm m_b8b8ecc5): with status unknown (read failed) or
     // disconnected, Send makes zero calls, keeps the draft, and does NOT
     // open the wizard — the gateway affordances stay the visible signal.
     const { ctx, bound, invoke } = fakeCtx({
@@ -1476,7 +1476,7 @@ describe("conversation", () => {
         },
         observe_tail: { events: [], live: true },
       },
-      identity: { name: "Operator" },
+      identity: { name: "Principal One" },
     });
     plugin.activate(ctx);
     const Conversation = bound.surfaces.get("nexus-conversation")!;
@@ -1484,7 +1484,7 @@ describe("conversation", () => {
       <Conversation
         params={{
           mode: "session",
-          target: "harbor",
+          target: "integrator",
           agentId: "a1",
           sessionId: "s_475",
           view: "chat",
@@ -1495,7 +1495,7 @@ describe("conversation", () => {
     );
 
     const input = (await screen.findByPlaceholderText(
-      "Prompt session — injects a turn into harbor's session… · / for commands",
+      "Prompt session — injects a turn into integrator's session… · / for commands",
     )) as HTMLTextAreaElement;
     fireEvent.change(input, { target: { value: "racing send" } });
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
@@ -1507,14 +1507,14 @@ describe("conversation", () => {
     expect(
       (
         screen.getByPlaceholderText(
-          "Prompt session — injects a turn into harbor's session… · / for commands",
+          "Prompt session — injects a turn into integrator's session… · / for commands",
         ) as HTMLTextAreaElement
       ).value,
     ).toBe("racing send");
   });
 
   it("disconnected gateway never sends even when writeAuthenticated is stale-true", async () => {
-    // Bravo's blocker 1: send-ready = connected===true AND
+    // Reviewer's blocker 1: send-ready = connected===true AND
     // writeAuthenticated===true. A stale-true auth flag on a disconnected
     // status must not reach ui.send.
     const { ctx, bound, invoke } = fakeCtx({
@@ -1529,7 +1529,7 @@ describe("conversation", () => {
         },
         observe_tail: { events: [], live: true },
       },
-      identity: { name: "Operator" },
+      identity: { name: "Principal One" },
     });
     plugin.activate(ctx);
     const Conversation = bound.surfaces.get("nexus-conversation")!;
@@ -1537,7 +1537,7 @@ describe("conversation", () => {
       <Conversation
         params={{
           mode: "session",
-          target: "harbor",
+          target: "integrator",
           agentId: "a1",
           sessionId: "s_475",
           view: "chat",
@@ -1548,7 +1548,7 @@ describe("conversation", () => {
     );
 
     const input = (await screen.findByPlaceholderText(
-      "Prompt session — injects a turn into harbor's session… · / for commands",
+      "Prompt session — injects a turn into integrator's session… · / for commands",
     )) as HTMLTextAreaElement;
     fireEvent.change(input, { target: { value: "stale ready" } });
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
@@ -1562,7 +1562,7 @@ describe("conversation", () => {
     expect(
       (
         screen.getByPlaceholderText(
-          "Prompt session — injects a turn into harbor's session… · / for commands",
+          "Prompt session — injects a turn into integrator's session… · / for commands",
         ) as HTMLTextAreaElement
       ).value,
     ).toBe("stale ready");
@@ -1588,7 +1588,7 @@ describe("conversation", () => {
           activityLive: true,
           turnActive: false,
           queue: {
-            target: "harbor",
+            target: "integrator",
             sessionId: "s_475",
             turnActive: false,
             steerCapability: "native_steer",
@@ -1599,13 +1599,13 @@ describe("conversation", () => {
         },
         steer: { accepted: true, delivery: "native_steer", turnId: "turn_1" },
       },
-      identity: { name: "Operator" },
+      identity: { name: "Principal One" },
     });
     plugin.activate(ctx);
     const Conversation = bound.surfaces.get("nexus-conversation")!;
     render(
       <Conversation
-        params={{ mode: "session", target: "harbor", view: "chat" }}
+        params={{ mode: "session", target: "integrator", view: "chat" }}
         updateParams={() => {}}
         active
       />,
@@ -1641,7 +1641,7 @@ describe("conversation", () => {
   });
 
   it("visible session Stop interrupts the active turn exactly once (LP11)", async () => {
-    // Prism m_50144b46: the Stop control died in the chat-plane stop() no-op.
+    // Maintainer m_50144b46: the Stop control died in the chat-plane stop no-op.
     // One visible Stop must produce exactly one backend interrupt carrying a
     // clientMessageId; thread/DM surfaces must not gain the wired stop.
     const { ctx, bound, emitEvent, invoke } = fakeCtx({
@@ -1652,7 +1652,7 @@ describe("conversation", () => {
           live: true,
           turnActive: false,
           queue: {
-            target: "harbor",
+            target: "integrator",
             sessionId: "s_475",
             turnActive: false,
             steerCapability: "interrupt_and_send",
@@ -1667,13 +1667,13 @@ describe("conversation", () => {
           state: "completed",
         },
       },
-      identity: { name: "Operator" },
+      identity: { name: "Principal One" },
     });
     plugin.activate(ctx);
     const Conversation = bound.surfaces.get("nexus-conversation")!;
     render(
       <Conversation
-        params={{ mode: "session", target: "harbor", view: "chat" }}
+        params={{ mode: "session", target: "integrator", view: "chat" }}
         updateParams={() => {}}
         active
       />,
@@ -1696,7 +1696,7 @@ describe("conversation", () => {
       ).toHaveLength(1),
     );
     const [, args] = invoke.mock.calls.find(([verb]) => verb === "interrupt")!;
-    expect((args as { name: string }).name).toBe("harbor");
+    expect((args as { name: string }).name).toBe("integrator");
     const clientMessageId = (args as { clientMessageId?: unknown })
       .clientMessageId;
     expect(typeof clientMessageId).toBe("string");
@@ -1712,7 +1712,7 @@ describe("conversation", () => {
           live: true,
           turnActive: false,
           queue: {
-            target: "harbor",
+            target: "integrator",
             sessionId: "s_475",
             turnActive: false,
             steerCapability: "interrupt_and_send",
@@ -1729,13 +1729,13 @@ describe("conversation", () => {
         },
         prompt: { ok: true },
       },
-      identity: { name: "Operator" },
+      identity: { name: "Principal One" },
     });
     plugin.activate(ctx);
     const Conversation = bound.surfaces.get("nexus-conversation")!;
     render(
       <Conversation
-        params={{ mode: "session", target: "harbor", view: "chat" }}
+        params={{ mode: "session", target: "integrator", view: "chat" }}
         updateParams={() => {}}
         active
       />,
@@ -1763,7 +1763,7 @@ describe("conversation", () => {
     expect(invoke.mock.calls.find(([verb]) => verb === "interrupt")).toEqual([
       "interrupt",
       {
-        name: "harbor",
+        name: "integrator",
         agentId: "a1",
         sessionId: "s_475",
         expectedGatewayUrl: "http://g",
@@ -1773,7 +1773,7 @@ describe("conversation", () => {
     ]);
     expect(invoke.mock.calls.filter(([verb]) => verb === "prompt")).toHaveLength(0);
 
-    // T-1789: Repeat Stop while cancel is pending is strictly idempotent (no duplicate interrupt).
+    // Repeat Stop while cancel is pending is strictly idempotent (no duplicate interrupt).
     await waitFor(() =>
       expect((stop as HTMLButtonElement).disabled).toBe(false),
     );
@@ -1813,7 +1813,7 @@ describe("conversation", () => {
       .map(([, args]) => (args as { clientMessageId: string }).clientMessageId);
     expect(new Set(stopIds).size).toBe(2);
 
-    // Typing a draft switches the single slot from Stop to Send (no second button, T-1277).
+    // Typing a draft switches the single slot from Stop to Send (no second button).
     fireEvent.change(input, { target: { value: "pasted next input" } });
     expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
     const send = screen.getByRole("button", { name: "Send" }) as HTMLButtonElement;
@@ -1827,12 +1827,12 @@ describe("conversation", () => {
     expect(invoke.mock.calls.find(([verb]) => verb === "prompt")).toEqual([
       "prompt",
       {
-        name: "harbor",
+        name: "integrator",
         agentId: "a1",
         sessionId: "s_475",
         message: "pasted next input",
         expectedGatewayUrl: "http://g",
-        clientMessageId: expect.stringMatching(/^lens:nexus:hugo:/),
+        clientMessageId: expect.stringMatching(/^lens:nexus:integrator:/),
       },
     ]);
     expect(
@@ -1848,7 +1848,7 @@ describe("conversation", () => {
   it("thread surface paints no wired Stop (LP11 scope guard)", async () => {
     const { ctx, bound, invoke } = fakeCtx({
       responses: { ...CONNECTED },
-      identity: { name: "Operator" },
+      identity: { name: "Principal One" },
     });
     plugin.activate(ctx);
     const Conversation = bound.surfaces.get("nexus-conversation")!;
@@ -1870,21 +1870,21 @@ describe("conversation", () => {
 
   it("agent-viewpoint DM mode (params.me) stays read-only", async () => {
     // A synthetic agent<->agent DM lane is a READ view — a composer there
-    // would impersonate (Owner, 2026-07-05). Only that lane hides it.
+    // would impersonate. Only that lane hides it.
     const { ctx, bound } = fakeCtx({
       responses: {
         ...CONNECTED,
         dm_history: {
-          entries: [{ from: "harbor", when: 1, summary: null, body: "yo" }],
+          entries: [{ from: "integrator", when: 1, summary: null, body: "yo" }],
         },
       },
-      identity: { name: "Operator" },
+      identity: { name: "Principal One" },
     });
     plugin.activate(ctx);
     const Conversation = bound.surfaces.get("nexus-conversation")!;
     render(
       <Conversation
-        params={{ mode: "dm", target: "prism", me: "harbor" }}
+        params={{ mode: "dm", target: "inspector", me: "integrator" }}
         updateParams={() => {}}
         active
       />,
@@ -1892,7 +1892,7 @@ describe("conversation", () => {
 
     await screen.findByText("yo");
     expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
-    expect(screen.queryByPlaceholderText("DM prism…")).toBeNull();
+    expect(screen.queryByPlaceholderText("DM inspector…")).toBeNull();
   });
 
   it("edits only the thread description from the hero", async () => {
@@ -1903,7 +1903,7 @@ describe("conversation", () => {
         thread_metadata: { metadata: { description: "Launch room" } },
         set_thread_description: { ok: true },
       },
-      identity: { name: "Operator" },
+      identity: { name: "Principal One" },
     });
     plugin.activate(ctx);
     const Conversation = bound.surfaces.get("nexus-conversation")!;
@@ -1940,7 +1940,7 @@ describe("conversation", () => {
         ...CONNECTED,
         thread_history: { entries: [] },
       },
-      identity: { name: "Operator" },
+      identity: { name: "Principal One" },
     });
     plugin.activate(ctx);
     const HeaderRightControls = boundConversationHeader(bound);
@@ -1970,8 +1970,8 @@ describe("conversation", () => {
             ...CONNECTED.members.members,
             {
               agentId: "a3",
-              name: "liv",
-              sessionId: "s_liv",
+              name: "lookout",
+              sessionId: "s_lookout",
               agent: "codex",
               role: null,
               presence: "online",
@@ -1982,7 +1982,7 @@ describe("conversation", () => {
         thread_history: { entries: [] },
         add_thread_member: { ok: true },
       },
-      identity: { name: "Operator" },
+      identity: { name: "Principal One" },
     });
     plugin.activate(ctx);
     const HeaderRightControls = boundConversationHeader(bound);
@@ -2003,14 +2003,14 @@ describe("conversation", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "Add member" }));
     expect(await screen.findByRole("dialog", { name: "Add members" })).toBeTruthy();
     expect(screen.queryByLabelText("Channel name")).toBeNull();
-    expect(screen.queryByRole("option", { name: /hugo/ })).toBeNull();
-    fireEvent.click(screen.getByRole("option", { name: "liv" }));
+    expect(screen.queryByRole("option", { name: /integrator/ })).toBeNull();
+    fireEvent.click(screen.getByRole("option", { name: "lookout" }));
     fireEvent.click(screen.getByRole("button", { name: "Add members" }));
 
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("add_thread_member", {
         name: "core-leads",
-        member: "liv",
+        member: "lookout",
         expectedGatewayUrl: "http://g",
       }),
     );
@@ -2028,7 +2028,7 @@ describe("conversation", () => {
         thread_history: { entries: [] },
         remove_thread_member: { ok: true },
       },
-      identity: { name: "Operator" },
+      identity: { name: "Principal One" },
     });
     plugin.activate(ctx);
     const HeaderRightControls = boundConversationHeader(bound);
@@ -2046,18 +2046,18 @@ describe("conversation", () => {
     );
 
     fireEvent.keyDown(await screen.findByRole("button", { name: "Members (2)" }), { key: "ArrowDown" });
-    fireEvent.click(screen.getByRole("menuitem", { name: "Remove harbor" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Remove integrator" }));
     expect(await screen.findByRole("dialog", { name: "Remove members" })).toBeTruthy();
     expect(screen.queryByLabelText("Channel name")).toBeNull();
-    // Chosen from harbor's Remove, so harbor starts selected.
-    expect(screen.getByRole("option", { name: "harbor" }).getAttribute("aria-selected")).toBe("true");
-    expect(screen.queryByRole("option", { name: "atlas" })).toBeNull();
+    // Chosen from integrator's Remove, so integrator starts selected.
+    expect(screen.getByRole("option", { name: "integrator" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.queryByRole("option", { name: "surveyor" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Remove members" }));
 
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("remove_thread_member", {
         name: "core-leads",
-        member: "harbor",
+        member: "integrator",
         expectedGatewayUrl: "http://g",
       }),
     );
@@ -2074,7 +2074,7 @@ describe("conversation", () => {
         ...CONNECTED,
         thread_history: new Error("thread_history boom"),
       },
-      identity: { name: "Operator" },
+      identity: { name: "Principal One" },
     });
     plugin.activate(ctx);
     const Conversation = bound.surfaces.get("nexus-conversation")!;
@@ -2124,23 +2124,23 @@ describe("conversation", () => {
       };
       const { ctx, bound, invoke } = fakeCtx({
         responses,
-        identity: { name: "Operator" },
+        identity: { name: "Principal One" },
       });
       plugin.activate(ctx);
       const Conversation = bound.surfaces.get("nexus-conversation")!;
       render(
         <Conversation
-          params={{ mode: "session", target: "harbor" }}
+          params={{ mode: "session", target: "integrator" }}
           updateParams={() => {}}
           active
         />,
       );
 
       const alert = await screen.findByRole("alert");
-      expect(alert.textContent).toContain("Could not load history for harbor");
+      expect(alert.textContent).toContain("Could not load history for integrator");
       expect(alert.textContent).toContain("durable history unavailable");
       expect(ctx.fail).toHaveBeenCalledWith(
-        "nexus.history(harbor)",
+        "nexus.history(integrator)",
         expect.any(Error),
       );
       if (hasLive)
@@ -2198,7 +2198,7 @@ describe("conversation", () => {
                 ],
               },
         observe_tail: (args: unknown) => {
-          if ((args as { name: string }).name === "harbor")
+          if ((args as { name: string }).name === "integrator")
             throw new Error("old observer unavailable");
           return { events: [], turnActive: false };
         },
@@ -2211,7 +2211,7 @@ describe("conversation", () => {
       <Conversation
         params={{
           mode: "session",
-          target: "harbor",
+          target: "integrator",
           agentId: "a1",
           sessionId: "s_475",
         }}
@@ -2229,7 +2229,7 @@ describe("conversation", () => {
       <Conversation
         params={{
           mode: "session",
-          target: "atlas",
+          target: "surveyor",
           agentId: "a2",
           sessionId: "e_51",
         }}
@@ -2241,7 +2241,7 @@ describe("conversation", () => {
     await act(async () => rejectOld(new Error("old lane history failure")));
     expect(screen.queryByRole("alert")).toBeNull();
     expect(ctx.fail).not.toHaveBeenCalledWith(
-      "nexus.history(harbor)",
+      "nexus.history(integrator)",
       expect.any(Error),
     );
     expect(screen.getByText("replacement history")).toBeTruthy();
@@ -2269,7 +2269,7 @@ describe("conversation", () => {
     const view = render(
       <Conversation
         key="first"
-        params={{ mode: "session", target: "harbor" }}
+        params={{ mode: "session", target: "integrator" }}
         updateParams={() => {}}
         active
       />,
@@ -2279,7 +2279,7 @@ describe("conversation", () => {
     view.rerender(
       <Conversation
         key="return"
-        params={{ mode: "session", target: "harbor" }}
+        params={{ mode: "session", target: "integrator" }}
         updateParams={() => {}}
         active
       />,
@@ -2310,7 +2310,7 @@ describe("conversation", () => {
       <Conversation
         params={{
           mode: "session",
-          target: "harbor",
+          target: "integrator",
           agentId: "a1",
           sessionId: "s_475",
         }}
@@ -2344,7 +2344,7 @@ describe("conversation", () => {
     await act(async () => rejectOld(new Error("old Gateway history failure")));
     expect(screen.queryByRole("alert")).toBeNull();
     expect(ctx.fail).not.toHaveBeenCalledWith(
-      "nexus.history(harbor)",
+      "nexus.history(integrator)",
       expect.any(Error),
     );
     view.unmount();
@@ -2363,14 +2363,14 @@ describe("conversation", () => {
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
     const Conversation = makeConversation(ui);
-    const mount = () => render(<Conversation params={{ mode: "session", target: "harbor", agentId: "a1", sessionId: "s_475" }} updateParams={() => {}} active />);
+    const mount = () => render(<Conversation params={{ mode: "session", target: "integrator", agentId: "a1", sessionId: "s_475" }} updateParams={() => {}} active />);
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     let view!: ReturnType<typeof mount>;
     await act(async () => { view = mount(); });
     expect(screen.getByText("readable saved history")).toBeTruthy();
     expect(screen.getByTestId("recording-warning-banner").textContent).toContain("Recording paused");
     expect(screen.getByTestId("recording-warning-banner").textContent).toContain("retained predecessor");
-    expect(screen.queryByText("Could not load history for harbor")).toBeNull();
+    expect(screen.queryByText("Could not load history for integrator")).toBeNull();
     expect(ctx.fail).not.toHaveBeenCalled();
     view.unmount();
     responses.session_transcript = saved;
@@ -2381,7 +2381,7 @@ describe("conversation", () => {
     responses.session_transcript = { ...saved, recording_warning: null };
     await act(async () => {
       emitEvent("session-stream", {
-        session: "harbor",
+        session: "integrator",
         gateway: "http://g",
         agentId: "a1",
         runtimeSessionId: "s_475",
@@ -2408,7 +2408,7 @@ describe("conversation", () => {
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
     const Conversation = makeConversation(ui);
-    const view = render(<Conversation params={{ mode: "session", target: "harbor",
+    const view = render(<Conversation params={{ mode: "session", target: "integrator",
       agentId: "a1", sessionId: "s_475" }} updateParams={() => {}} active />);
     await screen.findByText("new saved reply");
     expect((await screen.findByTestId("recording-gap-banner")).textContent).toContain("Some earlier output may be missing");
@@ -2435,7 +2435,7 @@ describe("conversation", () => {
     const ui = new NexusUi(first.ctx);
     await ui.store.refresh();
     const Conversation = makeConversation(ui);
-    const props = { params: { mode: "session", target: "harbor", agentId: "a1", sessionId: "s_475" }, updateParams: () => {}, active: true };
+    const props = { params: { mode: "session", target: "integrator", agentId: "a1", sessionId: "s_475" }, updateParams: () => {}, active: true };
     const view = render(<Conversation {...props} />);
     await screen.findByText("persisted saved reply");
     expect(screen.getByTestId("recording-gap-banner")).toBeTruthy();
@@ -2468,12 +2468,12 @@ describe("conversation", () => {
       const ui = new NexusUi(ctx);
       await ui.store.refresh();
       const authority = { agentId: "a1", sessionId: "s_475" };
-      const key = ui.sessionLaneKey("harbor", authority);
+      const key = ui.sessionLaneKey("integrator", authority);
       ui.sessionStream.seed(key, [saved], false, 0, {
         hasBefore: false, beforeCursor: null, headRootId: "root", headRevision: 1,
       });
       const Conversation = makeConversation(ui);
-      const params = { mode: "session", target: "harbor", ...authority };
+      const params = { mode: "session", target: "integrator", ...authority };
       const view = render(<Conversation params={{ ...params, ...(hidden === "brief" ? { view: "brief" } : {}) }}
         updateParams={() => {}} active={hidden !== "inactive"} />);
       await act(async () => {});
@@ -2501,7 +2501,7 @@ describe("conversation", () => {
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
     const Conversation = makeConversation(ui);
-    const view = render(<Conversation params={{ mode: "session", target: "harbor",
+    const view = render(<Conversation params={{ mode: "session", target: "integrator",
       agentId: "a1", sessionId: "s_475" }} updateParams={() => {}} active />);
     await screen.findByText("saved after restart");
     expect(screen.getByTestId("recording-gap-banner")).toBeTruthy();
@@ -2512,7 +2512,7 @@ describe("conversation", () => {
     responses.session_transcript = { events: [{
       id: "other-lane", role: "agent", when: 2, text: "other saved history",
     }], recording_warning: null };
-    view.rerender(<Conversation params={{ mode: "session", target: "atlas",
+    view.rerender(<Conversation params={{ mode: "session", target: "surveyor",
       agentId: "a2", sessionId: "e_51" }} updateParams={() => {}} active />);
     await screen.findByText("other saved history");
     expect(screen.queryByTestId("recording-gap-banner")).toBeNull();
@@ -2554,7 +2554,7 @@ describe("conversation", () => {
       const { ctx, invoke, emitEvent } = fakeCtx({ responses });
       const pushTranscript = (latestSeq: number) =>
         emitEvent("session-stream", {
-          session: "harbor",
+          session: "integrator",
           gateway: "http://g",
           agentId: "a1",
           runtimeSessionId: "s_475",
@@ -2568,7 +2568,7 @@ describe("conversation", () => {
       let view!: ReturnType<typeof render>;
       await act(async () => { view = render(
         <Conversation
-          params={{ mode: "session", target: "harbor", agentId: "a1", sessionId: "s_475" }}
+          params={{ mode: "session", target: "integrator", agentId: "a1", sessionId: "s_475" }}
           updateParams={() => {}}
           active
         />,
@@ -2622,7 +2622,7 @@ describe("conversation", () => {
     const Conversation = bound.surfaces.get("nexus-conversation")!;
     render(
       <Conversation
-        params={{ mode: "session", target: "harbor" }}
+        params={{ mode: "session", target: "integrator" }}
         updateParams={() => {}}
         active
       />,
@@ -2656,7 +2656,7 @@ describe("conversation", () => {
       const { ctx, invoke, emitEvent } = fakeCtx({ responses });
       const pushTranscript = (latestSeq: number) =>
         emitEvent("session-stream", {
-          session: "harbor",
+          session: "integrator",
           gateway: "http://g",
           agentId: "a1",
           runtimeSessionId: "s_475",
@@ -2670,7 +2670,7 @@ describe("conversation", () => {
       let view!: ReturnType<typeof render>;
       await act(async () => { view = render(
         <Conversation
-          params={{ mode: "session", target: "harbor", agentId: "a1", sessionId: "s_475" }}
+          params={{ mode: "session", target: "integrator", agentId: "a1", sessionId: "s_475" }}
           updateParams={() => {}}
           active
         />,
@@ -2729,7 +2729,7 @@ describe("conversation", () => {
       const { ctx, invoke, emitEvent } = fakeCtx({ responses });
       const pushTranscript = (latestSeq: number) =>
         emitEvent("session-stream", {
-          session: "harbor",
+          session: "integrator",
           gateway: "http://g",
           agentId: "a1",
           runtimeSessionId: "s_475",
@@ -2739,13 +2739,13 @@ describe("conversation", () => {
       const ui = new NexusUi(ctx);
       await ui.store.refresh();
       // Both exact lanes already have verified history before either read races.
-      await ui.bootstrapSession("atlas", "e_51", true, { agentId: "a2", sessionId: "e_51" });
+      await ui.bootstrapSession("surveyor", "e_51", true, { agentId: "a2", sessionId: "e_51" });
       const Conversation = makeConversation(ui);
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       let view!: ReturnType<typeof render>;
       await act(async () => { view = render(
         <Conversation
-          params={{ mode: "session", target: "harbor", agentId: "a1", sessionId: "s_475" }}
+          params={{ mode: "session", target: "integrator", agentId: "a1", sessionId: "s_475" }}
           updateParams={() => {}}
           active
         />,
@@ -2768,7 +2768,7 @@ describe("conversation", () => {
         : page;
       await act(async () => { view.rerender(
         <Conversation
-          params={{ mode: "session", target: "atlas", agentId: "a2", sessionId: "e_51" }}
+          params={{ mode: "session", target: "surveyor", agentId: "a2", sessionId: "e_51" }}
           updateParams={() => {}}
           active
         />,
@@ -2792,7 +2792,7 @@ describe("conversation", () => {
         );
       else expect(screen.queryByRole("alert")).toBeNull();
       expect(ctx.fail).not.toHaveBeenCalledWith(
-        "nexus.session_transcript(harbor)",
+        "nexus.session_transcript(integrator)",
         new Error("stale background failure"),
       );
       expect(screen.getByText("verified concurrent history")).toBeTruthy();
@@ -2807,14 +2807,14 @@ describe("conversation", () => {
         ...CONNECTED,
         observe_tail: { events: [], live: true },
       },
-      identity: { name: "Operator" },
+      identity: { name: "Principal One" },
     });
     plugin.activate(ctx);
     const Conversation = bound.surfaces.get("nexus-conversation")!;
     const intervalSpy = vi.spyOn(window, "setInterval");
     render(
       <Conversation
-        params={{ mode: "session", target: "harbor" }}
+        params={{ mode: "session", target: "integrator" }}
         updateParams={() => {}}
         active
       />,
@@ -2841,7 +2841,7 @@ describe("conversation", () => {
           events: [],
           live: true,
           queue: {
-            target: "harbor",
+            target: "integrator",
             sessionId: "s_475",
             turnActive: true,
             steerCapability: "native_steer",
@@ -2853,7 +2853,7 @@ describe("conversation", () => {
         models: {
           agentId: "a1",
           sessionId: "s_475",
-          runtimeId: "runtime-harbor",
+          runtimeId: "runtime-integrator",
           adapterGeneration: "adapter-1",
           catalogRevision: "catalog-1",
           availability: "selectable",
@@ -2866,13 +2866,13 @@ describe("conversation", () => {
           ],
         },
       },
-      identity: { name: "Operator" },
+      identity: { name: "Principal One" },
     });
     plugin.activate(ctx);
     const Conversation = bound.surfaces.get("nexus-conversation")!;
     render(
       <Conversation
-        params={{ mode: "session", target: "harbor", view: "chat" }}
+        params={{ mode: "session", target: "integrator", view: "chat" }}
         updateParams={() => {}}
         active
       />,
@@ -2888,7 +2888,7 @@ describe("conversation", () => {
       name: /Target Model/,
     });
     expect(invoke).toHaveBeenCalledWith("models", {
-      name: "harbor",
+      name: "integrator",
       agentId: "a1",
       sessionId: "s_475",
     }, { read: true });
@@ -2942,14 +2942,14 @@ describe("conversation", () => {
         seq: 2,
         callerId: "s_operator",
         callerKind: "human",
-        callerName: "Operator",
+        callerName: "Principal One",
         callerSessionId: "s_operator",
         result: {
           delivered: true,
           appliedModel: {
             catalogRevision: "catalog-1",
             modelId: "target-model",
-            runtimeId: "runtime-harbor",
+            runtimeId: "runtime-integrator",
             adapterGeneration: "adapter-1",
             nativeAckId: "native-ack-1",
           },
@@ -2993,7 +2993,7 @@ describe("conversation", () => {
             events: [],
             live: true,
             queue: {
-              target: "harbor",
+              target: "integrator",
               sessionId: "s_475",
               turnActive: false,
               steerCapability: "native_steer",
@@ -3005,7 +3005,7 @@ describe("conversation", () => {
           models: {
             agentId: "a1",
             sessionId: "s_475",
-            runtimeId: "runtime-harbor",
+            runtimeId: "runtime-integrator",
             adapterGeneration: "adapter-1",
             catalogRevision: "catalog-1",
             availability: "selectable",
@@ -3020,13 +3020,13 @@ describe("conversation", () => {
             return pendingPrompt;
           },
         },
-        identity: { name: "Operator" },
+        identity: { name: "Principal One" },
       });
       plugin.activate(ctx);
       const Conversation = bound.surfaces.get("nexus-conversation")!;
       render(
         <Conversation
-          params={{ mode: "session", target: "harbor", view: "chat" }}
+          params={{ mode: "session", target: "integrator", view: "chat" }}
           updateParams={() => {}}
           active
         />,
@@ -3042,7 +3042,7 @@ describe("conversation", () => {
       );
 
       const input = screen.getByPlaceholderText(
-        "Prompt session — injects a turn into harbor's session… · / for commands",
+        "Prompt session — injects a turn into integrator's session… · / for commands",
       );
       emitEvent(
         "session-stream",
@@ -3062,16 +3062,16 @@ describe("conversation", () => {
       ).toHaveLength(0);
       const first = promptCalls[0];
       expect(first).toMatchObject({
-        name: "harbor",
+        name: "integrator",
         agentId: "a1",
         sessionId: "s_475",
         message: "same configured text",
-        clientMessageId: expect.stringMatching(/^lens:nexus:hugo:/),
+        clientMessageId: expect.stringMatching(/^lens:nexus:integrator:/),
         modelSelection: {
           catalogRevision: "catalog-1",
           modelId: "model-one",
           expectedSessionId: "s_475",
-          expectedRuntimeId: "runtime-harbor",
+          expectedRuntimeId: "runtime-integrator",
           expectedAdapterGeneration: "adapter-1",
         },
       });
@@ -3103,7 +3103,7 @@ describe("conversation", () => {
               : branch
           ],
         )
-          .replaceAll("s_osprey", "s_475")
+          .replaceAll("s_organizer", "s_475")
           .replaceAll("cm_original", firstClientId),
       );
       if (branch === "sparse_failed_then_terminal") {
@@ -3114,7 +3114,7 @@ describe("conversation", () => {
       if (branch === "sparse_failed_then_terminal") {
         const terminal = JSON.parse(
           JSON.stringify(promptDispositions.terminal_uncertain.terminal)
-            .replaceAll("s_osprey", "s_475")
+            .replaceAll("s_organizer", "s_475")
             .replaceAll("cm_original", firstClientId),
         );
         {
@@ -3213,13 +3213,13 @@ describe("conversation", () => {
         },
         observe_tail: { events: [], live: true },
       },
-      identity: { name: "Operator" },
+      identity: { name: "Principal One" },
     });
     plugin.activate(ctx);
     const Conversation = bound.surfaces.get("nexus-conversation")!;
     const view = render(
       <Conversation
-        params={{ mode: "session", target: "harbor" }}
+        params={{ mode: "session", target: "integrator" }}
         updateParams={() => {}}
         active={false}
       />,
@@ -3236,7 +3236,7 @@ describe("conversation", () => {
 
     view.rerender(
       <Conversation
-        params={{ mode: "session", target: "harbor" }}
+        params={{ mode: "session", target: "integrator" }}
         updateParams={() => {}}
         active
       />,
@@ -3315,7 +3315,7 @@ describe("conversation", () => {
           head: { root_id: "root-shared", revision: 1 },
         },
       },
-      identity: { name: "Operator" },
+      identity: { name: "Principal One" },
     });
     plugin.activate(ctx);
     const Conversation = bound.surfaces.get("nexus-conversation")!;
@@ -3392,7 +3392,7 @@ describe("conversation", () => {
           return { ok: true };
         },
         queue_snapshot: {
-          target: "harbor",
+          target: "integrator",
           sessionId: "s_475",
           turnActive: false,
           steerCapability: "native_steer",
@@ -3412,7 +3412,7 @@ describe("conversation", () => {
           ],
           live: true,
           queue: {
-            target: "harbor",
+            target: "integrator",
             sessionId: "s_475",
             turnActive: false,
             steerCapability: "native_steer",
@@ -3426,11 +3426,11 @@ describe("conversation", () => {
           has_before: false,
           has_after: false,
           cursors: { before: null, after: null },
-          head: { root_id: "root-harbor", revision: 1 },
+          head: { root_id: "root-integrator", revision: 1 },
         },
         observe_stop: { ok: true },
       },
-      identity: { name: "Operator" },
+      identity: { name: "Principal One" },
     });
     plugin.activate(ctx);
     const Dashboard = bound.surfaces.get("nexus")!;
@@ -3466,7 +3466,7 @@ describe("conversation", () => {
       <Conversation
         params={{
           mode: "session",
-          target: "harbor",
+          target: "integrator",
           agentId: "a1",
           sessionId: "s_475",
         }}
@@ -3484,7 +3484,7 @@ describe("conversation", () => {
       resolverId: "lens.nexus.conversation",
       target: {
         mode: "session",
-        target: "harbor",
+        target: "integrator",
         agentId: "a1",
         sessionId: "s_475",
       },
@@ -3495,7 +3495,7 @@ describe("conversation", () => {
     expect(initialChatId).toBe(restored?.chatId);
     fireEvent.change(
       screen.getByPlaceholderText(
-        "Prompt session — injects a turn into harbor's session… · / for commands",
+        "Prompt session — injects a turn into integrator's session… · / for commands",
       ),
       { target: { value: "gateway-a draft" } },
     );
@@ -3528,12 +3528,12 @@ describe("conversation", () => {
     expect(
       (
         screen.getByPlaceholderText(
-          "Prompt session — injects a turn into harbor's session… · / for commands",
+          "Prompt session — injects a turn into integrator's session… · / for commands",
         ) as HTMLTextAreaElement
       ).value,
     ).toBe("");
     expect(invoke).toHaveBeenCalledWith("observe_stop", {
-      name: "harbor",
+      name: "integrator",
       agentId: "a1",
       sessionId: "s_475",
       gateway: "http://gateway-a",
@@ -3554,7 +3554,7 @@ describe("conversation", () => {
     });
     plugin.activate(ctx);
     const Conversation = bound.surfaces.get("nexus-conversation")!;
-    const view = render(<Conversation params={{ mode: "session", target: "harbor", view: "chat", agentId: "a1", sessionId: "s_475" }} updateParams={() => {}} active />);
+    const view = render(<Conversation params={{ mode: "session", target: "integrator", view: "chat", agentId: "a1", sessionId: "s_475" }} updateParams={() => {}} active />);
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("runtime_watch", expect.objectContaining({ agentId: "a1", gatewayUrl: "http://g" }), { read: true }));
     const args = invoke.mock.calls.find(([verb]) => verb === "runtime_watch")![1] as { watchId: string };
     const base = { gatewayUrl: "http://g", agentId: "a1", watchId: args.watchId, subscriptionId: "telemetry", connectionGeneration: 1 };
@@ -3574,7 +3574,7 @@ describe("conversation", () => {
     expect(screen.getByRole("button", { name: "Context remaining · Disconnected" })).toBeTruthy();
     expect(screen.queryByText("89.5%")).toBeNull();
     view.unmount();
-    // T-910 story 2 r2: the lane's shared watch lingers briefly for the next
+    // story 2 r2: the lane's shared watch lingers briefly for the next
     // consumer, then stops and unwatches.
     expect(invoke).not.toHaveBeenCalledWith("runtime_unwatch", { watchId: args.watchId }, { cleanup: expect.anything() });
     retireIdleRuntimeWatchesForTests(ctx);
@@ -3602,37 +3602,37 @@ describe("conversation", () => {
           seq: 1,
         }),
       },
-      identity: { name: "Operator" },
+      identity: { name: "Principal One" },
     });
     plugin.activate(ctx);
     const Conversation = bound.surfaces.get("nexus-conversation")!;
     render(
       <Conversation
-        params={{ mode: "session", target: "harbor", view: "chat" }}
+        params={{ mode: "session", target: "integrator", view: "chat" }}
         updateParams={() => {}}
         active
       />,
     );
     await screen.findByText("deploying now");
-    // Owner's ruling: session lanes are REGULAR chats — no nexus chrome,
+    // Operator's ruling: session lanes are REGULAR chats — no nexus chrome,
     // no mode tag, no identity chip.
     expect(document.querySelector(".nx-thread-header")).toBeNull();
     expect(document.querySelector(".lens-composer-custom-chip")).toBeNull();
     fireEvent.change(
       screen.getByPlaceholderText(
-        "Prompt session — injects a turn into harbor's session… · / for commands",
+        "Prompt session — injects a turn into integrator's session… · / for commands",
       ),
       { target: { value: "carry on" } },
     );
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("prompt", {
-        name: "harbor",
+        name: "integrator",
         agentId: "a1",
         sessionId: "s_475",
         message: "carry on",
         expectedGatewayUrl: "http://g",
-        clientMessageId: expect.stringMatching(/^lens:nexus:hugo:/),
+        clientMessageId: expect.stringMatching(/^lens:nexus:integrator:/),
       }),
     );
   });
@@ -3646,14 +3646,14 @@ describe("conversation", () => {
       observe_tail: { events: [], live: true },
       session_transcript: { events: [] },
       observe_stop: { ok: true },
-    }, identity: { name: "Operator" } });
+    }, identity: { name: "Principal One" } });
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
     const authority = { agentId: "a1", sessionId: "s_475" };
-    await ui.bootstrapSession("harbor", authority.sessionId, true, authority);
-    const key = ui.sessionLaneKey("harbor", authority);
+    await ui.bootstrapSession("integrator", authority.sessionId, true, authority);
+    const key = ui.sessionLaneKey("integrator", authority);
     const Conversation = makeConversation(ui);
-    const view = render(<Conversation params={{ mode: "session", target: "harbor", view: "chat", ...authority }} updateParams={() => {}} active />);
+    const view = render(<Conversation params={{ mode: "session", target: "integrator", view: "chat", ...authority }} updateParams={() => {}} active />);
     await screen.findByRole("textbox");
     act(() => ui.sessionStream.apply({ session: key, op: "queue_transition", command: {
       commandId: "original", clientMessageId: "original", sessionId: "s_475",
@@ -3661,7 +3661,7 @@ describe("conversation", () => {
       deliveryEvidence: "ack_pending_uncertain",
     } }));
     fireEvent.click(screen.getByRole("button", { name: "Dismiss queue message" }));
-    await waitFor(() => expect(ctx.fail).toHaveBeenCalledWith("nexus.queue_dismiss(harbor)", failure));
+    await waitFor(() => expect(ctx.fail).toHaveBeenCalledWith("nexus.queue_dismiss(integrator)", failure));
     expect(screen.getByTestId("durable-command-queue").textContent).toContain("still unconfirmed");
     expect(invoke.mock.calls.filter(([verb]) => ["prompt", "steer", "queue_mutate"].includes(verb))).toEqual([]);
     view.unmount();
@@ -3687,19 +3687,19 @@ describe("conversation", () => {
           session_transcript: { events: [] },
           observe_stop: { ok: true },
         },
-        identity: { name: "Operator" },
+        identity: { name: "Principal One" },
       });
       const ui = new NexusUi(ctx);
       await ui.store.refresh();
       const authority = { agentId: "a1", sessionId: "s_475" };
-      await ui.bootstrapSession("harbor", authority.sessionId, true, authority);
-      const key = ui.sessionLaneKey("harbor", authority);
+      await ui.bootstrapSession("integrator", authority.sessionId, true, authority);
+      const key = ui.sessionLaneKey("integrator", authority);
       const Conversation = makeConversation(ui);
       const view = render(
         <Conversation
           params={{
             mode: "session",
-            target: "harbor",
+            target: "integrator",
             view: "chat",
             ...authority,
           }}
@@ -3795,7 +3795,7 @@ describe("conversation", () => {
             { session: key, op: "upsert", row: canonical },
           ]),
         );
-        // T-1287: While still `started` (Dispatching), the canonical echo stays
+        // While still `started` (Dispatching), the canonical echo stays
         // withheld until Nexus actually completes delivery (`completed` below).
         expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(
           0,
@@ -3853,7 +3853,7 @@ describe("conversation", () => {
     });
     const responses: Record<string, unknown> = {
       ...CONNECTED,
-      members: { members: CONNECTED.members.members.map((member) => member.name === "harbor"
+      members: { members: CONNECTED.members.members.map((member) => member.name === "integrator"
         ? { ...member, agent: harness }
         : member) },
       observe_tail: {
@@ -3865,19 +3865,19 @@ describe("conversation", () => {
     };
     const { ctx, bound, emitEvent, invoke } = fakeCtx({
       responses,
-      identity: { name: "Operator" },
+      identity: { name: "Principal One" },
     });
     plugin.activate(ctx);
     const Conversation = bound.surfaces.get("nexus-conversation")!;
     render(
       <Conversation
-        params={{ mode: "session", target: "harbor", view: "chat" }}
+        params={{ mode: "session", target: "integrator", view: "chat" }}
         updateParams={() => {}}
         active
       />,
     );
     const input = await screen.findByPlaceholderText(
-      "Prompt session — injects a turn into harbor's session… · / for commands",
+      "Prompt session — injects a turn into integrator's session… · / for commands",
     );
     if (activity === "busy") {
       await act(async () => emitEvent("session-stream", exactIntegratorStreamMutation({
@@ -3887,7 +3887,7 @@ describe("conversation", () => {
     fireEvent.change(input, { target: { value: "carry on" } });
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
 
-    // T-1513: while pending ("sending"), the message lives ONLY in the composer aux bar,
+    // while pending ("sending"), the message lives ONLY in the composer aux bar,
     // never as a transcript bubble (preventing posted + queued duplication).
     expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(0);
     expect(screen.getByTestId("durable-command-queue").textContent).toContain("carry on");
@@ -3895,7 +3895,7 @@ describe("conversation", () => {
     const clientMessageId = (promptCall?.[1] as { clientMessageId: string })
       .clientMessageId;
     emitEvent("session-stream", exactIntegratorStreamMutation({
-      op: "upsert", row: { id: "reply", role: "agent", from: "harbor", when: Date.now() + 1,
+      op: "upsert", row: { id: "reply", role: "agent", from: "integrator", when: Date.now() + 1,
         text: "streaming independently", settled: false },
     }));
     const independentReply = await screen.findByText("streaming independently");
@@ -3957,7 +3957,7 @@ describe("conversation", () => {
     expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(0);
 
     transition("started", 3);
-    // T-1287: Dispatching ("started") does NOT mean delivery; the message stays
+    // Dispatching ("started") does NOT mean delivery; the message stays
     // in the pending area as Dispatching and must NOT enter the transcript yet.
     await screen.findByLabelText("Queue state: Dispatching");
     expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(0);
@@ -4062,11 +4062,11 @@ describe("conversation", () => {
     }));
     const { ctx, bound } = fakeCtx({ responses: { ...CONNECTED, prompt,
       observe_tail: { events: [], live: true, sourceGeneration: "fixture-source" },
-    }, identity: { name: "Operator" } });
+    }, identity: { name: "Principal One" } });
     plugin.activate(ctx);
     const Conversation = bound.surfaces.get("nexus-conversation")!;
-    render(<Conversation params={{ mode: "session", target: "harbor", view: "chat" }} updateParams={() => {}} active />);
-    const input = await screen.findByPlaceholderText(/Prompt session.*hugo/u);
+    render(<Conversation params={{ mode: "session", target: "integrator", view: "chat" }} updateParams={() => {}} active />);
+    const input = await screen.findByPlaceholderText(/Prompt session.*integrator/u);
     fireEvent.change(input, { target: { value: "original message" } });
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     const retry = await screen.findByRole("button", { name: "Retry" });
@@ -4079,7 +4079,7 @@ describe("conversation", () => {
     expect(prompt.mock.calls[1]?.[0]).toMatchObject({ message: "original message", sessionId: "s_475" });
     expect(prompt.mock.calls[1]?.[0].clientMessageId).not.toBe(prompt.mock.calls[0]?.[0].clientMessageId);
     expect(input).toHaveProperty("value", "next draft stays");
-    // T-1513: once retried and queued, the pending item lives in the aux bar rather than
+    // once retried and queued, the pending item lives in the aux bar rather than
     // duplicating as a transcript bubble.
     expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(0);
     expect(screen.getByTestId("durable-command-queue").textContent).toContain("original message");
@@ -4091,13 +4091,13 @@ describe("conversation", () => {
         ...CONNECTED,
         observe_tail: { events: [], live: true, sourceGeneration: "fixture-source" },
       },
-      identity: { name: "Operator" },
+      identity: { name: "Principal One" },
     });
     plugin.activate(ctx);
     const Conversation = bound.surfaces.get("nexus-conversation")!;
-    render(<Conversation params={{ mode: "session", target: "harbor", view: "chat" }}
+    render(<Conversation params={{ mode: "session", target: "integrator", view: "chat" }}
       updateParams={() => {}} active />);
-    await screen.findByPlaceholderText(/Prompt session.*hugo/u);
+    await screen.findByPlaceholderText(/Prompt session.*integrator/u);
 
     const clientMessageId = "native-queue-client";
     emitEvent("session-stream", exactIntegratorStreamMutation({
@@ -4162,13 +4162,13 @@ describe("conversation", () => {
         observe_tail: { events: [], live: true, sourceGeneration: "fixture-source" },
         send_now: () => new Promise((resolve) => { release = resolve; }),
       },
-      identity: { name: "Operator" },
+      identity: { name: "Principal One" },
     });
     plugin.activate(ctx);
     const Conversation = bound.surfaces.get("nexus-conversation")!;
-    render(<Conversation params={{ mode: "session", target: "harbor", view: "chat" }}
+    render(<Conversation params={{ mode: "session", target: "integrator", view: "chat" }}
       updateParams={() => {}} active />);
-    await screen.findByPlaceholderText(/Prompt session.*hugo/u);
+    await screen.findByPlaceholderText(/Prompt session.*integrator/u);
 
     const commands = ["first native message", "second native message"].map((text, index) => ({
       commandId: `native-send-now-command-${index}`,
@@ -4198,7 +4198,7 @@ describe("conversation", () => {
     await screen.findByRole("button", { name: "Sending…" });
     const calls = invoke.mock.calls.filter(([verb]) => verb === "send_now");
     expect(calls).toEqual([["send_now", {
-      name: "harbor", agentId: "a1", sessionId: "s_475", expectedGatewayUrl: "http://g",
+      name: "integrator", agentId: "a1", sessionId: "s_475", expectedGatewayUrl: "http://g",
     }]]);
     await act(async () => { release({ ok: true }); });
     await screen.findByRole("button", { name: "Send queued now" });
@@ -4236,13 +4236,13 @@ describe("conversation", () => {
         observe_tail: { events: [], live: true, sourceGeneration: "fixture-source" },
         send_now: { ok: true },
       },
-      identity: { name: "Operator" },
+      identity: { name: "Principal One" },
     });
     plugin.activate(ctx);
     const Conversation = bound.surfaces.get("nexus-conversation")!;
-    render(<Conversation params={{ mode: "session", target: "harbor", view: "chat" }}
+    render(<Conversation params={{ mode: "session", target: "integrator", view: "chat" }}
       updateParams={() => {}} active />);
-    await screen.findByPlaceholderText(/Prompt session.*hugo/u);
+    await screen.findByPlaceholderText(/Prompt session.*integrator/u);
     emitEvent("session-stream", exactIntegratorStreamMutation({
       op: "queue_snapshot",
       sourceGeneration: "fixture-source",
@@ -4294,18 +4294,18 @@ describe("conversation", () => {
   });
 
   it("shows a fail-loud queue-authority banner while degraded and clears it on restore", async () => {
-    // Bravo/Prism queue wire contract: a typed recoverable queue.err must be
+    // Reviewer/Maintainer queue wire contract: a typed recoverable queue.err must be
     // VISIBLE to the human (queued sends may be stale), and the affordance
     // must clear only when authority is restored — never silently.
     const { ctx, bound, emitEvent } = fakeCtx({
       responses: { ...CONNECTED, observe_tail: { events: [], live: true } },
-      identity: { name: "Operator" },
+      identity: { name: "Principal One" },
     });
     plugin.activate(ctx);
     const Conversation = bound.surfaces.get("nexus-conversation")!;
     render(
       <Conversation
-        params={{ mode: "session", target: "harbor", view: "chat" }}
+        params={{ mode: "session", target: "integrator", view: "chat" }}
         updateParams={() => {}}
         active
       />,
@@ -4349,7 +4349,7 @@ describe("conversation", () => {
           live: true,
           activityLive: true,
           queue: {
-            target: "harbor",
+            target: "integrator",
             sessionId: "s_475",
             turnActive: false,
             steerCapability: "native_steer",
@@ -4391,13 +4391,13 @@ describe("conversation", () => {
           },
         },
       },
-      identity: { name: "Operator" },
+      identity: { name: "Principal One" },
     });
     plugin.activate(ctx);
     const Conversation = bound.surfaces.get("nexus-conversation")!;
     render(
       <Conversation
-        params={{ mode: "session", target: "harbor", view: "chat" }}
+        params={{ mode: "session", target: "integrator", view: "chat" }}
         updateParams={() => {}}
         active
       />,
@@ -4415,7 +4415,7 @@ describe("conversation", () => {
     async (steerCapability) => {
       let nativeActive = true;
       const { ctx, bound, emitEvent, invoke } = fakeCtx({
-        identity: { name: "Operator" },
+        identity: { name: "Principal One" },
         responses: {
           ...CONNECTED,
           session_transcript: { events: [] },
@@ -4424,7 +4424,7 @@ describe("conversation", () => {
             live: true,
             turnActive: false,
             queue: {
-              target: "harbor",
+              target: "integrator",
               sessionId: "s_475",
               turnActive: false,
               ...(steerCapability ? { steerCapability } : {}),
@@ -4457,7 +4457,7 @@ describe("conversation", () => {
         <Conversation
           params={{
             mode: "session",
-            target: "harbor",
+            target: "integrator",
             agentId: "a1",
             sessionId: "s_475",
             view: "chat",
@@ -4492,12 +4492,12 @@ describe("conversation", () => {
       expect(invoke.mock.calls.find(([verb]) => verb === "prompt")).toEqual([
         "prompt",
         {
-          name: "harbor",
+          name: "integrator",
           agentId: "a1",
           sessionId: "s_475",
           message: "send across the turn boundary",
           expectedGatewayUrl: "http://g",
-          clientMessageId: expect.stringMatching(/^lens:nexus:hugo:/),
+          clientMessageId: expect.stringMatching(/^lens:nexus:integrator:/),
         },
       ]);
       expect(
@@ -4532,7 +4532,7 @@ describe("conversation", () => {
           activityLive: true,
           turnActive: false,
           queue: {
-            target: "harbor",
+            target: "integrator",
             sessionId: "s_475",
             turnActive: false,
             steerCapability: "native_steer",
@@ -4549,13 +4549,13 @@ describe("conversation", () => {
           sessionId: "s_475", sourceGeneration: "fixture-source", entries: [],
         },
       },
-      identity: { name: "Operator" },
+      identity: { name: "Principal One" },
     });
     plugin.activate(ctx);
     const Conversation = bound.surfaces.get("nexus-conversation")!;
     render(
       <Conversation
-        params={{ mode: "session", target: "harbor", view: "chat" }}
+        params={{ mode: "session", target: "integrator", view: "chat" }}
         updateParams={() => {}}
         active
       />,
@@ -4592,12 +4592,12 @@ describe("conversation", () => {
       expect(call).toEqual([
         "steer",
         {
-          name: "harbor",
+          name: "integrator",
           agentId: "a1",
           sessionId: "s_475",
           message: "look here next",
           expectedGatewayUrl: "http://g",
-          clientMessageId: expect.stringMatching(/^lens:nexus:hugo:/),
+          clientMessageId: expect.stringMatching(/^lens:nexus:integrator:/),
         },
       ]);
       expect(screen.getByLabelText("Queue state: Reconnecting")).toBeTruthy();
@@ -4669,7 +4669,7 @@ describe("conversation", () => {
           activityLive: true,
           turnActive: false,
           queue: {
-            target: "harbor",
+            target: "integrator",
             sessionId: "s_475",
             turnActive: false,
             steerCapability: "native_steer",
@@ -4687,7 +4687,7 @@ describe("conversation", () => {
             })
           : new Error("nexus.steer: no active turn to steer"),
         queue_snapshot: {
-          target: "harbor",
+          target: "integrator",
           sessionId: "s_475",
           turnActive: true,
           steerCapability: "native_steer",
@@ -4707,7 +4707,7 @@ describe("conversation", () => {
           };
         },
       },
-      identity: { name: "Operator" },
+      identity: { name: "Principal One" },
     });
     plugin.activate(ctx);
     const Conversation = bound.surfaces.get("nexus-conversation")!;
@@ -4715,7 +4715,7 @@ describe("conversation", () => {
       <Conversation
         params={{
           mode: "session",
-          target: "harbor",
+          target: "integrator",
           agentId: "a1",
           sessionId: "s_475",
           view: "chat",
@@ -4752,7 +4752,7 @@ describe("conversation", () => {
       return;
     }
 
-    // T-1789: Proved ACTIVE_TURN_REQUIRED clears stale busy state and immediately sends the
+    // Proved ACTIVE_TURN_REQUIRED clears stale busy state and immediately sends the
     // message as a normal new prompt with a fresh clientMessageId and zero error toast.
     const steerCall = invoke.mock.calls.find(([verb]) => verb === "steer");
     expect(steerCall).toBeTruthy();
@@ -4765,11 +4765,11 @@ describe("conversation", () => {
     expect(promptCall).toEqual([
       "prompt",
       expect.objectContaining({
-        name: "harbor",
+        name: "integrator",
         agentId: "a1",
         sessionId: "s_475",
         message: "send this from Lens",
-        clientMessageId: expect.stringMatching(/^lens:nexus:hugo:/),
+        clientMessageId: expect.stringMatching(/^lens:nexus:integrator:/),
       }),
     ]);
     expect(
@@ -4786,7 +4786,7 @@ describe("conversation", () => {
           live: true,
           turnActive: false,
           queue: {
-            target: "harbor",
+            target: "integrator",
             sessionId: "s_475",
             turnActive: true,
             steerCapability: "native_steer",
@@ -4796,7 +4796,7 @@ describe("conversation", () => {
           },
         },
         queue_snapshot: {
-          target: "harbor",
+          target: "integrator",
           sessionId: "s_475",
           turnActive: true,
           steerCapability: "native_steer",
@@ -4816,7 +4816,7 @@ describe("conversation", () => {
           };
         },
       },
-      identity: { name: "Operator" },
+      identity: { name: "Principal One" },
     });
     plugin.activate(ctx);
     const Conversation = bound.surfaces.get("nexus-conversation")!;
@@ -4824,7 +4824,7 @@ describe("conversation", () => {
       <Conversation
         params={{
           mode: "session",
-          target: "harbor",
+          target: "integrator",
           agentId: "a1",
           sessionId: "s_475",
           view: "chat",
@@ -4871,7 +4871,7 @@ describe("conversation", () => {
           activityLive: true,
           turnActive: false,
           queue: {
-            target: "harbor",
+            target: "integrator",
             sessionId: "s_475",
             turnActive: false,
             steerCapability: "native_steer",
@@ -4882,13 +4882,13 @@ describe("conversation", () => {
         },
         prompt: promptPending,
       },
-      identity: { name: "Operator" },
+      identity: { name: "Principal One" },
     });
     plugin.activate(ctx);
     const Conversation = bound.surfaces.get("nexus-conversation")!;
     render(
       <Conversation
-        params={{ mode: "session", target: "harbor", view: "chat" }}
+        params={{ mode: "session", target: "integrator", view: "chat" }}
         updateParams={() => {}}
         active
       />,
@@ -4925,7 +4925,7 @@ describe("identity prefill", () => {
           ...CONNECTED.members.members,
           {
             agentId: "h1",
-            name: "Operator",
+            name: "Principal One",
             sessionId: "s_h",
             agent: "other",
             kind: "human",
@@ -4945,7 +4945,7 @@ describe("identity prefill", () => {
     await waitFor(() =>
       expect(
         (screen.getByLabelText("Your name") as HTMLInputElement).value,
-      ).toBe("Operator"),
+      ).toBe("Principal One"),
     );
   });
 });
@@ -4954,7 +4954,7 @@ describe("harnesses", () => {
   it("adds the Harnesses section with harness marks only on harness cards", async () => {
     const { ctx, bound } = fakeCtx({
       responses: CONNECTED,
-      identity: { name: "Operator" },
+      identity: { name: "Principal One" },
     });
     plugin.activate(ctx);
     const Dashboard = bound.surfaces.get("nexus")!;
@@ -4979,7 +4979,7 @@ describe("harnesses", () => {
   it("renders harness status with agent identicons, not harness logos", async () => {
     const { ctx, bound } = fakeCtx({
       responses: CONNECTED,
-      identity: { name: "Operator" },
+      identity: { name: "Principal One" },
     });
     plugin.activate(ctx);
     const Dashboard = bound.surfaces.get("nexus")!;
@@ -4992,7 +4992,7 @@ describe("harnesses", () => {
     );
 
     await screen.findByText("Harness status · Local");
-    const row = (await screen.findByText("harbor")).closest(".nx-list-row")!;
+    const row = (await screen.findByText("integrator")).closest(".nx-list-row")!;
     expect(row.querySelector(".nx-list-lead .nx-agent-av .nx-identicon")).toBeTruthy();
     expect(row.querySelector(".nx-logo")).toBeNull();
   });
@@ -5005,7 +5005,7 @@ describe("session inspect claims (thread lane)", () => {
         ...CONNECTED,
         thread_history: { entries: [] },
       },
-      identity: { name: "Operator" },
+      identity: { name: "Principal One" },
     });
     plugin.activate(fixture.ctx);
     return fixture;
@@ -5050,19 +5050,19 @@ describe("session inspect claims (thread lane)", () => {
     const Conversation = bound.surfaces.get("nexus-conversation")!;
     render(
       <Conversation
-        params={{ mode: "session", target: "harbor" }}
+        params={{ mode: "session", target: "integrator" }}
         updateParams={() => {}}
         active
       />,
     );
-    await screen.findByPlaceholderText(/Prompt session.*hugo/u);
+    await screen.findByPlaceholderText(/Prompt session.*integrator/u);
     await waitFor(() => {
       const event = new CustomEvent("lens:session-inspect", {
         cancelable: true,
         detail: {
           mainContributionId: "nexus-conversation",
-          mainSurfaceId: "main-harbor",
-          mainSurfaceParams: { mode: "session", target: "harbor" },
+          mainSurfaceId: "main-integrator",
+          mainSurfaceParams: { mode: "session", target: "integrator" },
         },
       });
       window.dispatchEvent(event);
@@ -5073,8 +5073,8 @@ describe("session inspect claims (thread lane)", () => {
         .openSurface,
     ).toHaveBeenCalledWith(
       "nexus-agent-brief",
-      { target: "harbor", gatewayUrl: "http://g", agentId: "a1", sessionId: "s_475" },
-      { title: "harbor" },
+      { target: "integrator", gatewayUrl: "http://g", agentId: "a1", sessionId: "s_475" },
+      { title: "integrator" },
     );
   });
 
@@ -5086,14 +5086,14 @@ describe("session inspect claims (thread lane)", () => {
           members: [
             ...CONNECTED.members.members,
             {
-              name: "BuildboxCodex@remote-builder",
+              name: "BuildboxCodex@buildbox-1",
               agentId: "a_codex",
               sessionId: "s_codex",
               agent: "codex",
               kind: "trusted.agent",
               presence: "online",
               remote: true,
-              node: "remote-builder",
+              node: "buildbox-1",
               remoteName: "BuildboxCodex",
             },
           ],
@@ -5101,7 +5101,7 @@ describe("session inspect claims (thread lane)", () => {
         links_list: {
           links: [
             {
-              node: "remote-builder",
+              node: "buildbox-1",
               status: "connected",
               mode: "owner",
             },
@@ -5109,7 +5109,7 @@ describe("session inspect claims (thread lane)", () => {
         },
         thread_history: { entries: [] },
       },
-      identity: { name: "Operator" },
+      identity: { name: "Principal One" },
     });
     plugin.activate(fixture.ctx);
     const Conversation = fixture.bound.surfaces.get("nexus-conversation")!;
@@ -5117,17 +5117,17 @@ describe("session inspect claims (thread lane)", () => {
       <Conversation
         params={{
           mode: "session",
-          target: "BuildboxCodex@remote-builder",
+          target: "BuildboxCodex@buildbox-1",
           agentId: "a_codex",
           sessionId: "s_codex",
-          node: "remote-builder",
+          node: "buildbox-1",
           gatewayUrl: "http://g",
         }}
         updateParams={() => {}}
         active
       />,
     );
-    await screen.findByPlaceholderText(/Prompt session.*BuildboxCodex@remote-builder/u);
+    await screen.findByPlaceholderText(/Prompt session.*BuildboxCodex@buildbox-1/u);
     await waitFor(() => {
       const event = new CustomEvent("lens:session-inspect", {
         cancelable: true,
@@ -5137,10 +5137,10 @@ describe("session inspect claims (thread lane)", () => {
           mainSurfaceId: "main-codex",
           mainSurfaceParams: {
             mode: "session",
-            target: "BuildboxCodex@remote-builder",
+            target: "BuildboxCodex@buildbox-1",
             agentId: "a_codex",
             sessionId: "s_codex",
-            node: "remote-builder",
+            node: "buildbox-1",
             gatewayUrl: "http://g",
           },
         },
@@ -5154,13 +5154,13 @@ describe("session inspect claims (thread lane)", () => {
     ).toHaveBeenCalledWith(
       "nexus-agent-brief",
       {
-        target: "BuildboxCodex@remote-builder",
+        target: "BuildboxCodex@buildbox-1",
         gatewayUrl: "http://g",
         agentId: "a_codex",
         sessionId: "s_codex",
-        node: "remote-builder",
+        node: "buildbox-1",
       },
-      { title: "BuildboxCodex@remote-builder" },
+      { title: "BuildboxCodex@buildbox-1" },
     );
   });
 
@@ -5169,11 +5169,11 @@ describe("session inspect claims (thread lane)", () => {
     const Conversation = bound.surfaces.get("nexus-conversation")!;
     render(<>
       <Conversation params={{ mode: "thread", target: "core-leads" }} updateParams={() => {}} active={false} />
-      <Conversation params={{ mode: "session", target: "harbor" }} updateParams={() => {}} active />
+      <Conversation params={{ mode: "session", target: "integrator" }} updateParams={() => {}} active />
     </>);
-    await screen.findByPlaceholderText(/Prompt session.*hugo/u);
+    await screen.findByPlaceholderText(/Prompt session.*integrator/u);
     // The kernel stamps the MAIN pane's identity (AppHeader); the focused side
-    // chat (harbor) must not answer for it.
+    // chat (integrator) must not answer for it.
     const event = new CustomEvent("lens:session-inspect", {
       cancelable: true,
       detail: {
@@ -5193,8 +5193,8 @@ describe("session inspect claims (thread lane)", () => {
   it("does not claim the gesture without the main pane's identity (no global last-active lane)", async () => {
     const { ctx, bound } = activateWithThread();
     const Conversation = bound.surfaces.get("nexus-conversation")!;
-    render(<Conversation params={{ mode: "session", target: "harbor" }} updateParams={() => {}} active />);
-    await screen.findByPlaceholderText(/Prompt session.*hugo/u);
+    render(<Conversation params={{ mode: "session", target: "integrator" }} updateParams={() => {}} active />);
+    await screen.findByPlaceholderText(/Prompt session.*integrator/u);
     const event = new CustomEvent("lens:session-inspect", {
       cancelable: true,
       detail: { mainContributionId: "nexus-conversation" },
@@ -5230,7 +5230,7 @@ describe("agentModel (reported-state truth)", () => {
     const ui = {
       ctx: { storage: { get: () => "codex:gpt-5.5" } },
     } as never;
-    const member = { name: "osprey" } as never;
+    const member = { name: "organizer" } as never;
     // No runtime telemetry => honest null ("not reported"), never the local pick.
     expect(agentModel(ui, member, null)).toBeNull();
     // Real telemetry wins and is passed through verbatim — typed wire row,

@@ -6,7 +6,7 @@
   /* Every renderer roots at .lens-render-turn, so the amber/sky palette is
      declared here and inherits to all descendants. */
   .lens-render-turn {
-    /* lens-style-allow: amber = overseer/supervision color, sky = model-reasoning color; no Lens tokens yet (tailwind v4 oklch literals preserved exactly) */
+    /* lens-style-allow: amber = overseer/supervision color, sky = model-reasoning color; no Lens tokens yet (tailwind revision 4 oklch literals preserved exactly) */
     --lens-render-amber-50: oklch(98.7% 0.022 95.277);
     --lens-render-amber-100: oklch(96.2% 0.059 95.617);
     --lens-render-amber-200: oklch(92.4% 0.12 95.746);
@@ -48,7 +48,7 @@
     padding-inline: var(--lens-space-3);
     font-size: var(--lens-text-xs);
     line-height: 1.35;
-    /* lens-style-allow: tailwind v4 shadow-sm copy, no elevation token matches */
+    /* lens-style-allow: tailwind revision 4 shadow-sm copy, no elevation token matches */
     box-shadow: 0 1px 3px 0 rgb(0 0 0 / 0.1), 0 1px 2px -1px rgb(0 0 0 / 0.1);
   }
 

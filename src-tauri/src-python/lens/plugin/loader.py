@@ -36,7 +36,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# T-1895: Core Lens modules bundled and supervised with Lens (not optional
+# Core Lens modules bundled and supervised with Lens (not optional
 # plugin-store integrations). Always loaded; never user-disableable.
 CORE_MODULE_PLUGIN_IDS: frozenset[str] = frozenset({"lens.nexus"})
 
@@ -48,7 +48,7 @@ _DEADLOCK_ERROR_TYPE: type[BaseException] | None = getattr(
 class _TransientPluginImportError(ImportError):
     """Raised when a plugin backend hits a transient import lock/partial-init
     error so lazy loading can retry instead of marking the plugin FAILED for
-    the whole session (T-1846)."""
+    the whole session."""
 
 
 def _is_transient_import_error(exc: BaseException) -> bool:
@@ -136,7 +136,7 @@ def load_bundled_plugins(
         logger.info("no bundled plugins dir at %s", root)
         return registry
     # The id's last segment IS the wire namespace — globally unique across
-    # installed plugins (beatrice's audit: lens.alpha + other.alpha must not
+    # installed plugins (reviewer's audit: lens.alpha + other.alpha must not
     # both load).
     namespaces: dict[str, str] = {}
     for plugin_dir in sorted(root.iterdir()):
@@ -182,7 +182,7 @@ def load_bundled_plugins(
 
 
 class LazyBundledPlugins:
-    """Manifest-indexed lazy loader for bundled plugins (T-1824 bridge-first boot).
+    """Manifest-indexed lazy loader for bundled plugins (bridge-first boot).
 
     Reads only each plugin's ``lens-plugin.json`` up front (< 5 ms total) and
     registers a per-namespace lazy loader with ``lens.runtime.command`` so each
@@ -329,7 +329,7 @@ def register_lazy_bundled_plugins(
     def _load_plugins_domain() -> None:
         # Interop bootstrap & tool listing must see every bundled plugin's
         # manifest leases and registered tools, even if called before
-        # background warmup reaches them (T-1824 r2).
+        # background warmup reaches them.
         for ns, _ in discovered:
             ensure_domain_loaded(ns)
         coordinator.reconcile_once()

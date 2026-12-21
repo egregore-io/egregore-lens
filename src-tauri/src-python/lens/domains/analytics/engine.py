@@ -1,4 +1,4 @@
-"""Pure, deterministic aggregation engine for Lens unified proxy & ticket analytics (T-1631).
+"""Pure, deterministic aggregation engine for Lens unified proxy & ticket analytics.
 
 Combines:
 - Body-free proxy usage counts (`logs.db` `proxy.usage.observed`)
@@ -651,7 +651,7 @@ def _build_pact_attribution_indexes(
     dict[str, tuple[list[PactTurnStamp], list[int]]],
 ]:
     # Pre-index episodes by session_id and identity_id with prefix-max end timestamps
-    # for O(log M) interval lookup instead of O(N*M) linear scans (T-1780).
+    # for O(log M) interval lookup instead of O(N*M) linear scans.
     episodes_by_session_raw: dict[str, list[PactEpisodeSpan]] = defaultdict(list)
     episodes_by_identity_raw: dict[str, list[PactEpisodeSpan]] = defaultdict(list)
     for ep in episodes:
@@ -1176,7 +1176,7 @@ def _make_trend_buckets(
                 break
             buckets.append((s_ms, e_ms, b_start.strftime("%H:00")))
     elif window == "90d":
-        # 13 compact 7-day weekly buckets covering the full 90-day window (T-1662)
+        # 13 compact 7-day weekly buckets covering the full 90-day window
         start_dt = datetime.fromtimestamp(start_ms / 1000.0, tz).replace(hour=0, minute=0, second=0, microsecond=0)
         for i in range(0, WINDOW_DAYS["90d"], 7):
             b_start = start_dt + timedelta(days=i)
@@ -1573,7 +1573,7 @@ def _load_usage_events(
     nexus_db_path: Path | None = None,
     cache_db_path: Path | None = None,
 ) -> tuple[list[RawUsageEvent], list[RawUsageEvent], bool, bool, bool]:
-    """Load proxy usage (`logs.db`) and deduplicated direct-harness usage (T-1775).
+    """Load proxy usage (`logs.db`) and deduplicated direct-harness usage.
 
     Preserves strict test isolation: when `logs_db_path` is explicitly overridden
     without explicit harness paths (`codex_homes` / `gateway_db_path` / `nexus_db_path`),
@@ -1654,7 +1654,7 @@ def compute_analytics_summary(
         or logs_db_path is None
     )
 
-    # T-1790: Maintain incremental daily totals (proxy + Codex direct-harness) so completed
+    # Maintain incremental daily totals (proxy + Codex direct-harness) so completed
     # historical UTC days `< raw_tail_day_utc` come from compact daily rollups and only the
     # active recent tail (last 24-48h) reads raw logs, Codex rollouts, and PACT deltas.
     raw_tail_day_utc = utc_day_str(max(0, now - 86_400_000))

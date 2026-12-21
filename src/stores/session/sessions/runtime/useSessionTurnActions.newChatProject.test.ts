@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 //
-// T-969: a new chat started with a project chosen records that project on
+// a new chat started with a project chosen records that project on
 // the new session. projects.set_session_project answers `true` (the real
 // wire result, not session meta); only the new session's own meta takes the
 // confirmed project_id, no other session's meta changes, and a refusal leaves

@@ -387,7 +387,7 @@ test("mobile attachments persist in durable dataHome while keeping legacy tempRo
   const readDurable = await request(ws, "readImageDataUrl", { filePath: image.value }, "desktop");
   assert.equal(readDurable.value, "data:image/png;base64,YWJj");
 
-  // Pre-T-1893 attachments still present in tempRoot remain readable during transition.
+  // Pre-attachments still present in tempRoot remain readable during transition.
   const legacyDir = path.join(options.tempRoot, "attachments");
   fs.mkdirSync(legacyDir, { recursive: true });
   const legacyFile = path.join(legacyDir, "legacy.png");
@@ -537,7 +537,7 @@ test("recovers a stale owned Unix socket left after a hard kill and serves updat
   child.kill("SIGKILL");
   await once(child, "exit");
 
-  // Confirm the leftover socket exists and refuses connections (the exact T-1437 failure mode).
+  // Confirm the leftover socket exists and refuses connections (the exact failure mode).
   assert.equal(fs.lstatSync(socketPath).isSocket(), true);
   await assert.rejects(
     new Promise((resolve, reject) => {

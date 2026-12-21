@@ -47,13 +47,13 @@ function nexusTarget(
 
 describe("two-section searchable recipient picker", () => {
   it("groups In this project (PM first, then A-Z) before Everyone on Nexus (agents and humans A-Z) and searches across both", async () => {
-    const analyst = projectTarget("kernel");
-    const verifier = projectTarget("vector");
+    const analyst = projectTarget("keeper");
+    const verifier = projectTarget("verifier");
     const coordinator = projectTarget("triage");
-    const worker = projectTarget("Bravo", "offline");
-    const reviewer = nexusTarget("rover", { memberKind: "agent" });
-    const operator = nexusTarget("Owner", { memberKind: "human" });
-    const reporter = nexusTarget("Vertex@agent-box", { node: "agent-box", memberKind: "agent" });
+    const worker = projectTarget("Bot", "offline");
+    const reviewer = nexusTarget("scout", { memberKind: "agent" });
+    const operator = nexusTarget("Host", { memberKind: "human" });
+    const reporter = nexusTarget("Voice@agent-box", { node: "agent-box", memberKind: "agent" });
     const onChange = vi.fn();
 
     render(
@@ -78,12 +78,12 @@ describe("two-section searchable recipient picker", () => {
     const projectNames = within(projectGroup)
       .getAllByRole("option")
       .map((el) => el.querySelector(".lens-comments-mention-name")?.textContent);
-    expect(projectNames).toEqual(["@triage", "@Bravo", "@kernel", "@vector"]);
+    expect(projectNames).toEqual(["@triage", "@Bot", "@keeper", "@verifier"]);
 
     const nexusNames = within(nexusGroup)
       .getAllByRole("option")
       .map((el) => el.querySelector(".lens-comments-mention-name")?.textContent);
-    expect(nexusNames).toEqual(["@Owner", "@rover", "@Vertex@agent-box"]);
+    expect(nexusNames).toEqual(["@Host", "@scout", "@Voice@agent-box"]);
     expect(within(nexusGroup).getByText("Human")).toBeTruthy();
 
     // Search finds a human or remote peer in Everyone on Nexus without limiting to the project.
@@ -91,9 +91,9 @@ describe("two-section searchable recipient picker", () => {
     fireEvent.change(search, { target: { value: "agent-box" } });
     expect(screen.queryByRole("group", { name: "In this project" })).toBeNull();
     const filtered = within(screen.getByRole("group", { name: "Everyone on Nexus" })).getAllByRole("option");
-    expect(filtered.map((el) => el.querySelector(".lens-comments-mention-name")?.textContent)).toEqual(["@Vertex@agent-box"]);
+    expect(filtered.map((el) => el.querySelector(".lens-comments-mention-name")?.textContent)).toEqual(["@Voice@agent-box"]);
 
-    fireEvent.change(search, { target: { value: "owner" } });
+    fireEvent.change(search, { target: { value: "host" } });
     fireEvent.click(within(screen.getByRole("group", { name: "Everyone on Nexus" })).getByRole("option"));
     expect(onChange).toHaveBeenCalledWith(operator.linkId);
   });
@@ -130,10 +130,10 @@ describe("two-section searchable @-mentions", () => {
   }
 
   it("renders In this project (PM first via displayProjectManagerLinkId) and Everyone on Nexus (including humans) and supports substring search", async () => {
-    const analyst = projectTarget("kernel");
+    const analyst = projectTarget("keeper");
     const coordinator = projectTarget("triage");
-    const operator = nexusTarget("Owner", { memberKind: "human" });
-    const reporter = nexusTarget("Vertex@agent-box", { node: "agent-box", memberKind: "agent" });
+    const operator = nexusTarget("Host", { memberKind: "human" });
+    const reporter = nexusTarget("Voice@agent-box", { node: "agent-box", memberKind: "agent" });
     const delivery: CommentDelivery = {
       targets: [analyst, coordinator],
       rosterTargets: [reporter, operator],
@@ -154,10 +154,10 @@ describe("two-section searchable @-mentions", () => {
     const nexusGroup = screen.getByRole("group", { name: "Everyone on Nexus" });
     expect(
       within(projectGroup).getAllByRole("option").map((el) => el.querySelector(".lens-comments-mention-name")?.textContent),
-    ).toEqual(["triage", "kernel"]);
+    ).toEqual(["triage", "keeper"]);
     expect(
       within(nexusGroup).getAllByRole("option").map((el) => el.querySelector(".lens-comments-mention-name")?.textContent),
-    ).toEqual(["Owner", "Vertex@agent-box"]);
+    ).toEqual(["Host", "Voice@agent-box"]);
 
     // Substring search finds remote peer in Everyone on Nexus and inserts @mention.
     fireEvent.change(field, { target: { value: "@agent-box" } });
@@ -165,7 +165,7 @@ describe("two-section searchable @-mentions", () => {
     fireEvent.change(field, { target: { value: "@agent-box" } });
     const hit = within(screen.getByRole("group", { name: "Everyone on Nexus" })).getByRole("option");
     fireEvent.click(hit);
-    expect(field.value).toBe("@Vertex@agent-box ");
+    expect(field.value).toBe("@Voice@agent-box ");
 
     // Empty state never claims only linked agents exist.
     fireEvent.change(field, { target: { value: "@zzzzz" } });
@@ -175,16 +175,16 @@ describe("two-section searchable @-mentions", () => {
   });
 
   it("reviewMentionCandidates groups project targets (PM first) before Everyone on Nexus", () => {
-    const analyst = projectTarget("kernel");
+    const analyst = projectTarget("keeper");
     const coordinator = projectTarget("triage");
-    const operator = nexusTarget("Owner", { memberKind: "human" });
-    const reviewer = nexusTarget("rover", { memberKind: "agent" });
+    const operator = nexusTarget("Host", { memberKind: "human" });
+    const reviewer = nexusTarget("scout", { memberKind: "agent" });
     const out = reviewMentionCandidates([analyst, reviewer, coordinator, operator], coordinator.linkId);
     expect(out.map((c) => [c.label, c.section, c.pm])).toEqual([
       ["triage", "project", true],
-      ["kernel", "project", false],
-      ["Owner", "nexus", false],
-      ["rover", "nexus", false],
+      ["keeper", "project", false],
+      ["Host", "nexus", false],
+      ["scout", "nexus", false],
     ]);
   });
 });
@@ -194,23 +194,23 @@ const EMPTY_MARKS: never[] = [];
 describe("Bug 2 regression: direct file owner never wipes out project-linked agents", () => {
   it("keeps project-linked agents (including coordinator) in ownerDelivery.targets alongside an unlinked direct owner", async () => {
     const coordinator = projectTarget("triage");
-    const analyst = projectTarget("kernel");
-    const reviewerDirect = { providerId: "lens.nexus", gatewayUrl: GATEWAY, agentId: "a_rover", node: null };
+    const analyst = projectTarget("keeper");
+    const reviewerDirect = { providerId: "lens.nexus", gatewayUrl: GATEWAY, agentId: "a_scout", node: null };
     const reviewer: CommentDeliveryTarget = {
-      linkId: "direct-rover",
-      label: "rover",
+      linkId: "direct-scout",
+      label: "scout",
       state: "online",
       direct: reviewerDirect,
       unlinked: true,
       recipient: fileOwnerRecipient(reviewerDirect),
     };
-    const operator = nexusTarget("Owner", { memberKind: "human" });
+    const operator = nexusTarget("Host", { memberKind: "human" });
     const ownership: CommentFileOwnershipView = {
       path: "/tmp/proj-lens/reports/r.md",
       storageKind: "record",
       source: "record",
       projectId: "proj-lens",
-      owner: { kind: "agent", id: "rover", label: "rover", direct: reviewerDirect, recipient: null },
+      owner: { kind: "agent", id: "scout", label: "scout", direct: reviewerDirect, recipient: null },
     };
     const port = {
       getFileOwner: vi.fn().mockResolvedValue(ownership),
@@ -236,19 +236,19 @@ describe("Bug 2 regression: direct file owner never wipes out project-linked age
     await waitFor(() => expect(captured.current?.ownerLinkId).toBe(reviewer.linkId));
     expect(captured.current?.projectManagerLinkId).toBeNull();
     expect(captured.current?.displayProjectManagerLinkId).toBe(coordinator.linkId);
-    expect(captured.current?.targets.map((t) => t.label)).toEqual(["kernel", "triage"]);
-    expect(captured.current?.rosterTargets?.map((t) => t.label)).toEqual(["rover", "Owner"]);
+    expect(captured.current?.targets.map((t) => t.label)).toEqual(["keeper", "triage"]);
+    expect(captured.current?.rosterTargets?.map((t) => t.label)).toEqual(["scout", "Host"]);
   });
 
   it("never matches a handle-only agent owner against a human Nexus roster member", async () => {
     const coordinator = projectTarget("triage");
-    const operator = nexusTarget("Owner", { memberKind: "human" });
+    const operator = nexusTarget("Host", { memberKind: "human" });
     const ownership: CommentFileOwnershipView = {
-      path: "/tmp/proj-lens/reports/owner-author.md",
+      path: "/tmp/proj-lens/reports/host-author.md",
       storageKind: "record",
       source: "page_author",
       projectId: "proj-lens",
-      owner: { kind: "agent", id: "Owner", label: "Owner", recipient: null },
+      owner: { kind: "agent", id: "Host", label: "Host", recipient: null },
     };
     const port = {
       getFileOwner: vi.fn().mockResolvedValue(ownership),

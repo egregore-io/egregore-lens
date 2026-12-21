@@ -443,6 +443,7 @@ async function smoke(width, origin, profiles) {
     "scaffolds.providers": { groups: [] },
     "scaffolds.list": { scaffolds: [] },
     "projects.list_projects": { projects: [] },
+    "projects.needs_badge_count": { count: 0, decisions: 0, tickets: 0, revision: 1 },
     "projects.action_items_list": { items: [] },
     "context.rewinds": { snapshots: [] },
     // The plugin gate expects its own reply *inside* the IPC result.

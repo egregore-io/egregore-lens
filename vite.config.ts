@@ -12,7 +12,7 @@ const preserveLoggingBuild =
   process.env.LENS_BUILD_FLAVOR === "prealpha-dev";
 
 /**
- * T-1875: `entry.ts` dynamically imports `./main` so phone `/lens/` routes can
+ * `entry.ts` dynamically imports `./main` so phone `/lens/` routes can
  * gate workbench connection before mounting React. Without preload hints, Vite
  * emits only `entry-*.js` in `dist/index.html`, causing a serial waterfall where
  * the browser waits for `index.html` -> `entry-*.js` -> `main-*.js` + `main-*.css`.

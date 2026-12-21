@@ -203,7 +203,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     streamingOpaqueReasoning,
     streamingOpaqueReasoningStartedAtRef,
   } = useSessionStreamingBuffers();
-  // T-969: one session-owned queue store for this host, keyed by exact
+  // one session-owned queue store for this host, keyed by exact
   // session id (or draft visit). Navigation never clears or moves a queue.
   const [, setQueueVersion] = useState(0);
   const sessionQueuesRef = useRef<SessionQueueStore | null>(null);
@@ -213,7 +213,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     );
   }
   const sessionQueues = sessionQueuesRef.current;
-  // T-1806 (T-910 story 4): a native chat tab moving to another OS window takes its session's
+  // (story 4): a native chat tab moving to another OS window takes its session's
   // queued follow-ups; this window's queue for that session goes (one window drains it).
   useEffect(
     () =>

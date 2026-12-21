@@ -16,7 +16,7 @@ import type { NavProvenance } from "../contracts/conformanceGate";
 // These types describe STRUCTURAL layout only: region modes, binary tile trees,
 // split ratios, surface references, and maximize/floating refs. They must never
 // carry stream text, file content, tool output, measured DOM sizes, or any
-// feature-private state. See docs/plans/surface-tiling-multiplexer/02-domain-model.md.
+// feature-private state. See the design notes.
 // ---------------------------------------------------------------------------
 
 /** Workbench regions. `main` is the only permanent region. */
@@ -127,7 +127,7 @@ export type SurfaceInstance = {
   /** Whether this surface may open in a detached OS window (gate-checked). */
   detachable?: boolean;
   /**
-   * T-910 r2: deliberately tabbed into its pane (a drop on a strip, a dwell,
+   * deliberately tabbed into its pane (a drop on a strip, a dwell,
    * an opener that named a pane). The main pane keeps such tabs across a
    * restore; a plain open replaces main's one thing instead of adding a tab.
    * An older build ignores this field.
@@ -179,9 +179,9 @@ export type RegionLayout = {
   previousActiveSurfaceId?: string | null;
   activeSurfaceId: string | null;
   size: number;
-  /** Left-region rail panes folded from legacy WindowStore (T-639 Step 5). */
+  /** Left-region rail panes folded from legacy WindowStore (Step 5). */
   leftPanes?: WorkbenchPane[];
-  /** Active pane id inside the left rail (T-639 Step 5). */
+  /** Active pane id inside the left rail (Step 5). */
   activeLeftPaneId?: string | null;
   /** Persisted expanded/spine preference for the collapsible left rail. */
   chromeMode?: LeftRailChromeMode;

@@ -568,7 +568,7 @@ describe("CommentThreads: provenance, recipients and receipts", () => {
   it.each(["full", "card"] as const)("does not let a reference plugin claim author names and avatars in %s discussion", async (presentation) => {
     const get = vi.fn(async () => ({
       project: { id: "p1" },
-      runtime_links: [{ project_id: "p1", provider_id: "test", kind: "agent", source: "g", target_id: "a_prism" }],
+      runtime_links: [{ project_id: "p1", provider_id: "test", kind: "agent", source: "g", target_id: "a_peer" }],
     }));
     installLensRuntime(createTestRuntime({
       actionItems: domainActionItemsRuntime(), comments: domainCommentsRuntime(), projects: { get },
@@ -577,22 +577,22 @@ describe("CommentThreads: provenance, recipients and receipts", () => {
     const dispose = registerScopedReferenceKind({
       id: "test/agent", grammar: { type: "sigil-name", sigil: "@" },
       provider: {
-        index: (scope) => scope.projectId === "p1" && scope.links?.some((link) => link.targetId === "a_prism")
-          ? new Map([["prism", { id: "a_prism", label: "prism" }]]) : null,
+        index: (scope) => scope.projectId === "p1" && scope.links?.some((link) => link.targetId === "a_peer")
+          ? new Map([["peer", { id: "a_peer", label: "peer" }]]) : null,
         confirm: (_name, entry) => ({ agentId: entry.id }),
       },
       open,
     });
     try {
       const thread = await openThreadWith("a1", []);
-      backend.comments.relayEntry(thread.id, { body: "Done", author: { type: "agent", id: "a_prism", label: "prism" } });
+      backend.comments.relayEntry(thread.id, { body: "Done", author: { type: "agent", id: "a_peer", label: "peer" } });
       render(<CommentThreads subject={subjectA} presentation={presentation} />);
       const row = await screen.findByRole("listitem", { name: "Comment TH-1#1" });
       await act(async () => undefined);
-      fireEvent.click(within(row).getByText("prism"));
+      fireEvent.click(within(row).getByText("peer"));
       fireEvent.click(row.querySelector(".lens-comments-avatar")!);
       expect(open).not.toHaveBeenCalled();
-      expect(within(row).queryByRole("button", { name: "Open prism’s lane" })).toBeNull();
+      expect(within(row).queryByRole("button", { name: "Open peer’s lane" })).toBeNull();
     } finally {
       dispose();
     }
@@ -604,14 +604,14 @@ describe("CommentThreads: provenance, recipients and receipts", () => {
       id: "test/agent", grammar: { type: "sigil-name", sigil: "@" },
       provider: {
         index: (scope) => scope.links?.some((link) => link.targetId === "a_new")
-          ? new Map([["prism", { id: "a_new", label: "prism" }]]) : null,
+          ? new Map([["peer", { id: "a_new", label: "peer" }]]) : null,
         confirm: (_name, entry) => ({ agentId: entry.id }),
       },
       open,
     });
     try {
       const identity = { kind: "agent", source: "g", projectId: "p1" };
-      const recipient = { ...identity, id: "r1", label: "prism", removed: false };
+      const recipient = { ...identity, id: "r1", label: "peer", removed: false };
       render(
         <ReferenceScope value={{ projectId: "p1", links: [{ ...identity, targetId: "a_new", provider: "test" }] }}>
           <CommentRecipientSelection recipients={[
@@ -623,7 +623,7 @@ describe("CommentThreads: provenance, recipients and receipts", () => {
       const group = screen.getByRole("group", { name: "Selected recipients" });
       const chips = Array.from(group.querySelectorAll<HTMLElement>(".lens-chip"));
       expect(chips).toHaveLength(2);
-      expect(chips.map((chip) => chip.getAttribute("title"))).toEqual(["prism", "prism"]);
+      expect(chips.map((chip) => chip.getAttribute("title"))).toEqual(["peer", "peer"]);
       for (const chip of chips) {
         fireEvent.click(chip);
       }
@@ -650,7 +650,7 @@ describe("CommentThreads: provenance, recipients and receipts", () => {
     const thread = await openThreadWith("a1", []);
     backend.comments.relayEntry(thread.id, {
       body: "Done on my side",
-      author: { type: "agent", id: "prism", label: "Prism" },
+      author: { type: "agent", id: "peer", label: "Peer" },
     });
     backend.comments.storeEntry(thread.id, {
       body: "Pretending",
@@ -672,18 +672,18 @@ describe("CommentThreads: provenance, recipients and receipts", () => {
     const asked = backend.comments.threads.get(thread.id)!.entries[0];
     backend.comments.replyDoorEntry(thread.id, {
       body: "Checked, they add up",
-      author: { type: "agent", id: "prism", label: "Prism" },
+      author: { type: "agent", id: "peer", label: "Peer" },
       replyTo: asked.id,
       capabilityId: "capability-secret-9",
     });
     const view = render(<CommentThreads subject={subjectA} />);
     const row = await screen.findByRole("listitem", { name: "Comment TH-1#2" });
     expect(row.getAttribute("data-author")).toBe("reply_door");
-    expect(within(row).queryByText("Reply for Prism via Lens reply command")).toBeNull();
+    expect(within(row).queryByText("Reply for Peer via Lens reply command")).toBeNull();
     expect(within(row).getByText("Checked, they add up")).toBeTruthy();
 
     // The note is behind a real, focusable button that opens a controlled popover.
-    const toggle = within(row).getByRole("button", { name: "Reply for Prism via Lens reply command" });
+    const toggle = within(row).getByRole("button", { name: "Reply for Peer via Lens reply command" });
     expect(toggle.tagName).toBe("BUTTON");
     expect(toggle.getAttribute("type")).toBe("button");
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
@@ -742,7 +742,7 @@ describe("CommentThreads: provenance, recipients and receipts", () => {
   });
 
   it("shows recipients as the thread's selection only, with no picker", async () => {
-    const targetId = "a_s_0123456777b3191ca1fbe08d84b9d3eb";
+    const targetId = "a_s_2222222200025865b5f9a91c2944b4f4";
     const thread = await openThreadWith("a1", ["Hello"]);
     await domain.addCommentRecipient(thread.id, {
       project_id: "p1",
@@ -771,9 +771,9 @@ describe("CommentThreads: provenance, recipients and receipts", () => {
     const thread = await openThreadWith("a1", ["Ping"]);
     const entryId = backend.comments.threads.get(thread.id)!.entries[0].id;
     backend.comments.admit(entryId, [
-      { target: "prism", state: "unknown" },
-      { target: "bravo", state: "delivered" },
-      { target: "atlas", state: null },
+      { target: "peer", state: "unknown" },
+      { target: "bot", state: "delivered" },
+      { target: "analyst", state: null },
     ]);
     render(<CommentThreads subject={subjectA} />);
     const records = await screen.findByRole("list", { name: "Delivery records for TH-1#1" });
@@ -990,7 +990,7 @@ describe("CommentThreads: unavailable subjects, read-only views and isolation", 
                 alias: "TH-40#1",
                 number: 1,
                 threadId: "legacy-1",
-                author: { kind: "user", label: "Owner" },
+                author: { kind: "user", label: "Host" },
                 provenance: "local",
                 body: "Older note",
                 createdAt: 1,
@@ -1254,15 +1254,15 @@ async function threadOfEveryKind() {
   const asked = backend.comments.threads.get(thread.id)!.entries[0];
   backend.comments.relayEntry(thread.id, {
     body: "Relayed",
-    author: { type: "agent", id: "prism", label: "Prism" },
+    author: { type: "agent", id: "peer", label: "Peer" },
   });
   backend.comments.relayEntry(thread.id, {
     body: "Relayed, no id",
-    author: { type: "agent", id: "", label: "Alpha" },
+    author: { type: "agent", id: "", label: "Ace" },
   });
   backend.comments.replyDoorEntry(thread.id, {
     body: "Via the door",
-    author: { type: "agent", id: "bravo", label: "Bravo" },
+    author: { type: "agent", id: "bot", label: "Bot" },
     replyTo: asked.id,
     capabilityId: "capability-secret-7",
   });
@@ -1298,22 +1298,22 @@ describe("CommentThreads: visual rows and states", () => {
     // A verified relay: the identicon seeded from the stored author id.
     expect(avatarOf(rows.relay)?.dataset.avatar).toBe("identicon");
     expect(avatarOf(rows.relay)?.dataset.tone).toBeUndefined();
-    expect(identiconFill(avatarOf(rows.relay))).toBe(identiconMark("prism").color);
-    expect(nameOf(rows.relay)).toBe("Prism");
+    expect(identiconFill(avatarOf(rows.relay))).toBe(identiconMark("peer").color);
+    expect(nameOf(rows.relay)).toBe("Peer");
     const relay = within(rows.relay).getByRole("button", { name: RELAY_PROVENANCE_LABEL });
     expect(relay).toBe(markOf(rows.relay));
     expect(relay.dataset.provenance).toBe("relay");
     // No stored id: the seed falls back to the label.
-    expect(identiconFill(avatarOf(rows.relayNoId))).toBe(identiconMark("Alpha").color);
-    expect(nameOf(rows.relayNoId)).toBe("Alpha");
+    expect(identiconFill(avatarOf(rows.relayNoId))).toBe(identiconMark("Ace").color);
+    expect(nameOf(rows.relayNoId)).toBe("Ace");
 
     // The reply door: the captured recipient's identicon, muted so it never
     // reads as verified authorship, and the full phrase as the icon's name.
     expect(avatarOf(rows.door)?.dataset.avatar).toBe("identicon");
     expect(avatarOf(rows.door)?.dataset.tone).toBe("muted");
-    expect(identiconFill(avatarOf(rows.door))).toBe(identiconMark("bravo").color);
-    expect(nameOf(rows.door)).toBe("Bravo");
-    const door = within(rows.door).getByRole("button", { name: "Reply for Bravo via Lens reply command" });
+    expect(identiconFill(avatarOf(rows.door))).toBe(identiconMark("bot").color);
+    expect(nameOf(rows.door)).toBe("Bot");
+    const door = within(rows.door).getByRole("button", { name: "Reply for Bot via Lens reply command" });
     expect(door).toBe(markOf(rows.door));
     expect(door.dataset.provenance).toBe("reply_door");
 
@@ -1334,7 +1334,7 @@ describe("CommentThreads: visual rows and states", () => {
     // hidden), tooltips and popovers.
     const text = visibleText(panel());
     for (const phrase of [
-      "Reply for Bravo via Lens reply command",
+      "Reply for Bot via Lens reply command",
       "Agent, via relay",
       "About this reply",
       RELAY_PROVENANCE_LABEL,
@@ -1358,7 +1358,7 @@ describe("CommentThreads: visual rows and states", () => {
         explained: [RELAY_PROVENANCE_LABEL],
       },
       {
-        trigger: within(rows.door).getByRole("button", { name: "Reply for Bravo via Lens reply command" }),
+        trigger: within(rows.door).getByRole("button", { name: "Reply for Bot via Lens reply command" }),
         row: rows.door,
         tooltip: REPLY_DOOR_TOOLTIP,
         explained: [REPLY_DOOR_TOOLTIP, REPLY_DOOR_PROVENANCE_NOTE],
@@ -1825,7 +1825,7 @@ describe("CommentThreads: send intent, quiet automatic focus, one name, recovery
       await waitFor(() => expect(screen.queryByRole("tooltip", { hidden: true })).toBeNull());
     }
     // The door's tooltip differs from its name; a description never repeats the name.
-    const door = within(rows.door).getByRole("button", { name: "Reply for Bravo via Lens reply command" });
+    const door = within(rows.door).getByRole("button", { name: "Reply for Bot via Lens reply command" });
     act(() => door.focus());
     expect((await screen.findByRole("tooltip", { hidden: true })).textContent).toBe(REPLY_DOOR_TOOLTIP);
     const described = door.getAttribute("aria-describedby");
@@ -2044,7 +2044,7 @@ function doorEntry(number: number, label: string, id: string) {
 describe("CommentThreads: one stable description per distinct hint, tooltips visual only", () => {
   it("gives the door's hint one stable description, present before focus and unchanged as the visual tooltip opens and closes", async () => {
     const rows = await threadOfEveryKind();
-    const door = within(rows.door).getByRole("button", { name: "Reply for Bravo via Lens reply command" });
+    const door = within(rows.door).getByRole("button", { name: "Reply for Bot via Lens reply command" });
     // Before any focus: the description is already there, rendered with the button.
     const id = door.getAttribute("aria-describedby");
     expect(id).toBeTruthy();
@@ -2093,7 +2093,7 @@ describe("CommentThreads: one stable description per distinct hint, tooltips vis
               createdAt: 1,
               closedAt: null,
             },
-            entries: [doorEntry(1, "Prism", "prism"), doorEntry(2, "Bravo", "bravo")],
+            entries: [doorEntry(1, "Peer", "peer"), doorEntry(2, "Bot", "bot")],
           },
         ]}
       />,

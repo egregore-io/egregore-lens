@@ -12,7 +12,7 @@ export interface ExplorerFileOpenRequest {
   targetSurfaceId?: string;
   /** Optional file comment thread alias (`TH-<n>`) to focus once the file is shown. */
   commentThreadRef?: string;
-  /** Optional 1-based line number to jump to once the file is shown (T-1480). */
+  /** Optional 1-based line number to jump to once the file is shown. */
   line?: number;
 }
 

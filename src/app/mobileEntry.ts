@@ -15,7 +15,7 @@ function clockTime(at: number): string {
   return new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
-/** T-1810: the plain connection state the phone shows. */
+/** the plain connection state the phone shows. */
 export function connectionText(detail: MobileConnectionDetail, now = Date.now()): string {
   if (detail.status === "connected") return "Connected";
   const since = detail.disconnectedAt === undefined ? "" : clockTime(detail.disconnectedAt);

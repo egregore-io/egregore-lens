@@ -97,17 +97,17 @@ function branchesResult(patch: Partial<ProjectRepoBranchesResult> = {}): Project
     head_branch: "main",
     head_commit: "abc1234",
     branches: [
-      { name: "main", commit: "m1", committed_at: NOW - 3 * 86_400_000, author_name: "Owner", is_head: true, ahead: 0, behind: 0 },
-      { name: "agent/alpha", commit: "a1", committed_at: NOW - 2 * 3_600_000, author_name: "Owner", is_head: false, ahead: 2, behind: 1 },
-      { name: "agent/falcon-with-a-very-long-branch-name", commit: "f1", committed_at: NOW - 5 * 60_000, author_name: "Owner", is_head: false, ahead: 0, behind: 0 },
+      { name: "main", commit: "m1", committed_at: NOW - 3 * 86_400_000, author_name: "Host", is_head: true, ahead: 0, behind: 0 },
+      { name: "agent/ace", commit: "a1", committed_at: NOW - 2 * 3_600_000, author_name: "Host", is_head: false, ahead: 2, behind: 1 },
+      { name: "agent/fixer-with-a-very-long-branch-name", commit: "f1", committed_at: NOW - 5 * 60_000, author_name: "Host", is_head: false, ahead: 0, behind: 0 },
       { name: "old-idea", commit: "o1", committed_at: NOW - 86_400_000, author_name: "Grace Hopper", is_head: false, ahead: null, behind: null },
     ],
     branch_limit: 500,
     ahead_behind_partial: false,
     worktrees: [
       worktree("/w/lens", { branch: "main", is_main: true, is_self: true, resource_id: "r-lens" }),
-      worktree("/w/lens-alpha", { branch: "agent/alpha" }),
-      worktree("/w/lens-falcon", { branch: "agent/falcon-with-a-very-long-branch-name", resource_id: "r-falcon" }),
+      worktree("/w/lens-ace", { branch: "agent/ace" }),
+      worktree("/w/lens-fixer", { branch: "agent/fixer-with-a-very-long-branch-name", resource_id: "r-fixer" }),
     ],
     clones: [],
     worktree_of: null,
@@ -143,9 +143,9 @@ beforeEach(() => {
   repoBranches = vi.fn(async () => branchesResult());
   setWorkspaceOwner = vi.fn(async () => ({ status: "assigned", resource: lens, assigned: null }));
   h.runtime = { projects: { repoBranches, setWorkspaceOwner } };
-  h.links = [link("alpha"), link("bo")];
-  h.members = [member("alpha"), member("bo", "offline")];
-  workdirs = vi.fn(async () => [{ linkId: "l-bo", path: "/w/lens-falcon/src" }]);
+  h.links = [link("ace"), link("bo")];
+  h.members = [member("ace"), member("bo", "offline")];
+  workdirs = vi.fn(async () => [{ linkId: "l-bo", path: "/w/lens-fixer/src" }]);
   h.integrations = [
     {
       extension: { id: "lens.nexus", name: "Nexus" },
@@ -315,32 +315,32 @@ describe("RepoBranches", () => {
     await waitFor(() => expect(workdirs).toHaveBeenCalledWith([h.links[0], h.links[1]]));
     const rows = within(list).getAllByRole("row").slice(1);
     await waitFor(() =>
-      expect(within(rows[0]!).getByLabelText("Owner: bo, working in lens-falcon")).toBeTruthy(),
+      expect(within(rows[0]!).getByLabelText("Owner: bo, working in lens-fixer")).toBeTruthy(),
     );
 
     const names = within(list).getAllByTitle(/./).filter((node) => node.classList.contains("lens-repo-branch-label"));
     expect(names.map((node) => node.textContent)).toEqual([
-      "agent/falcon-with-a-very-long-branch-name",
-      "agent/alpha",
+      "agent/fixer-with-a-very-long-branch-name",
+      "agent/ace",
       "main",
       "old-idea",
     ]);
     // Detected agent: avatar + name, no Assign control.
-    const contributor = rowOf(list, "agent/falcon-with-a-very-long-branch-name");
+    const contributor = rowOf(list, "agent/fixer-with-a-very-long-branch-name");
     const cells = within(contributor).getAllByRole("cell");
     expect(cells).toHaveLength(5);
     expect(cells[0]?.querySelector(".lens-repo-branch-label")?.childElementCount).toBe(2);
     expect(cells[1]?.textContent).toBe("00");
-    expect(within(cells[2]!).getByTitle(/\/w\/lens-fink/)).toBeTruthy();
-    expect(cells[2]?.textContent).toBe("lens-falcon");
+    expect(within(cells[2]!).getByTitle(/\/w\/lens-fixer/)).toBeTruthy();
+    expect(cells[2]?.textContent).toBe("lens-fixer");
     expect(cells[3]?.querySelector("svg.lens-repo-branch-avatar")).toBeTruthy();
     expect(within(contributor).queryByRole("button", { name: /Assign an agent/ })).toBeNull();
     expect(within(contributor).getByRole("img", { name: "Linked to the project" })).toBeTruthy();
     expect(within(contributor).getByText("5m")).toBeTruthy();
     // A worktree found by `git worktree list` shows without being linked.
-    const specialistRow = rowOf(list, "agent/alpha");
+    const specialistRow = rowOf(list, "agent/ace");
     expect(within(specialistRow).getByRole("img", { name: "Worktree" })).toBeTruthy();
-    expect(within(within(specialistRow).getAllByRole("cell")[3]!).getByText("lens-alpha")).toBeTruthy();
+    expect(within(within(specialistRow).getAllByRole("cell")[3]!).getByText("lens-ace")).toBeTruthy();
     expect(within(specialistRow).queryByRole("img", { name: "Linked to the project" })).toBeNull();
     expect(within(specialistRow).getByLabelText("2 ahead, 1 behind main")).toBeTruthy();
     // The current HEAD of the linked folder.
@@ -361,19 +361,19 @@ describe("RepoBranches", () => {
       branchesResult({
         worktrees: [
           worktree("/w/lens", { branch: "main", is_main: true, is_self: true, resource_id: "r-lens" }),
-          worktree("/w/lens-alpha", { branch: "agent/alpha", resource_id: "r-new", assigned: owner("alpha", "l-alpha") }),
-          worktree("/w/lens-falcon", { branch: "agent/falcon-with-a-very-long-branch-name", resource_id: "r-falcon" }),
+          worktree("/w/lens-ace", { branch: "agent/ace", resource_id: "r-new", assigned: owner("ace", "l-ace") }),
+          worktree("/w/lens-fixer", { branch: "agent/fixer-with-a-very-long-branch-name", resource_id: "r-fixer" }),
         ],
       }),
     );
-    const trigger = within(rowOf(list, "agent/alpha")).getByRole("button", { name: "Assign an agent to lens-alpha" });
+    const trigger = within(rowOf(list, "agent/ace")).getByRole("button", { name: "Assign an agent to lens-ace" });
     fireEvent.keyDown(trigger, { key: "Enter" });
-    fireEvent.click(await screen.findByRole("menuitem", { name: /ada/ }));
-    await waitFor(() => expect(setWorkspaceOwner).toHaveBeenCalledWith("p1", "r-new", { linkId: "l-alpha", name: "alpha" }));
-    expect(onLinkPath).toHaveBeenCalledWith("/w/lens-alpha");
+    fireEvent.click(await screen.findByRole("menuitem", { name: /ace/ }));
+    await waitFor(() => expect(setWorkspaceOwner).toHaveBeenCalledWith("p1", "r-new", { linkId: "l-ace", name: "ace" }));
+    expect(onLinkPath).toHaveBeenCalledWith("/w/lens-ace");
     const specialistRow = await waitFor(() => {
-      const row = rowOf(screen.getByRole("table", { name: "Branches of lens" }), "agent/alpha");
-      expect(within(row).getByLabelText("Owner: alpha, assigned to lens-alpha")).toBeTruthy();
+      const row = rowOf(screen.getByRole("table", { name: "Branches of lens" }), "agent/ace");
+      expect(within(row).getByLabelText("Owner: ace, assigned to lens-ace")).toBeTruthy();
       return row;
     });
     expect(within(specialistRow).getByRole("img", { name: "assigned" })).toBeTruthy();
@@ -385,39 +385,39 @@ describe("RepoBranches", () => {
       branchesResult({
         worktrees: [
           worktree("/w/lens", { branch: "main", is_main: true, is_self: true, resource_id: "r-lens" }),
-          worktree("/w/lens-alpha", { branch: "agent/alpha", resource_id: "r-alpha", assigned: owner("alpha", "l-alpha") }),
+          worktree("/w/lens-ace", { branch: "agent/ace", resource_id: "r-ace", assigned: owner("ace", "l-ace") }),
         ],
       }),
     );
     workdirs.mockResolvedValue([]);
     renderBranches();
     const list = await open();
-    await waitFor(() => expect(within(list).getByLabelText("Owner: alpha, assigned to lens-alpha")).toBeTruthy());
-    repoBranches.mockResolvedValue(branchesResult({ worktrees: [worktree("/w/lens-alpha", { branch: "agent/alpha", resource_id: "r-alpha" })] }));
-    const trigger = within(rowOf(list, "agent/alpha")).getByRole("button", { name: "Change the agent for lens-alpha" });
+    await waitFor(() => expect(within(list).getByLabelText("Owner: ace, assigned to lens-ace")).toBeTruthy());
+    repoBranches.mockResolvedValue(branchesResult({ worktrees: [worktree("/w/lens-ace", { branch: "agent/ace", resource_id: "r-ace" })] }));
+    const trigger = within(rowOf(list, "agent/ace")).getByRole("button", { name: "Change the agent for lens-ace" });
     fireEvent.pointerDown(trigger, { pointerType: "mouse", button: 0 });
     fireEvent.click(await screen.findByRole("menuitem", { name: "Clear assignment" }));
-    await waitFor(() => expect(setWorkspaceOwner).toHaveBeenCalledWith("p1", "r-alpha", null));
+    await waitFor(() => expect(setWorkspaceOwner).toHaveBeenCalledWith("p1", "r-ace", null));
     await waitFor(() =>
-      expect(within(rowOf(screen.getByRole("table"), "agent/alpha")).getByRole("img", { name: "Worktree" })).toBeTruthy(),
+      expect(within(rowOf(screen.getByRole("table"), "agent/ace")).getByRole("img", { name: "Worktree" })).toBeTruthy(),
     );
   });
 
   it("shows an assignment whose agent is no longer linked as stale and clearable, not as the owner", async () => {
     repoBranches.mockResolvedValue(
       branchesResult({
-        worktrees: [worktree("/w/lens-alpha", { branch: "agent/alpha", resource_id: "r-alpha", assigned: owner("cy", null) })],
+        worktrees: [worktree("/w/lens-ace", { branch: "agent/ace", resource_id: "r-ace", assigned: owner("cy", null) })],
       }),
     );
     workdirs.mockResolvedValue([]);
     renderBranches();
     const list = await open();
-    const row = rowOf(list, "agent/alpha");
+    const row = rowOf(list, "agent/ace");
     expect(within(row).getByRole("img", { name: "Worktree" })).toBeTruthy();
     expect(within(row).queryByLabelText(/^Owner: cy/)).toBeNull();
     expect(within(row).getByRole("img", { name: "no longer linked to this project" })).toBeTruthy();
     fireEvent.click(within(row).getByRole("button", { name: "Clear the assignment of cy" }));
-    await waitFor(() => expect(setWorkspaceOwner).toHaveBeenCalledWith("p1", "r-alpha", null));
+    await waitFor(() => expect(setWorkspaceOwner).toHaveBeenCalledWith("p1", "r-ace", null));
   });
 
   it("shows the host's refusal in its own words, and a failed assignment on its row", async () => {
@@ -430,15 +430,15 @@ describe("RepoBranches", () => {
   });
 
   it("reports a refused link on the row and does not assign", async () => {
-    const onLinkPath = vi.fn(async (): Promise<FolderLinkOutcome> => ({ status: "refused", reason: "path does not exist: /w/lens-alpha" }));
+    const onLinkPath = vi.fn(async (): Promise<FolderLinkOutcome> => ({ status: "refused", reason: "path does not exist: /w/lens-ace" }));
     renderBranches({ onLinkPath });
     const list = await open();
-    const trigger = within(rowOf(list, "agent/alpha")).getByRole("button", { name: "Assign an agent to lens-alpha" });
+    const trigger = within(rowOf(list, "agent/ace")).getByRole("button", { name: "Assign an agent to lens-ace" });
     fireEvent.keyDown(trigger, { key: "Enter" });
     fireEvent.click(await screen.findByRole("menuitem", { name: /bo/ }));
     const refusal = await screen.findByRole("alert");
-    expect(refusal.textContent).toBe("path does not exist: /w/lens-alpha");
-    expect(rowOf(list, "agent/alpha").nextElementSibling?.contains(refusal)).toBe(true);
+    expect(refusal.textContent).toBe("path does not exist: /w/lens-ace");
+    expect(rowOf(list, "agent/ace").nextElementSibling?.contains(refusal)).toBe(true);
     expect(setWorkspaceOwner).not.toHaveBeenCalled();
   });
 
@@ -447,7 +447,7 @@ describe("RepoBranches", () => {
       name: `topic-${index}`,
       commit: `c${index}`,
       committed_at: NOW - index * 60_000,
-      author_name: "Owner",
+      author_name: "Host",
       is_head: false,
       ahead: null,
       behind: null,
@@ -510,17 +510,17 @@ describe("RepoBranches", () => {
     renderBranches();
     const list = await open();
     await waitFor(() => expect(workdirs).toHaveBeenCalled());
-    expect(within(rowOf(list, "agent/falcon-with-a-very-long-branch-name")).getByRole("img", { name: "Worktree" })).toBeTruthy();
+    expect(within(rowOf(list, "agent/fixer-with-a-very-long-branch-name")).getByRole("img", { name: "Worktree" })).toBeTruthy();
   });
 
   it("points a linked worktree at the repo its list lives under", async () => {
     repoBranches.mockResolvedValue(
-      branchesResult({ worktree_of: { resource_id: "r-main", label: "lens-main" }, head_branch: "agent/alpha" }),
+      branchesResult({ worktree_of: { resource_id: "r-main", label: "lens-main" }, head_branch: "agent/ace" }),
     );
     renderBranches();
     expect(
       await screen.findByRole("note", {
-        name: "Worktree of lens-main, on agent/alpha; its branches are listed under lens-main",
+        name: "Worktree of lens-main, on agent/ace; its branches are listed under lens-main",
       }),
     ).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^Branches of/ })).toBeNull();

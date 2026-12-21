@@ -11,7 +11,7 @@ update_scaffold_configs, update_instructions, update_agent_settings,
 get_scaffold_state, list_scaffold_states, list_session_tools,
 invoke_scaffold) live in the deferred P6a egregore seam.
 (save_current_scaffold_profile_bundle was ruled OUT — a lens abstraction
-that shouldn't exist; the frontend call was dropped, 2026-07-04.)
+that shouldn't exist; the frontend call was dropped, .)
 """
 
 from __future__ import annotations

@@ -1,4 +1,4 @@
-"""Release-available, non-secret structured Stop timing diagnostics (T-937).
+"""Release-available, non-secret structured Stop timing diagnostics.
 
 Diagnostic ONLY — never authoritative. Every write is enqueued onto a bounded
 non-blocking in-memory queue and persisted by a dedicated daemon writer thread
@@ -145,7 +145,7 @@ def _emit_to_logger(json_line: str) -> None:
     _logger_window_records += 1
     _logger_window_bytes += line_bytes
     try:
-        logger.info("t937_stop_diag %s", json_line)
+        logger.info("stop_diagnostic %s", json_line)
     except Exception:
         pass
 
@@ -284,7 +284,7 @@ def emit_stop_diag(
         )
 
         record: dict[str, Any] = {
-            "event": "t937_stop_diag",
+            "event": "stop_diagnostic",
             "phase": safe_phase,
             "tsMs": resolved_ts,
             "monoMs": resolved_mono,

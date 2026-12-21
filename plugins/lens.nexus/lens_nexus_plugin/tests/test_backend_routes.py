@@ -75,7 +75,7 @@ def _terminal_receipt(
         "commandKind": command_kind,
         "commandId": f"cmd:{client_id}",
         "clientId": client_id,
-        "sessionId": "s_osprey",
+        "sessionId": "s_organizer",
         "state": "completed",
         "revision": 1,
         "seq": 1,
@@ -150,8 +150,8 @@ def test_real_backend_bound_stream_lost_ack_retains_original_disposition(monkeyp
                 opened.append(next_socket)
                 return next_socket
         monkeypatch.setattr("lens_nexus.transport.websocket.aiohttp.ClientSession", lambda **kwargs: _FakeClientSession())
-        socket.incoming.put_nowait({"t":"session.bound","agentId":"a_osprey","sessionId":"s_osprey"})
-        pending = asyncio.create_task(backend.prompt(NexusPromptArgs(name="osprey", agentId="a_osprey", sessionId="s_osprey", expectedGatewayUrl="http://localhost:19999", message="original", clientMessageId="cm_original"), SimpleNamespace(emit=lambda *_args: None)))
+        socket.incoming.put_nowait({"t":"session.bound","agentId":"a_organizer","sessionId":"s_organizer"})
+        pending = asyncio.create_task(backend.prompt(NexusPromptArgs(name="organizer", agentId="a_organizer", sessionId="s_organizer", expectedGatewayUrl="http://localhost:19999", message="original", clientMessageId="cm_original"), SimpleNamespace(emit=lambda *_args: None)))
         try:
             await asyncio.wait_for(socket.sent_event.wait(), 1)
             assert isinstance(bound_sessions[0].stream, SessionStream)
@@ -160,13 +160,13 @@ def test_real_backend_bound_stream_lost_ack_retains_original_disposition(monkeyp
             expected = fixtures[terminal_branch]
             terminal = expected["terminal"]
             if ordering != "lost_ack":
-                ack = {"t":"input.ack", "commandId":terminal["commandId"], "clientMessageId":"cm_original", "sessionId":"s_osprey", "state":"queued", "revision":1, "seq":1}
+                ack = {"t":"input.ack", "commandId":terminal["commandId"], "clientMessageId":"cm_original", "sessionId":"s_organizer", "state":"queued", "revision":1, "seq":1}
                 if ordering == "ack_before_terminal":
                     socket.incoming.put_nowait(ack)
                     admitted = await pending
                     assert admitted.disposition == "acknowledged"
                     assert admitted.receipt.command_id == terminal["commandId"]
-                socket.incoming.put_nowait({"t":"command.transition", "commandKind":"harness.prompt", "commandId":terminal["commandId"], "clientMessageId":"cm_original", "sessionId":"s_osprey", "state":terminal["state"], "seq":2, "revision":2, "correlationOwned":True})
+                socket.incoming.put_nowait({"t":"command.transition", "commandKind":"harness.prompt", "commandId":terminal["commandId"], "clientMessageId":"cm_original", "sessionId":"s_organizer", "state":terminal["state"], "seq":2, "revision":2, "correlationOwned":True})
                 socket.incoming.put_nowait(terminal)
                 stream = bound_sessions[0].stream
                 for _ in range(100):
@@ -176,7 +176,7 @@ def test_real_backend_bound_stream_lost_ack_retains_original_disposition(monkeyp
                     outcome = await pending
                     assert outcome.model_dump(by_alias=True, exclude_none=True) == {**expected, "sourceGeneration":backend._session_source_generation}
                     stream.feed_frame(ack)
-                stream.feed_frame({"t":"input.err", "sessionId":"s_osprey", "clientMessageId":"cm_original", "status":400, "error":"late weaker response"})
+                stream.feed_frame({"t":"input.err", "sessionId":"s_organizer", "clientMessageId":"cm_original", "status":400, "error":"late weaker response"})
                 assert stream.prompt_outcome("cm_original").model_dump(by_alias=True, exclude_none=True) == expected
                 stream.requeue_pending()
                 assert stream.pending_ids == ()
@@ -184,15 +184,15 @@ def test_real_backend_bound_stream_lost_ack_retains_original_disposition(monkeyp
                 assert len(socket.sent) == 1
                 return
             outcome = await pending
-            assert outcome.model_dump(by_alias=True, exclude_none=True) == {"disposition":"ack_pending_uncertain","sessionId":"s_osprey","clientMessageId":"cm_original", "sourceGeneration": backend._session_source_generation}
+            assert outcome.model_dump(by_alias=True, exclude_none=True) == {"disposition":"ack_pending_uncertain","sessionId":"s_organizer","clientMessageId":"cm_original", "sourceGeneration": backend._session_source_generation}
             assert bound_sessions[0].stream.pending_ids == ("cm_original",)
             assert len(socket.sent) == 1
-            replacement.incoming.put_nowait({"t":"session.bound","agentId":"a_osprey","sessionId":"s_osprey"})
+            replacement.incoming.put_nowait({"t":"session.bound","agentId":"a_organizer","sessionId":"s_organizer"})
             socket.incoming.put_nowait(OSError("lost ACK connection"))
             await asyncio.wait_for(replacement.connected_event.wait(), 2)
             assert replacement.sent == []
             # Real Gateway ordering: owned exact transition, then full receipt.
-            replacement.incoming.put_nowait({"t":"command.transition", "commandKind":"harness.prompt", "commandId":terminal["commandId"], "clientMessageId":"cm_original", "sessionId":"s_osprey", "state":terminal["state"], "seq":2, "revision":2, "correlationOwned":True})
+            replacement.incoming.put_nowait({"t":"command.transition", "commandKind":"harness.prompt", "commandId":terminal["commandId"], "clientMessageId":"cm_original", "sessionId":"s_organizer", "state":terminal["state"], "seq":2, "revision":2, "correlationOwned":True})
             replacement.incoming.put_nowait(terminal)
             stream = bound_sessions[0].stream
             for _ in range(100):
@@ -200,8 +200,8 @@ def test_real_backend_bound_stream_lost_ack_retains_original_disposition(monkeyp
                 await asyncio.sleep(0.001)
             assert stream.pending_ids == ()
             assert stream.prompt_outcome("cm_original").model_dump(by_alias=True, exclude_none=True) == expected
-            replacement.incoming.put_nowait({"t":"input.err", "sessionId":"s_osprey", "clientMessageId":"cm_original", "status":400, "error":"late weaker response"})
-            after_terminal.incoming.put_nowait({"t":"session.bound","agentId":"a_osprey","sessionId":"s_osprey"})
+            replacement.incoming.put_nowait({"t":"input.err", "sessionId":"s_organizer", "clientMessageId":"cm_original", "status":400, "error":"late weaker response"})
+            after_terminal.incoming.put_nowait({"t":"session.bound","agentId":"a_organizer","sessionId":"s_organizer"})
             replacement.incoming.put_nowait(OSError("reconnect after terminal"))
             await asyncio.wait_for(after_terminal.connected_event.wait(), 3)
             assert after_terminal in opened
@@ -222,15 +222,15 @@ def test_auth_rotation_invalidates_existing_streams_and_captured_http_read(monke
     monkeypatch.setattr(backend,"_scoped_bearer",lambda _url: bearer[0])
     async def exercise():
         old = await backend._nexus()
-        bound = old.sessions.bind(agent_id="a_osprey",session_id="s_osprey")
+        bound = old.sessions.bind(agent_id="a_organizer",session_id="s_organizer")
         bound.stream.enqueue_input("original",client_message_id="same")
         entered, release = asyncio.Event(), asyncio.Event()
         async def read(*args, **kwargs):
             entered.set()
             await release.wait()
-            return {"target":"osprey","sessionId":"s_osprey","commands":[{"commandId":"cmd","clientMessageId":"same","sessionId":"s_osprey","state":"failed","errorCode":-32011,"correlationOwned":True}]}
+            return {"target":"organizer","sessionId":"s_organizer","commands":[{"commandId":"cmd","clientMessageId":"same","sessionId":"s_organizer","state":"failed","errorCode":-32011,"correlationOwned":True}]}
         monkeypatch.setattr(backend,"_get",read)
-        pending = asyncio.create_task(backend.queue_snapshot(NexusObserveArgs(name="osprey",agentId="a_osprey",sessionId="s_osprey",gateway="http://localhost:19999"),object()))
+        pending = asyncio.create_task(backend.queue_snapshot(NexusObserveArgs(name="organizer",agentId="a_organizer",sessionId="s_organizer",gateway="http://localhost:19999"),object()))
         await entered.wait()
         bearer[0] = "B"
         current = await backend._nexus()
@@ -297,7 +297,7 @@ def test_reader_rejects_old_gateway_against_single_resolved_destination(monkeypa
     ensured = []
     monkeypatch.setattr(backend._observers, "ensure", lambda *args, **kwargs: ensured.append((args, kwargs)))
     with pytest.raises(Exception, match="gateway"):
-        _run(backend._session_reader("osprey", "s_osprey", "a_osprey", expected_gateway_url="http://old"))
+        _run(backend._session_reader("organizer", "s_organizer", "a_organizer", expected_gateway_url="http://old"))
     assert ensured == []
 
 
@@ -312,13 +312,13 @@ def test_reader_accepts_matching_captured_gateway_and_pair(monkeypatch):
 
     monkeypatch.setattr(backend._observers, "ensure", ensure)
     assert _run(backend._session_reader(
-        "osprey", "s_osprey", "a_osprey",
+        "organizer", "s_organizer", "a_organizer",
         expected_gateway_url="http://localhost:19999",
     )) is reader
     assert len(ensured) == 1
     args, kwargs = ensured[0]
-    assert args == ("http://localhost:19999", {"Authorization": "Bearer tok_routes"}, "osprey", "s_osprey")
-    assert kwargs["expected_agent_id"] == "a_osprey"
+    assert args == ("http://localhost:19999", {"Authorization": "Bearer tok_routes"}, "organizer", "s_organizer")
+    assert kwargs["expected_agent_id"] == "a_organizer"
 
 
 @pytest.mark.asyncio
@@ -337,7 +337,7 @@ async def test_delayed_gateway_resolution_checks_captured_selector_before_ensure
         return configured, "test"
     monkeypatch.setattr(backend, "_resolve_gateway", resolve)
     monkeypatch.setattr(backend._observers, "ensure", lambda *args, **kwargs: ensured.append((args, kwargs)))
-    task = asyncio.create_task(backend._session_reader("osprey", "s_osprey", "a_osprey", expected_gateway_url="http://old"))
+    task = asyncio.create_task(backend._session_reader("organizer", "s_organizer", "a_organizer", expected_gateway_url="http://old"))
     await entered.wait()
     configured = "http://new"
     release.set()
@@ -366,7 +366,7 @@ def test_backend_refuses_foreign_or_missing_actual_control_ack(monkeypatch, oper
     async def reader(*args, **kwargs): return Reader()
     monkeypatch.setattr(backend, "_session_reader", reader)
     model = {"steer": NexusSteerArgs, "interrupt": NexusInterruptArgs, "queue_mutate": NexusQueueMutationArgs}[operation]
-    body = model.model_validate({"name": "osprey", "agentId": "a_osprey", "sessionId": "s_osprey", "message": "draft", "clientMessageId": "stable", "action": "cancel", "clientMutationId": "stable"})
+    body = model.model_validate({"name": "organizer", "agentId": "a_organizer", "sessionId": "s_organizer", "message": "draft", "clientMessageId": "stable", "action": "cancel", "clientMutationId": "stable"})
     if operation == "steer":
         result = _run(backend.steer(body, object()))
         assert result.disposition == "ack_pending_uncertain"
@@ -387,14 +387,14 @@ def test_prompt_gateway_check_occurs_after_client_capture_before_enqueue(monkeyp
         await asyncio.sleep(0)
         return SimpleNamespace(configured_gateway="http://new", sessions=Sessions())
     monkeypatch.setattr(backend, "_nexus", portable)
-    body = NexusPromptArgs(agentId="a_osprey", sessionId="s_osprey", expectedGatewayUrl="http://old", message="draft")
+    body = NexusPromptArgs(agentId="a_organizer", sessionId="s_organizer", expectedGatewayUrl="http://old", message="draft")
     result = _run(backend.prompt(body, object()))
     assert result.disposition == "rejected_before_submission"
     assert "gateway" in result.error
     assert bindings == []
 
 
-@pytest.mark.parametrize("receipt_identity", [{"sessionId": "s_other", "clientMessageId": "stable"}, {"sessionId": "s_osprey", "clientMessageId": "other"}])
+@pytest.mark.parametrize("receipt_identity", [{"sessionId": "s_other", "clientMessageId": "stable"}, {"sessionId": "s_organizer", "clientMessageId": "other"}])
 def test_backend_prompt_requires_actual_captured_session_and_client_receipt(monkeypatch, receipt_identity):
     backend = _backend(monkeypatch)
     class Bound:
@@ -403,10 +403,10 @@ def test_backend_prompt_requires_actual_captured_session_and_client_receipt(monk
     async def portable():
         return SimpleNamespace(configured_gateway="http://localhost:19999", sessions=SimpleNamespace(source_generation=backend._session_source_generation, bind=lambda **kwargs: Bound()))
     monkeypatch.setattr(backend, "_nexus", portable)
-    body = NexusPromptArgs(agentId="a_osprey", sessionId="s_osprey", message="draft", clientMessageId="stable")
+    body = NexusPromptArgs(agentId="a_organizer", sessionId="s_organizer", message="draft", clientMessageId="stable")
     outcome = _run(backend.prompt(body, object()))
     assert outcome.disposition == "ack_pending_uncertain"
-    assert outcome.session_id == "s_osprey"
+    assert outcome.session_id == "s_organizer"
     assert outcome.client_message_id == "stable"
     assert outcome.receipt is None
 
@@ -445,21 +445,21 @@ def test_conversation_topics_subscribe_on_lane_mount_and_accumulate(monkeypatch)
             "sys.message.thread.core-leads", object()
         )
     )
-    _run(backend._ensure_conversation_topic("sys.dm.Operator", object()))
+    _run(backend._ensure_conversation_topic("sys.dm.Overseer One", object()))
 
     assert subscriptions[-1] == (
         "http://localhost:19999",
         (
             *backend_module._BUS_TOPICS,
             "sys.message.thread.core-leads",
-            "sys.dm.Operator",
+            "sys.dm.Overseer One",
         ),
     )
 
 
 def _bare_observe_reader():
     reader = object.__new__(ObserveReader)
-    reader.name = "osprey"
+    reader.name = "organizer"
     reader._base_url = "http://localhost:19999"
     reader._headers = {}
     reader._protocols = ()
@@ -499,7 +499,7 @@ def test_thread_history_preserves_canonical_message_id(monkeypatch):
             "entries": [
                 {
                     "messageId": "m_gateway_1",
-                    "from": "harbor",
+                    "from": "integrator",
                     "when": 1,
                     "summary": "Status",
                     "body": "Ready",
@@ -519,7 +519,7 @@ def test_thread_history_preserves_canonical_message_id(monkeypatch):
     assert result.model_dump(by_alias=True)["entries"] == [
         {
             "messageId": "m_gateway_1",
-            "from": "harbor",
+            "from": "integrator",
             "when": 1,
             "summary": "Status",
             "body": "Ready",
@@ -533,7 +533,7 @@ def test_observe_reader_connects_to_agui_ws_with_cookie_and_after_id(monkeypatch
     reader = ObserveReader(
         "http://localhost:19999/root",
         {"Authorization": "Bearer token", "Cookie": "nexus_human=h_cookie"},
-        "osprey",
+        "organizer",
     )
     reader._last_stream_id = "1685811"
     seen = {}
@@ -580,7 +580,7 @@ def test_observe_reader_connects_to_agui_ws_with_cookie_and_after_id(monkeypatch
             "Authorization": "Bearer token",
             "Cookie": "nexus_human=h_cookie",
         },
-        "url": "ws://localhost:19999/api/agui/ws?session=osprey&afterId=1685811",
+        "url": "ws://localhost:19999/api/agui/ws?session=organizer&afterId=1685811",
         "heartbeat": 15,
     }
 
@@ -626,10 +626,10 @@ def test_prompt_sends_input_over_active_observe_ws(monkeypatch):
                     ),
                 )
             )
-            return PromptOutcome(disposition="acknowledged", sessionId="s_osprey", clientMessageId=client_message_id, receipt=QueueReceipt(
+            return PromptOutcome(disposition="acknowledged", sessionId="s_organizer", clientMessageId=client_message_id, receipt=QueueReceipt(
                 commandId="cmd_1",
                 clientMessageId=client_message_id,
-                sessionId="s_osprey",
+                sessionId="s_organizer",
                 state="queued",
                 revision=1,
                 seq=7,
@@ -656,17 +656,17 @@ def test_prompt_sends_input_over_active_observe_ws(monkeypatch):
     result = _run(
         backend.prompt(
             NexusPromptArgs(
-                name="osprey",
-                agentId="a_osprey",
-                sessionId="s_osprey",
+                name="organizer",
+                agentId="a_organizer",
+                sessionId="s_organizer",
                 message="status?",
-                clientMessageId="lens:osprey:m1",
+                clientMessageId="lens:organizer:m1",
                 modelSelection={
                     "catalogRevision": "rev-1",
                     "modelId": "target-model",
                     "options": {"effort": "high"},
-                    "expectedSessionId": "s_osprey",
-                    "expectedRuntimeId": "rt-osprey",
+                    "expectedSessionId": "s_organizer",
+                    "expectedRuntimeId": "rt-organizer",
                     "expectedAdapterGeneration": "gen-1",
                 },
             ),
@@ -677,26 +677,26 @@ def test_prompt_sends_input_over_active_observe_ws(monkeypatch):
     assert result.model_dump(by_alias=True) == {
         "disposition": "acknowledged",
         "sourceGeneration": backend._session_source_generation,
-        "clientMessageId": "lens:osprey:m1",
-        "sessionId": "s_osprey",
-        "receipt": {"commandId": "cmd_1", "clientMessageId": "lens:osprey:m1", "sessionId": "s_osprey",
+        "clientMessageId": "lens:organizer:m1",
+        "sessionId": "s_organizer",
+        "receipt": {"commandId": "cmd_1", "clientMessageId": "lens:organizer:m1", "sessionId": "s_organizer",
         "state": "queued",
         "revision": 1,
         "seq": 7},
     }
     assert "appliedModel" not in result.model_dump(by_alias=True)
     assert calls == [
-        ("bind", "a_osprey", "s_osprey", "osprey"),
+        ("bind", "a_organizer", "s_organizer", "organizer"),
         (
             "prompt",
             "status?",
-            "lens:osprey:m1",
+            "lens:organizer:m1",
             {
                 "catalogRevision": "rev-1",
                 "modelId": "target-model",
                 "options": {"effort": "high"},
-                "expectedSessionId": "s_osprey",
-                "expectedRuntimeId": "rt-osprey",
+                "expectedSessionId": "s_organizer",
+                "expectedRuntimeId": "rt-organizer",
                 "expectedAdapterGeneration": "gen-1",
             },
         ),
@@ -707,9 +707,9 @@ def test_models_delegates_to_one_exact_portable_bound_session(monkeypatch):
     backend = _backend(monkeypatch)
     calls = []
     catalog = {
-        "agentId": "a_osprey",
-        "sessionId": "s_osprey",
-        "runtimeId": "rt-osprey",
+        "agentId": "a_organizer",
+        "sessionId": "s_organizer",
+        "runtimeId": "rt-organizer",
         "adapterGeneration": "gen-1",
         "catalogRevision": "rev-1",
         "availability": "selectable",
@@ -743,8 +743,8 @@ def test_models_delegates_to_one_exact_portable_bound_session(monkeypatch):
 
     monkeypatch.setattr(backend, "_nexus", portable)
     args = bridge_models_module.NexusSessionModelsArgs(
-        agentId="a_osprey",
-        sessionId="s_osprey",
+        agentId="a_organizer",
+        sessionId="s_organizer",
         name="stale display hint",
     )
 
@@ -752,7 +752,7 @@ def test_models_delegates_to_one_exact_portable_bound_session(monkeypatch):
 
     assert result.model_dump(by_alias=True) == catalog
     assert calls == [
-        ("bind", "a_osprey", "s_osprey", "stale display hint"),
+        ("bind", "a_organizer", "s_organizer", "stale display hint"),
         ("models",),
     ]
 
@@ -782,7 +782,7 @@ def _session_read_fence_backend(monkeypatch):
     backend = _backend(monkeypatch)
     calls = []
     catalog = {
-        "agentId": "a_osprey", "sessionId": "s_osprey", "runtimeId": "rt-osprey",
+        "agentId": "a_organizer", "sessionId": "s_organizer", "runtimeId": "rt-organizer",
         "adapterGeneration": "gen-1", "catalogRevision": "rev-1",
         "availability": "selectable",
         "models": [{"id": "target-model", "displayName": "Target Model"}],
@@ -819,7 +819,7 @@ def _session_read_args(route, **selectors):
         bridge_models_module.NexusSessionModelsArgs
         if route == "models" else NexusObserveArgs
     )
-    return model(name="osprey", agentId="a_osprey", sessionId="s_osprey", **selectors)
+    return model(name="organizer", agentId="a_organizer", sessionId="s_organizer", **selectors)
 
 
 @pytest.mark.parametrize("route", ["models", "commands", "observe_tail"])
@@ -858,18 +858,18 @@ def test_session_reads_accept_matching_or_omitted_gateway_once(monkeypatch, rout
     ))
     assert resolves == [True]
     if route == "models":
-        assert result.model_dump()["agentId"] == "a_osprey"
+        assert result.model_dump()["agentId"] == "a_organizer"
         assert [call[0] for call in calls] == ["bind", "models"]
-        assert calls[0][2] == {"agent_id": "a_osprey", "session_id": "s_osprey", "name": "osprey"}
+        assert calls[0][2] == {"agent_id": "a_organizer", "session_id": "s_organizer", "name": "organizer"}
     else:
         assert [call[0] for call in calls] == [
             "bearer", "pair", "ensure",
             *(["catalog"] if route == "commands" else ["tail", "queue_snapshot"]),
         ]
         assert calls[2][1] == (
-            "http://localhost:19999", {"Authorization": "Bearer operator"}, "osprey", "s_osprey",
+            "http://localhost:19999", {"Authorization": "Bearer operator"}, "organizer", "s_organizer",
         )
-        assert calls[2][2] == {"protocols": (), "expected_agent_id": "a_osprey"}
+        assert calls[2][2] == {"protocols": (), "expected_agent_id": "a_organizer"}
 
 
 @pytest.mark.parametrize("route", ["models", "commands", "observe_tail"])
@@ -921,7 +921,7 @@ def test_thread_load_review_cached_history_must_retire_with_viewer_during_offloa
         return None, gateway, auth
 
     def viewer(_gateway):
-        return "alice" if backend._session_source_generation == original_generation else "bravo"
+        return "approver" if backend._session_source_generation == original_generation else "courier"
 
     async def read_then_change(_reader, *args, **kwargs):
         backend._session_source_generation = "successor-login"
@@ -1111,7 +1111,7 @@ def test_models_checks_real_http_request_against_captured_portable_scope(monkeyp
     def receive(request):
         requests.append(request)
         return httpx.Response(200, json={
-            "agentId": "a_osprey", "sessionId": "s_osprey", "runtimeId": "rt-osprey",
+            "agentId": "a_organizer", "sessionId": "s_organizer", "runtimeId": "rt-organizer",
             "adapterGeneration": "gen-1", "catalogRevision": "rev-1",
             "availability": "selectable",
             "models": [{"id": "target-model", "displayName": "Target Model"}],
@@ -1127,7 +1127,7 @@ def test_models_checks_real_http_request_against_captured_portable_scope(monkeyp
         result = _run(pending)
         assert result.model_dump()["catalogRevision"] == "rev-1"
         assert len(requests) == 1
-        assert str(requests[0].url) == gateway + "/api/v1/sessions/s_osprey/models?agentId=a_osprey"
+        assert str(requests[0].url) == gateway + "/api/v1/sessions/s_organizer/models?agentId=a_organizer"
         if auth_kind == "bearer":
             assert requests[0].headers["authorization"] == "Bearer test-only"
             assert "cookie" not in requests[0].headers
@@ -1140,15 +1140,15 @@ def test_models_checks_real_http_request_against_captured_portable_scope(monkeyp
 
 
 @pytest.mark.parametrize("path,params,captured", [
-    ("/api/v1/sessions/s_osprey/models", {"agentId": "a_osprey"}, True),
-    ("/api/v1/sessions/s%2Fotto/models", {"agentId": "a_osprey"}, True),
+    ("/api/v1/sessions/s_organizer/models", {"agentId": "a_organizer"}, True),
+    ("/api/v1/sessions/s%2Forganizer/models", {"agentId": "a_organizer"}, True),
     ("/api/v1/sessions//models", None, False),
-    ("/api/v1/sessions/s_osprey/nested/models", None, False),
-    ("/api/v1/sessions/s_osprey/models/extra", None, False),
+    ("/api/v1/sessions/s_organizer/nested/models", None, False),
+    ("/api/v1/sessions/s_organizer/models/extra", None, False),
     ("/api/v1/health", None, False),
     ("/api/v1/threads/models", None, False),
-    ("/api/conversation/prompt", {"name": "osprey"}, False),
-    ("/api/conversation/prompt", {"expectedSessionId": "s_osprey"}, True),
+    ("/api/conversation/prompt", {"name": "organizer"}, False),
+    ("/api/conversation/prompt", {"expectedSessionId": "s_organizer"}, True),
     ("/api/conversation/prompt", {"eventsAfter": 1}, True),
 ])
 def test_model_transport_capture_preserves_other_read_route_policies(monkeypatch, path, params, captured):
@@ -1172,9 +1172,9 @@ def test_model_transport_capture_preserves_other_read_route_policies(monkeypatch
 
 def test_catalog_bridge_preserves_omitted_and_explicit_empty_models():
     base = {
-        "agentId": "a_osprey",
-        "sessionId": "s_osprey",
-        "runtimeId": "rt-osprey",
+        "agentId": "a_organizer",
+        "sessionId": "s_organizer",
+        "runtimeId": "rt-organizer",
         "adapterGeneration": "gen-1",
         "catalogRevision": "rev-1",
         "availability": "unsupported",
@@ -1221,11 +1221,11 @@ def test_configured_prompt_rejects_foreign_selection_before_portable_call(
     result = _run(
             backend.prompt(
                 NexusPromptArgs(
-                    name="osprey",
-                    agentId="a_osprey",
-                    sessionId="s_osprey",
+                    name="organizer",
+                    agentId="a_organizer",
+                    sessionId="s_organizer",
                     message="status?",
-                    clientMessageId="lens:osprey:m2",
+                    clientMessageId="lens:organizer:m2",
                     modelSelection={
                         "catalogRevision": "rev-1",
                         "modelId": "target-model",
@@ -1246,7 +1246,7 @@ def test_bridge_models_keep_queue_acceptance_separate_from_native_result():
     applied = bridge_models_module.NexusAppliedSessionModel(
         catalogRevision="rev-1",
         modelId="target-model",
-        runtimeId="rt-osprey",
+        runtimeId="rt-organizer",
         adapterGeneration="gen-1",
         nativeAckId="ack-1",
     )
@@ -1261,7 +1261,7 @@ def test_bridge_models_keep_queue_acceptance_separate_from_native_result():
     queued = bridge_models_module.NexusQueueReceipt(
         commandId="cmd-1",
         clientMessageId="cm-1",
-        sessionId="s_osprey",
+        sessionId="s_organizer",
         state="queued",
         revision=1,
         seq=1,
@@ -1280,11 +1280,11 @@ def test_bridge_models_keep_queue_acceptance_separate_from_native_result():
 @pytest.mark.parametrize(
     "payload",
     [
-        {"sessionId": "s_osprey", "message": "hello"},
-        {"agentId": "a_osprey", "message": "hello"},
+        {"sessionId": "s_organizer", "message": "hello"},
+        {"agentId": "a_organizer", "message": "hello"},
         {
-            "agentId": "a_osprey",
-            "sessionId": "s_osprey",
+            "agentId": "a_organizer",
+            "sessionId": "s_organizer",
             "message": "hello",
             "modelSelection": None,
         },
@@ -1321,7 +1321,7 @@ def test_steer_uses_daemon_adapter_with_stable_client_message_id(monkeypatch):
         def steer_result(self, client_message_id):
             return {
                 "t": "steer.ack",
-                "sessionId": "s_osprey",
+                "sessionId": "s_organizer",
                 "clientMessageId": client_message_id,
                 "accepted": True,
                 "delivery": "interrupt_and_send",
@@ -1339,7 +1339,7 @@ def test_steer_uses_daemon_adapter_with_stable_client_message_id(monkeypatch):
         return _Reader()
 
     async def member_for_agent(_name):
-        return type("Member", (), {"agent_id": "a_osprey"})()
+        return type("Member", (), {"agent_id": "a_organizer"})()
 
     monkeypatch.setattr(backend, "_session_reader", session_reader)
     monkeypatch.setattr(backend, "_member_for_agent", member_for_agent)
@@ -1347,8 +1347,8 @@ def test_steer_uses_daemon_adapter_with_stable_client_message_id(monkeypatch):
     result = _run(
         backend.steer(
             NexusSteerArgs(
-                name="osprey", agentId="a_osprey",
-                sessionId="s_osprey",
+                name="organizer", agentId="a_organizer",
+                sessionId="s_organizer",
                 message="redirect now",
                 clientMessageId="redirect-stable",
             ),
@@ -1358,16 +1358,16 @@ def test_steer_uses_daemon_adapter_with_stable_client_message_id(monkeypatch):
 
     assert result.model_dump() == {
         "accepted": True,
-        "sessionId": "s_osprey",
+        "sessionId": "s_organizer",
         "delivery": "interrupt_and_send",
         "turnId": "turn_9",
     }
     assert sent == {
         "text": "redirect now",
         "clientMessageId": "redirect-stable",
-        "agentId": "a_osprey",
-        "sessionId": "s_osprey",
-        "expectedAgentId": "a_osprey",
+        "agentId": "a_organizer",
+        "sessionId": "s_organizer",
+        "expectedAgentId": "a_organizer",
     }
 
 
@@ -1404,7 +1404,7 @@ def test_steer_timeout_defers_to_exact_completed_durable_receipt(
                 result={
                     "accepted": True,
                     "delivery": "steered",
-                    **({"sessionId": "s_osprey"} if include_result_session else {}),
+                    **({"sessionId": "s_organizer"} if include_result_session else {}),
                 },
             )
             receipt["commandId"] = "cmd_steer_1"
@@ -1416,7 +1416,7 @@ def test_steer_timeout_defers_to_exact_completed_durable_receipt(
         return _Reader()
 
     async def member_for_agent(_name):
-        return type("Member", (), {"agent_id": "a_osprey"})()
+        return type("Member", (), {"agent_id": "a_organizer"})()
 
     monkeypatch.setattr(backend, "_session_reader", session_reader)
     monkeypatch.setattr(backend, "_member_for_agent", member_for_agent)
@@ -1424,7 +1424,7 @@ def test_steer_timeout_defers_to_exact_completed_durable_receipt(
     result = _run(
         backend.steer(
             NexusSteerArgs(
-                name="osprey", agentId="a_osprey", sessionId="s_osprey",
+                name="organizer", agentId="a_organizer", sessionId="s_organizer",
                 message="redirect now",
                 clientMessageId="redirect-timeout",
             ),
@@ -1434,7 +1434,7 @@ def test_steer_timeout_defers_to_exact_completed_durable_receipt(
 
     assert result.model_dump() == {
         "accepted": True,
-        "sessionId": "s_osprey",
+        "sessionId": "s_organizer",
         "delivery": "durable_receipt",
         "turnId": None,
     }
@@ -1468,14 +1468,14 @@ def test_steer_post_attempt_error_requires_durable_inspection(monkeypatch):
         return _Reader()
 
     async def member_for_agent(_name):
-        return type("Member", (), {"agent_id": "a_osprey"})()
+        return type("Member", (), {"agent_id": "a_organizer"})()
 
     monkeypatch.setattr(backend, "_session_reader", session_reader)
     monkeypatch.setattr(backend, "_member_for_agent", member_for_agent)
 
     result = _run(
             backend.steer(
-                NexusSteerArgs(name="osprey", agentId="a_osprey", sessionId="s_osprey", message="redirect now"),
+                NexusSteerArgs(name="organizer", agentId="a_organizer", sessionId="s_organizer", message="redirect now"),
                 object(),
             )
         )
@@ -1483,7 +1483,7 @@ def test_steer_post_attempt_error_requires_durable_inspection(monkeypatch):
 
 
 def test_interrupt_requires_ack_and_completed_receipt_with_one_frame(monkeypatch):
-    # LP11 (Prism m_50144b46 / Bravo m_f4fe3621): one visible Stop -> EXACTLY one
+    # LP11 (Maintainer m_50144b46 / Reviewer m_f4fe3621): one visible Stop -> EXACTLY one
     # interrupt frame with clientMessageId -> ack + completed caller-bound
     # command.receipt, in either arrival order. Here the receipt lands before
     # the ack (the durable projection and route completion race).
@@ -1505,7 +1505,7 @@ def test_interrupt_requires_ack_and_completed_receipt_with_one_frame(monkeypatch
                 return None
             return {
                 "t": "interrupt.ack",
-                "sessionId": "s_osprey",
+                "sessionId": "s_organizer",
                 "clientMessageId": client_message_id,
                 "interrupted": True,
             }
@@ -1522,7 +1522,7 @@ def test_interrupt_requires_ack_and_completed_receipt_with_one_frame(monkeypatch
         return _Reader()
 
     async def member_for_agent(_name):
-        return type("Member", (), {"agent_id": "a_osprey"})()
+        return type("Member", (), {"agent_id": "a_organizer"})()
 
     monkeypatch.setattr(backend, "_session_reader", session_reader)
     monkeypatch.setattr(backend, "_member_for_agent", member_for_agent)
@@ -1530,8 +1530,8 @@ def test_interrupt_requires_ack_and_completed_receipt_with_one_frame(monkeypatch
     result = _run(
         backend.interrupt(
             NexusInterruptArgs(
-                name="osprey", agentId="a_osprey",
-                sessionId="s_osprey",
+                name="organizer", agentId="a_organizer",
+                sessionId="s_organizer",
                 clientMessageId="int-stable",
             ),
             object(),
@@ -1540,14 +1540,14 @@ def test_interrupt_requires_ack_and_completed_receipt_with_one_frame(monkeypatch
 
     assert result.model_dump() == {
         "interrupted": True,
-        "sessionId": "s_osprey",
+        "sessionId": "s_organizer",
         "commandId": "cmd_9",
         "state": "completed",
     }
     assert sent["frames"] == 1
     assert sent["clientMessageId"] == "int-stable"
-    assert sent["agentId"] == "a_osprey"
-    assert sent["sessionId"] == "s_osprey"
+    assert sent["agentId"] == "a_organizer"
+    assert sent["sessionId"] == "s_organizer"
 
 
 def test_interrupt_waits_until_completed_receipt_is_available(monkeypatch):
@@ -1565,7 +1565,7 @@ def test_interrupt_waits_until_completed_receipt_is_available(monkeypatch):
         def interrupt_result(self, client_message_id):
             return {
                 "t": "interrupt.ack",
-                "sessionId": "s_osprey",
+                "sessionId": "s_organizer",
                 "clientMessageId": client_message_id,
                 "interrupted": True,
             }
@@ -1587,13 +1587,13 @@ def test_interrupt_waits_until_completed_receipt_is_available(monkeypatch):
         return holder["reader"]
 
     async def member_for_agent(_name):
-        return type("Member", (), {"agent_id": "a_osprey"})()
+        return type("Member", (), {"agent_id": "a_organizer"})()
 
     monkeypatch.setattr(backend, "_session_reader", session_reader)
     monkeypatch.setattr(backend, "_member_for_agent", member_for_agent)
 
     result = _run(
-        backend.interrupt(NexusInterruptArgs(name="osprey", agentId="a_osprey", sessionId="s_osprey"), object())
+        backend.interrupt(NexusInterruptArgs(name="organizer", agentId="a_organizer", sessionId="s_organizer"), object())
     )
 
     assert result.state == "completed"
@@ -1624,13 +1624,13 @@ def test_interrupt_err_raises_typed(monkeypatch):
         return _Reader()
 
     async def member_for_agent(_name):
-        return type("Member", (), {"agent_id": "a_osprey"})()
+        return type("Member", (), {"agent_id": "a_organizer"})()
 
     monkeypatch.setattr(backend, "_session_reader", session_reader)
     monkeypatch.setattr(backend, "_member_for_agent", member_for_agent)
 
     with pytest.raises(backend_module.PluginCommandError) as excinfo:
-        _run(backend.interrupt(NexusInterruptArgs(name="osprey", agentId="a_osprey", sessionId="s_osprey"), object()))
+        _run(backend.interrupt(NexusInterruptArgs(name="organizer", agentId="a_organizer", sessionId="s_organizer"), object()))
     assert excinfo.value.kind == "unsupported"
     assert "no active turn" in str(excinfo.value)
 
@@ -1644,9 +1644,9 @@ def test_interrupt_wakes_immediately_on_ack_and_receipt(monkeypatch):
     reader = ObserveReader(
         "http://localhost:19999",
         {},
-        "osprey",
-        expected_agent_id="a_osprey",
-        expected_session_id="s_osprey",
+        "organizer",
+        expected_agent_id="a_organizer",
+        expected_session_id="s_organizer",
     )
     poll_counts = {"ack": 0, "receipt": 0}
     real_interrupt_result = reader.interrupt_result
@@ -1669,7 +1669,7 @@ def test_interrupt_wakes_immediately_on_ack_and_receipt(monkeypatch):
         return reader
 
     async def member_for_agent(_name):
-        return type("Member", (), {"agent_id": "a_osprey"})()
+        return type("Member", (), {"agent_id": "a_organizer"})()
 
     monkeypatch.setattr(backend, "_session_reader", session_reader)
     monkeypatch.setattr(backend, "_member_for_agent", member_for_agent)
@@ -1682,7 +1682,7 @@ def test_interrupt_wakes_immediately_on_ack_and_receipt(monkeypatch):
                 json.dumps(
                     {
                         "t": "interrupt.ack",
-                        "sessionId": "s_osprey",
+                        "sessionId": "s_organizer",
                         "clientMessageId": "int-fast-1",
                         "interrupted": True,
                     }
@@ -1697,9 +1697,9 @@ def test_interrupt_wakes_immediately_on_ack_and_receipt(monkeypatch):
             result = await asyncio.wait_for(
                 backend.interrupt(
                     NexusInterruptArgs(
-                        name="osprey",
-                        agentId="a_osprey",
-                        sessionId="s_osprey",
+                        name="organizer",
+                        agentId="a_organizer",
+                        sessionId="s_organizer",
                         clientMessageId="int-fast-1",
                     ),
                     object(),
@@ -1715,7 +1715,7 @@ def test_interrupt_wakes_immediately_on_ack_and_receipt(monkeypatch):
     assert poll_counts["receipt"] <= 3
     assert result.model_dump() == {
         "interrupted": True,
-        "sessionId": "s_osprey",
+        "sessionId": "s_organizer",
         "commandId": "cmd_fast",
         "state": "completed",
     }
@@ -1728,9 +1728,9 @@ def test_interrupt_local_session_still_rejects_ack_without_receipt(monkeypatch):
     reader = ObserveReader(
         "http://localhost:19999",
         {},
-        "osprey",
-        expected_agent_id="a_osprey",
-        expected_session_id="s_osprey",
+        "organizer",
+        expected_agent_id="a_organizer",
+        expected_session_id="s_organizer",
     )
 
     async def session_reader(
@@ -1739,7 +1739,7 @@ def test_interrupt_local_session_still_rejects_ack_without_receipt(monkeypatch):
         return reader
 
     async def member_for_agent(_name):
-        return type("Member", (), {"agent_id": "a_osprey"})()
+        return type("Member", (), {"agent_id": "a_organizer"})()
 
     monkeypatch.setattr(backend, "_session_reader", session_reader)
     monkeypatch.setattr(backend, "_member_for_agent", member_for_agent)
@@ -1751,7 +1751,7 @@ def test_interrupt_local_session_still_rejects_ack_without_receipt(monkeypatch):
                 json.dumps(
                     {
                         "t": "interrupt.ack",
-                        "sessionId": "s_osprey",
+                        "sessionId": "s_organizer",
                         "clientMessageId": "int-ack-only",
                         "interrupted": True,
                     }
@@ -1763,9 +1763,9 @@ def test_interrupt_local_session_still_rejects_ack_without_receipt(monkeypatch):
             with pytest.raises(backend_module.PluginCommandError, match="did not confirm"):
                 await backend.interrupt(
                     NexusInterruptArgs(
-                        name="osprey",
-                        agentId="a_osprey",
-                        sessionId="s_osprey",
+                        name="organizer",
+                        agentId="a_organizer",
+                        sessionId="s_organizer",
                         clientMessageId="int-ack-only",
                     ),
                     object(),
@@ -1790,7 +1790,7 @@ def test_queue_mutation_waits_for_correlated_durable_ack(monkeypatch):
                 "action": "edit",
                 "clientMutationId": client_mutation_id,
                 "commandId": "cmd_1",
-                "sessionId": "s_osprey",
+                "sessionId": "s_organizer",
                 "state": "queued",
                 "steerCapability": "native_steer",
                 "revision": 3,
@@ -1807,8 +1807,8 @@ def test_queue_mutation_waits_for_correlated_durable_ack(monkeypatch):
     result = _run(
         backend.queue_mutate(
             NexusQueueMutationArgs(
-                name="osprey", agentId="a_osprey",
-                sessionId="s_osprey",
+                name="organizer", agentId="a_organizer",
+                sessionId="s_organizer",
                 action="edit",
                 clientMutationId="mutation-stable",
                 commandId="cmd_1",
@@ -1822,7 +1822,7 @@ def test_queue_mutation_waits_for_correlated_durable_ack(monkeypatch):
     assert result.model_dump() == {
         "clientMutationId": "mutation-stable",
         "commandId": "cmd_1",
-        "sessionId": "s_osprey",
+        "sessionId": "s_organizer",
         "state": "queued",
         "steerCapability": "native_steer",
         "revision": 3,
@@ -1831,13 +1831,13 @@ def test_queue_mutation_waits_for_correlated_durable_ack(monkeypatch):
     assert sent == {
         "action": "edit",
         "client_mutation_id": "mutation-stable",
-        "agent_id": "a_osprey",
+        "agent_id": "a_organizer",
         "command_id": "cmd_1",
         "expected_revision": 2,
         "text": "revised",
         "command_ids": [],
         "expected_revisions": [],
-        "sessionId": "s_osprey",
+        "sessionId": "s_organizer",
     }
 
 
@@ -1852,14 +1852,14 @@ def test_queue_snapshot_reads_current_daemon_truth_for_stable_agent(monkeypatch,
 
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/api/conversation/prompt"
-        assert request.url.params.get("name") == "osprey"
-        assert request.url.params.get("agentId") == "a_osprey"
+        assert request.url.params.get("name") == "organizer"
+        assert request.url.params.get("agentId") == "a_organizer"
         assert request.url.params.get("expectedSessionId") == "s_previous"
         assert request.url.params.get("clientMessageId") == original_id
         return httpx.Response(
             200,
             json={
-                "target": "osprey",
+                "target": "organizer",
                 "sessionId": "s_previous",
                 "turnActive": False,
                 "steerCapability": "native_steer",
@@ -1873,7 +1873,7 @@ def test_queue_snapshot_reads_current_daemon_truth_for_stable_agent(monkeypatch,
     result = _run(
         backend.queue_snapshot(
             NexusObserveArgs(
-                name="osprey", agentId="a_osprey", sessionId="s_previous",
+                name="organizer", agentId="a_organizer", sessionId="s_previous",
                 **({"clientMessageId": original_id} if original_id else {}),
             ),
             object(),
@@ -1881,7 +1881,7 @@ def test_queue_snapshot_reads_current_daemon_truth_for_stable_agent(monkeypatch,
     )
 
     assert result.model_dump() == {
-        "target": "osprey",
+        "target": "organizer",
         "sessionId": "s_previous",
         "sourceGeneration": backend._session_source_generation,
         "turnActive": False,
@@ -1897,7 +1897,7 @@ def test_queue_read_checks_actual_httpx_scope_after_client_construction(monkeypa
     requests = []
     def handler(request):
         requests.append(request)
-        return httpx.Response(200, json={"target":"osprey", "sessionId":"s_osprey", "commands":[]})
+        return httpx.Response(200, json={"target":"organizer", "sessionId":"s_organizer", "commands":[]})
     async def swapped_client():
         # Ambient configuration can already be A again while the constructed client is B.
         return httpx.AsyncClient(
@@ -1907,7 +1907,7 @@ def test_queue_read_checks_actual_httpx_scope_after_client_construction(monkeypa
         ), "http://localhost:19999"
     monkeypatch.setattr(backend, "_client", swapped_client)
     with pytest.raises(Exception, match="scope"):
-        _run(backend.queue_snapshot(NexusObserveArgs(name="osprey",agentId="a_osprey",sessionId="s_osprey",gateway="http://localhost:19999"), object()))
+        _run(backend.queue_snapshot(NexusObserveArgs(name="organizer",agentId="a_organizer",sessionId="s_organizer",gateway="http://localhost:19999"), object()))
     assert requests == []
 
 
@@ -1934,7 +1934,7 @@ def test_observe_tail_preserves_existing_authenticated_reader(monkeypatch, cooki
     monkeypatch.setattr(backend, "_nexus", portable)
 
     async def scenario():
-        original = await backend._session_reader("osprey", "s_osprey", "a_osprey")
+        original = await backend._session_reader("organizer", "s_organizer", "a_organizer")
         original._events.append({
             "id": "current-output", "role": "agent", "when": 1,
             "text": "new output after the durable checkpoint",
@@ -1942,16 +1942,16 @@ def test_observe_tail_preserves_existing_authenticated_reader(monkeypatch, cooki
         original.live = True
         result = await backend.observe_tail(
             NexusObserveArgs(
-                name="osprey", agentId="a_osprey", sessionId="s_osprey",
+                name="organizer", agentId="a_organizer", sessionId="s_organizer",
                 **({"expectedGatewayUrl": "http://localhost:19999"} if selector_present else {}),
             ),
             SimpleNamespace(emit=lambda *_args: None),
         )
-        assert registry.lookup("http://localhost:19999", "a_osprey", "s_osprey") is original
+        assert registry.lookup("http://localhost:19999", "a_organizer", "s_organizer") is original
         assert not original._stop.is_set()
         assert [row.text for row in result.events] == ["new output after the durable checkpoint"]
         assert result.live is True
-        assert await backend._session_reader("osprey", "s_osprey", "a_osprey") is original
+        assert await backend._session_reader("organizer", "s_organizer", "a_organizer") is original
 
     try:
         _run(scenario())
@@ -1985,8 +1985,8 @@ def test_review_visible_idle_observe_tail_is_not_evicted_by_another_lane(monkeyp
             )
 
         # The mounted renderer's production bootstrap/poll entry point.
-        await tail("osprey")
-        reader = registry.lookup(url, "a_osprey", "s_osprey")
+        await tail("organizer")
+        reader = registry.lookup(url, "a_organizer", "s_organizer")
         assert reader is not None
         reader.live = True
         assert not reader.turn_active
@@ -1998,9 +1998,9 @@ def test_review_visible_idle_observe_tail_is_not_evicted_by_another_lane(monkeyp
             await tail("aesop")
         except PluginCommandError:
             pass  # Backpressure can refuse the new lane, not silently stop the first.
-        assert registry.lookup(url, "a_osprey", "s_osprey") is reader
+        assert registry.lookup(url, "a_organizer", "s_organizer") is reader
         assert not reader._stop.is_set()
-        assert [row.text for row in (await tail("osprey")).events] == ["keep this live tail"]
+        assert [row.text for row in (await tail("organizer")).events] == ["keep this live tail"]
 
     try:
         _run(scenario())
@@ -2054,14 +2054,14 @@ def test_observe_tail_accepts_numeric_stream_event_ids(monkeypatch):
 
     result = _run(
         backend.observe_tail(
-            NexusObserveArgs(name="osprey", agentId="a_osprey", sessionId="s_osprey"),
+            NexusObserveArgs(name="organizer", agentId="a_organizer", sessionId="s_organizer"),
             app_handle=object(),
         )
     )
 
     assert result.events[0].stream_event_id == 191
     assert result.model_dump()["events"][0]["streamEventId"] == 191
-    assert captured == {"sessionId": "s_osprey", "agentId": "a_osprey"}
+    assert captured == {"sessionId": "s_organizer", "agentId": "a_organizer"}
 
 
 def test_observe_stop_propagates_exact_gateway_agent_and_session(monkeypatch):
@@ -2098,14 +2098,14 @@ def test_observe_stop_propagates_exact_gateway_agent_and_session(monkeypatch):
 
 def test_observe_stop_name_only_does_not_stop_exact_bound_replacement_reader(monkeypatch):
     backend = _backend(monkeypatch)
-    replacement = ObserveReader("http://g", {}, "harbor", expected_session_id="s_harbor_new", expected_agent_id="a_harbor_new")
+    replacement = ObserveReader("http://g", {}, "integrator", expected_session_id="s_integrator_new", expected_agent_id="a_integrator_new")
     stopped = []
     replacement.stop = lambda: stopped.append("stopped")
     key = backend._observers._key_for_reader(replacement)
     backend._observers._readers[key] = replacement
 
     # Bare name-only observe_stop must not match an exact-bound reader.
-    _run(backend.observe_stop(NexusObserveArgs(name="harbor"), object()))
+    _run(backend.observe_stop(NexusObserveArgs(name="integrator"), object()))
     assert stopped == []
     assert key in backend._observers._readers
 
@@ -2113,9 +2113,9 @@ def test_observe_stop_name_only_does_not_stop_exact_bound_replacement_reader(mon
     _run(
         backend.observe_stop(
             NexusObserveArgs(
-                name="harbor",
-                agentId="a_harbor",
-                sessionId="s_harbor",
+                name="integrator",
+                agentId="a_integrator",
+                sessionId="s_integrator",
                 gateway="http://g",
             ),
             object(),
@@ -2234,7 +2234,7 @@ def test_command_sends_envelope_and_returns_on_done(monkeypatch):
     result = _run(
         backend.command(
             NexusCommandArgs(
-                name="osprey", agentId="a_osprey", sessionId="s_osprey",
+                name="organizer", agentId="a_organizer", sessionId="s_organizer",
                 command="model",
                 args={"model": "opus-4-8"},
                 clientCommandId="cc_test",
@@ -2263,7 +2263,7 @@ def test_command_maps_err_frames_to_plugin_errors(monkeypatch):
     try:
         _run(
             backend.command(
-                NexusCommandArgs(name="osprey", agentId="a_osprey", sessionId="s_osprey", command="warp"), object()
+                NexusCommandArgs(name="organizer", agentId="a_organizer", sessionId="s_organizer", command="warp"), object()
             )
         )
     except backend_module.PluginCommandError as err:
@@ -2276,7 +2276,7 @@ def test_compact_rides_the_command_envelope(monkeypatch):
     reader = _CommandReader(result={"t": "command.done", "ok": True})
     backend = _command_backend(monkeypatch, reader)
 
-    result = _run(backend.compact(NexusCompactArgs(name="osprey", agentId="a_osprey", sessionId="s_osprey"), object()))
+    result = _run(backend.compact(NexusCompactArgs(name="organizer", agentId="a_organizer", sessionId="s_organizer"), object()))
 
     assert result.model_dump()["ok"] is True
     assert len(reader.sent) == 1
@@ -2295,11 +2295,11 @@ def test_send_now_rides_the_command_envelope_for_the_exact_session(monkeypatch):
 
     monkeypatch.setattr(backend, "_session_reader", session_reader)
     result = _run(backend.send_now(NexusSendNowArgs(
-        name="osprey", agentId="a_osprey", sessionId="s_osprey",
+        name="organizer", agentId="a_organizer", sessionId="s_organizer",
         expectedGatewayUrl="http://localhost:19999"), object()))
 
     assert result.model_dump()["ok"] is True
-    assert opened == [("osprey", "s_osprey", "a_osprey", {"expected_gateway_url": "http://localhost:19999"})]
+    assert opened == [("organizer", "s_organizer", "a_organizer", {"expected_gateway_url": "http://localhost:19999"})]
     assert len(reader.sent) == 1
     assert reader.sent[0]["command"] == "send_now"
     assert reader.sent[0]["args"] is None
@@ -2310,7 +2310,7 @@ def test_send_now_surfaces_a_gateway_refusal(monkeypatch):
                                     "code": "unknown_command"})
     backend = _command_backend(monkeypatch, reader)
     with pytest.raises(backend_module.PluginCommandError, match="send_now"):
-        _run(backend.send_now(NexusSendNowArgs(name="osprey", agentId="a_osprey", sessionId="s_osprey"), object()))
+        _run(backend.send_now(NexusSendNowArgs(name="organizer", agentId="a_organizer", sessionId="s_organizer"), object()))
 
 
 @pytest.mark.parametrize(("second_selector", "frame_count", "close_first"), [
@@ -2360,7 +2360,7 @@ def test_send_now_concurrent_seats_share_only_the_same_lane(monkeypatch, second_
 
         monkeypatch.setattr(backend, "_session_reader", session_reader)
         selectors = {
-            "name": "osprey", "agentId": "a_osprey", "sessionId": "s_osprey",
+            "name": "organizer", "agentId": "a_organizer", "sessionId": "s_organizer",
             "expectedGatewayUrl": "http://localhost:19999",
         }
         first = asyncio.create_task(backend.send_now(NexusSendNowArgs(**selectors), object()))
@@ -2421,9 +2421,9 @@ def test_send_now_joins_after_slow_reader_acquisition(monkeypatch, second_gatewa
 
         monkeypatch.setattr(reader, "send_command", record_frame)
         monkeypatch.setattr(backend, "_session_reader", session_reader)
-        lane = {"agentId": "a_osprey", "sessionId": "s_osprey"}
+        lane = {"agentId": "a_organizer", "sessionId": "s_organizer"}
         first = asyncio.create_task(backend.send_now(NexusSendNowArgs(
-            name="osprey", expectedGatewayUrl=reader.gateway, **lane,
+            name="organizer", expectedGatewayUrl=reader.gateway, **lane,
         ), object()))
         await asyncio.wait_for(frame_sent.wait(), 1)
         second = asyncio.create_task(backend.send_now(NexusSendNowArgs(
@@ -2462,7 +2462,7 @@ def test_send_now_does_not_share_a_receipt_after_operator_replacement(monkeypatc
 
         monkeypatch.setattr(reader_a, "send_command", send_a)
         monkeypatch.setattr(backend, "_session_reader", exact_authenticated_reader)
-        args = NexusSendNowArgs(name="osprey", agentId="a_osprey", sessionId="s_osprey",
+        args = NexusSendNowArgs(name="organizer", agentId="a_organizer", sessionId="s_organizer",
                                expectedGatewayUrl="http://localhost:19999")
         first = asyncio.create_task(backend.send_now(args, object()))
         await asyncio.wait_for(sent.wait(), 1)
@@ -2495,7 +2495,7 @@ def test_send_now_retired_before_reader_acquisition_does_not_dispatch(monkeypatc
             return reader_b
 
         monkeypatch.setattr(backend, "_session_reader", exact_authenticated_reader)
-        args = NexusSendNowArgs(name="osprey", agentId="a_osprey", sessionId="s_osprey",
+        args = NexusSendNowArgs(name="organizer", agentId="a_organizer", sessionId="s_organizer",
                                **({"expectedGatewayUrl": gateway} if gateway else {}))
         request_a = asyncio.create_task(backend.send_now(args, object()))
         await asyncio.wait_for(acquiring.wait(), 1)
@@ -2528,8 +2528,8 @@ def test_send_now_no_old_completion_in_replacement_view(monkeypatch, ok):
 
         monkeypatch.setattr(reader, "send_command", on_send)
         monkeypatch.setattr(backend, "_session_reader", exact_reader)
-        lane = {"agentId": "a_osprey", "sessionId": "s_osprey", "expectedGatewayUrl": reader.gateway}
-        first = asyncio.create_task(backend.send_now(NexusSendNowArgs(name="osprey", **lane), object()))
+        lane = {"agentId": "a_organizer", "sessionId": "s_organizer", "expectedGatewayUrl": reader.gateway}
+        first = asyncio.create_task(backend.send_now(NexusSendNowArgs(name="organizer", **lane), object()))
         await asyncio.wait_for(sent.wait(), 1)
         second = asyncio.create_task(backend.send_now(NexusSendNowArgs(name="second-seat", **lane), object()))
         await asyncio.wait_for(joining.wait(), 1)
@@ -2548,7 +2548,7 @@ def test_send_now_no_old_completion_in_replacement_view(monkeypatch, ok):
 def test_commands_returns_the_session_catalog(monkeypatch):
     catalog = {
         "t": "commands.catalog",
-        "target": "osprey",
+        "target": "organizer",
         "harness": "claude",
         "catalogVersion": "v1",
         "commands": [
@@ -2567,7 +2567,7 @@ def test_commands_returns_the_session_catalog(monkeypatch):
     reader = _CommandReader(catalog=catalog)
     backend = _command_backend(monkeypatch, reader)
 
-    result = _run(backend.commands(NexusObserveArgs(name="osprey"), object()))
+    result = _run(backend.commands(NexusObserveArgs(name="organizer"), object()))
 
     dumped = result.model_dump()
     assert dumped["harness"] == "claude"
@@ -2586,7 +2586,7 @@ def test_observe_reader_captures_command_frames_off_the_row_pipeline():
     reader._pending_command_ids = {"cc_1", "cc_2"}
 
     reader._consume_message(json.dumps({
-        "t": "commands.catalog", "target": "osprey", "harness": "claude",
+        "t": "commands.catalog", "target": "organizer", "harness": "claude",
         "catalogVersion": "v1", "commands": [],
     }))
     reader._consume_message(json.dumps({
@@ -2635,7 +2635,7 @@ def test_compact_outlasts_gateway_120s_timeout_while_ordinary_commands_keep_15s(
     # via non-blocking compact_status polls (125s budget).
     compact_reader = _TimedReader(acked=True)
     backend = _command_backend(monkeypatch, compact_reader)
-    compact_args = NexusCompactArgs(name="osprey", agentId="a_osprey", sessionId="s_osprey")
+    compact_args = NexusCompactArgs(name="organizer", agentId="a_organizer", sessionId="s_organizer")
     submit = _run(backend.compact(compact_args, object()))
     assert submit.ok is True
     assert submit.status == "pending"
@@ -2643,7 +2643,7 @@ def test_compact_outlasts_gateway_120s_timeout_while_ordinary_commands_keep_15s(
     assert submit.client_command_id
 
     poll_args = NexusCompactStatusArgs(
-        name="osprey", agentId="a_osprey", sessionId="s_osprey", clientCommandId=submit.client_command_id
+        name="organizer", agentId="a_organizer", sessionId="s_organizer", clientCommandId=submit.client_command_id
     )
     clock[0] = 1120.0  # 120s elapsed: still pending
     mid = _run(backend.compact_status(poll_args, object()))
@@ -2662,7 +2662,7 @@ def test_compact_outlasts_gateway_120s_timeout_while_ordinary_commands_keep_15s(
     with pytest.raises(backend_module.PluginCommandError) as err_info:
         _run(
             backend.command(
-                NexusCommandArgs(name="osprey", agentId="a_osprey", sessionId="s_osprey", command="model"),
+                NexusCommandArgs(name="organizer", agentId="a_organizer", sessionId="s_organizer", command="model"),
                 object(),
             )
         )
@@ -2676,10 +2676,10 @@ def test_compact_timeout_error_does_not_claim_gateway_predates_commands(monkeypa
 
     reader = _CommandReader(result=None)
     backend = _command_backend(monkeypatch, reader)
-    submit = _run(backend.compact(NexusCompactArgs(name="osprey", agentId="a_osprey", sessionId="s_osprey"), object()))
+    submit = _run(backend.compact(NexusCompactArgs(name="organizer", agentId="a_organizer", sessionId="s_organizer"), object()))
     assert submit.status == "pending"
     poll_args = NexusCompactStatusArgs(
-        name="osprey", agentId="a_osprey", sessionId="s_osprey", clientCommandId=submit.client_command_id
+        name="organizer", agentId="a_organizer", sessionId="s_organizer", clientCommandId=submit.client_command_id
     )
     assert _run(backend.compact_status(poll_args, object())).status == "pending"
 
@@ -2706,7 +2706,7 @@ def test_compact_late_scheduling_anchors_budget_to_actual_ws_dispatch_and_checks
     offline_reader._command_dispatched_at = {}
     backend = _command_backend(monkeypatch, offline_reader)
     with pytest.raises(backend_module.PluginCommandError, match="not writable"):
-        _run(backend.compact(NexusCompactArgs(name="osprey", agentId="a_osprey", sessionId="s_osprey"), object()))
+        _run(backend.compact(NexusCompactArgs(name="organizer", agentId="a_organizer", sessionId="s_organizer"), object()))
     assert offline_reader._pending_command_ids == set()
 
     # 2. Anchors the 125s Gateway window to actual WS dispatch, not invoke/queue time.
@@ -2730,10 +2730,10 @@ def test_compact_late_scheduling_anchors_budget_to_actual_ws_dispatch_and_checks
 
     ws_reader = _WsDispatchReader()
     backend = _command_backend(monkeypatch, ws_reader)
-    submit = _run(backend.compact(NexusCompactArgs(name="osprey", agentId="a_osprey", sessionId="s_osprey"), object()))
+    submit = _run(backend.compact(NexusCompactArgs(name="organizer", agentId="a_organizer", sessionId="s_organizer"), object()))
     cid = submit.client_command_id
     poll_args = NexusCompactStatusArgs(
-        name="osprey", agentId="a_osprey", sessionId="s_osprey", clientCommandId=cid
+        name="organizer", agentId="a_organizer", sessionId="s_organizer", clientCommandId=cid
     )
 
     # Delayed 10s before actual WS send: timer has not started yet.
@@ -2753,11 +2753,11 @@ def test_compact_late_scheduling_anchors_budget_to_actual_ws_dispatch_and_checks
 
     # If Gateway still never answers by dispatched_at + 125s, clears pending & times out.
     clock[0] = 2000.0
-    submit2 = _run(backend.compact(NexusCompactArgs(name="osprey", agentId="a_osprey", sessionId="s_osprey"), object()))
+    submit2 = _run(backend.compact(NexusCompactArgs(name="organizer", agentId="a_organizer", sessionId="s_organizer"), object()))
     cid2 = submit2.client_command_id
     dispatched_at[cid2] = 2005.0
     clock[0] = 2129.0  # 124s after dispatch -> still pending
-    poll2 = NexusCompactStatusArgs(name="osprey", agentId="a_osprey", sessionId="s_osprey", clientCommandId=cid2)
+    poll2 = NexusCompactStatusArgs(name="organizer", agentId="a_organizer", sessionId="s_organizer", clientCommandId=cid2)
     assert _run(backend.compact_status(poll2, object())).status == "pending"
     clock[0] = 2130.0  # 125s after dispatch -> unconfirmed lost reply (never a clean rejection)
     timed_out2 = _run(backend.compact_status(poll2, object()))
@@ -2781,7 +2781,7 @@ def test_compact_surfaces_verbatim_daemon_error_from_command_done_and_negative_a
     )
     backend = _command_backend(monkeypatch, reader)
     with pytest.raises(backend_module.PluginCommandError) as err_info:
-        _run(backend.compact(NexusCompactArgs(name="osprey", agentId="a_osprey", sessionId="s_osprey"), object()))
+        _run(backend.compact(NexusCompactArgs(name="organizer", agentId="a_organizer", sessionId="s_organizer"), object()))
     assert daemon_error in str(err_info.value)
 
     observe_reader = _bare_observe_reader()
@@ -2965,9 +2965,9 @@ def test_compact_pre_dispatch_cancel_and_reconnect_zero_late_writes(monkeypatch)
     reader = ObserveReader(
         "http://localhost:19999",
         {},
-        "osprey",
-        expected_agent_id="a_osprey",
-        expected_session_id="s_osprey",
+        "organizer",
+        expected_agent_id="a_organizer",
+        expected_session_id="s_organizer",
     )
     backend = _command_backend(monkeypatch, reader)
 
@@ -2983,7 +2983,7 @@ def test_compact_pre_dispatch_cancel_and_reconnect_zero_late_writes(monkeypatch)
         sender1 = asyncio.create_task(reader._send_inputs(_Ws(), require_binding=True))
 
         submit1 = await backend.compact(
-            NexusCompactArgs(name="osprey", agentId="a_osprey", sessionId="s_osprey"),
+            NexusCompactArgs(name="organizer", agentId="a_organizer", sessionId="s_organizer"),
             object(),
         )
         cid1 = submit1.client_command_id
@@ -2997,7 +2997,7 @@ def test_compact_pre_dispatch_cancel_and_reconnect_zero_late_writes(monkeypatch)
         await asyncio.gather(sender1, return_exceptions=True)
         pre_cancel_res = await backend.compact_status(
             NexusCompactStatusArgs(
-                name="osprey", agentId="a_osprey", sessionId="s_osprey", clientCommandId=cid1
+                name="organizer", agentId="a_organizer", sessionId="s_organizer", clientCommandId=cid1
             ),
             object(),
         )
@@ -3012,11 +3012,11 @@ def test_compact_pre_dispatch_cancel_and_reconnect_zero_late_writes(monkeypatch)
         reader._requeue_pending_inputs()
         reader.live = True
         reader._consume_message(
-            json.dumps({"t": "session.bound", "agentId": "a_osprey", "sessionId": "s_osprey"})
+            json.dumps({"t": "session.bound", "agentId": "a_organizer", "sessionId": "s_organizer"})
         )
         reader._ws_binding_ready.set()
         submit2 = await backend.compact(
-            NexusCompactArgs(name="osprey", agentId="a_osprey", sessionId="s_osprey"),
+            NexusCompactArgs(name="organizer", agentId="a_organizer", sessionId="s_organizer"),
             object(),
         )
         cid2 = submit2.client_command_id
@@ -3033,9 +3033,9 @@ def test_compact_attempted_write_lost_reply_returns_uncertain_with_original_corr
     reader = ObserveReader(
         "http://localhost:19999",
         {},
-        "osprey",
-        expected_agent_id="a_osprey",
-        expected_session_id="s_osprey",
+        "organizer",
+        expected_agent_id="a_organizer",
+        expected_session_id="s_organizer",
     )
     backend = _command_backend(monkeypatch, reader)
 
@@ -3046,7 +3046,7 @@ def test_compact_attempted_write_lost_reply_returns_uncertain_with_original_corr
 
         reader.live = True
         submit = await backend.compact(
-            NexusCompactArgs(name="osprey", agentId="a_osprey", sessionId="s_osprey"),
+            NexusCompactArgs(name="organizer", agentId="a_organizer", sessionId="s_organizer"),
             object(),
         )
         cid = submit.client_command_id
@@ -3057,7 +3057,7 @@ def test_compact_attempted_write_lost_reply_returns_uncertain_with_original_corr
         reader.live = False
         res = await backend.compact_status(
             NexusCompactStatusArgs(
-                name="osprey", agentId="a_osprey", sessionId="s_osprey", clientCommandId=cid
+                name="organizer", agentId="a_organizer", sessionId="s_organizer", clientCommandId=cid
             ),
             object(),
         )
@@ -3079,9 +3079,9 @@ def test_compact_abandoned_ui_poll_backend_bounded_cleanup_and_weakref_release(m
     reader = ObserveReader(
         "http://localhost:19999",
         {},
-        "osprey",
-        expected_agent_id="a_osprey",
-        expected_session_id="s_osprey",
+        "organizer",
+        expected_agent_id="a_organizer",
+        expected_session_id="s_organizer",
     )
     reader.live = True
     holder["reader"] = reader
@@ -3102,7 +3102,7 @@ def test_compact_abandoned_ui_poll_backend_bounded_cleanup_and_weakref_release(m
 
     async def exercise():
         submit = await backend.compact(
-            NexusCompactArgs(name="osprey", agentId="a_osprey", sessionId="s_osprey"),
+            NexusCompactArgs(name="organizer", agentId="a_organizer", sessionId="s_organizer"),
             object(),
         )
         cid = submit.client_command_id
@@ -3117,7 +3117,7 @@ def test_compact_abandoned_ui_poll_backend_bounded_cleanup_and_weakref_release(m
 
         # Also prove _compact_pending does NOT pin ObserveReader even before expiry.
         submit2 = await backend.compact(
-            NexusCompactArgs(name="osprey", agentId="a_osprey", sessionId="s_osprey"),
+            NexusCompactArgs(name="organizer", agentId="a_organizer", sessionId="s_organizer"),
             object(),
         )
         assert submit2.client_command_id in backend._compact_pending
@@ -3148,9 +3148,9 @@ def test_compact_status_post_await_session_generation_check_rejects_prior_result
         poll_task = asyncio.create_task(
             backend.compact_status(
                 NexusCompactStatusArgs(
-                    name="osprey",
-                    agentId="a_osprey",
-                    sessionId="s_osprey",
+                    name="organizer",
+                    agentId="a_organizer",
+                    sessionId="s_organizer",
                     clientCommandId="prior-cid",
                 ),
                 object(),
@@ -3170,8 +3170,8 @@ def test_compact_status_post_await_session_generation_check_rejects_prior_result
             "pending-cid",
             reader=reader,
             submitted_at=time.monotonic(),
-            agent_id="a_osprey",
-            session_id="s_osprey",
+            agent_id="a_organizer",
+            session_id="s_organizer",
             generation=backend._session_source_generation,
         )
         entered2 = asyncio.Event()
@@ -3186,9 +3186,9 @@ def test_compact_status_post_await_session_generation_check_rejects_prior_result
         poll_task2 = asyncio.create_task(
             backend.compact_status(
                 NexusCompactStatusArgs(
-                    name="osprey",
-                    agentId="a_osprey",
-                    sessionId="s_osprey",
+                    name="organizer",
+                    agentId="a_organizer",
+                    sessionId="s_organizer",
                     clientCommandId="pending-cid",
                 ),
                 object(),
@@ -3254,9 +3254,9 @@ def test_compact_gateway_120s_waiter_timeout_returns_uncertain_not_retriable(
     submit = _run(
         backend.compact(
             NexusCompactArgs(
-                name="osprey",
-                agentId="a_osprey",
-                sessionId="s_osprey",
+                name="organizer",
+                agentId="a_organizer",
+                sessionId="s_organizer",
                 clientCommandId="cid-gw-timeout",
             ),
             object(),
@@ -3272,9 +3272,9 @@ def test_compact_gateway_120s_waiter_timeout_returns_uncertain_not_retriable(
     res = _run(
         backend.compact_status(
             NexusCompactStatusArgs(
-                name="osprey",
-                agentId="a_osprey",
-                sessionId="s_osprey",
+                name="organizer",
+                agentId="a_organizer",
+                sessionId="s_organizer",
                 clientCommandId="cid-gw-timeout",
             ),
             object(),
@@ -3289,9 +3289,9 @@ def test_compact_gateway_120s_waiter_timeout_returns_uncertain_not_retriable(
     res_again = _run(
         backend.compact_status(
             NexusCompactStatusArgs(
-                name="osprey",
-                agentId="a_osprey",
-                sessionId="s_osprey",
+                name="organizer",
+                agentId="a_organizer",
+                sessionId="s_organizer",
                 clientCommandId="cid-gw-timeout",
             ),
             object(),
@@ -3330,7 +3330,7 @@ def test_compact_gateway_120s_waiter_timeout_returns_uncertain_not_retriable(
         {
             "t": "command.done",
             "ok": False,
-            "error": "session_not_found: s_osprey",
+            "error": "session_not_found: s_organizer",
             "code": "upstream_error",
         },
     ],
@@ -3344,9 +3344,9 @@ def test_compact_affirmative_terminal_refusal_returns_refused_on_recovery_poll(
         _run(
             backend.compact(
                 NexusCompactArgs(
-                    name="osprey",
-                    agentId="a_osprey",
-                    sessionId="s_osprey",
+                    name="organizer",
+                    agentId="a_organizer",
+                    sessionId="s_organizer",
                     clientCommandId="cid-refusal",
                 ),
                 object(),
@@ -3357,9 +3357,9 @@ def test_compact_affirmative_terminal_refusal_returns_refused_on_recovery_poll(
     recovery = _run(
         backend.compact_status(
             NexusCompactStatusArgs(
-                name="osprey",
-                agentId="a_osprey",
-                sessionId="s_osprey",
+                name="organizer",
+                agentId="a_organizer",
+                sessionId="s_organizer",
                 clientCommandId="cid-refusal",
             ),
             object(),
@@ -3377,17 +3377,17 @@ def test_compact_external_disposition_survives_release_buffers_replacement_and_e
     reader1 = ObserveReader(
         "http://localhost:19999",
         {},
-        "osprey",
-        expected_agent_id="a_osprey",
-        expected_session_id="s_osprey",
+        "organizer",
+        expected_agent_id="a_organizer",
+        expected_session_id="s_organizer",
     )
     reader1.live = True
     reader2 = ObserveReader(
         "http://localhost:19999",
         {},
-        "osprey",
-        expected_agent_id="a_osprey",
-        expected_session_id="s_osprey",
+        "organizer",
+        expected_agent_id="a_organizer",
+        expected_session_id="s_organizer",
     )
     reader2.live = True
     holder: dict[str, Any] = {"reader": reader1}
@@ -3413,9 +3413,9 @@ def test_compact_external_disposition_survives_release_buffers_replacement_and_e
         # 1. Write attempted via real _send_inputs -> external disposition becomes "attempted".
         submit_attempted = await backend.compact(
             NexusCompactArgs(
-                name="osprey",
-                agentId="a_osprey",
-                sessionId="s_osprey",
+                name="organizer",
+                agentId="a_organizer",
+                sessionId="s_organizer",
                 clientCommandId="cid-write-released",
             ),
             object(),
@@ -3434,9 +3434,9 @@ def test_compact_external_disposition_survives_release_buffers_replacement_and_e
 
         res = await backend.compact_status(
             NexusCompactStatusArgs(
-                name="osprey",
-                agentId="a_osprey",
-                sessionId="s_osprey",
+                name="organizer",
+                agentId="a_organizer",
+                sessionId="s_organizer",
                 clientCommandId="cid-write-released",
             ),
             object(),
@@ -3448,9 +3448,9 @@ def test_compact_external_disposition_survives_release_buffers_replacement_and_e
         # 2. Missing / evicted clientCommandId with zero disposition fails closed as uncertain.
         missing = await backend.compact_status(
             NexusCompactStatusArgs(
-                name="osprey",
-                agentId="a_osprey",
-                sessionId="s_osprey",
+                name="organizer",
+                agentId="a_organizer",
+                sessionId="s_organizer",
                 clientCommandId="cid-evicted-missing",
             ),
             object(),
@@ -3463,9 +3463,9 @@ def test_compact_external_disposition_survives_release_buffers_replacement_and_e
         # records "unsubmitted" -> safely retriable ("refused").
         submit_pre = await backend.compact(
             NexusCompactArgs(
-                name="osprey",
-                agentId="a_osprey",
-                sessionId="s_osprey",
+                name="organizer",
+                agentId="a_organizer",
+                sessionId="s_organizer",
                 clientCommandId="cid-pre-expire",
             ),
             object(),
@@ -3477,9 +3477,9 @@ def test_compact_external_disposition_survives_release_buffers_replacement_and_e
 
         pre_res = await backend.compact_status(
             NexusCompactStatusArgs(
-                name="osprey",
-                agentId="a_osprey",
-                sessionId="s_osprey",
+                name="organizer",
+                agentId="a_organizer",
+                sessionId="s_organizer",
                 clientCommandId="cid-pre-expire",
             ),
             object(),
@@ -3503,9 +3503,9 @@ def test_compact_terminal_persisted_across_reader_eviction_before_first_status_a
         r = ObserveReader(
             "http://localhost:19999",
             {},
-            "osprey",
-            expected_agent_id="a_osprey",
-            expected_session_id="s_osprey",
+            "organizer",
+            expected_agent_id="a_organizer",
+            expected_session_id="s_organizer",
         )
         r.live = True
         if node is not None:
@@ -3513,7 +3513,7 @@ def test_compact_terminal_persisted_across_reader_eviction_before_first_status_a
         return r
 
     # Local ObserveReader sessions use node=None (non-empty peer nodes route via
-    # remote HTTP POST /api/conversation/compact, covered in test_t1084_remote_slices23.py).
+    # remote HTTP POST /api/conversation/compact, covered in test_remote_agent_lifecycle.py).
     # Cross-scope polls with node="node-b" still assert expected_node verification.
     active_reader = [_make_reader()]
     backend = _command_backend(monkeypatch, active_reader[0])
@@ -3528,9 +3528,9 @@ def test_compact_terminal_persisted_across_reader_eviction_before_first_status_a
         #    BEFORE the first compact_status poll -> persisted terminal returns status="done".
         submit_done = await backend.compact(
             NexusCompactArgs(
-                name="osprey",
-                agentId="a_osprey",
-                sessionId="s_osprey",
+                name="organizer",
+                agentId="a_organizer",
+                sessionId="s_organizer",
                 expectedGatewayUrl="http://localhost:19999",
                 clientCommandId="cid-evict-done",
             ),
@@ -3542,7 +3542,7 @@ def test_compact_terminal_persisted_across_reader_eviction_before_first_status_a
                 {
                     "t": "command.done",
                     "ok": True,
-                    "sessionId": "s_osprey",
+                    "sessionId": "s_organizer",
                     "clientCommandId": "cid-evict-done",
                 }
             )
@@ -3559,9 +3559,9 @@ def test_compact_terminal_persisted_across_reader_eviction_before_first_status_a
         with pytest.raises(backend_module.PluginCommandError, match="switched operator"):
             await backend.compact_status(
                 NexusCompactStatusArgs(
-                    name="osprey",
-                    agentId="a_osprey",
-                    sessionId="s_osprey",
+                    name="organizer",
+                    agentId="a_organizer",
+                    sessionId="s_organizer",
                     expectedGatewayUrl="http://localhost:19999",
                     node="node-b",
                     clientCommandId="cid-evict-done",
@@ -3571,9 +3571,9 @@ def test_compact_terminal_persisted_across_reader_eviction_before_first_status_a
         with pytest.raises(backend_module.PluginCommandError, match="switched operator"):
             await backend.compact_status(
                 NexusCompactStatusArgs(
-                    name="osprey",
-                    agentId="a_osprey",
-                    sessionId="s_osprey",
+                    name="organizer",
+                    agentId="a_organizer",
+                    sessionId="s_organizer",
                     expectedGatewayUrl="http://localhost:29999",
                     clientCommandId="cid-evict-done",
                 ),
@@ -3583,9 +3583,9 @@ def test_compact_terminal_persisted_across_reader_eviction_before_first_status_a
         # Matching node recovers the exact correlated terminal "done" despite eviction.
         done_res = await backend.compact_status(
             NexusCompactStatusArgs(
-                name="osprey",
-                agentId="a_osprey",
-                sessionId="s_osprey",
+                name="organizer",
+                agentId="a_organizer",
+                sessionId="s_organizer",
                 expectedGatewayUrl="http://localhost:19999",
                 clientCommandId="cid-evict-done",
             ),
@@ -3598,9 +3598,9 @@ def test_compact_terminal_persisted_across_reader_eviction_before_first_status_a
         # 2. Affirmative refusal command.done(ok=False) -> reader evicted -> returns status="refused".
         submit_ref = await backend.compact(
             NexusCompactArgs(
-                name="osprey",
-                agentId="a_osprey",
-                sessionId="s_osprey",
+                name="organizer",
+                agentId="a_organizer",
+                sessionId="s_organizer",
                 expectedGatewayUrl="http://localhost:19999",
                 clientCommandId="cid-evict-refused",
             ),
@@ -3612,7 +3612,7 @@ def test_compact_terminal_persisted_across_reader_eviction_before_first_status_a
                 {
                     "t": "command.done",
                     "ok": False,
-                    "sessionId": "s_osprey",
+                    "sessionId": "s_organizer",
                     "clientCommandId": "cid-evict-refused",
                     "error": "unsupported slash command /compact",
                 }
@@ -3627,9 +3627,9 @@ def test_compact_terminal_persisted_across_reader_eviction_before_first_status_a
 
         ref_res = await backend.compact_status(
             NexusCompactStatusArgs(
-                name="osprey",
-                agentId="a_osprey",
-                sessionId="s_osprey",
+                name="organizer",
+                agentId="a_organizer",
+                sessionId="s_organizer",
                 expectedGatewayUrl="http://localhost:19999",
                 clientCommandId="cid-evict-refused",
             ),
@@ -3642,9 +3642,9 @@ def test_compact_terminal_persisted_across_reader_eviction_before_first_status_a
         # 3. Pending entry refuses mismatched node WITHOUT removing the real owner's pending entry or timer.
         submit_pending = await backend.compact(
             NexusCompactArgs(
-                name="osprey",
-                agentId="a_osprey",
-                sessionId="s_osprey",
+                name="organizer",
+                agentId="a_organizer",
+                sessionId="s_organizer",
                 expectedGatewayUrl="http://localhost:19999",
                 clientCommandId="cid-pending-node",
             ),
@@ -3657,9 +3657,9 @@ def test_compact_terminal_persisted_across_reader_eviction_before_first_status_a
         with pytest.raises(backend_module.PluginCommandError, match="switched operator"):
             await backend.compact_status(
                 NexusCompactStatusArgs(
-                    name="osprey",
-                    agentId="a_osprey",
-                    sessionId="s_osprey",
+                    name="organizer",
+                    agentId="a_organizer",
+                    sessionId="s_organizer",
                     expectedGatewayUrl="http://localhost:19999",
                     node="node-b",
                     clientCommandId="cid-pending-node",
@@ -3672,9 +3672,9 @@ def test_compact_terminal_persisted_across_reader_eviction_before_first_status_a
             assert not timer_before.cancelled()
         owner_pending_res = await backend.compact_status(
             NexusCompactStatusArgs(
-                name="osprey",
-                agentId="a_osprey",
-                sessionId="s_osprey",
+                name="organizer",
+                agentId="a_organizer",
+                sessionId="s_organizer",
                 expectedGatewayUrl="http://localhost:19999",
                 clientCommandId="cid-pending-node",
             ),
@@ -3700,9 +3700,9 @@ def test_compact_terminal_persisted_across_reader_eviction_before_first_status_a
         monkeypatch.setattr(backend, "_record_compact_terminal_result", _slow_record_terminal)
         submit_pub = await backend.compact(
             NexusCompactArgs(
-                name="osprey",
-                agentId="a_osprey",
-                sessionId="s_osprey",
+                name="organizer",
+                agentId="a_organizer",
+                sessionId="s_organizer",
                 expectedGatewayUrl="http://localhost:19999",
                 clientCommandId="cid-inflight-publish",
             ),
@@ -3719,7 +3719,7 @@ def test_compact_terminal_persisted_across_reader_eviction_before_first_status_a
                     {
                         "t": "command.done",
                         "ok": True,
-                        "sessionId": "s_osprey",
+                        "sessionId": "s_organizer",
                         "clientCommandId": "cid-inflight-publish",
                     }
                 ),
@@ -3743,9 +3743,9 @@ def test_compact_terminal_persisted_across_reader_eviction_before_first_status_a
         gc.collect()
         pub_res = await backend.compact_status(
             NexusCompactStatusArgs(
-                name="osprey",
-                agentId="a_osprey",
-                sessionId="s_osprey",
+                name="organizer",
+                agentId="a_organizer",
+                sessionId="s_organizer",
                 expectedGatewayUrl="http://localhost:19999",
                 clientCommandId="cid-inflight-publish",
             ),
@@ -3762,7 +3762,7 @@ def test_compact_terminal_persisted_across_reader_eviction_before_first_status_a
         #     once the callback finishes.
         rot_reader = _make_reader()
         active_reader[0] = rot_reader
-        backend._observers._readers[("http://localhost:19999", "a_osprey", "s_osprey")] = rot_reader
+        backend._observers._readers[("http://localhost:19999", "a_organizer", "s_organizer")] = rot_reader
         backend._control_scope = ("http://localhost:19999", "local")
         rot_entered = threading.Event()
         rot_release = threading.Event()
@@ -3775,9 +3775,9 @@ def test_compact_terminal_persisted_across_reader_eviction_before_first_status_a
         monkeypatch.setattr(backend, "_record_compact_terminal_result", _hold_rot_publish)
         submit_rot = await backend.compact(
             NexusCompactArgs(
-                name="osprey",
-                agentId="a_osprey",
-                sessionId="s_osprey",
+                name="organizer",
+                agentId="a_organizer",
+                sessionId="s_organizer",
                 expectedGatewayUrl="http://localhost:19999",
                 clientCommandId="cid-cred-rotate-publish",
             ),
@@ -3791,7 +3791,7 @@ def test_compact_terminal_persisted_across_reader_eviction_before_first_status_a
                     {
                         "t": "command.done",
                         "ok": True,
-                        "sessionId": "s_osprey",
+                        "sessionId": "s_organizer",
                         "clientCommandId": "cid-cred-rotate-publish",
                     }
                 ),
@@ -3813,9 +3813,9 @@ def test_compact_terminal_persisted_across_reader_eviction_before_first_status_a
         # Poll BEFORE callback returns: must still recover exact "done" (NOT "uncertain").
         rot_res = await backend.compact_status(
             NexusCompactStatusArgs(
-                name="osprey",
-                agentId="a_osprey",
-                sessionId="s_osprey",
+                name="organizer",
+                agentId="a_organizer",
+                sessionId="s_organizer",
                 expectedGatewayUrl="http://localhost:19999",
                 clientCommandId="cid-cred-rotate-publish",
             ),
@@ -3845,7 +3845,7 @@ def test_compact_terminal_persisted_across_reader_eviction_before_first_status_a
                 {
                     "t": "command.done",
                     "ok": True,
-                    "sessionId": "s_osprey",
+                    "sessionId": "s_organizer",
                     "clientCommandId": "cid-post-expiry-race-done",
                 },
                 True,
@@ -3856,7 +3856,7 @@ def test_compact_terminal_persisted_across_reader_eviction_before_first_status_a
                 {
                     "t": "command.err",
                     "error": "agent refused /compact",
-                    "sessionId": "s_osprey",
+                    "sessionId": "s_organizer",
                     "clientCommandId": "cid-post-expiry-race-refused",
                 },
                 False,
@@ -3876,9 +3876,9 @@ def test_compact_terminal_persisted_across_reader_eviction_before_first_status_a
             monkeypatch.setattr(backend, "_record_compact_terminal_result", _hold_race_publish)
             submit_race = await backend.compact(
                 NexusCompactArgs(
-                    name="osprey",
-                    agentId="a_osprey",
-                    sessionId="s_osprey",
+                    name="organizer",
+                    agentId="a_organizer",
+                    sessionId="s_organizer",
                     expectedGatewayUrl="http://localhost:19999",
                     clientCommandId=race_cid,
                 ),
@@ -3914,9 +3914,9 @@ def test_compact_terminal_persisted_across_reader_eviction_before_first_status_a
             monkeypatch.setattr(race_reader, "command_result", _raced_command_result)
             race_res = await backend.compact_status(
                 NexusCompactStatusArgs(
-                    name="osprey",
-                    agentId="a_osprey",
-                    sessionId="s_osprey",
+                    name="organizer",
+                    agentId="a_organizer",
+                    sessionId="s_organizer",
                     expectedGatewayUrl="http://localhost:19999",
                     clientCommandId=race_cid,
                 ),
@@ -3929,9 +3929,9 @@ def test_compact_terminal_persisted_across_reader_eviction_before_first_status_a
             with pytest.raises(backend_module.PluginCommandError) as wrong_scope_err:
                 await backend.compact_status(
                     NexusCompactStatusArgs(
-                        name="osprey",
-                        agentId="a_osprey",
-                        sessionId="s_osprey",
+                        name="organizer",
+                        agentId="a_organizer",
+                        sessionId="s_organizer",
                         expectedGatewayUrl="http://localhost:19999",
                         node="node-b",
                         clientCommandId=race_cid,
@@ -3946,9 +3946,9 @@ def test_compact_terminal_persisted_across_reader_eviction_before_first_status_a
         active_reader[0]._ws_binding_ready = asyncio.Event()
         submit_qto = await backend.compact(
             NexusCompactArgs(
-                name="osprey",
-                agentId="a_osprey",
-                sessionId="s_osprey",
+                name="organizer",
+                agentId="a_organizer",
+                sessionId="s_organizer",
                 expectedGatewayUrl="http://localhost:19999",
                 clientCommandId="cid-pre-queue-timeout",
             ),
@@ -3958,9 +3958,9 @@ def test_compact_terminal_persisted_across_reader_eviction_before_first_status_a
         await asyncio.sleep(0.03)
         qto_res = await backend.compact_status(
             NexusCompactStatusArgs(
-                name="osprey",
-                agentId="a_osprey",
-                sessionId="s_osprey",
+                name="organizer",
+                agentId="a_organizer",
+                sessionId="s_organizer",
                 expectedGatewayUrl="http://localhost:19999",
                 clientCommandId="cid-pre-queue-timeout",
             ),
@@ -4032,7 +4032,7 @@ def test_threads_exposes_durable_thread_id(monkeypatch):
                     {
                         "name": "sprint-sync",
                         "threadId": "th_sprint_1",
-                        "members": ["alpha"],
+                        "members": ["aide"],
                         "lastAt": 1000,
                     }
                 ]
@@ -4046,7 +4046,7 @@ def test_threads_exposes_durable_thread_id(monkeypatch):
         {
             "name": "sprint-sync",
             "threadId": "th_sprint_1",
-            "members": ["alpha"],
+            "members": ["aide"],
             "lastAt": 1000,
         }
     ]
@@ -4065,7 +4065,7 @@ def test_add_thread_member_posts_the_member_route(monkeypatch):
     _mock_async_client(monkeypatch, handler)
     result = _run(
         backend.add_thread_member(
-            NexusThreadMemberArgs(name="smoke thread", member="liv"),
+            NexusThreadMemberArgs(name="smoke thread", member="lookout"),
             object(),
         )
     )
@@ -4073,7 +4073,7 @@ def test_add_thread_member_posts_the_member_route(monkeypatch):
     assert seen == {
         "method": "POST",
         "path": "/api/v1/threads/smoke%20thread/members",
-        "body": {"member": "liv"},
+        "body": {"member": "lookout"},
     }
 
 
@@ -4089,14 +4089,14 @@ def test_remove_thread_member_deletes_the_member_route(monkeypatch):
     _mock_async_client(monkeypatch, handler)
     result = _run(
         backend.remove_thread_member(
-            NexusThreadMemberArgs(name="smoke thread", member="liv"),
+            NexusThreadMemberArgs(name="smoke thread", member="lookout"),
             object(),
         )
     )
     assert result.model_dump()["ok"] is True
     assert seen == {
         "method": "DELETE",
-        "path": "/api/v1/threads/smoke%20thread/members/liv",
+        "path": "/api/v1/threads/smoke%20thread/members/lookout",
     }
 
 
@@ -4107,22 +4107,22 @@ def test_agent_lifecycle_uses_delete_agent_route(monkeypatch):
     def handler(request):
         seen.append((request.method, request.url.path, request.url.query.decode()))
         status = {"kill=1": "removed", "evict=1": "evicted", "delete=1": "deleted"}
-        return httpx.Response(200, json={"name": "harbor", "status": status[request.url.query.decode()]})
+        return httpx.Response(200, json={"name": "integrator", "status": status[request.url.query.decode()]})
 
     _mock_async_client(monkeypatch, handler)
     for verb in ("kill_agent", "evict_agent", "delete_agent"):
         result = _run(
             getattr(backend, verb)(
-                NexusAgentLifecycleArgs(name="harbor"),
+                NexusAgentLifecycleArgs(name="integrator"),
                 object(),
             )
         )
         assert result.model_dump()["ok"] is True
 
     assert seen == [
-        ("DELETE", "/api/v1/agents/harbor", "kill=1"),
-        ("DELETE", "/api/v1/agents/harbor", "evict=1"),
-        ("DELETE", "/api/v1/agents/harbor", "delete=1"),
+        ("DELETE", "/api/v1/agents/integrator", "kill=1"),
+        ("DELETE", "/api/v1/agents/integrator", "evict=1"),
+        ("DELETE", "/api/v1/agents/integrator", "delete=1"),
     ]
 
 @pytest.mark.parametrize("action", ["kill_agent", "evict_agent", "delete_agent"])
@@ -4162,7 +4162,7 @@ def test_delete_missing_gateway_route_is_not_an_agent_absence(monkeypatch):
 
     _mock_async_client(monkeypatch, handler)
     with pytest.raises(backend_module.PluginCommandError) as error:
-        _run(backend.delete_agent(NexusAgentLifecycleArgs(name="a_harbor"), object()))
+        _run(backend.delete_agent(NexusAgentLifecycleArgs(name="a_integrator"), object()))
     assert "no route" in str(error.value)
     assert str(error.value) != "That agent no longer exists"
 
@@ -4181,7 +4181,7 @@ def test_delete_agent_refuses_gateway_and_operator_fence_mismatch_before_http(mo
         _run(
             backend.delete_agent(
                 NexusAgentLifecycleArgs(
-                    name="a_harbor",
+                    name="a_integrator",
                     expectedGatewayUrl="http://other-gateway:19999",
                 ),
                 object(),
@@ -4189,27 +4189,27 @@ def test_delete_agent_refuses_gateway_and_operator_fence_mismatch_before_http(mo
         )
     assert requests == []
 
-    monkeypatch.setattr(backend, "_channel_history_identity", lambda _gw: ("bravo", "default"))
+    monkeypatch.setattr(backend, "_channel_history_identity", lambda _gw: ("courier", "default"))
     with pytest.raises(backend_module.PluginCommandError, match="operator changed"):
         _run(
             backend.delete_agent(
                 NexusAgentLifecycleArgs(
-                    name="a_harbor",
+                    name="a_integrator",
                     expectedGatewayUrl="http://localhost:19999",
-                    expectedOperator={"localOperatorName": "owner", "localOperatorProject": "default"},
+                    expectedOperator={"localOperatorName": "overseer", "localOperatorProject": "default"},
                 ),
                 object(),
             )
         )
     assert requests == []
 
-    monkeypatch.setattr(backend, "_channel_history_identity", lambda _gw: ("owner", "default"))
+    monkeypatch.setattr(backend, "_channel_history_identity", lambda _gw: ("overseer", "default"))
     result = _run(
         backend.delete_agent(
             NexusAgentLifecycleArgs(
-                name="a_harbor",
+                name="a_integrator",
                 expectedGatewayUrl="http://localhost:19999",
-                expectedOperator={"localOperatorName": "owner", "localOperatorProject": "default"},
+                expectedOperator={"localOperatorName": "overseer", "localOperatorProject": "default"},
             ),
             object(),
         )
@@ -4223,7 +4223,7 @@ def test_delete_agent_rejects_stale_source_generation_during_and_after_same_gate
     from lens_nexus_plugin.bridge_models import NexusLoginArgs
 
     with pytest.raises(ValidationError, match="expectedGatewayUrl"):
-        NexusAgentLifecycleArgs(name="a_harbor", expectedSourceGeneration="gen-1")
+        NexusAgentLifecycleArgs(name="a_integrator", expectedSourceGeneration="gen-1")
 
     storage = _PairStorage(
         humanCookie="old_cookie",
@@ -4255,7 +4255,7 @@ def test_delete_agent_rejects_stale_source_generation_during_and_after_same_gate
                 if "nexus_human=new_cookie" in request.headers.get("cookie", ""):
                     whoami_entered.set()
                 return httpx.Response(200, json={"name": "new-human"})
-            if request.method == "DELETE" and request.url.path == "/api/v1/agents/a_harbor":
+            if request.method == "DELETE" and request.url.path == "/api/v1/agents/a_integrator":
                 delete_requests.append(request)
                 return httpx.Response(200, json={"status": "deleted"})
             return httpx.Response(404, json={})
@@ -4288,7 +4288,7 @@ def test_delete_agent_rejects_stale_source_generation_during_and_after_same_gate
         with pytest.raises(backend_module.PluginCommandError):
             await backend.delete_agent(
                 NexusAgentLifecycleArgs(
-                    name="a_harbor",
+                    name="a_integrator",
                     expectedGatewayUrl="http://localhost:19999",
                     expectedSourceGeneration=old_generation,
                 ),
@@ -4303,7 +4303,7 @@ def test_delete_agent_rejects_stale_source_generation_during_and_after_same_gate
         with pytest.raises(backend_module.PluginCommandError, match="scope changed"):
             await backend.delete_agent(
                 NexusAgentLifecycleArgs(
-                    name="a_harbor",
+                    name="a_integrator",
                     expectedGatewayUrl="http://localhost:19999",
                     expectedSourceGeneration=old_generation,
                 ),
@@ -4315,7 +4315,7 @@ def test_delete_agent_rejects_stale_source_generation_during_and_after_same_gate
         assert after_status.source_generation == login_result.source_generation
         result = await backend.delete_agent(
             NexusAgentLifecycleArgs(
-                name="a_harbor",
+                name="a_integrator",
                 expectedGatewayUrl="http://localhost:19999",
                 expectedSourceGeneration=after_status.source_generation,
             ),
@@ -4359,7 +4359,7 @@ def test_delete_agent_rechecks_lifecycle_generation_and_login_at_http_dispatch_b
                 )
             if request.url.path == "/api/v1/whoami":
                 return httpx.Response(200, json={"name": "new-human"})
-            if request.method == "DELETE" and request.url.path == "/api/v1/agents/a_harbor":
+            if request.method == "DELETE" and request.url.path == "/api/v1/agents/a_integrator":
                 delete_requests.append(request)
                 return httpx.Response(200, json={"status": "deleted"})
             return httpx.Response(404, json={})
@@ -4406,7 +4406,7 @@ def test_delete_agent_rechecks_lifecycle_generation_and_login_at_http_dispatch_b
         with pytest.raises(backend_module.PluginCommandError, match="Sign-in is in progress"):
             await backend.delete_agent(
                 NexusAgentLifecycleArgs(
-                    name="a_harbor",
+                    name="a_integrator",
                     expectedGatewayUrl="http://localhost:19999",
                     expectedSourceGeneration=old_generation,
                 ),
@@ -4429,7 +4429,7 @@ def test_delete_agent_rechecks_lifecycle_generation_and_login_at_http_dispatch_b
         with pytest.raises(backend_module.PluginCommandError, match="scope changed"):
             await backend.delete_agent(
                 NexusAgentLifecycleArgs(
-                    name="a_harbor",
+                    name="a_integrator",
                     expectedGatewayUrl="http://localhost:19999",
                     expectedSourceGeneration=old_generation,
                 ),
@@ -4748,15 +4748,15 @@ def test_members_does_not_autoattach_local_recording_observers(monkeypatch, tmp_
                 200,
                 json=[
                     _member_row("aesop", "agent"),
-                    _member_row("Owner", "human"),
-                    _member_row("cody", "agent", presence="offline", agent="opencode"),
+                    _member_row("Overseer", "human"),
+                    _member_row("cashier", "agent", presence="offline", agent="opencode"),
                 ],
             )
         if request.url.path == "/api/v1/agents/aesop/metadata":
             return httpx.Response(200, json={
                 "metadata": {"lens": {"project": "runtime", "role": "reviewer"}}
             })
-        if request.url.path == "/api/v1/agents/cody/metadata":
+        if request.url.path == "/api/v1/agents/cashier/metadata":
             return httpx.Response(200, json={"metadata": {}})
         raise AssertionError(request.url.path)
 
@@ -4769,7 +4769,7 @@ def test_members_does_not_autoattach_local_recording_observers(monkeypatch, tmp_
 
     result = _run(scenario())
 
-    assert [m.name for m in result.members] == ["aesop", "Owner", "cody"]
+    assert [m.name for m in result.members] == ["aesop", "Overseer", "cashier"]
     assert result.members[0].project == "runtime"
     assert result.members[0].role == "reviewer"
     assert result.members[1].project is None
@@ -4786,12 +4786,12 @@ def test_members_treats_dotted_local_agent_as_an_agent(monkeypatch, tmp_path):
                 200,
                 json=[
                     {
-                        **_member_row("bravo", "local.agent"),
-                        "agentId": "a_bravo",
+                        **_member_row("courier", "local.agent"),
+                        "agentId": "a_courier",
                     }
                 ],
             )
-        if request.url.path == "/api/v1/agents/a_bravo/metadata":
+        if request.url.path == "/api/v1/agents/a_courier/metadata":
             return httpx.Response(
                 200,
                 json={
@@ -4854,7 +4854,7 @@ def test_standalone_archived_artifact_reader_reads_an_explicit_fixture(tmp_path)
     recorder = PactRecorder(sessions_root=space, engine=pactree)
     try:
         recorder.record(
-            "cody",
+            "cashier",
             {
                 "id": "tool:c1",
                 "role": "tool",
@@ -4874,8 +4874,8 @@ def test_standalone_archived_artifact_reader_reads_an_explicit_fixture(tmp_path)
     finally:
         recorder.stop()
 
-    result = _run(session_artifact_groups_streamed(space, "cody"))
-    assert result["session_id"] == "cody"
+    result = _run(session_artifact_groups_streamed(space, "cashier"))
+    assert result["session_id"] == "cashier"
     assert result["total"] == 1
     group = result["groups"][0]
     assert group["label"] == "LATEST"
@@ -4903,8 +4903,8 @@ def test_session_transcript_returns_gateway_page_with_independent_recording_warn
 
     monkeypatch.setattr(gateway_recording, "read_history", read)
     result = _run(backend.session_transcript(NexusSessionTranscriptArgs(
-        name="Bravo", direction="after", anchor_row_id="previous", anchor_seq=6, limit=2,
-        agentId="a_bravo", sessionId="s_bravo", expectedGatewayUrl="http://localhost:19999",
+        name="Courier", direction="after", anchor_row_id="previous", anchor_seq=6, limit=2,
+        agentId="a_courier", sessionId="s_courier", expectedGatewayUrl="http://localhost:19999",
     ), object()))
     assert result == {
         **page,
@@ -4913,7 +4913,7 @@ def test_session_transcript_returns_gateway_page_with_independent_recording_warn
     }
     assert "recording_warning" not in page
     assert "after" not in page["cursors"]
-    assert reads == [({"gateway": "http://localhost:19999", "agentId": "a_bravo", "sessionId": "s_bravo"}, "isolated-read-token", {
+    assert reads == [({"gateway": "http://localhost:19999", "agentId": "a_courier", "sessionId": "s_courier"}, "isolated-read-token", {
         "direction": "after", "cursor": "previous", "limit": 2,
     })]
 
@@ -4932,8 +4932,8 @@ def test_session_transcript_gateway_read_failure_is_not_hidden(monkeypatch, tmp_
 
     monkeypatch.setattr(gateway_recording, "read_history", read)
     with pytest.raises(Exception, match="canonical PACT page is corrupt"):
-        _run(backend.session_transcript(NexusSessionTranscriptArgs(name="Bravo",
-            agentId="a_bravo", sessionId="s_bravo", expectedGatewayUrl="http://localhost:19999"), object()))
+        _run(backend.session_transcript(NexusSessionTranscriptArgs(name="Courier",
+            agentId="a_courier", sessionId="s_courier", expectedGatewayUrl="http://localhost:19999"), object()))
 
 
 def test_standalone_archived_transcript_reader_uses_an_isolated_child(tmp_path):
@@ -4949,7 +4949,7 @@ def test_standalone_archived_transcript_reader_uses_an_isolated_child(tmp_path):
     recorder = PactRecorder(sessions_root=space)
     try:
         recorder.record_batch(
-            "cody",
+            "cashier",
             [
                 {
                     "id": "message-1",
@@ -4968,7 +4968,7 @@ def test_standalone_archived_transcript_reader_uses_an_isolated_child(tmp_path):
         recorder.stop()
 
     child_pid, direct = _run(
-        session_transcript_rows_isolated_with_pid(space, "cody")
+        session_transcript_rows_isolated_with_pid(space, "cashier")
     )
     assert child_pid != os.getpid()
     assert direct["events"][0]["messageId"] == "message-1"
@@ -4986,7 +4986,7 @@ def test_blocking_artifact_projection_cannot_delay_transcript_hydration(
     import lens_nexus_plugin.pact.artifact_reader as reader
 
     space = tmp_path / "spaces" / "sessions"
-    pact = space / "cody" / "pact" / "session.pact"
+    pact = space / "cashier" / "pact" / "session.pact"
     pact.parent.mkdir(parents=True)
     pact.write_bytes(b"PACTBIN2fixture")
     artifact_executor = ThreadPoolExecutor(max_workers=1)
@@ -4996,11 +4996,11 @@ def test_blocking_artifact_projection_cannot_delay_transcript_hydration(
 
     def slow_artifacts(*_args):
         time.sleep(0.25)
-        return 101, {"session_id": "cody", "total": 0, "groups": []}
+        return 101, {"session_id": "cashier", "total": 0, "groups": []}
 
     def fast_transcript(*_args):
         return 202, {
-            "session_id": "cody",
+            "session_id": "cashier",
             "total": 1,
             "events": [{"messageId": "m1", "text": "ready"}],
         }
@@ -5010,11 +5010,11 @@ def test_blocking_artifact_projection_cannot_delay_transcript_hydration(
 
     async def scenario():
         artifacts = asyncio.create_task(
-            reader.session_artifact_groups_streamed(space, "cody")
+            reader.session_artifact_groups_streamed(space, "cashier")
         )
         await asyncio.sleep(0.02)
         transcript = await asyncio.wait_for(
-            reader.session_transcript_rows_streamed(space, "cody"), timeout=0.1
+            reader.session_transcript_rows_streamed(space, "cashier"), timeout=0.1
         )
         return transcript, await artifacts
 
@@ -5033,7 +5033,7 @@ def test_oversized_invalid_transcript_fails_before_spawning_native_reader(
     import lens_nexus_plugin.pact.artifact_reader as reader
 
     space = tmp_path / "spaces" / "sessions"
-    pact = space / "Bravo" / "pact" / "session.pact"
+    pact = space / "Courier" / "pact" / "session.pact"
     pact.parent.mkdir(parents=True)
     with pact.open("wb") as handle:
         handle.truncate(8 * 1024 * 1024 + 1)
@@ -5045,12 +5045,12 @@ def test_oversized_invalid_transcript_fails_before_spawning_native_reader(
     def transcript(*_args):
         nonlocal calls
         calls += 1
-        return 202, {"session_id": "Bravo", "total": 0, "events": []}
+        return 202, {"session_id": "Courier", "total": 0, "events": []}
 
     monkeypatch.setattr(reader, "_read_transcript_worker", transcript)
 
     with pytest.raises(RuntimeError, match="requires PACTBIN2"):
-        _run(reader.session_transcript_rows_streamed(space, "Bravo"))
+        _run(reader.session_transcript_rows_streamed(space, "Courier"))
 
     assert calls == 0
     executor.shutdown()
@@ -5064,7 +5064,7 @@ def test_oversized_invalid_pact_artifacts_fail_before_spawning_native_reader(
     import lens_nexus_plugin.pact.artifact_reader as reader
 
     space = tmp_path / "spaces" / "sessions"
-    pact = space / "Bravo" / "pact" / "session.pact"
+    pact = space / "Courier" / "pact" / "session.pact"
     pact.parent.mkdir(parents=True)
     with pact.open("wb") as handle:
         handle.truncate(8 * 1024 * 1024 + 1)
@@ -5076,12 +5076,12 @@ def test_oversized_invalid_pact_artifacts_fail_before_spawning_native_reader(
     def artifacts(*_args):
         nonlocal calls
         calls += 1
-        return 202, {"session_id": "Bravo", "total": 0, "groups": []}
+        return 202, {"session_id": "Courier", "total": 0, "groups": []}
 
     monkeypatch.setattr(reader, "_read_artifacts_worker", artifacts)
 
     with pytest.raises(RuntimeError, match="unsupported or invalid header"):
-        _run(reader.session_artifact_groups_streamed(space, "Bravo"))
+        _run(reader.session_artifact_groups_streamed(space, "Courier"))
 
     assert calls == 0
     executor.shutdown()
@@ -5095,7 +5095,7 @@ def test_artifact_projection_cache_survives_remount_until_pact_invalidation(
     import lens_nexus_plugin.pact.artifact_reader as reader
 
     space = tmp_path / "spaces" / "sessions"
-    pact = space / "cody" / "pact" / "session.pact"
+    pact = space / "cashier" / "pact" / "session.pact"
     pact.parent.mkdir(parents=True)
     pact.write_bytes(b"PACTBIN2fixture")
     executor = ThreadPoolExecutor(max_workers=1)
@@ -5106,20 +5106,20 @@ def test_artifact_projection_cache_survives_remount_until_pact_invalidation(
         nonlocal calls
         calls += 1
         return 100 + calls, {
-            "session_id": "cody",
+            "session_id": "cashier",
             "total": 1,
             "groups": [{"id": "latest", "artifacts": [{"id": str(calls)}]}],
         }
 
     monkeypatch.setattr(reader, "_read_artifacts_worker", artifacts)
 
-    first = _run(reader.session_artifact_groups_streamed(space, "cody"))
-    second = _run(reader.session_artifact_groups_streamed(space, "cody"))
+    first = _run(reader.session_artifact_groups_streamed(space, "cashier"))
+    second = _run(reader.session_artifact_groups_streamed(space, "cashier"))
     assert first == second
     assert calls == 1
 
-    reader.invalidate_session_projection(space, "cody")
-    third = _run(reader.session_artifact_groups_streamed(space, "cody"))
+    reader.invalidate_session_projection(space, "cashier")
+    third = _run(reader.session_artifact_groups_streamed(space, "cashier"))
     assert third != second
     assert calls == 2
     executor.shutdown()
@@ -5138,7 +5138,7 @@ def test_session_artifact_reader_reaps_its_heavy_process_after_each_read(tmp_pat
     recorder = PactRecorder(sessions_root=space)
     try:
         recorder.record(
-            "cody",
+            "cashier",
             {
                 "id": "tool:c1",
                 "role": "tool",
@@ -5159,10 +5159,10 @@ def test_session_artifact_reader_reaps_its_heavy_process_after_each_read(tmp_pat
         recorder.stop()
 
     first_pid, first = _run(
-        session_artifact_groups_isolated_with_pid(space, "cody")
+        session_artifact_groups_isolated_with_pid(space, "cashier")
     )
     second_pid, second = _run(
-        session_artifact_groups_isolated_with_pid(space, "cody")
+        session_artifact_groups_isolated_with_pid(space, "cashier")
     )
 
     assert first_pid != os.getpid()
@@ -5178,17 +5178,17 @@ def test_session_artifact_reader_fails_loud_without_mutating_unreadable_pact(tmp
     )
 
     space = tmp_path / "spaces" / "sessions"
-    pact = space / "cody" / "pact" / "session.pact"
+    pact = space / "cashier" / "pact" / "session.pact"
     pact.parent.mkdir(parents=True)
     pact.write_bytes(b"PACTBIN2unsupported")
 
     with pytest.raises(RuntimeError, match="artifact projection failed"):
-        _run(session_artifact_groups_isolated_with_pid(space, "cody"))
+        _run(session_artifact_groups_isolated_with_pid(space, "cashier"))
     assert pact.read_bytes() == b"PACTBIN2unsupported"
 
 
 # ---------------------------------------------------------------------------
-# CSRF slice (v01-one-spine): login persists the nexus_human + nexus_csrf
+# CSRF slice (shared session): login persists the nexus_human + nexus_csrf
 # pair; cookie-authenticated HTTP mutations send the matching x-nexus-csrf
 # header, and the writable agent-session WS carries the proof as the
 # "nexus-csrf.<token>" subprotocol (browsers can't set custom WS headers).
@@ -5242,14 +5242,14 @@ def test_login_persists_csrf_cookie_alongside_human_cookie(monkeypatch):
 
     _mock_async_client(monkeypatch, handler)
 
-    _run(backend.login(NexusLoginArgs(name="owner", password="pw"), object()))
+    _run(backend.login(NexusLoginArgs(name="overseer", password="pw"), object()))
 
     assert storage.get("humanCookie") == "h1"
     assert storage.get("csrfToken") == "c1"
 
 
 def test_login_replaces_csrf_pair_atomically_no_stale_twin_window(monkeypatch):
-    """Bravo blocker 1: every successful login must replace the cookie pair
+    """Reviewer blocker 1: every successful login must replace the cookie pair
     atomically — at NO observable point may the NEW nexus_human cookie sit
     in storage alongside the STALE csrf twin. Fail-closed (csrf None) is the
     only legal intermediate state."""
@@ -5280,7 +5280,7 @@ def test_login_replaces_csrf_pair_atomically_no_stale_twin_window(monkeypatch):
         )
 
     _mock_async_client(monkeypatch, handler)
-    _run(backend.login(NexusLoginArgs(name="owner", password="pw"), object()))
+    _run(backend.login(NexusLoginArgs(name="overseer", password="pw"), object()))
 
     assert storage.get("humanCookie") == "h_new"
     assert storage.get("csrfToken") == "c_new"
@@ -5318,7 +5318,7 @@ def test_login_with_no_minted_twin_never_pairs_new_cookie_with_stale_twin(monkey
         )
 
     _mock_async_client(monkeypatch, handler)
-    _run(backend.login(NexusLoginArgs(name="owner", password="pw"), object()))
+    _run(backend.login(NexusLoginArgs(name="overseer", password="pw"), object()))
 
     assert storage.get("humanCookie") == "h_new"
     assert storage.get("csrfToken") is None
@@ -5362,7 +5362,7 @@ def test_cookie_authed_mutation_without_csrf_is_typed_failure(monkeypatch):
     _mock_async_client(monkeypatch, handler)
 
     with pytest.raises(PluginCommandError) as err:
-        _run(backend._post_json("/api/v1/register", {"name": "owner"}))
+        _run(backend._post_json("/api/v1/register", {"name": "overseer"}))
 
     assert getattr(err.value, "kind", None) == "user"
     assert "csrf" in str(err.value).lower()
@@ -5417,7 +5417,7 @@ def test_bearer_with_stale_cookie_rides_local_operator_lane(monkeypatch):
     # A stale nexus_human without its CSRF twin + a bearer: the cookie is
     # STRIPPED (it must never select the browser-cookie lane server-side)
     # and the mutation proceeds bearer-authed instead of tripping the CSRF
-    # guard (Prism, thread:lens-live-blockers).
+    # guard (Maintainer, thread:lens-live-blockers).
     storage = _PairStorage(
         humanCookie="h_stale",
         bearer="tok_local",
@@ -5435,7 +5435,7 @@ def test_bearer_with_stale_cookie_rides_local_operator_lane(monkeypatch):
 
     _mock_async_client(monkeypatch, handler)
 
-    _run(backend._post_json("/api/v1/register", {"name": "owner"}))
+    _run(backend._post_json("/api/v1/register", {"name": "overseer"}))
 
     assert seen["auth"] == "Bearer tok_local"
     assert seen["cookie"] is None
@@ -5490,7 +5490,7 @@ def test_login_without_csrf_cookie_clears_stale_token(monkeypatch):
 
     _mock_async_client(monkeypatch, handler)
 
-    _run(backend.login(NexusLoginArgs(name="owner", password="pw"), object()))
+    _run(backend.login(NexusLoginArgs(name="overseer", password="pw"), object()))
 
     assert storage.get("humanCookie") == "h2"
     assert not storage.get("csrfToken"), "stale csrfToken must not outlive login"
@@ -5501,14 +5501,14 @@ def test_login_without_csrf_cookie_clears_stale_token(monkeypatch):
 
 # ---------------------------------------------------------------------------
 # NexusRuntime wire schema: reported model must survive Python round-trips.
-# Bravo's e94fcfce blocker: runtime.model was silently dropped by the wire.
+# Reviewer's e94fcfce blocker: runtime.model was silently dropped by the wire.
 # ---------------------------------------------------------------------------
 
 
 def test_runtime_model_survives_wire_round_trip():
     from lens_nexus_plugin.bridge_models import NexusRuntime
 
-    # Real live row shape (re-pinned 2026-07-05): runtimeId/agentId/active,
+    # Real live row shape (re-pinned): runtimeId/agentId/active,
     # no name, plus a reported model.
     row = NexusRuntime.model_validate(
         {
@@ -5564,11 +5564,11 @@ def test_set_gateway_url_probes_before_persisting(monkeypatch):
     backend = _gateway_backend(monkeypatch, storage, probe_ok=True)
     result = _run(
         backend.set_gateway_url(
-            NexusSetGatewayUrlArgs(url="http://10.0.0.1:4100"), object()
+            NexusSetGatewayUrlArgs(url="http://10.0.0.7:4100"), object()
         )
     )
-    assert result == {"ok": True, "url": "http://10.0.0.1:4100", "source": "storage"}
-    assert storage.get("gatewayUrl") == "http://10.0.0.1:4100"
+    assert result == {"ok": True, "url": "http://10.0.0.7:4100", "source": "storage"}
+    assert storage.get("gatewayUrl") == "http://10.0.0.7:4100"
 
 
 def test_set_gateway_url_failed_probe_saves_nothing(monkeypatch):
@@ -5658,7 +5658,7 @@ def test_gateway_discovery_path_follows_nexus_home(monkeypatch, tmp_path):
     assert _gateway_discovery_path() == nexus_home / "gateway.json"
 
 
-# -- write-auth readiness (Prism, dm m_e31be9af / m_6284e5cc) -----------------
+# -- write-auth readiness (Maintainer, dm m_e31be9af / m_6284e5cc) -----------------
 # Connected != send-ready. The composer's writable WS needs (cookie+csrf) or
 # a bearer; status must surface that pair-presence so the UI can offer
 # sign-in instead of letting a visible send die at the socket.
@@ -5730,7 +5730,7 @@ def test_status_unauthenticated_is_not_write_authenticated(monkeypatch):
 
 
 def test_status_health200_capabilities401_is_connected_not_authed(monkeypatch):
-    # LP1 causal regression (Prism m_2442cf8e): public /api/v1/health defines
+    # LP1 causal regression (Maintainer m_2442cf8e): public /api/v1/health defines
     # connected; a 401 on protected /api/v1/capabilities is an AUTH signal,
     # not a reachability signal. Treating it as disconnected suppressed the
     # visible Sign in affordance. Required: connected=true,
@@ -5874,7 +5874,7 @@ def test_session_reader_no_auth_at_all_is_typed_sign_in_failure(monkeypatch):
     assert "sign in" in str(err.value).lower()
 
 
-# -- gateway-scoped credentials (Prism, dm m_27b928a2 / m_3d674045) -----------
+# -- gateway-scoped credentials (Maintainer, dm m_27b928a2 / m_3d674045) -----------
 # The nexus_human/nexus_csrf pair is minted by ONE gateway's login. After an
 # A->B switch the A pair must not report ready for B, and no request/WS may
 # present the A pair to B — enforced in the plugin, not just the UI.
@@ -5889,7 +5889,7 @@ def test_login_records_the_minting_gateway_url(monkeypatch):
     def handler(request):
         return httpx.Response(
             200,
-            json={"ok": True, "name": "owner"},
+            json={"ok": True, "name": "overseer"},
             headers=[
                 ("set-cookie", "nexus_human=h_new; Path=/"),
                 ("set-cookie", "nexus_csrf=c_new; Path=/"),
@@ -5898,7 +5898,7 @@ def test_login_records_the_minting_gateway_url(monkeypatch):
 
     _mock_async_client(monkeypatch, handler)
 
-    _run(backend.login(NexusLoginArgs(name="owner", password="pw"), None))
+    _run(backend.login(NexusLoginArgs(name="overseer", password="pw"), None))
 
     assert storage.values["authGatewayUrl"] == "http://localhost:19999"
 
@@ -5981,7 +5981,7 @@ def test_mutation_refuses_foreign_gateway_pair_zero_requests(monkeypatch):
     _mock_async_client(monkeypatch, handler)
 
     with pytest.raises(PluginCommandError):
-        _run(backend._post_json("/api/v1/register", {"name": "owner"}))
+        _run(backend._post_json("/api/v1/register", {"name": "overseer"}))
 
     assert hits == []
 
@@ -5991,7 +5991,7 @@ def test_legacy_pair_without_recorded_gateway_is_not_write_authenticated(
 ):
     # A pre-scoping pair cannot PROVE which gateway minted it — accepting it
     # recreates the foreign-pair bug on discovery/env changes. Fail closed:
-    # one re-login stamps the gateway and re-arms it (Prism, dm m_92fba26d).
+    # one re-login stamps the gateway and re-arms it (Maintainer, dm m_92fba26d).
     storage = _PairStorage(humanCookie="h_old", csrfToken="c_old")
     backend = _csrf_backend(monkeypatch, storage)
     _mock_async_client(monkeypatch, _capabilities_handler)
@@ -6044,7 +6044,7 @@ def test_unhealthy_stored_fallthrough_to_discovery_drops_readiness(
     assert result.write_authenticated is False
 
 
-# -- gateway-scoped bearer (Prism, dm m_d893c97e / m_53ad2fed) ----------------
+# -- gateway-scoped bearer (Maintainer, dm m_d893c97e / m_53ad2fed) ----------------
 # Bearer presence alone is not proof after a URL change. Provenance rules:
 # env bearer only for the env-configured gateway; stored bearer only for its
 # stored bearerGatewayUrl; legacy bearer only for the legacy gatewayUrl.
@@ -6145,7 +6145,7 @@ def test_legacy_bearer_scoped_to_legacy_gateway(monkeypatch, tmp_path):
 def test_mutation_refuses_foreign_gateway_bearer_zero_requests(monkeypatch):
     # Wrong/unbound bearer with no cookie must NOT fall through to an
     # unauthenticated mutation — writes reject any unscoped credential
-    # BEFORE transport (Prism, dm m_2df3aeb6).
+    # BEFORE transport (Maintainer, dm m_2df3aeb6).
     from lens_nexus_plugin.backend import PluginCommandError
 
     storage = _PairStorage(bearer="tok_b", bearerGatewayUrl="http://b:1")
@@ -6160,7 +6160,7 @@ def test_mutation_refuses_foreign_gateway_bearer_zero_requests(monkeypatch):
     _mock_async_client(monkeypatch, handler)
 
     with pytest.raises(PluginCommandError):
-        _run(backend._post_json("/api/v1/register", {"name": "owner"}))
+        _run(backend._post_json("/api/v1/register", {"name": "overseer"}))
 
     assert hits == []
 
@@ -6206,10 +6206,10 @@ def _thread_args(route, **selectors):
 
 def _thread_payload(path):
     if path.endswith("/history"):
-        return {"entries": [{"messageId": "m_a", "from": "harbor", "when": 1, "body": "from A"}]}
+        return {"entries": [{"messageId": "m_a", "from": "integrator", "when": 1, "body": "from A"}]}
     if path.endswith("/metadata"):
         return {"metadata": {"description": "A"}}
-    return {"threads": [{"name": "core-leads", "members": ["harbor"], "lastAt": 1}]}
+    return {"threads": [{"name": "core-leads", "members": ["integrator"], "lastAt": 1}]}
 
 
 def _thread_fence_backend(monkeypatch, tmp_path, auth_kind="bearer"):
@@ -6427,16 +6427,16 @@ _THREAD_WRITES = {
     # route: (args class name, fields, method, path, body)
     "post": ("NexusPostArgs", {"thread": "core-leads", "message": "hi"},
              "POST", "/api/v1/messages", {"to": {"verb": "post", "thread": "core-leads"}, "body": "hi"}),
-    "create_thread": ("NexusCreateThreadArgs", {"name": "core-leads", "members": ["harbor"]},
-                      "POST", "/api/v1/threads", {"name": "core-leads", "members": ["harbor"]}),
+    "create_thread": ("NexusCreateThreadArgs", {"name": "core-leads", "members": ["integrator"]},
+                      "POST", "/api/v1/threads", {"name": "core-leads", "members": ["integrator"]}),
     "rename_thread": ("NexusRenameThreadArgs", {"name": "core-leads", "newName": "core"},
                       "PATCH", "/api/v1/threads/core-leads", {"name": "core"}),
     "delete_thread": ("NexusDeleteThreadArgs", {"name": "core-leads"},
                       "DELETE", "/api/v1/threads/core-leads", None),
-    "add_thread_member": ("NexusThreadMemberArgs", {"name": "core-leads", "member": "liv"},
-                          "POST", "/api/v1/threads/core-leads/members", {"member": "liv"}),
-    "remove_thread_member": ("NexusThreadMemberArgs", {"name": "core-leads", "member": "liv"},
-                             "DELETE", "/api/v1/threads/core-leads/members/liv", None),
+    "add_thread_member": ("NexusThreadMemberArgs", {"name": "core-leads", "member": "lookout"},
+                          "POST", "/api/v1/threads/core-leads/members", {"member": "lookout"}),
+    "remove_thread_member": ("NexusThreadMemberArgs", {"name": "core-leads", "member": "lookout"},
+                             "DELETE", "/api/v1/threads/core-leads/members/lookout", None),
 }
 
 
@@ -6564,7 +6564,7 @@ def test_retired_topic_reader_cannot_report_connection_loss(monkeypatch, tmp_pat
     monkeypatch.setattr(backend_module, "TopicEventReader", _RecordingTopicReader)
     real_ensure = NexusBackend._ensure_fleet_reader.__get__(backend)
     monkeypatch.setattr(backend, "_ensure_fleet_reader", real_ensure)
-    # T-1170 B1 (replaces the nexus:fleet emit assertions): connection notices
+    # B1 (replaces the nexus:fleet emit assertions): connection notices
     # ride lens.nexus/link; the fencing property under test is unchanged.
     events = []
     emitted = []
@@ -6748,6 +6748,38 @@ def test_configure_model_proven_local_refusal_is_typed_rejection_not_unknown(mon
     assert result.error_code == -32602
     assert result.catalog is None
     assert [call.method for call in calls] == ['GET']
+
+
+@pytest.mark.parametrize('pick', ['model', 'option'])
+def test_configure_model_or_configure_option_changed_revision_explains_unsent_pick(monkeypatch, pick):
+    from lens.json_safety import to_jsonable
+
+    backend = _backend(monkeypatch)
+    calls = []
+    if pick == 'model':
+        catalog = _configure_model_fixture()
+        args = _configure_model_args(revision=3)
+        configure = backend.configure_model
+    else:
+        fixture = Path(__file__).resolve().parents[2] / 'tests/fixtures/session-model-catalog-acp.json'
+        catalog = json.loads(fixture.read_text())
+        args = bridge_models_module.NexusConfigureOptionArgs(
+            agentId='a_target', sessionId='s_target', expectedGatewayUrl='http://localhost:19999',
+            runtimeId='r_target', revision=0, configId='effort', value='high',
+        )
+        configure = backend.configure_option
+
+    def receive(request):
+        calls.append(request.method)
+        return httpx.Response(200, json=catalog)
+
+    _mock_async_client(monkeypatch, receive)
+    wire = to_jsonable(_run(configure(args, object())))
+    assert calls == ['GET']
+    assert wire == {
+        'status': 'rejected', 'method': None, 'errorCode': -32602,
+        'catalog': None, 'refusalReason': 'catalog_changed',
+    }
 
 
 def test_configure_model_catalog_read_failure_is_not_classified_as_local_validation(monkeypatch):
@@ -6986,8 +7018,8 @@ def test_queue_snapshot_410_session_not_retained_preserves_gateway_health_and_re
     result = _run(
         backend.queue_snapshot(
             NexusObserveArgs(
-                name="osprey",
-                agentId="a_osprey",
+                name="organizer",
+                agentId="a_organizer",
                 sessionId="s_old",
                 gateway="http://localhost:19999",
             ),
@@ -7000,7 +7032,7 @@ def test_queue_snapshot_410_session_not_retained_preserves_gateway_health_and_re
     dumped = result.model_dump(by_alias=True)
     assert dumped == {
         "sourceGeneration": backend._session_source_generation,
-        "target": "osprey",
+        "target": "organizer",
         "sessionId": "s_old",
         "turnActive": False,
         "steerCapability": "none",
@@ -7034,8 +7066,8 @@ def test_queue_snapshot_502_and_non_matching_404_410_retain_upstream_error_behav
         _run(
             backend.queue_snapshot(
                 NexusObserveArgs(
-                    name="osprey",
-                    agentId="a_osprey",
+                    name="organizer",
+                    agentId="a_organizer",
                     sessionId="s_old",
                     gateway="http://localhost:19999",
                 ),
@@ -7052,7 +7084,7 @@ def test_submission_recovery_410_session_not_retained_returns_typed_signal(monke
     monkeypatch.setattr(backend_module, "_invalidate_gateway_health", invalidated.append)
     journal = backend_module.SubmissionJournal(backend._host.storage_dir)
     scope = backend._submission_scope("http://localhost:19999")
-    journal.capture(scope, "http://localhost:19999", "a_osprey", "s_old", "osprey", "cm_1", "prompt", "hello", now=1)
+    journal.capture(scope, "http://localhost:19999", "a_organizer", "s_old", "organizer", "cm_1", "prompt", "hello", now=1)
 
     def handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(
@@ -7064,8 +7096,8 @@ def test_submission_recovery_410_session_not_retained_returns_typed_signal(monke
     result = _run(
         backend.submission_recovery(
             bridge_models_module.NexusSubmissionRecoveryArgs(
-                name="osprey",
-                agentId="a_osprey",
+                name="organizer",
+                agentId="a_organizer",
                 sessionId="s_old",
                 gateway="http://localhost:19999",
             ),
@@ -7089,7 +7121,7 @@ def test_dm_history_prefers_channel_history_identity_for_captured_topic(monkeypa
         lambda topic, gateway, _auth, _app: subscribed.append((topic, gateway)),
     )
 
-    monkeypatch.setattr(backend, "_channel_history_identity", lambda _gw: ("owner", "default"))
+    monkeypatch.setattr(backend, "_channel_history_identity", lambda _gw: ("overseer", "default"))
     _run(
         backend.dm_history(
             bridge_models_module.NexusDmHistoryArgs(
@@ -7100,7 +7132,7 @@ def test_dm_history_prefers_channel_history_identity_for_captured_topic(monkeypa
             object(),
         )
     )
-    assert subscribed[-1] == ("sys.dm.owner", _THREAD_A)
+    assert subscribed[-1] == ("sys.dm.overseer", _THREAD_A)
 
     # Empty or missing identity falls back to _local_operator_display_name()
     monkeypatch.setattr(backend, "_channel_history_identity", lambda _gw: ("", "default"))
@@ -7117,19 +7149,19 @@ def test_dm_history_prefers_channel_history_identity_for_captured_topic(monkeypa
     assert subscribed[-1] == ("sys.dm.Fallback OS User", _THREAD_A)
 
     # Explicit body.me still wins over _channel_history_identity
-    monkeypatch.setattr(backend, "_channel_history_identity", lambda _gw: ("owner", "default"))
+    monkeypatch.setattr(backend, "_channel_history_identity", lambda _gw: ("overseer", "default"))
     _run(
         backend.dm_history(
             bridge_models_module.NexusDmHistoryArgs(
                 name="echo@echo-fixture",
-                me="harbor",
+                me="integrator",
                 limit=50,
                 expectedGatewayUrl=_THREAD_A,
             ),
             object(),
         )
     )
-    assert subscribed[-1] == ("sys.dm.harbor", _THREAD_A)
+    assert subscribed[-1] == ("sys.dm.integrator", _THREAD_A)
 
 
 def test_dm_agent_remote_qualified_name_and_exact_recipient_fencing(monkeypatch):
@@ -7268,16 +7300,16 @@ def test_stop_diag_backend_emits_all_phases_and_ui_clear(monkeypatch, tmp_path, 
     reader = ObserveReader(
         "http://localhost:19999",
         {},
-        "osprey",
-        expected_agent_id="a_osprey",
-        expected_session_id="s_osprey",
+        "organizer",
+        expected_agent_id="a_organizer",
+        expected_session_id="s_organizer",
     )
 
     async def session_reader(_name, expected_session_id=None, expected_agent_id=None):
         return reader
 
     async def member_for_agent(_name):
-        return type("Member", (), {"agent_id": "a_osprey"})()
+        return type("Member", (), {"agent_id": "a_organizer"})()
 
     monkeypatch.setattr(backend, "_session_reader", session_reader)
     monkeypatch.setattr(backend, "_member_for_agent", member_for_agent)
@@ -7287,7 +7319,7 @@ def test_stop_diag_backend_emits_all_phases_and_ui_clear(monkeypatch, tmp_path, 
             def deliver():
                 ack_frame = {
                     "t": "interrupt.ack",
-                    "sessionId": "s_osprey",
+                    "sessionId": "s_organizer",
                     "clientMessageId": "stop-e2e-1",
                 }
                 if ack_interrupted is not None:
@@ -7306,9 +7338,9 @@ def test_stop_diag_backend_emits_all_phases_and_ui_clear(monkeypatch, tmp_path, 
                 result = await asyncio.wait_for(
                     backend.interrupt(
                         NexusInterruptArgs(
-                            name="osprey",
-                            agentId="a_osprey",
-                            sessionId="s_osprey",
+                            name="organizer",
+                            agentId="a_organizer",
+                            sessionId="s_organizer",
                             clientMessageId="stop-e2e-1",
                             clientClickedAtMs=1700000000123,
                         ),
@@ -7322,15 +7354,15 @@ def test_stop_diag_backend_emits_all_phases_and_ui_clear(monkeypatch, tmp_path, 
                     json.dumps(
                         {
                             "t": "queue.snapshot",
-                            "target": "osprey",
-                            "sessionId": "s_osprey",
+                            "target": "organizer",
+                            "sessionId": "s_organizer",
                             "turnActive": False,
                             "steerCapability": "none",
                             "seq": 15,
                             "revision": 8,
                             "commands": [],
                             "observation": {
-                                "sessionId": "s_osprey",
+                                "sessionId": "s_organizer",
                                 "state": "verifiedIdle",
                                 "owner": "A",
                                 "revision": 8,
@@ -7341,7 +7373,7 @@ def test_stop_diag_backend_emits_all_phases_and_ui_clear(monkeypatch, tmp_path, 
                 )
                 diag_kwargs = {
                     "clientMessageId": "stop-e2e-1",
-                    "sessionId": "s_osprey",
+                    "sessionId": "s_organizer",
                     "clearedAtMs": 1700000000250,
                     "observationOwner": "A",
                     "observationRevision": 8,
@@ -7369,7 +7401,7 @@ def test_stop_diag_backend_emits_all_phases_and_ui_clear(monkeypatch, tmp_path, 
     raw = diag_file.read_text(encoding="utf-8")
     rows = [json.loads(line) for line in raw.splitlines() if line.strip()]
     expected_stop_id = hashlib.sha256(b"stop-e2e-1").hexdigest()[:16]
-    expected_session_digest = hashlib.sha256(b"s_osprey").hexdigest()[:16]
+    expected_session_digest = hashlib.sha256(b"s_organizer").hexdigest()[:16]
     expected_cmd_digest = hashlib.sha256(b"cmd_e2e_1").hexdigest()[:16]
     assert [r["phase"] for r in rows] == [
         "ui_click",
@@ -7382,7 +7414,7 @@ def test_stop_diag_backend_emits_all_phases_and_ui_clear(monkeypatch, tmp_path, 
         "ui_clear",
     ]
     assert "stop-e2e-1" not in raw
-    assert "s_osprey" not in raw
+    assert "s_organizer" not in raw
     assert "cmd_e2e_1" not in raw
     assert all("clientMessageId" not in r for r in rows)
     assert all("sessionId" not in r for r in rows)
@@ -7416,7 +7448,7 @@ def test_stop_diag_backend_emits_all_phases_and_ui_clear(monkeypatch, tmp_path, 
         assert "interrupted" not in rows[7]
     assert rows[7]["revision"] == 8
     assert rows[7]["turnActive"] is False
-    logger_msgs = [rec.getMessage() for rec in caplog.records if "t937_stop_diag " in rec.getMessage()]
+    logger_msgs = [rec.getMessage() for rec in caplog.records if "stop_diagnostic " in rec.getMessage()]
     assert logger_msgs
     assert all("stop-e2e-1" not in msg for msg in logger_msgs)
 
@@ -7435,7 +7467,7 @@ def test_stop_diag_interrupt_err_never_leaks_error_text(monkeypatch, tmp_path):
         def interrupt_result(self, client_message_id):
             return {
                 "t": "interrupt.err",
-                "sessionId": "s_osprey",
+                "sessionId": "s_organizer",
                 "clientMessageId": client_message_id,
                 "status": 409,
                 "error": "SECRET_PROMPT_BODY token=abc123",
@@ -7448,7 +7480,7 @@ def test_stop_diag_interrupt_err_never_leaks_error_text(monkeypatch, tmp_path):
         return _Reader()
 
     async def member_for_agent(_name):
-        return type("Member", (), {"agent_id": "a_osprey"})()
+        return type("Member", (), {"agent_id": "a_organizer"})()
 
     monkeypatch.setattr(backend, "_session_reader", session_reader)
     monkeypatch.setattr(backend, "_member_for_agent", member_for_agent)
@@ -7457,9 +7489,9 @@ def test_stop_diag_interrupt_err_never_leaks_error_text(monkeypatch, tmp_path):
         _run(
             backend.interrupt(
                 NexusInterruptArgs(
-                    name="osprey",
-                    agentId="a_osprey",
-                    sessionId="s_osprey",
+                    name="organizer",
+                    agentId="a_organizer",
+                    sessionId="s_organizer",
                     clientMessageId="stop-err-1",
                 ),
                 object(),
@@ -7471,7 +7503,7 @@ def test_stop_diag_interrupt_err_never_leaks_error_text(monkeypatch, tmp_path):
     assert "SECRET_PROMPT_BODY" not in raw
     assert "abc123" not in raw
     assert "stop-err-1" not in raw
-    assert "s_osprey" not in raw
+    assert "s_organizer" not in raw
     rows = [json.loads(line) for line in raw.splitlines() if line.strip()]
     assert [r["phase"] for r in rows] == ["backend_receive", "rpc_settle"]
     assert rows[1]["ackType"] == "interrupt.err"
@@ -7501,9 +7533,9 @@ def test_stop_diag_runs_post_admission_and_never_blocks_on_slow_disk_or_logger(
         _run(
             backend.interrupt(
                 NexusInterruptArgs(
-                    name="osprey",
-                    agentId="a_osprey",
-                    sessionId="s_osprey",
+                    name="organizer",
+                    agentId="a_organizer",
+                    sessionId="s_organizer",
                     clientMessageId="stop-unadmitted-1",
                     clientClickedAtMs=1700000000100,
                 ),
@@ -7526,9 +7558,9 @@ def test_stop_diag_runs_post_admission_and_never_blocks_on_slow_disk_or_logger(
         _run(
             backend.interrupt(
                 NexusInterruptArgs(
-                    name="osprey",
-                    agentId="a_osprey",
-                    sessionId="s_osprey",
+                    name="organizer",
+                    agentId="a_organizer",
+                    sessionId="s_organizer",
                     clientMessageId="stop-unadmitted-2",
                     clientClickedAtMs=1700000000200,
                 ),
@@ -7565,7 +7597,7 @@ def test_stop_diag_runs_post_admission_and_never_blocks_on_slow_disk_or_logger(
         def interrupt_result(self, client_message_id):
             return {
                 "t": "interrupt.ack",
-                "sessionId": "s_osprey",
+                "sessionId": "s_organizer",
                 "clientMessageId": client_message_id,
                 "interrupted": True,
             }
@@ -7584,9 +7616,9 @@ def test_stop_diag_runs_post_admission_and_never_blocks_on_slow_disk_or_logger(
             asyncio.wait_for(
                 backend.interrupt(
                     NexusInterruptArgs(
-                        name="osprey",
-                        agentId="a_osprey",
-                        sessionId="s_osprey",
+                        name="organizer",
+                        agentId="a_organizer",
+                        sessionId="s_organizer",
                         clientMessageId="stop-fast-1",
                         clientClickedAtMs=1700000000300,
                     ),
@@ -7788,7 +7820,7 @@ def test_dm_agent_post_dispatch_500_timeout_and_missing_id_use_honest_uncertain_
 
 
 def test_compact_slow_68s_succeeds_and_disposition_ttl_covers_late_completion(monkeypatch):
-    """T-1089 R9: a 68s+ slow Claude compaction stays pending past 70s and succeeds cleanly,
+    """a 68s+ slow Claude compaction stays pending past 70s and succeeds cleanly,
     and external disposition retention covers late completions past 180s (>= 300s TTL)."""
     fake_now = [1000.0]
     monkeypatch.setattr(backend_module.time, "monotonic", lambda: fake_now[0])
@@ -7807,9 +7839,9 @@ def test_compact_slow_68s_succeeds_and_disposition_ttl_covers_late_completion(mo
     submit = _run(
         backend.compact(
             NexusCompactArgs(
-                name="triage",
-                agentId="a_triage",
-                sessionId="s_triage",
+                name="coordinator",
+                agentId="a_coordinator",
+                sessionId="s_coordinator",
                 clientCommandId="cid-slow-68s",
             ),
             object(),
@@ -7818,14 +7850,14 @@ def test_compact_slow_68s_succeeds_and_disposition_ttl_covers_late_completion(mo
     assert submit.status == "pending"
     assert (submit.timeout_ms or 0) >= 120_000
 
-    # At +70s (past triage's 68s compact duration), status MUST still be pending, never failed/timed out.
+    # At +70s (past manager's 68s compact duration), status MUST still be pending, never failed/timed out.
     fake_now[0] += 70.0
     mid = _run(
         backend.compact_status(
             NexusCompactStatusArgs(
-                name="triage",
-                agentId="a_triage",
-                sessionId="s_triage",
+                name="coordinator",
+                agentId="a_coordinator",
+                sessionId="s_coordinator",
                 clientCommandId="cid-slow-68s",
             ),
             object(),
@@ -7843,9 +7875,9 @@ def test_compact_slow_68s_succeeds_and_disposition_ttl_covers_late_completion(mo
     done = _run(
         backend.compact_status(
             NexusCompactStatusArgs(
-                name="triage",
-                agentId="a_triage",
-                sessionId="s_triage",
+                name="coordinator",
+                agentId="a_coordinator",
+                sessionId="s_coordinator",
                 clientCommandId="cid-slow-68s",
             ),
             object(),
@@ -7859,9 +7891,9 @@ def test_compact_slow_68s_succeeds_and_disposition_ttl_covers_late_completion(mo
     late = _run(
         backend.compact_status(
             NexusCompactStatusArgs(
-                name="triage",
-                agentId="a_triage",
-                sessionId="s_triage",
+                name="coordinator",
+                agentId="a_coordinator",
+                sessionId="s_coordinator",
                 clientCommandId="cid-slow-68s",
             ),
             object(),

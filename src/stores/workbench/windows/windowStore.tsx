@@ -3,7 +3,7 @@ import type { WindowPort } from "@/ports";
 import { useLensRuntime } from "@/runtime";
 import { useLayoutPortOptional } from "@/stores/workbench/layout";
 
-// T-639 Step 5: WindowStore has been retired. Left-rail panes and chrome now
+// Step 5: WindowStore has been retired. Left-rail panes and chrome now
 // live inside LayoutStore (`egregore-lens.surface-tiling-layout.v1`).
 //
 // `WindowStoreProvider` is retained as a zero-state pass-through wrapper so

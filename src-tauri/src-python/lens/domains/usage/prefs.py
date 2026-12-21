@@ -1,4 +1,4 @@
-"""Non-destructive UI alert threshold preferences for Lens usage views (T-1310).
+"""Non-destructive UI alert threshold preferences for Lens usage views.
 
 Reads legacy ``subscriptions.sqlite3`` strictly in read-only immutable mode ONCE to
 copy ``settings.warn`` / ``settings.alert`` into ``usage-ui-prefs.json``, then stops

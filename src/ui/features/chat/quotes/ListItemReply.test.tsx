@@ -20,7 +20,7 @@ const BODY = [
   "Three options for the build:",
   "",
   "1. Ship the fix now (see /home/x/a.ts)",
-  "2. Hold for Bravo",
+  "2. Hold for Bot",
   "   - nested a",
   "   - nested b",
   "3. Revert the references merge",
@@ -115,7 +115,7 @@ describe("list item reply buttons", () => {
     const found = await buttons();
     expect(found.map((button) => button.getAttribute("aria-label"))).toEqual([
       "Reply to item 1. Ship the fix now (see /home/x/a.ts)",
-      "Reply to item 2. Hold for Bravo",
+      "Reply to item 2. Hold for Bot",
       "Reply to item - nested a",
       "Reply to item - nested b",
       "Reply to item 3. Revert the references merge",
@@ -140,9 +140,9 @@ describe("list item reply buttons", () => {
     for (const button of await buttons()) fireEvent.click(button);
     expect(added).toEqual([
       { start: 3, end: 3, depth: 1, marker: "1.", text: "1. Ship the fix now (see /home/x/a.ts)" },
-      { start: 4, end: 4, depth: 1, marker: "2.", text: "2. Hold for Bravo" },
-      { start: 5, end: 5, depth: 2, marker: "-", parentStart: 4, text: "2. Hold for Bravo\n   - nested a" },
-      { start: 6, end: 6, depth: 2, marker: "-", parentStart: 4, text: "2. Hold for Bravo\n   - nested b" },
+      { start: 4, end: 4, depth: 1, marker: "2.", text: "2. Hold for Bot" },
+      { start: 5, end: 5, depth: 2, marker: "-", parentStart: 4, text: "2. Hold for Bot\n   - nested a" },
+      { start: 6, end: 6, depth: 2, marker: "-", parentStart: 4, text: "2. Hold for Bot\n   - nested b" },
       { start: 7, end: 7, depth: 1, marker: "3.", text: "3. Revert the references merge" },
       { start: 11, end: 11, depth: 1, marker: "-", text: "- [ ] task item" },
       { start: 12, end: 16, depth: 1, marker: "-", text: "- with code:\n\n  ```ts\n  const x = 1;\n  ```" },

@@ -1,8 +1,8 @@
 /**
  * Task 4a invariant tests — coding + settings view exits + bug fixes.
  *
- * Spec: docs/superpowers/specs/2026-06-21-contract-escapability-enforcement-design.md
- * Plan: docs/superpowers/plans/2026-06-21-contract-escapability-enforcement.md
+ * Spec: the design notes
+ * Plan: the design notes
  *
  * Red-first: written before implementation to fail, then pass after populating
  * exits in register.ts.

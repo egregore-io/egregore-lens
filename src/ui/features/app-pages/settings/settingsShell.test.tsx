@@ -210,7 +210,7 @@ function registerTestPages() {
       ],
     }),
   );
-  // Same shape as Timber's T-1785 Projects page (plugin owner, host tabs).
+  // Same shape as Sender's Projects page (plugin owner, host tabs).
   registerSettingsContribution(
     page("zeta", {
       owner: "plugin:lens.zeta",
@@ -274,7 +274,7 @@ describe("grouping and order", () => {
     const groups = groupSettingsContributions(listSettingsContributions());
     expect(groups.map((group) => group.label)).toEqual(["Lens", "Plugins"]);
     expect(groups[0]!.items.map((item) => item.rail.label)).toEqual(["Alpha", "Beta"]);
-    // Rail order is ignored for plugins: sorted by display name, like v9.
+    // Rail order is ignored for plugins: sorted by display name, like revision 9.
     expect(groups[1]!.items.map((item) => item.rail.label)).toEqual([
       "Action Board",
       "Project settings",

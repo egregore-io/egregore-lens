@@ -333,7 +333,7 @@ export function materializePaneContext(
 }
 
 /** Project a core SurfaceAssociation onto a durable ref for §2.3 compatibility.
- * One arm per CORE variant (Indigo-ratified namespace). These are core Lens
+ * One arm per CORE variant (Integrator-ratified namespace). These are core Lens
  * concepts, not plugin-namespaced kinds, so this does not violate I10/rule-8.
  * Used ONLY for compatibility/conflict detection — never routing, dedupe,
  * capability, or settings route. */
@@ -391,7 +391,7 @@ export function assertPaneContextCompatible(args: {
     );
   }
 
-  // Kind-overlap rule (Indigo-ratified): compare each projected association ref
+  // Kind-overlap rule (Integrator-ratified): compare each projected association ref
   // ONLY to context refs of the same kind; same kind + different id → fail loud.
   for (const assoc of args.associations ?? []) {
     const projected = associationToContextRef(assoc);

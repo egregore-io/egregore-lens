@@ -1,6 +1,6 @@
-"""RED pins (Prism m_54fb80c3, revised m_9e074404): lab REST provenance.
+"""RED pins (Maintainer m_54fb80c3, revised m_9e074404): lab REST provenance.
 
-Replacement seam, revised per Prism's four points:
+Replacement seam, revised per Maintainer's four points:
 
   * CENTRALIZED allowlisted recorder inside the single ``_get`` funnel —
     never scattered per-route call sites.  Allowlist: whoami, members,
@@ -89,7 +89,7 @@ def _handler(request):
     path = request.url.path
     if path == "/api/v1/whoami":
         return httpx.Response(
-            200, json={"name": "owner", "kind": "human", "session_id": "s1"}
+            200, json={"name": "director", "kind": "human", "session_id": "s1"}
         )
     if path == "/api/v1/members":
         return httpx.Response(200, json={"members": []})
@@ -162,9 +162,9 @@ def test_dm_history_records_row(monkeypatch, tmp_path):
     backend = _backend(monkeypatch)
     _mock_async_client(monkeypatch, _handler)
 
-    _run(backend.dm_history(NexusDmHistoryArgs(name="Prism"), object()))
+    _run(backend.dm_history(NexusDmHistoryArgs(name="Proctor"), object()))
 
-    row = _row_for(tmp_path, "/api/v1/dms/Prism/history")
+    row = _row_for(tmp_path, "/api/v1/dms/Proctor/history")
     assert row["authenticated"] is True
 
 
@@ -175,9 +175,9 @@ def test_dm_history_view_as_records_authenticated_false(monkeypatch, tmp_path):
     backend = _backend(monkeypatch)
     _mock_async_client(monkeypatch, _handler)
 
-    _run(backend.dm_history(NexusDmHistoryArgs(name="osprey", me="harbor"), object()))
+    _run(backend.dm_history(NexusDmHistoryArgs(name="organizer", me="integrator"), object()))
 
-    row = _row_for(tmp_path, "/api/v1/dms/osprey/history")
+    row = _row_for(tmp_path, "/api/v1/dms/organizer/history")
     assert row["authenticated"] is False
 
 
@@ -205,7 +205,7 @@ def test_login_reads_whoami_and_records_row(monkeypatch, tmp_path):
 
     _mock_async_client(monkeypatch, handler)
 
-    _run(backend.login(NexusLoginArgs(name="owner", password="pw"), object()))
+    _run(backend.login(NexusLoginArgs(name="director", password="pw"), object()))
 
     row = _row_for(tmp_path, "/api/v1/whoami")
     assert row["authenticated"] is True
@@ -240,7 +240,7 @@ def test_no_rest_provenance_outside_lab(monkeypatch, tmp_path):
     assert not (tmp_path / "lab" / "rest-provenance.jsonl").exists()
 
 
-# -- run-binding hard gate (Prism re-verdict m_aa26bfb5) ----------------------
+# -- run-binding hard gate (Maintainer re-verdict m_aa26bfb5) ----------------------
 # Writes require nonempty NEXUS_V015_RUN_ID + valid 64-hex readiness sha +
 # lab root, checked BEFORE count/write so foreign/unbound traffic can never
 # exhaust the 512-row budget.

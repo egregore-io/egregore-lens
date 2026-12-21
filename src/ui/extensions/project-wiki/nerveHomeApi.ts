@@ -106,14 +106,14 @@ export type NerveSectionStorage =
 export type NerveSectionRecord = Readonly<{
   /** A seeded id (`briefs` … `contracts`) or a project's own section id. */
   id: string;
-  /** What Owner sees. `specs` is "Designs". */
+  /** What Operator sees. `specs` is "Designs". */
   label: string;
   /** The template New uses; null makes a blank page. */
   template: string | null;
   /** Who made the section; null when it ships with Lens. */
   madeBy: string | null;
   storage: NerveSectionStorage;
-  /** A v27 icon name (bookOpen, activity, compass, layers, term, shield), when set. */
+  /** A icon name (bookOpen, activity, compass, layers, term, shield), when set. */
   icon: string | null;
 }>;
 
@@ -123,7 +123,7 @@ export type NerveTemplate = Readonly<{
   label: string;
   /** One plain line: what a page made from it is for. */
   description: string;
-  /** The section a new page from it goes to unless Owner picks another; null when it names none. */
+  /** The section a new page from it goes to unless Operator picks another; null when it names none. */
   section: string | null;
   approved?: boolean;
   sha256?: string;

@@ -10,7 +10,7 @@ import { endShellTab } from "./shellTabs";
 export const END_SHELL_LABEL = "End shell";
 
 /**
- * A Shell tab's row and tab menu (T-910 story 3). Closing the tab only closes the view:
+ * A Shell tab's row and tab menu (story 3). Closing the tab only closes the view:
  * the Shell keeps running and its session (or the header) reopens it. "End shell" is the
  * explicit way to stop it. It sits in the row's ⋯ and on the tab's right-click menu.
  */

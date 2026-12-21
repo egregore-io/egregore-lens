@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Declared reference kinds (Owner 2026-11-25, the Nexus native links): a plugin
+// Declared reference kinds (the Nexus native links): a plugin
 // declares `contributes.referenceKinds` (a host grammar and the surface it
 // opens) and binds an owner for each with `ctx.references.bind`. The host
 // registers the kind while that activation is current, opens only the
@@ -239,7 +239,7 @@ describe("declared reference kinds", () => {
       const snapshot = {
         name: "Nexus",
         members: 3,
-        messages: [{ from: "prism", when: 1000, text: "Channel ready" }],
+        messages: [{ from: "peer", when: 1000, text: "Channel ready" }],
         canSend: true,
         cannotSendReason: null,
         send: async (text: string) => { sent.push(text); },

@@ -42,10 +42,10 @@ def test_bridge_preserves_scheduler_ownership_and_gateway_scope(tmp_path, monkey
         return asyncio.run(call(**_kwargs_for(call, args, None))).model_dump()
 
     # Legacy systemd-managed project job remains manageable alongside new portable SDK jobs (D-104).
-    legacy = schedulers.linux.save(reminder(project="project-a", target="agent:Triage"))["id"]
-    machine_wide = invoke("save", draft=reminder(project=None, target="agent:Triage"))["id"]
-    linked = dict(project="project-a", targets=["agent:Triage"], gatewayUrl=gateway)
-    # Machine-wide (project=None) jobs stay under All jobs, not inside a single project (T-1415).
+    legacy = schedulers.linux.save(reminder(project="project-a", target="agent:Translator"))["id"]
+    machine_wide = invoke("save", draft=reminder(project=None, target="agent:Translator"))["id"]
+    linked = dict(project="project-a", targets=["agent:Translator"], gatewayUrl=gateway)
+    # Machine-wide (project=None) jobs stay under All jobs, not inside a single project.
     assert [row["id"] for row in invoke("list", **linked)["loops"]] == [legacy]
     assert {row["id"] for row in invoke("list")["loops"]} == {legacy, machine_wide}
 
@@ -85,7 +85,7 @@ def test_native_stubs_route_new_loops_to_the_daemon_companion(tmp_path, platform
 
 
 def test_loop_mutations_announce_loops_changed_through_the_bus(tmp_path):
-    """T-1170 B1 (replaces the T-1159 nexus:fleet emit test): loop mutations
+    """B1 (replaces the nexus:fleet emit test): loop mutations
     announce loops_changed through the plugin's lane publisher, never app_handle."""
     from lens_nexus_plugin.loop_commands import LoopId, SaveLoop, ToggleLoop
 

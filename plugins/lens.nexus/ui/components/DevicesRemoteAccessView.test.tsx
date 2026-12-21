@@ -86,7 +86,7 @@ function activeDevice(overrides: Partial<OwnerDevice> = {}): OwnerDevice {
   const now = Date.now();
   return {
     deviceId: "dev_iphone",
-    label: "Owner's iPhone",
+    label: "Principal's iPhone",
     deviceKind: "phone",
     authKind: "webauthn_es256",
     publicKeySpkiB64: "MFkw",
@@ -190,14 +190,14 @@ function createHarness(options: HarnessOptions = {}) {
     if (cmd === "owner_auth_state") {
       return {
         ownerEnrolled: options.ownerEnrolled ?? true,
-        ownerName: "Owner",
+        ownerName: "Principal",
         webAuthnRpId: policy.publicUrl ? new URL(policy.publicUrl).hostname : null,
         remoteAccessEnabled: policy.enabled,
         directLoopback: true,
         principalType: "human",
         nodeId: NODE_ID,
         keyEpoch: 2,
-        localOperatorName: "Owner",
+        localOperatorName: "Principal",
       };
     }
     if (cmd === "remote_access_get") {
@@ -308,8 +308,8 @@ function createHarness(options: HarnessOptions = {}) {
     }
     if (cmd === "links_list") {
       return {
-        node: options.localNode === undefined ? "pop-os" : options.localNode,
-        ownerName: "Owner",
+        node: options.localNode === undefined ? "workstation" : options.localNode,
+        ownerName: "Principal",
         links: [
           {
             node: "agent-box",
@@ -327,7 +327,7 @@ function createHarness(options: HarnessOptions = {}) {
       };
     }
     if (cmd === "link_invites_list") {
-      return { node: options.localNode === undefined ? "pop-os" : options.localNode, invites: [] };
+      return { node: options.localNode === undefined ? "workstation" : options.localNode, invites: [] };
     }
     if (cmd === "loops_list") return { loops: [], candidates: [] };
     if (cmd === "agent_memory_settings_get") {
@@ -501,14 +501,14 @@ describe("Devices & remote access page", () => {
     ]);
     expect(within(tabs).getByRole("button", { name: "Devices" }).getAttribute("aria-current")).toBe("page");
     expect(within(lead).getByText("This machine")).toBeTruthy();
-    await waitFor(() => expect(within(lead).getByTestId("devices-machine-name").textContent).toBe("pop-os"));
+    await waitFor(() => expect(within(lead).getByTestId("devices-machine-name").textContent).toBe("workstation"));
     expect(lead.textContent).toContain("Remote access is off");
     expect(within(lead).getByRole("button", { name: "Manage access" })).toBeTruthy();
     expect(screen.getByRole("button", { name: /Pair a device/ }).getAttribute("data-lens-variant")).toBe("primary");
 
     const owner = screen.getByTestId("devices-owner-group");
-    expect(within(owner).getByText("Owner")).toBeTruthy();
-    expect(within(owner).getByText("Signed in on pop-os")).toBeTruthy();
+    expect(within(owner).getByText("Principal")).toBeTruthy();
+    expect(within(owner).getByText("Signed in on workstation")).toBeTruthy();
     expect(within(owner).getByText("Add a passkey")).toBeTruthy();
     await waitFor(() => expect(within(owner).getByText("One linked machine")).toBeTruthy());
 
@@ -532,9 +532,9 @@ describe("Devices & remote access page", () => {
     const harness = createHarness();
     await renderView(harness, { initialPage: { kind: "machine" } });
     const card = await screen.findByTestId("devices-machine-card");
-    await waitFor(() => expect(within(card).getByTestId("devices-machine-name").textContent).toBe("pop-os"));
+    await waitFor(() => expect(within(card).getByTestId("devices-machine-name").textContent).toBe("workstation"));
     expect(screen.getByRole("heading", { name: "This machine" })).toBeTruthy();
-    expect(screen.getByText("See where pop-os is reachable and manage its links.")).toBeTruthy();
+    expect(screen.getByText("See where workstation is reachable and manage its links.")).toBeTruthy();
     expect(screen.queryByText(NODE_ID)).toBeNull();
     fireEvent.focus(await within(card).findByRole("button", { name: "About this machine" }));
     expect((await screen.findAllByText(NODE_ID)).length).toBeGreaterThan(0);
@@ -542,7 +542,7 @@ describe("Devices & remote access page", () => {
     expect(details?.getAttribute("data-side")).toBe("bottom");
     expect(within(card).getByTestId("machine-local-connection").textContent).toContain("This machine · Connected");
     expect(within(card).getByTestId("machine-remote-access").textContent).toContain("Off");
-    expect(within(card).getByTestId("machine-owner-identity").textContent).toContain("Owner");
+    expect(within(card).getByTestId("machine-owner-identity").textContent).toContain("Principal");
     fireEvent.click(within(card).getByTestId("machine-remote-access"));
     expect(await screen.findByTestId("devices-reach-panel")).toBeTruthy();
   });
@@ -579,7 +579,7 @@ describe("Devices & remote access page", () => {
     await renderView(harness);
     const panel = await openReach();
     expect(screen.getByRole("heading", { name: "Remote access" })).toBeTruthy();
-    expect(screen.getByText("Control how phones and browsers reach pop-os.")).toBeTruthy();
+    expect(screen.getByText("Control how phones and browsers reach workstation.")).toBeTruthy();
 
     const labels = within(panel).getAllByRole("radio").map((el) => el.closest("label")?.textContent ?? "");
     expect(labels.join("|")).toMatch(/None/);
@@ -594,13 +594,13 @@ describe("Devices & remote access page", () => {
 
     fireEvent.click(radio(panel, "proxy"));
     const publicInput = within(panel).getByLabelText("HTTPS address");
-    fireEvent.change(publicInput, { target: { value: "nexus.peer.example.invalid" } });
+    fireEvent.change(publicInput, { target: { value: "nexus.my-tailnet.ts.net" } });
     expect(within(panel).getByTestId("reach-field-error").textContent).toBe(
       "Start the address with https://",
     );
     expect((within(panel).getByTestId("reach-apply") as HTMLButtonElement).disabled).toBe(true);
 
-    fireEvent.change(publicInput, { target: { value: "https://nexus.peer.example.invalid" } });
+    fireEvent.change(publicInput, { target: { value: "https://nexus.my-tailnet.ts.net" } });
     expect(within(panel).queryByTestId("reach-field-error")).toBeNull();
 
     harness.pushFail(
@@ -613,7 +613,7 @@ describe("Devices & remote access page", () => {
         expectedGatewayUrl: GATEWAY,
         enabled: false,
         carrierMode: "proxy",
-        publicUrl: "https://nexus.peer.example.invalid",
+        publicUrl: "https://nexus.my-tailnet.ts.net",
       });
     });
     const fieldError = await within(panel).findByTestId("reach-field-error");
@@ -671,11 +671,11 @@ describe("Devices & remote access page", () => {
     cleanup();
 
     harness = createHarness({
-      remoteAccess: { enabled: true, carrierMode: "proxy", publicUrl: "https://nexus.peer.example.invalid" },
+      remoteAccess: { enabled: true, carrierMode: "proxy", publicUrl: "https://nexus.agent-box.ts.net" },
     });
     await renderView(harness, { initialPage: { kind: "reach" } });
     lead = screen.getByTestId("reach-lead");
-    expect(lead.textContent).toContain("Reachable at https://nexus.peer.example.invalid");
+    expect(lead.textContent).toContain("Reachable at https://nexus.agent-box.ts.net");
     expect(lead.textContent).not.toMatch(/relay/i);
   });
 
@@ -688,8 +688,8 @@ describe("Devices & remote access page", () => {
     await renderView(harness, { initialPage: { kind: "reach" } });
     expect(screen.getByTestId("reach-lead").textContent).toContain(`Reachable at ${opaque}.`);
     const text = document.body.textContent ?? "";
-    // v5 copy ends sentences with "pop-os."; the property is that no host is made up after the name.
-    expect(text).not.toMatch(/pop-os\.[a-z0-9]/);
+    // copy ends sentences with "workstation."; the property is that no host is made up after the name.
+    expect(text).not.toMatch(/workstation\.[a-z0-9]/);
     expect(text).not.toMatch(/7c45f2b5[.-]/);
     expect(text).not.toMatch(/[a-z0-9-]+\.node\.egregorelabs\.io/);
 
@@ -738,14 +738,14 @@ describe("Devices & remote access page", () => {
     await renderView(harness);
 
     const row = await screen.findByTestId("paired-device-dev_iphone");
-    expect(row.textContent).toContain("Owner's iPhone · Phone");
+    expect(row.textContent).toContain("Principal's iPhone · Phone");
     expect(row.textContent).toContain("Last active 4 minutes ago");
     expect(within(row).getByText("Online")).toBeTruthy();
     fireEvent.click(row);
 
     const detail = await screen.findByTestId("device-detail-dev_iphone");
-    expect(screen.getByRole("heading", { name: "Owner's iPhone · Phone" })).toBeTruthy();
-    expect(screen.getByText(/^Paired with pop-os on /)).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Principal's iPhone · Phone" })).toBeTruthy();
+    expect(screen.getByText(/^Paired with workstation on /)).toBeTruthy();
     const see = checkboxIn("device-scope-read");
     const message = checkboxIn("device-scope-message");
     expect(see.checked).toBe(true);
@@ -775,7 +775,7 @@ describe("Devices & remote access page", () => {
     fireEvent.click(await screen.findByTestId("device-remove"));
     expect(callsOf(harness.invoke, "device_revoke")).toHaveLength(0);
     const confirm = screen.getByTestId("device-remove-confirm");
-    expect(confirm.textContent).toContain("Disconnect this phone from pop-os?");
+    expect(confirm.textContent).toContain("Disconnect this phone from workstation?");
     fireEvent.click(within(confirm).getByRole("button", { name: "Confirm removal" }));
     await waitFor(() => {
       expect(harness.invoke).toHaveBeenCalledWith("device_revoke", {
@@ -1011,7 +1011,7 @@ describe("Pair a device page", () => {
     await openPair();
 
     const guard = await findPairStep("guard");
-    expect(guard.textContent).toContain("Remote access is off on pop-os");
+    expect(guard.textContent).toContain("Remote access is off on workstation");
     expect(guard.textContent).toContain("node.egregorelabs.io");
     expect(screen.queryByText("Remote access required")).toBeNull();
 
@@ -1038,7 +1038,7 @@ describe("Pair a device page", () => {
     expect(qr.querySelector("path")?.getAttribute("d")).toBe(buildQrSvgGeometry(expectedUrl).pathData);
     expect(screen.getByRole("heading", { name: "Pair a device" })).toBeTruthy();
     expect(
-      screen.getByText("Scan the code on pop-os with your phone’s camera. Then compare the number on both devices."),
+      screen.getByText("Scan the code on workstation with your phone’s camera. Then compare the number on both devices."),
     ).toBeTruthy();
     expect(screen.getByTestId("pair-modal-countdown").textContent).toMatch(/^0[45]:\d\d$/);
     expect(screen.getByText(/Waiting for your device ·/).textContent).toMatch(/remaining$/);
@@ -1082,12 +1082,12 @@ describe("Pair a device page", () => {
 
   it("keeps a configured tunnel when turning remote access on for pairing", async () => {
     const harness = createHarness({
-      remoteAccess: { carrierMode: "proxy", publicUrl: "https://nexus.peer.example.invalid" },
+      remoteAccess: { carrierMode: "proxy", publicUrl: "https://nexus.agent-box.ts.net" },
     });
     await renderView(harness);
     await openPair();
     const guard = await findPairStep("guard");
-    expect(guard.textContent).toContain("nexus.peer.example.invalid");
+    expect(guard.textContent).toContain("nexus.agent-box.ts.net");
     fireEvent.click(screen.getByTestId("pair-modal-enable-remote-access"));
     await waitFor(() => {
       expect(harness.invoke).toHaveBeenCalledWith("remote_access_update", {
@@ -1281,7 +1281,7 @@ describe("Pair a device page", () => {
     await openPair();
 
     const guard = await findPairStep("guard");
-    expect(guard.textContent).toContain("Phones can't reach pop-os yet");
+    expect(guard.textContent).toContain("Phones can't reach workstation yet");
     expect(guard.textContent).toContain("node.egregorelabs.io");
     await act(async () => {
       await Promise.resolve();
@@ -1545,7 +1545,7 @@ describe("Devices page route wording", () => {
     const panel = await openReach();
     const lead = screen.getByTestId("reach-lead");
     expect(lead.textContent).toContain("Tunnel: no address yet");
-    expect(lead.textContent).toContain("pop-os has no address phones can use yet.");
+    expect(lead.textContent).toContain("workstation has no address phones can use yet.");
     expect(lead.textContent).not.toMatch(/relay/i);
     expect(lead.textContent).not.toContain("node.egregorelabs.io");
     expect(radio(panel, "proxy").checked).toBe(true);
@@ -1661,7 +1661,7 @@ describe("Pairing waits for the Gateway's pairing capability", () => {
   });
 
   it("never shows or uses a per-node qrPayload.publicUrl when pairing is unsupported", async () => {
-    const perNode = "https://pop-os.node.egregorelabs.io";
+    const perNode = "https://workstation.node.egregorelabs.io";
     for (const pairingCapability of [
       "missing",
       { sharedPasskeyDomain: "node.egregorelabs.io", relayBlind: true, ready: false },
@@ -1679,7 +1679,7 @@ describe("Pairing waits for the Gateway's pairing capability", () => {
       await act(async () => {
         await Promise.resolve();
       });
-      expect(document.body.textContent).not.toContain("pop-os.node.egregorelabs.io");
+      expect(document.body.textContent).not.toContain("workstation.node.egregorelabs.io");
       expect(document.querySelector("[data-qr-value]")).toBeNull();
       expect(callsOf(harness.invoke, "device_issue_enrollment")).toHaveLength(0);
       cleanup();

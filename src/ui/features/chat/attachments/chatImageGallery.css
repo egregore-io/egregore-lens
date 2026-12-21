@@ -1,5 +1,5 @@
 @layer components {
-  /* T-1619: the gallery uses the shared overlay band and its scrim token,
+  /* the gallery uses the shared overlay band and its scrim token,
      dimmer and edge to edge so the image gets the whole viewport. */
   .lens-dialog-frame-overlay.lens-chat-gallery-band {
     padding: 0;

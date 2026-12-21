@@ -68,7 +68,7 @@ def _thread_events(events: list[tuple[str, dict[str, Any], int]]) -> list[tuple[
 
 @pytest.fixture
 def lane(tmp_path: Path, events: list[Any], board_lane_bus: Any) -> list[tuple[str, dict[str, Any], int]]:
-    """T-1170 B3: what the board lane delivers (ticket and decision discussion
+    """B3: what the board lane delivers (ticket and decision discussion
     changes, board changes), as ``(type, payload, committed comment count)``."""
     from lens.domains.comments.tests.conftest import BOARD_LANE
 
@@ -164,7 +164,7 @@ def _file_subject(**overrides: Any) -> dict[str, Any]:
     return subject
 
 
-def _identity(target: str = "prism", **overrides: Any) -> dict[str, Any]:
+def _identity(target: str = "planner", **overrides: Any) -> dict[str, Any]:
     identity = {"project_id": "p1", "kind": "nexus-agent", "source": "http://127.0.0.1:8765", "target_id": target}
     identity.update(overrides)
     return identity
@@ -258,7 +258,7 @@ def _remove_recipient(thread_id: str, recipient_id: str) -> Any:
 
 
 def _admit(entry_id: str, recipients: list[dict[str, Any]]) -> Any:
-    """Send a saved comment (``comments.entry_address``, T-981) to the identities of the given
+    """Send a saved comment (``comments.entry_address``) to the identities of the given
     thread recipient rows, as the renderer resolves them; returns the comment's recipient rows."""
     import lens.stores.scaffold_cache as sc_mod
     from lens.domains.comments import threads
@@ -345,12 +345,12 @@ def test_comments_domain_registers_only_the_safe_verbs() -> None:
         "comments.recipients_list",
         "comments.recipient_add",
         "comments.recipient_remove",
-        # The send side (T-981): who a Send went to, with each one's message,
+        # The send side: who a Send went to, with each one's message,
         # and Nexus's returned evidence. No admission, retry, retarget or
         # batch verb; still no edit, delete or relay verb.
         "comments.entry_address",
         "comments.receipt_record",
-        # T-1171 (C39 Projects CLI prototype): the one agent-reply verb. The host
+        # (C39 Projects CLI prototype): the one agent-reply verb. The host
         # door for the existing same-user local script reply on a ticket's exact
         # discussion: profile-bound, keeps `local_script` provenance and the
         # script's lifecycle rules, grants no provider identity and sends nothing.
@@ -579,12 +579,12 @@ def test_listing_needs_a_filter(tmp_path, events):
 def test_append_comments_and_read_them_back(tmp_path, events):
     thread = _open_task()
     note = _append(thread.id, "note", "First\n\tindented")
-    ask = _append(thread.id, "ask", "Check it?", author={"id": "owner", "label": "Owner"})
+    ask = _append(thread.id, "ask", "Check it?", author={"id": "operator", "label": "Operator"})
     system = _append(thread.id, "system", "Moved")
 
     assert (note.ref, ask.ref, system.ref) == ("TH-1#1", "TH-1#2", "TH-1#3")
     assert (note.source, note.author.type, note.author.id, note.author.label) == ("local_user", "user", "user", "User")
-    assert (ask.author.id, ask.author.label) == ("owner", "Owner")
+    assert (ask.author.id, ask.author.label) == ("operator", "Operator")
     assert note.relay is None and note.recipients == []
     page = _list(subject={"kind": "task", "taskId": thread.subject_key}).threads[0]
     assert page.thread.entry_count == 3
@@ -592,7 +592,7 @@ def test_append_comments_and_read_them_back(tmp_path, events):
 
 
 def test_comments_cannot_be_edited_in_storage(tmp_path, events):
-    task, linked = _linked("prism")
+    task, linked = _linked("planner")
     thread = _open_task(task.id, recipients=linked)
     entry = _append(thread.id)
     (snapshot,) = _admit(entry.id, [{"thread_recipient_id": _recipients(thread.id)[0].id}])
@@ -618,7 +618,7 @@ def test_local_append_cannot_record_agent_authorship_or_relay(tmp_path, events):
     with pytest.raises(RuntimeError, match="invalid comment kind"):
         _append(thread.id, "decision", "x")
     for extra in (
-        {"author": {"id": "bravo", "label": "Bravo", "type": "agent"}},
+        {"author": {"id": "builder", "label": "Builder", "type": "agent"}},
         {"source": "relay"},
         {"relay_message_id": "m-1"},
     ):
@@ -706,7 +706,7 @@ def test_unknown_ids_are_refused(tmp_path, events):
         from lens.schemas import CommentEntryAddressArgs
 
         _run(comment_entry_address_impl(CommentEntryAddressArgs(
-            entry_id="ghost", recipients=[{"recipient": _identity(), "label": "Prism"}]), _FakeHandle()))
+            entry_id="ghost", recipients=[{"recipient": _identity(), "label": "Planner"}]), _FakeHandle()))
     with pytest.raises(RuntimeError, match="comment recipient not found: ghost"):
         _receipt("ghost", "not_sent")
     thread = _open_task()
@@ -719,22 +719,22 @@ def test_unknown_ids_are_refused(tmp_path, events):
 # ---------------------------------------------------------------------------
 
 def test_recipients_are_an_explicit_selection_with_tombstones(tmp_path, events):
-    thread = _open_task(recipients=[_identity("prism"), _identity("prism"), _identity("bravo")])
+    thread = _open_task(recipients=[_identity("planner"), _identity("planner"), _identity("builder")])
     active = _recipients(thread.id)
-    assert [r.recipient.target_id for r in active] == ["prism", "bravo"]
+    assert [r.recipient.target_id for r in active] == ["planner", "builder"]
 
-    again = _add_recipient(thread.id, _identity("prism"))
+    again = _add_recipient(thread.id, _identity("planner"))
     assert again.id == active[0].id
     removed = _remove_recipient(thread.id, active[0].id)
     assert removed.removed_at is not None
     assert _remove_recipient(thread.id, active[0].id) == removed
-    readded = _add_recipient(thread.id, _identity("prism"))
+    readded = _add_recipient(thread.id, _identity("planner"))
     assert readded.id != active[0].id
 
-    assert [r.recipient.target_id for r in _recipients(thread.id)] == ["bravo", "prism"]
+    assert [r.recipient.target_id for r in _recipients(thread.id)] == ["builder", "planner"]
     history = _recipients(thread.id, include_removed=True)
     assert [(r.recipient.target_id, r.removed_at is None) for r in history] == [
-        ("prism", False), ("bravo", True), ("prism", True),
+        ("planner", False), ("builder", True), ("planner", True),
     ]
 
 
@@ -769,28 +769,28 @@ def test_active_recipients_are_bounded(tmp_path, events, monkeypatch):
 
 def test_a_send_records_rows_that_later_recipient_changes_never_touch(tmp_path, events):
     """Replaces 'admission freezes a snapshot': a Send's rows are history; a later Send of
-    the same comment to someone else adds a row and is never refused (T-981)."""
-    task, linked = _linked("prism", "bravo")
+    the same comment to someone else adds a row and is never refused."""
+    task, linked = _linked("planner", "builder")
     thread = _open_task(task.id, recipients=linked)
     paul, bob = _recipients(thread.id)
     entry = _append(thread.id, "ask", "Review?")
 
     snapshot = _admit(entry.id, [
-        {"thread_recipient_id": prism.id, "agent_id": "agent-prism"},
+        {"thread_recipient_id": paul.id, "agent_id": "agent-planner"},
         {"thread_recipient_id": bob.id},
     ])
     assert [(s.recipient.target_id, s.agent_id, s.session_id) for s in snapshot] == [
-        ("prism", "agent-prism", None), ("bravo", None, None),
+        ("planner", "agent-planner", None), ("builder", None, None),
     ]
     sent = _tables(tmp_path)["comment_entry_recipients"]
 
     _remove_recipient(thread.id, paul.id)
     _add_recipient(thread.id, _identity("carol", project_id=paul.recipient.project_id))
     assert _tables(tmp_path)["comment_entry_recipients"] == sent
-    assert [s.recipient.target_id for s in _entries(thread.id).entries[0].recipients] == ["prism", "bravo"]
+    assert [s.recipient.target_id for s in _entries(thread.id).entries[0].recipients] == ["planner", "builder"]
     carol = next(r for r in _recipients(thread.id) if r.recipient.target_id == "carol")
     again = _admit(entry.id, [{"thread_recipient_id": bob.id}, {"thread_recipient_id": carol.id}])
-    assert [s.recipient.target_id for s in again] == ["prism", "bravo", "carol"]
+    assert [s.recipient.target_id for s in again] == ["planner", "builder", "carol"]
     # No later comment is affected until it is sent itself.
     later = _append(thread.id, "note", "Next")
     assert later.recipients == []
@@ -798,7 +798,7 @@ def test_a_send_records_rows_that_later_recipient_changes_never_touch(tmp_path, 
 
 def test_a_send_refuses_undeliverable_comments_and_names_an_agent_once(tmp_path, events):
     """Replaces 'admission refuses foreign recipients and undeliverable comments'."""
-    one = _open_task(recipients=[_identity("prism")])
+    one = _open_task(recipients=[_identity("planner")])
     entry = _append(one.id)
     system = _append(one.id, "system", "closed")
     with pytest.raises(RuntimeError, match="only local note and ask comments are sent"):
@@ -808,7 +808,7 @@ def test_a_send_refuses_undeliverable_comments_and_names_an_agent_once(tmp_path,
         {"thread_recipient_id": paul.id, "agent_id": "a"},
         {"thread_recipient_id": paul.id, "agent_id": "b"},
     ])
-    assert [(s.recipient.target_id, s.agent_id) for s in snapshot] == [("prism", "a")]
+    assert [(s.recipient.target_id, s.agent_id) for s in snapshot] == [("planner", "a")]
     from pydantic import ValidationError
 
     from lens.schemas import CommentEntryAddressArgs
@@ -818,14 +818,14 @@ def test_a_send_refuses_undeliverable_comments_and_names_an_agent_once(tmp_path,
 
 
 def _one_snapshot() -> Any:
-    task, linked = _linked("prism")
+    task, linked = _linked("planner")
     thread = _open_task(task.id, recipients=linked)
     entry = _append(thread.id, "ask", "Review?")
     return thread, _admit(entry.id, [{"thread_recipient_id": _recipients(thread.id)[0].id}])[0]
 
 
 def _receipt_events(lane: list[tuple[str, dict[str, Any], int]]) -> int:
-    """Receipts on a ticket's discussion, queued on the board lane (T-1170 B3)."""
+    """Receipts on a ticket's discussion, queued on the board lane (B3)."""
     return sum(1 for payload, _count in _lane_thread_events(lane) if payload["change"] == "receipt")
 
 
@@ -897,7 +897,7 @@ def test_a_repeat_after_different_evidence_is_new_evidence(tmp_path, events):
 
 
 def test_receipts_are_per_recipient_evidence(tmp_path, events):
-    task, linked = _linked("prism", "bravo")
+    task, linked = _linked("planner", "builder")
     thread = _open_task(task.id, recipients=linked)
     entry = _append(thread.id, "ask", "Review?")
     paul, bob = _admit(entry.id, [{"thread_recipient_id": r.id} for r in _recipients(thread.id)])
@@ -908,7 +908,7 @@ def test_receipts_are_per_recipient_evidence(tmp_path, events):
     failed = _receipt(bob.id, "failed", detail="unreachable")
 
     deliveries = {s.recipient.target_id: s.delivery for s in _entries(thread.id).entries[0].recipients}
-    assert deliveries == {"prism": accepted, "bravo": failed}
+    assert deliveries == {"planner": accepted, "builder": failed}
     assert _tables(tmp_path)["comment_entries"] == entry_rows
     assert _receipt(paul.id, "accepted_by_bus", provider_id="lens.nexus", message_id="m-1") == accepted
     with pytest.raises(RuntimeError, match="message m-1 already belongs to another comment recipient"):
@@ -927,7 +927,7 @@ def test_receipts_are_per_recipient_evidence(tmp_path, events):
     ],
 )
 def test_receipts_are_validated(tmp_path, events, kwargs, message):
-    task, linked = _linked("prism")
+    task, linked = _linked("planner")
     thread = _open_task(task.id, recipients=linked)
     (snapshot,) = _admit(_append(thread.id).id, [{"thread_recipient_id": _recipients(thread.id)[0].id}])
     state = kwargs.pop("state")
@@ -943,7 +943,7 @@ def test_receipts_are_validated(tmp_path, events, kwargs, message):
 def _insert_comment(tmp_path: Path, thread_id: str, number: int, **columns: Any) -> None:
     row = {
         "id": f"relay-{number}", "thread_id": thread_id, "number": number, "kind": "reply",
-        "author_type": "agent", "author_id": "prism", "author_label": "Prism", "source": "relay",
+        "author_type": "agent", "author_id": "planner", "author_label": "Planner", "source": "relay",
         "relay_provider_id": "lens.nexus", "relay_message_id": f"m-{number}", "body": "Done.",
         "created_at": 5.0, **columns,
     }
@@ -1013,7 +1013,7 @@ def test_deleting_a_task_with_the_flag_removes_only_its_threads(tmp_path, events
     )
     bare = _task("No threads")
     assert _delete_task(bare.id) is True
-    # T-1170 B3 + Board v2: delete commits board.changed followed by canonical item.deleted on the board lane.
+    # B3 + Board revision 2: delete commits board.changed followed by canonical item.deleted on the board lane.
     assert [entry[:2] for entry in lane[-2:]] == [
         ("board.changed", {"id": bare.id, "deleted": True}),
         ("item.deleted", {"itemId": bare.id, "actor": "user"}),
@@ -1023,7 +1023,7 @@ def test_deleting_a_task_with_the_flag_removes_only_its_threads(tmp_path, events
 def test_moving_a_task_never_changes_its_threads(tmp_path, events):
     old, new = _project("Old"), _project("New")
     old_track, new_track = _track(old.id), _track(new.id)
-    task, linked = _linked("prism", title="Mover", egregoreProjectId=old.id, trackId=old_track.id)
+    task, linked = _linked("planner", title="Mover", egregoreProjectId=old.id, trackId=old_track.id)
     thread = _open_task(task.id, recipients=linked)
     (snapshot,) = _admit(_append(thread.id, "ask").id, [{"thread_recipient_id": _recipients(thread.id)[0].id}])
     _receipt(snapshot.id, "accepted_by_bus", provider_id="lens.nexus", message_id="m-1")
@@ -1118,10 +1118,10 @@ def test_concurrent_task_delete_and_thread_open_leave_no_orphans(tmp_path, event
 # ---------------------------------------------------------------------------
 
 def test_writes_queue_thread_changed_on_the_board_lane_after_commit(tmp_path, events, lane):
-    """T-1170 B3: a ticket's discussion changes are delivered on the board
+    """B3: a ticket's discussion changes are delivered on the board
     lane only once committed (the count is the committed comments at
     delivery), and send no ``comment_threads_changed`` notice."""
-    task, linked = _linked("prism")
+    task, linked = _linked("planner")
     thread = _open_task(task.id)
     key = {"threadId": thread.id, "subjectKind": "task", "subjectKey": task.id}
     entry = _append(thread.id)
@@ -1185,7 +1185,7 @@ def test_storing_and_listing_reads_no_files(tmp_path, events, monkeypatch):
 
 
 def test_batched_threads_list_inlines_recipients_repliers_and_skips_last_sent_on_pagination(tmp_path, events):
-    task, linked = _linked("prism", "bravo")
+    task, linked = _linked("planner", "builder")
     t1 = _open_task(task.id, title="Older")
     t2 = _open_task(task.id, title="Newer")
     _append(t1.id, "note", "first")

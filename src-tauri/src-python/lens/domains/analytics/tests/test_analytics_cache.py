@@ -1,4 +1,4 @@
-"""Regression tests for T-1780 Context Explorer derived analytics cache and query optimizations."""
+"""Regression tests for Context Explorer derived analytics cache and query optimizations."""
 
 from __future__ import annotations
 
@@ -139,13 +139,13 @@ def _seed_pact_db(pact_db: Path, *, ts_ms: int, session_id: str, ticket_ref: str
     day_utc = time.strftime("%Y-%m-%d", time.gmtime(ts_ms / 1000.0))
     conn.execute(
         "INSERT INTO memory_records (node_id, day_utc, session_id, who_name, timestamp_ms, ticket_refs, project, model) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        ("node-1", day_utc, session_id, "vector", ts_ms, ticket_ref, "proj-lens", "claude-sonnet-4-6"),
+        ("node-1", day_utc, session_id, "validator", ts_ms, ticket_ref, "proj-lens", "claude-sonnet-4-6"),
     )
     conn.execute(
         "INSERT INTO memory_episodes (episode_id, identity_id, started_at_ms, ended_at_ms, turn_count, about_json) VALUES (?, ?, ?, ?, ?, ?)",
         (
             "ep-1",
-            "vector",
+            "validator",
             ts_ms - 5_000,
             ts_ms + 5_000,
             2,
@@ -238,7 +238,7 @@ def test_codex_rollout_cache_narrower_window_reuse_and_append_only_tail_resume(
     turn1_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now_s - 600))
     turn2_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now_s - 300))
 
-    _seed_gateway_binding(gw_db, thread_id=thread_id, agent_id="a_vector", session_id="s_vector", agent_name="vector")
+    _seed_gateway_binding(gw_db, thread_id=thread_id, agent_id="a_validator", session_id="s_validator", agent_name="validator")
     _write_codex_rollout(
         rollout,
         thread_id=thread_id,
@@ -360,7 +360,7 @@ def test_codex_rollout_cache_narrower_window_reuse_and_append_only_tail_resume(
 
 def test_forked_subagent_high_speed_copy_detected_and_skipped(tmp_path: Path) -> None:
     rollout = tmp_path / "rollout-2026-12-17T10-00-00-sub.jsonl"
-    created_ms = 1_797_501_600_000  # 2026-12-17T10:00:00Z
+    created_ms = 1_797_501_600_000  # T10:00:00Z
     meta_line = {
         "timestamp": "2026-12-17T10:00:00.000Z",
         "type": "session_meta",
@@ -483,7 +483,7 @@ def test_pact_day_utc_in_index_and_cache_invalidation_on_write(tmp_path: Path) -
     day_utc = time.strftime("%Y-%m-%d", time.gmtime((now_ms - 30_000) / 1000.0))
     conn.execute(
         "INSERT INTO memory_records (node_id, day_utc, session_id, who_name, timestamp_ms, ticket_refs, project, model) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        ("node-2", day_utc, "s-1", "vector", now_ms - 30_000, "T-1781", "proj-lens", "claude-sonnet-4-6"),
+        ("node-2", day_utc, "s-1", "validator", now_ms - 30_000, "T-1781", "proj-lens", "claude-sonnet-4-6"),
     )
     conn.commit()
     conn.close()
@@ -508,7 +508,7 @@ def test_request_log_unfiltered_fast_path_matches_filtered_results(tmp_path: Pat
     log_rows = [
         (
             now_ms - (10 - i) * 10_000,
-            "vector",
+            "validator",
             "s-1",
             {
                 "provider": "anthropic",
@@ -572,7 +572,7 @@ def test_service_inflight_coalescing_and_no_unused_response_cache(
         [
             (
                 now_ms - 5_000,
-                "vector",
+                "validator",
                 "s-1",
                 {
                     "provider": "anthropic",
@@ -616,7 +616,7 @@ def test_service_inflight_coalescing_and_no_unused_response_cache(
     assert r1.totals.requests == 1
     assert r2.totals.requests == 1
 
-    # T-1790 removed the write-only response_cache table; set_config still persists cleanly.
+    # removed the write-only response_cache table; set_config still persists cleanly.
     res_cfg = asyncio.run(svc.set_config(AnalyticsSetConfigArgs(config=AnalyticsConfig()), None))
     assert res_cfg.config_path == str(cfg_path)
     assert not hasattr(cache, "write_cached_response")

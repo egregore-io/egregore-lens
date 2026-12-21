@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 import { createExtensionStorage, flushExtensionStorage, type ExtensionStorage } from "@/ui/extensions/host";
 
 /**
- * T-1768: Action Board ticket view defaults, kept on this device like the
+ * Action Board ticket view defaults, kept on this device like the
  * board's other view choices (extension storage, not the backend). A board
  * opened with no view or grouping of its own uses them; a board's own choice
  * (its route params) always wins.

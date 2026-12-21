@@ -1,4 +1,4 @@
-"""Tests for T-1746: --json on ticket list/show with timestamps and derived assignedAt."""
+"""Tests for --json on ticket list/show with timestamps and derived assignedAt."""
 from __future__ import annotations
 
 import asyncio
@@ -79,7 +79,7 @@ def test_derived_assigned_at_lifecycle_and_non_persistence(tmp_path, monkeypatch
         "item-preassigned",
         title="Created assigned ticket",
         status="in_progress",
-        assignee={"type": "user", "id": "vector"},
+        assignee={"type": "user", "id": "validator"},
         labels=["impact:bug"],
         created_at=1_700_000_002_000,
     )
@@ -90,8 +90,8 @@ def test_derived_assigned_at_lifecycle_and_non_persistence(tmp_path, monkeypatch
         action_item_update_impl(
             ActionItemUpdateArgs(
                 id=unassigned.id,
-                patch={"assignee": {"type": "user", "id": "kernel"}, "status": "in_progress", "assignedAt": 123},
-                update_author="triage",
+                patch={"assignee": {"type": "user", "id": "engineer"}, "status": "in_progress", "assignedAt": 123},
+                update_author="triager",
                 update_source="cli",
             ),
             _FakeHandle(),
@@ -108,7 +108,7 @@ def test_derived_assigned_at_lifecycle_and_non_persistence(tmp_path, monkeypatch
             ActionItemUpdateArgs(
                 id=unassigned.id,
                 patch={"title": "Renamed in-progress ticket", "assignedAt": 456},
-                update_author="triage",
+                update_author="triager",
                 update_source="cli",
             ),
             _FakeHandle(),
@@ -122,8 +122,8 @@ def test_derived_assigned_at_lifecycle_and_non_persistence(tmp_path, monkeypatch
         action_item_update_impl(
             ActionItemUpdateArgs(
                 id=unassigned.id,
-                patch={"assignee": {"type": "user", "id": "runner"}},
-                update_author="triage",
+                patch={"assignee": {"type": "user", "id": "reviewer"}},
+                update_author="triager",
                 update_source="cli",
             ),
             _FakeHandle(),
@@ -154,7 +154,7 @@ def test_derived_assigned_at_lifecycle_and_non_persistence(tmp_path, monkeypatch
             ActionItemUpdateArgs(
                 id=unassigned.id,
                 patch={"assignee": {"type": "user", "id": ""}},
-                update_author="triage",
+                update_author="triager",
                 update_source="cli",
             ),
             _FakeHandle(),
@@ -172,7 +172,7 @@ def test_cli_list_and_show_json_and_mcp_fields(tmp_path, monkeypatch, capsys):
         "item-1",
         title="Active ticket one",
         status="in_progress",
-        assignee={"type": "user", "id": "vector"},
+        assignee={"type": "user", "id": "validator"},
         labels=["impact:stability"],
         created_at=1_700_000_010_000,
     )
@@ -186,8 +186,8 @@ def test_cli_list_and_show_json_and_mcp_fields(tmp_path, monkeypatch, capsys):
         action_item_update_impl(
             ActionItemUpdateArgs(
                 id=t2.id,
-                patch={"assignee": {"type": "user", "id": "kernel"}, "status": "in_progress"},
-                update_author="triage",
+                patch={"assignee": {"type": "user", "id": "engineer"}, "status": "in_progress"},
+                update_author="triager",
                 update_source="cli",
             ),
             _FakeHandle(),

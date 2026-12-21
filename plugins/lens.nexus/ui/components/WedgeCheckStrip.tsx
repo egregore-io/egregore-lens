@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { isNexusDeliveryConfirmed } from "../deliveryOrder";
 import type { NexusMember, NexusRuntime } from "../model";
 import type { NexusSessionLaneAuthority, NexusUi } from "../runtime";
@@ -10,7 +10,11 @@ import {
   subscribeAttachedTerminalSnapshots,
 } from "../terminalProvider";
 import {
+  DEFAULT_BUSY_SILENCE_THRESHOLD_SECS,
+  DEFAULT_IDLE_PENDING_THRESHOLD_SECS,
   evaluateHarnessWedgeCheck,
+  liveDeliveryState,
+  type AgentDoctorSnapshot,
   type WedgeActionId,
   type WedgeCheckVerdict,
   type WedgeEvidence,
@@ -19,11 +23,69 @@ import {
 
 export type WedgeActionHandlers = Partial<Record<WedgeActionId, () => Promise<void> | void>>;
 
-const WEDGE_TICK_MS = 15_000;
 const PENDING_QUEUE_STATES = new Set(["queued", "claimed", "started"]);
 
+type AgentDoctorRpcResponse = {
+  available?: boolean;
+  checkedAtMs?: number | null;
+  healthy?: boolean | null;
+  agent?: AgentDoctorSnapshot | null;
+  reason?: string | null;
+};
+
+function isLoopbackGatewayUrl(url: string | null | undefined): boolean {
+  if (!url) return true;
+  try {
+    const parsed = new URL(url);
+    return (
+      parsed.hostname === "127.0.0.1" ||
+      parsed.hostname === "localhost" ||
+      parsed.hostname === "::1" ||
+      parsed.hostname === "[::1]"
+    );
+  } catch {
+    return false;
+  }
+}
+
+function readModelReportObservedAtMs(modelReport: unknown): number | null {
+  if (!modelReport || typeof modelReport !== "object") return null;
+  const report = modelReport as Record<string, unknown>;
+  let latest: number | null = null;
+  const consider = (value: unknown) => {
+    if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+      if (latest === null || value > latest) latest = value;
+    }
+  };
+  const telemetry = report.telemetry;
+  if (telemetry && typeof telemetry === "object") {
+    const tel = telemetry as Record<string, unknown>;
+    for (const key of ["context", "usage"]) {
+      const slot = tel[key];
+      if (!slot || typeof slot !== "object") continue;
+      const obs = (slot as Record<string, unknown>).observation;
+      if (!obs || typeof obs !== "object") continue;
+      const obsObj = obs as Record<string, unknown>;
+      consider(obsObj.observedAt);
+      const meta = obsObj.metadata;
+      if (meta && typeof meta === "object") {
+        consider((meta as Record<string, unknown>).observedAt);
+      }
+    }
+  }
+  const responseReported = report.responseReported;
+  if (responseReported && typeof responseReported === "object") {
+    const obs = (responseReported as Record<string, unknown>).observation;
+    if (obs && typeof obs === "object") {
+      consider((obs as Record<string, unknown>).observedAt);
+    }
+  }
+  return latest;
+}
+
 /**
- * T-1839: Evidence-only per-harness wedge strip rendered inside a Nexus session lane.
+ * Evidence-only per-harness wedge strip rendered inside a Nexus session lane.
+ * - Uses live `nexus agents doctor` state as authoritative truth for local sessions.
  * - Never labels an agent "Wedged" unless `verdict.kind === "confirmed_wedged"`.
  * - Never auto-executes recovery: every offered action runs strictly on operator click.
  */
@@ -64,6 +126,7 @@ export function WedgeCheckStrip({
       className="nx-wedge-strip"
       data-testid="wedge-check-strip"
       data-verdict={verdict.kind}
+      data-tone={verdict.kind === "plain_fact" ? verdict.tone : undefined}
       data-harness={verdict.harnessKind}
       role={isConfirmed ? "status" : "note"}
     >
@@ -123,13 +186,23 @@ export function WedgeCheckStrip({
 
 export type SessionWedgeRuntimeInput = Pick<
   NexusRuntime,
-  "harness" | "transport" | "presence" | "active" | "stoppedAt" | "startedAt" | "lastHeartbeat"
+  | "harness"
+  | "transport"
+  | "presence"
+  | "active"
+  | "stoppedAt"
+  | "startedAt"
+  | "lastHeartbeat"
+  | "modelReport"
+  | "incarnationRevision"
+  | "remote"
 >;
 
 /**
  * Pure live-evidence projector used by `SessionWedgeCheckBand`.
- * - Derives `lastActivityAtMs` strictly from real stream/delivery/terminal activity
- *   (falling back to `runtime.startedAt` only when no stream/delivery activity exists;
+ * - Carries authoritative live `doctor` state when available.
+ * - Derives fallback `lastActivityAtMs` strictly from real stream/delivery/terminal/model-telemetry
+ *   activity (falling back to `runtime.startedAt` only when no activity exists;
  *   NEVER from `runtime.lastHeartbeat`, which refreshes every ~15s for any alive PID).
  * - Wires `backgroundTaskRunning` from `laneMember.backgroundTasks`.
  * - Returns `null` when session identity or harness is unknown so unloaded harnesses
@@ -144,6 +217,7 @@ export function buildSessionWedgeEvidence(params: {
   pendingHitlCount: number;
   terminalSnapshot: ReturnType<typeof readAttachedTerminalScreenSnapshot>;
   nowMs: number;
+  doctor?: AgentDoctorSnapshot | null;
 }): WedgeEvidence | null {
   const {
     sessionId,
@@ -154,8 +228,9 @@ export function buildSessionWedgeEvidence(params: {
     pendingHitlCount,
     terminalSnapshot,
     nowMs,
+    doctor = null,
   } = params;
-  const rawHarness = (runtime?.harness ?? laneMember?.agent ?? "").trim();
+  const rawHarness = (doctor?.harness ?? runtime?.harness ?? laneMember?.agent ?? "").trim();
   if (!sessionId || !rawHarness) return null;
 
   let pendingQueueCount = 0;
@@ -202,6 +277,10 @@ export function buildSessionWedgeEvidence(params: {
       }
     }
   }
+  const modelObservedAtMs = readModelReportObservedAtMs(runtime?.modelReport);
+  if (modelObservedAtMs !== null && (lastActivityAtMs === null || modelObservedAtMs > lastActivityAtMs)) {
+    lastActivityAtMs = modelObservedAtMs;
+  }
   if (
     lastActivityAtMs === null &&
     !(terminalSnapshot.attached && terminalSnapshot.lastOutputAtMs !== null) &&
@@ -216,9 +295,10 @@ export function buildSessionWedgeEvidence(params: {
 
   return {
     harness: rawHarness,
-    transport: runtime?.transport ?? null,
-    presence: runtime?.presence ?? laneMember?.presence,
-    runtimeActive: typeof runtime?.active === "boolean" ? runtime.active : null,
+    transport: doctor?.transport ?? runtime?.transport ?? null,
+    presence: doctor?.registryPresence ?? runtime?.presence ?? laneMember?.presence,
+    runtimeActive:
+      typeof runtime?.active === "boolean" ? runtime.active : null,
     runtimeStopped: runtime?.stoppedAt != null,
     nowMs,
     lastActivityAtMs,
@@ -231,13 +311,14 @@ export function buildSessionWedgeEvidence(params: {
     pendingQueueStates,
     pendingHitlCount,
     terminal: terminalSnapshot,
+    doctor,
   };
 }
 
 /**
  * Session-scoped container wired into `Conversation.tsx` right next to `CompactingStrip`.
- * Passively reads already-attached terminal snapshots (never auto-attaches) and evaluates
- * the per-harness wedge checker on a lightweight 15s tick while the session lane is active.
+ * Queries live `nexus agents doctor` state event-driven on session bind and state transitions
+ * (zero periodic polling), falling back cleanly to local evidence for remote/unattached sessions.
  */
 export function SessionWedgeCheckBand({
   ui,
@@ -263,17 +344,115 @@ export function SessionWedgeCheckBand({
   active: boolean;
 }) {
   const sessionId = sessionAuthority?.sessionId ?? laneMember?.sessionId ?? null;
+  const agentId = sessionAuthority?.agentId ?? laneMember?.agentId ?? null;
+  const gatewayUrl = sessionAuthority?.gatewayUrl ?? null;
+  const isLocalSession = Boolean(
+    sessionId &&
+      !laneMember?.remote &&
+      !runtime?.remote &&
+      isLoopbackGatewayUrl(gatewayUrl),
+  );
+
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [dismissedKey, setDismissedKey] = useState<string | null>(null);
+  const [refreshSeq, setRefreshSeq] = useState(0);
+  const [doctorState, setDoctorState] = useState<{
+    sessionId: string | null;
+    status: "idle" | "loading" | "ready" | "unavailable";
+    doctor: AgentDoctorSnapshot | null;
+    /** Why a local session has no live doctor entry (shown instead of stale client facts). */
+    reason?: string;
+  }>({ sessionId: null, status: "idle", doctor: null });
+  const requestSeqRef = useRef(0);
 
-  useEffect(() => {
-    if (!active || !sessionId) return;
+  const queueSignature = useMemo(() => {
+    if (streamSnapshot.queueCommands.size === 0) return "";
+    const parts: string[] = [];
+    for (const cmd of streamSnapshot.queueCommands.values()) {
+      parts.push(`${cmd.commandId}:${cmd.state}:${cmd.nativeQueued ? 1 : 0}`);
+    }
+    parts.sort();
+    return parts.join("|");
+  }, [streamSnapshot.queueCommands]);
+
+  const bumpRefresh = useCallback(() => {
     setNowMs(Date.now());
-    const timer = window.setInterval(() => {
-      setNowMs(Date.now());
-    }, WEDGE_TICK_MS);
-    return () => window.clearInterval(timer);
-  }, [active, sessionId]);
+    setRefreshSeq((n) => n + 1);
+  }, []);
+
+  // Event-driven live `agent.doctor` check (ZERO periodic polling): runs on
+  // session bind and when pushed runtime, turn, or queue state changes (or
+  // after an operator clicks a recovery action). It runs for an inactive
+  // (visible but unfocused) pane too: a local band must never fall back to
+  // stale client-side silence/queue facts just because its pane lost focus.
+  useEffect(() => {
+    if (!isLocalSession || !sessionId) {
+      setDoctorState({ sessionId, status: "unavailable", doctor: null, reason: "not_local" });
+      return;
+    }
+    const invoke = ui.ctx?.backend?.invoke;
+    if (typeof invoke !== "function") {
+      setDoctorState({ sessionId, status: "unavailable", doctor: null, reason: "no_backend" });
+      return;
+    }
+
+    const seq = ++requestSeqRef.current;
+    let cancelled = false;
+    setDoctorState((prev) =>
+      prev.sessionId === sessionId && prev.status === "ready"
+        ? prev
+        : { sessionId, status: "loading", doctor: null },
+    );
+
+    const args: Record<string, unknown> = { sessionId };
+    if (agentId) args.agentId = agentId;
+    if (gatewayUrl) args.expectedGatewayUrl = gatewayUrl;
+
+    Promise.resolve(
+      invoke<AgentDoctorRpcResponse>("agent_doctor", args, { read: true }),
+    )
+      .then((res) => {
+        if (cancelled || requestSeqRef.current !== seq) return;
+        const entry =
+          res && res.available === true && res.agent && res.agent.sessionId === sessionId
+            ? {
+                ...res.agent,
+                checkedAtMs: res.checkedAtMs ?? res.agent.checkedAtMs ?? null,
+              }
+            : null;
+        setNowMs(Date.now());
+        if (entry) {
+          setDoctorState({ sessionId, status: "ready", doctor: entry });
+        } else {
+          const reason = res?.available !== true
+            ? res?.reason?.trim() || "doctor_unavailable"
+            : "no_matching_session";
+          setDoctorState({ sessionId, status: "unavailable", doctor: null, reason });
+        }
+      })
+      .catch(() => {
+        if (cancelled || requestSeqRef.current !== seq) return;
+        setDoctorState({ sessionId, status: "unavailable", doctor: null, reason: "doctor_read_failed" });
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    agentId,
+    gatewayUrl,
+    isLocalSession,
+    laneMember?.presence,
+    queueSignature,
+    refreshSeq,
+    runtime?.active,
+    runtime?.incarnationRevision,
+    runtime?.presence,
+    runtime?.stoppedAt,
+    sessionId,
+    streamSnapshot.turnActive,
+    ui.ctx?.backend,
+  ]);
 
   const terminalSnapshot = useSyncExternalStore(
     subscribeAttachedTerminalSnapshots,
@@ -281,8 +460,17 @@ export function SessionWedgeCheckBand({
     () => readAttachedTerminalScreenSnapshot(sessionId),
   );
 
-  const verdict = useMemo<WedgeCheckVerdict>(() => {
-    const evidence = buildSessionWedgeEvidence({
+  const activeDoctor =
+    doctorState.sessionId === sessionId && doctorState.status === "ready"
+      ? doctorState.doctor
+      : null;
+  const awaitingInitialDoctor =
+    isLocalSession &&
+    (doctorState.sessionId !== sessionId || doctorState.status === "loading");
+
+  const evidence = useMemo<WedgeEvidence | null>(() => {
+    if (awaitingInitialDoctor) return null;
+    return buildSessionWedgeEvidence({
       sessionId,
       laneMember,
       runtime,
@@ -291,10 +479,11 @@ export function SessionWedgeCheckBand({
       pendingHitlCount,
       terminalSnapshot,
       nowMs,
+      doctor: activeDoctor,
     });
-    if (!evidence) return { kind: "active" };
-    return evaluateHarnessWedgeCheck(evidence);
   }, [
+    activeDoctor,
+    awaitingInitialDoctor,
     laneMember?.agent,
     laneMember?.backgroundTasks,
     laneMember?.presence,
@@ -303,6 +492,7 @@ export function SessionWedgeCheckBand({
     pendingHitlCount,
     runtime?.active,
     runtime?.harness,
+    runtime?.modelReport,
     runtime?.presence,
     runtime?.startedAt,
     runtime?.stoppedAt,
@@ -313,6 +503,110 @@ export function SessionWedgeCheckBand({
     streamSnapshot.rows,
     terminalSnapshot,
   ]);
+
+  // Fallback one-shot threshold wake ONLY when live doctor is unavailable (e.g.
+  // remote agent) and a busy/pending session hasn't crossed its threshold yet.
+  // Never runs a periodic polling interval.
+  useEffect(() => {
+    if (!active || !sessionId || activeDoctor || awaitingInitialDoctor || !evidence) return;
+    const presence = (evidence.presence ?? "").trim().toLowerCase();
+    const waits: number[] = [];
+    if (presence === "busy" && evidence.lastActivityAtMs !== null) {
+      const targetAt = evidence.lastActivityAtMs + DEFAULT_BUSY_SILENCE_THRESHOLD_SECS * 1000;
+      const waitMs = targetAt - nowMs;
+      if (waitMs > 0) waits.push(waitMs);
+    }
+    if (evidence.pendingQueueCount > 0 && evidence.oldestPendingQueueAgeSecs !== null) {
+      const remainingSecs = DEFAULT_IDLE_PENDING_THRESHOLD_SECS - evidence.oldestPendingQueueAgeSecs;
+      if (remainingSecs > 0) waits.push(remainingSecs * 1000);
+    }
+    if (waits.length === 0) return;
+    const delayMs = Math.min(...waits) + 250;
+    const timer = window.setTimeout(() => {
+      setNowMs(Date.now());
+    }, delayMs);
+    return () => window.clearTimeout(timer);
+  }, [active, activeDoctor, awaitingInitialDoctor, evidence, nowMs, sessionId]);
+
+  const doctorUnavailableReason =
+    isLocalSession && doctorState.sessionId === sessionId && doctorState.status === "unavailable"
+      ? doctorState.reason ?? "doctor_unavailable"
+      : null;
+
+  // Bounded one-shot confirmation check when a headed Claude session reports a
+  // potentially transient turn-start discrepancy (e.g. `busy_without_active_turn`
+  // or `prompt_not_ready:no_prompt_anchor` right as presence flips `online -> busy`
+  // before the native hook flushes). Strictly one re-check per signature (zero polling);
+  // holds the false "Wedged" flash until the single confirmation read settles.
+  const [confirmedTransientKey, setConfirmedTransientKey] = useState<string | null>(null);
+  const claudeTransientDoctorKey = useMemo(() => {
+    if (!isLocalSession || !sessionId || !activeDoctor) return null;
+    if ((activeDoctor.harness ?? "").trim().toLowerCase() !== "claude") return null;
+    const { stalled, livePending } = liveDeliveryState(activeDoctor);
+    if (
+      activeDoctor.observedPidAlive === false ||
+      activeDoctor.inputHealth !== "healthy" ||
+      stalled ||
+      livePending > 0
+    ) {
+      return null;
+    }
+    const ds = activeDoctor.discrepancies ?? [];
+    const nonBuild = ds.filter((d) => d !== "mux_host_build_mismatch");
+    if (nonBuild.length === 0) return null;
+    const allTransient = nonBuild.every(
+      (d) =>
+        d === "busy_without_active_turn" ||
+        d.startsWith("presence_table_mismatch:"),
+    );
+    if (!allTransient) return null;
+    return `${sessionId}:${activeDoctor.registryPresence}:${[...nonBuild].sort().join(",")}`;
+  }, [activeDoctor, isLocalSession, sessionId]);
+
+  const awaitingTransientConfirmation = Boolean(
+    claudeTransientDoctorKey && confirmedTransientKey !== claudeTransientDoctorKey,
+  );
+
+  useEffect(() => {
+    if (!claudeTransientDoctorKey) {
+      setConfirmedTransientKey(null);
+      return;
+    }
+    if (confirmedTransientKey === claudeTransientDoctorKey) return;
+    const key = claudeTransientDoctorKey;
+    const timer = window.setTimeout(() => {
+      setConfirmedTransientKey(key);
+      setNowMs(Date.now());
+      setRefreshSeq((n) => n + 1);
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [claudeTransientDoctorKey, confirmedTransientKey]);
+
+  const verdict = useMemo<WedgeCheckVerdict>(() => {
+    if (!evidence || awaitingTransientConfirmation) return { kind: "active" };
+    const local = evaluateHarnessWedgeCheck(evidence);
+    // A local session's silence, queue, and heuristic screen-dialog facts are
+    // only trusted from the live doctor. Without it, say why instead of
+    // reviving stale client-side state (e.g. "No output for 98h · queued 3") or
+    // falsely alarming "Wedged" on prose matching a dialog regex.
+    if (
+      doctorUnavailableReason &&
+      (local.kind === "plain_fact" ||
+        (local.kind === "confirmed_wedged" &&
+          evidence.runtimeActive !== false &&
+          !(evidence.terminal.attached && evidence.terminal.exited)))
+    ) {
+      return {
+        kind: "plain_fact",
+        harnessKind: local.harnessKind,
+        elapsedSecs: 0,
+        headline: `Agent health check unavailable (${doctorUnavailableReason.replace(/_/g, " ")})`,
+        facts: [],
+        actions: [],
+      };
+    }
+    return local;
+  }, [awaitingTransientConfirmation, doctorUnavailableReason, evidence]);
 
   const verdictDismissKey =
     verdict.kind === "plain_fact" ? `${sessionId}:${verdict.harnessKind}:${verdict.headline}` : null;
@@ -325,9 +619,11 @@ export function SessionWedgeCheckBand({
       ? {
           redraw: async () => {
             await redrawAttachedTerminal(sessionId, { sendCtrlL: sendCtrlLOnRedraw });
+            bumpRefresh();
           },
           nudge_submit: async () => {
             await sendAttachedTerminalKey(sessionId, "\r");
+            bumpRefresh();
           },
         }
       : {}),
@@ -336,12 +632,14 @@ export function SessionWedgeCheckBand({
       ? {
           reconcile_queue: async () => {
             await ui.refreshQueueProjection(target, sessionAuthority);
+            bumpRefresh();
           },
           interrupt: async () => {
             const clientMessageId = ui.createSessionMessageId(target);
             await ui.interruptSession(target, clientMessageId, sessionAuthority, {
               clientClickedAtMs: Date.now(),
             });
+            bumpRefresh();
           },
         }
       : {}),
@@ -349,6 +647,7 @@ export function SessionWedgeCheckBand({
       ? {
           resume: async () => {
             await ui.runAgentLifecycleAction(laneMember, "resume");
+            bumpRefresh();
           },
         }
       : {}),

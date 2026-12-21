@@ -13,7 +13,7 @@ let installedRuntime: LensRuntimeContract | null = null;
 // Every installation is a new visit, the same runtime installed again included
 // (A to B to A is three visits). Feature paths that must not outlive the
 // runtime they started on compare this number (Action Board columns, stories,
-// column moves and the assistant's capture; board split (a), Bravo 2026-11-24).
+// column moves and the assistant's capture; board split (a)).
 let installs = 0;
 
 export function installLensRuntime(runtime: LensRuntimeContract): void {

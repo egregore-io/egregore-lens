@@ -1,4 +1,4 @@
-"""Design run manifests (C47 R, T-1561).
+"""Design run manifests (C47 R).
 
 A design run is one mock-up folder holding ``design-run.json`` plus immutable
 revision folders. The manifest owns identity and lineage only: review threads,
@@ -130,7 +130,7 @@ def _unique(items: list, what: str) -> dict[str, dict]:
 def validate(manifest: Any, root: Path | None = None, *, check_files: bool = True, folder: bool = False) -> dict:
     """Validate a manifest. With ``root``, also check paths and content hashes.
 
-    ``folder``: a read model derived from a plain mock-up folder (T-1743, ``folder.py``). Its board
+    ``folder``: a read model derived from a plain mock-up folder (``folder.py``). Its board
     entries are the folder's own pages, so they are not under ``revisions/<id>/``; every other rule holds.
     """
     if not isinstance(manifest, dict):
@@ -183,7 +183,7 @@ def validate(manifest: Any, root: Path | None = None, *, check_files: bool = Tru
             _fail("invalid_field", f"direction {direction['id']} letter must be a unique A–Z code")
         letters.add(letter)
         if "color" in direction:
-            # Colours come from the Lens theme, never from a run (Owner: the token wins).
+            # Colours come from the Lens theme, never from a run (Operator: the token wins).
             _fail("invalid_field", f"direction {direction['id']} names a colour; Lens colours directions from its theme")
 
     revisions = _unique(manifest["revisions"], "revision")
@@ -593,7 +593,7 @@ def open_run(path: str | Path) -> dict:
     """``comments.design_run_read``: the run a link names, from its newest valid generation."""
     found = locate(path)
     if found is None:
-        # T-1743: a plain mock-up folder opens in the same design, derived at read time.
+        # a plain mock-up folder opens in the same design, derived at read time.
         from lens.domains.design_runs import folder
 
         derived = folder.derive(path)

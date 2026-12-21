@@ -1,10 +1,10 @@
-"""Shared SQLite/filesystem stamp helpers for read-side project overview caches (T-1828).
+"""Shared SQLite/filesystem stamp helpers for read-side project overview caches.
 
 Caches keyed by a file-backed SQLite DB stamp automatically invalidate on every
 committed write (including WAL-mode writes within the same filesystem timestamp
 tick) without requiring manual write-site hooks across every table.
 
-IMPORTANT (T-1909): Never open() or close() a live SQLite database file or its
+IMPORTANT: Never open or close a live SQLite database file or its
 ``-shm`` sidecar directly outside ``sqlite3``. On POSIX/Linux, closing any file
 descriptor referring to an inode releases every ``fcntl()`` byte-range lock held
 by the process on that inode — including SQLite's byte-128 ``UNIX_SHM_DMS``

@@ -1,4 +1,4 @@
-"""Action Board <-> Jira Cloud REST v3 bidirectional sync engine (T-1733).
+"""Action Board <-> Jira Cloud REST revision 3 bidirectional sync engine.
 
 Security & data invariants:
 - Jira API tokens are stored ONLY in a private ``0600`` JSON file alongside
@@ -45,8 +45,14 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_HTTP_TIMEOUT_SEC = 10.0
 MAX_HTTP_RESPONSE_BYTES = 2 * 1024 * 1024  # 2 MiB
-DEFAULT_JIRA_POLL_INTERVAL_SEC = 5.0
+# Fallback poll cadence (Operator 12-20 no-polling rule): Jira Cloud webhooks require a
+# publicly routable HTTPS callback URL and Jira Cloud has no outbound SSE/WS change feed
+# for personal API-token desktop clients, so local desktop Lens cannot receive push
+# webhooks directly. Back off fallback polling to 60s and trigger an immediate pull-only
+# sync when Operator opens the Action Board.
+DEFAULT_JIRA_POLL_INTERVAL_SEC = 60.0
 MIN_JIRA_POLL_INTERVAL_SEC = 1.0
+BOARD_OPEN_PULL_COOLDOWN_MS = 5_000
 MAX_ERROR_CHARS = 300
 RETRY_BACKOFF_BASE_MS = 10_000
 RETRY_BACKOFF_MAX_MS = 60_000
@@ -679,7 +685,7 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 
 class JiraClient:
-    """Minimal, hardened Jira Cloud REST API v3 client using Python stdlib only."""
+    """Minimal, hardened Jira Cloud REST API revision 3 client using Python stdlib only."""
 
     def __init__(
         self,
@@ -790,7 +796,7 @@ class JiraClient:
         return out
 
     def list_project_statuses(self, project_key: str) -> list[dict[str, str]]:
-        """Fetch deduplicated workflow statuses for a Jira project via REST v3."""
+        """Fetch deduplicated workflow statuses for a Jira project via REST revision 3."""
         clean_key = str(project_key or "").strip().upper()
         if not clean_key:
             raise JiraSyncError("Select a Jira project before listing statuses")
@@ -1234,7 +1240,7 @@ def _ensure_legacy_migrated_conn(conn: Any) -> None:
 
 
 def _ensure_ready_conn(conn: Any) -> None:
-    board_store.ensure_board_v2_schema(conn)
+    board_store.ensure_board_schema(conn)
     _ensure_legacy_migrated_conn(conn)
 
 
@@ -1337,6 +1343,8 @@ def _get_project_link_row(conn: Any, project_id: str) -> dict[str, Any] | None:
         "polling": bool(row[8]),
         "lastSyncAt": int(row[9]) if row[9] is not None else None,
         "lastError": eff_err,
+        "linkLastError": link_err,
+        "configLastError": cfg_err,
         "updatedAt": int(row[11]) if row[11] is not None else 0,
         "statusMapping": parse_status_mapping(row[12]),
         "cachedStatuses": parse_cached_statuses(row[13]),
@@ -1671,8 +1679,8 @@ def queue_item_push_conn(
 
 
 def _emit_board_item_changed_conn(conn: Any, item_id: str) -> None:
-    """Stage standard board.changed on lens.action-board/items so Lens UI refreshes live."""
-    board_lane.stage(conn, "item", item_id, {"id": item_id, "updated": True})
+    """Stage standard board.changed on lens.action-board/items with explicit kind='item'."""
+    board_lane.stage(conn, "item", item_id, {"kind": "item", "id": item_id, "updated": True})
 
 
 def _emit_jira_connection_changed_conn(
@@ -1681,11 +1689,11 @@ def _emit_jira_connection_changed_conn(
     *,
     connection_id: str = "",
 ) -> None:
-    """Stage standard board.changed when Jira connection status/lastSyncAt/mapping updates."""
+    """Stage board.changed with explicit kind='jira' when Jira connection state/mapping changes."""
     pid = normalize_project_id(project_id)
     cid = normalize_connection_id(connection_id)
     key = pid or cid or "default"
-    payload: dict[str, Any] = {"jira": True}
+    payload: dict[str, Any] = {"kind": "jira", "jira": True}
     if pid:
         payload["projectId"] = pid
     if cid:
@@ -3407,7 +3415,12 @@ def _push_item_locked(item_id: str, pid: str, *, force: bool = False) -> dict[st
                 (now_done, now_done, now_done, now_done, cid),
             )
             _emit_board_item_changed_conn(conn_done, item_id)
-            _emit_jira_connection_changed_conn(conn_done, pid, connection_id=cid)
+            if (
+                bool(live_link.get("linkLastError"))
+                or bool(live_link.get("configLastError"))
+                or live_link.get("authState") != "ok"
+            ):
+                _emit_jira_connection_changed_conn(conn_done, pid, connection_id=cid)
             conn_done.commit()
         except BaseException:
             conn_done.rollback()
@@ -3480,7 +3493,13 @@ def _push_item_locked(item_id: str, pid: str, *, force: bool = False) -> dict[st
                     (err_msg, now_err, now_err, cid),
                 )
             _emit_board_item_changed_conn(conn_err, item_id)
-            _emit_jira_connection_changed_conn(conn_err, pid, connection_id=cid)
+            next_auth_state = "token_rejected" if token_rejected else live_link_err.get("authState", "ok")
+            if (
+                live_link_err.get("linkLastError") != err_msg
+                or live_link_err.get("configLastError") != err_msg
+                or live_link_err.get("authState") != next_auth_state
+            ):
+                _emit_jira_connection_changed_conn(conn_err, pid, connection_id=cid)
             conn_err.commit()
         except BaseException:
             conn_err.rollback()
@@ -3608,7 +3627,7 @@ def _apply_inbound_jira_status_conn(
     )
 
     # 5. Stage standard board.changed + board_events with cause='jira.poll' (zero echo loop!).
-    board_lane.stage(conn, "item", item_id, {"id": item_id, "updated": True})
+    board_lane.stage(conn, "item", item_id, {"kind": "item", "id": item_id, "updated": True})
     board_store._stage_board_event(
         conn,
         event_type="item.status_changed",
@@ -3656,7 +3675,8 @@ def _poll_project_locked(pid: str) -> dict[str, Any]:
     cid = conn_row["connectionId"]
     now_ms = _now_ms()
     if not links:
-        # No Jira network call occurred; never clear auth_state/auth_error/last_error without a live check.
+        # No Jira network call occurred; never clear auth_state/auth_error/last_error without a live check,
+        # and never emit board.changed for a lastSyncAt-only update.
         conn_ts = board_store._connect_ui_cache_db()
         try:
             conn_ts.execute("BEGIN IMMEDIATE")
@@ -3676,15 +3696,12 @@ def _poll_project_locked(pid: str) -> dict[str, Any]:
                 """,
                 (now_ms, now_ms, cid),
             )
-            _emit_jira_connection_changed_conn(conn_ts, pid, connection_id=cid)
             conn_ts.commit()
         except BaseException:
             conn_ts.rollback()
-            board_lane.discard()
             raise
         finally:
             conn_ts.close()
-        board_lane.committed()
         return {"ok": True, "pulled": 0, "lastSyncAt": now_ms}
 
     link_by_key: dict[str, dict[str, Any]] = {}
@@ -3708,8 +3725,10 @@ def _poll_project_locked(pid: str) -> dict[str, Any]:
         err_msg = str(exc)
         token_rejected = _is_token_rejected_error(exc)
         conn_err = board_store._connect_ui_cache_db()
+        err_state_changed = False
         try:
             conn_err.execute("BEGIN IMMEDIATE")
+            prev_err_row = _get_project_link_row(conn_err, pid)
             conn_err.execute(
                 "UPDATE jira_project_links SET last_error = ?, updated_at_ms = ? WHERE project_id = ?",
                 (err_msg, now_ms, pid),
@@ -3729,7 +3748,19 @@ def _poll_project_locked(pid: str) -> dict[str, Any]:
                     "UPDATE jira_configs SET last_error = ?, last_check_at_ms = ?, updated_at_ms = ? WHERE connection_id = ?",
                     (err_msg, now_ms, now_ms, cid),
                 )
-            _emit_jira_connection_changed_conn(conn_err, pid, connection_id=cid)
+            next_auth_state = (
+                "token_rejected"
+                if token_rejected
+                else (prev_err_row.get("authState", "ok") if prev_err_row else "ok")
+            )
+            err_state_changed = (
+                prev_err_row is None
+                or prev_err_row.get("linkLastError") != err_msg
+                or prev_err_row.get("configLastError") != err_msg
+                or prev_err_row.get("authState") != next_auth_state
+            )
+            if err_state_changed:
+                _emit_jira_connection_changed_conn(conn_err, pid, connection_id=cid)
             conn_err.commit()
         except BaseException:
             conn_err.rollback()
@@ -3737,7 +3768,8 @@ def _poll_project_locked(pid: str) -> dict[str, Any]:
             raise
         finally:
             conn_err.close()
-        board_lane.committed()
+        if err_state_changed:
+            board_lane.committed()
         return {"ok": False, "pulled": 0, "error": err_msg}
 
     pulled = 0
@@ -3809,6 +3841,11 @@ def _poll_project_locked(pid: str) -> dict[str, Any]:
             )
             if changed:
                 pulled += 1
+        conn_state_changed = (
+            bool(live_poll.get("linkLastError"))
+            or bool(live_poll.get("configLastError"))
+            or live_poll.get("authState") != "ok"
+        )
         conn_w.execute(
             """
             UPDATE jira_project_links
@@ -3829,7 +3866,8 @@ def _poll_project_locked(pid: str) -> dict[str, Any]:
             """,
             (now_ms, now_ms, now_ms, now_ms, cid),
         )
-        _emit_jira_connection_changed_conn(conn_w, pid, connection_id=cid)
+        if conn_state_changed:
+            _emit_jira_connection_changed_conn(conn_w, pid, connection_id=cid)
         conn_w.commit()
     except BaseException:
         conn_w.rollback()
@@ -3838,8 +3876,94 @@ def _poll_project_locked(pid: str) -> dict[str, Any]:
     finally:
         conn_w.close()
 
-    board_lane.committed()
+    if pulled > 0 or conn_state_changed:
+        board_lane.committed()
     return {"ok": True, "pulled": pulled, "lastSyncAt": now_ms}
+
+
+def pull_on_board_open(
+    project_id: Any = None,
+    *,
+    now_ms: int | None = None,
+    cooldown_ms: int = BOARD_OPEN_PULL_COOLDOWN_MS,
+) -> dict[str, Any]:
+    """Immediate pull-only Jira refresh triggered when the Action Board opens.
+
+    Pulls wired polling projects (scoped to ``project_id`` when provided, else all wired
+    polling projects) while respecting a short per-project cooldown so rapid tab switches
+    do not hammer Jira, and resets the 60s fallback poll timer for each polled project.
+    Never creates or pushes unlinked tickets, and emits zero ``board.changed`` events when
+    nothing changed.
+    """
+    ts_ms = now_ms if now_ms is not None else _now_ms()
+    has_pid = project_id is not None and str(project_id).strip() != ""
+    target_pid = normalize_project_id(project_id) if has_pid else None
+    conn = board_store._connect_ui_cache_db()
+    try:
+        _ensure_ready_conn(conn)
+        if target_pid is not None:
+            rows = conn.execute(
+                """
+                SELECT p.project_id, c.auth_state
+                FROM jira_project_links p
+                JOIN jira_configs c ON c.connection_id = p.connection_id
+                WHERE p.project_id = ? AND c.polling = 1 AND p.jira_project_key <> ''
+                """,
+                (target_pid,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT p.project_id, c.auth_state
+                FROM jira_project_links p
+                JOIN jira_configs c ON c.connection_id = p.connection_id
+                WHERE c.polling = 1 AND p.jira_project_key <> ''
+                ORDER BY p.project_id ASC
+                """
+            ).fetchall()
+    finally:
+        conn.close()
+
+    pulled = 0
+    polled_projects = 0
+    skipped_projects = 0
+    errors: list[str] = []
+    latest_sync_at = ts_ms
+    min_cooldown = max(0, int(cooldown_ms))
+
+    for raw_pid, raw_auth in rows:
+        if PAUSE_SYNC_ON_TOKEN_REJECTED and str(raw_auth or "") == "token_rejected":
+            skipped_projects += 1
+            continue
+        pid = str(raw_pid or "")
+        with _POLL_STATE_LOCK:
+            last_poll = _LAST_POLL_BY_PROJECT.get(pid, 0)
+            if min_cooldown > 0 and last_poll > 0 and (ts_ms - last_poll) < min_cooldown:
+                skipped_projects += 1
+                continue
+            _LAST_POLL_BY_PROJECT[pid] = ts_ms
+        pres = poll_project(pid)
+        polled_projects += 1
+        pulled += int(pres.get("pulled") or 0)
+        if pres.get("lastSyncAt"):
+            latest_sync_at = max(latest_sync_at, int(pres["lastSyncAt"]))
+        if not pres.get("ok") and pres.get("error"):
+            errors.append(str(pres["error"]))
+
+    ok = len(errors) == 0
+    out: dict[str, Any] = {
+        "ok": ok,
+        "pushed": 0,
+        "pulled": pulled,
+        "polledProjects": polled_projects,
+        "skippedProjects": skipped_projects,
+        "errors": errors,
+        "errorCount": len(errors),
+        "lastSyncAt": latest_sync_at,
+    }
+    if not ok:
+        out["error"] = errors[0]
+    return out
 
 
 def sync_now(
@@ -3848,9 +3972,13 @@ def sync_now(
     project_id: Any = None,
     item_id: str | None = None,
     include_done: bool = False,
+    pull_only: bool = False,
 ) -> dict[str, Any]:
     """Synchronously push + pull Jira updates for one item, one Lens project,
-    all projects on one connection, or all wired projects across all connections."""
+    all projects on one connection, or all wired projects across all connections.
+    When ``pull_only=True``, performs an immediate cooldown-guarded inbound pull only."""
+    if pull_only:
+        return pull_on_board_open(project_id=project_id)
     cid_arg = normalize_connection_id(connection_id)
     has_pid = project_id is not None
 
@@ -4062,15 +4190,12 @@ def _sync_project_now_locked(
             """,
             (pushed, pulled, last_sync_at, pid),
         )
-        _emit_jira_connection_changed_conn(conn_stat, pid, connection_id=cid)
         conn_stat.commit()
     except BaseException:
         conn_stat.rollback()
-        board_lane.discard()
         raise
     finally:
         conn_stat.close()
-    board_lane.committed()
 
     with _POLL_STATE_LOCK:
         _LAST_POLL_BY_PROJECT[pid] = last_sync_at

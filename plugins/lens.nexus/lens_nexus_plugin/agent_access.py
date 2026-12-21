@@ -1,4 +1,4 @@
-"""Honest, read-only folder access and permissions summary per agent harness (D-119a, T-1613).
+"""Honest, read-only folder access and permissions summary per agent harness (D-119a).
 
 Reports only the working folders, permission modes, bridge hooks, and auto-approve state that
 Nexus actually launches and enforces for each harness (`claude`, `codex`, `agy`, `opencode`,

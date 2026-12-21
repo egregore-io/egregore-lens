@@ -1380,6 +1380,20 @@
     padding: var(--lens-space-2);
   }
 
+  /* A virtualized column: rows sit at their measured offsets; each keeps the body's gap below it. */
+  .lens-board-kanban-virtual {
+    position: relative;
+    inline-size: 100%;
+  }
+
+  .lens-board-kanban-vrow {
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-start: 0;
+    inline-size: 100%;
+    padding-block-end: var(--lens-space-2);
+  }
+
   .lens-board-kanban-empty {
     display: flex;
     /* lens-style-allow: min-h-24 = 96px committed kanban empty drop zone */
@@ -1396,6 +1410,7 @@
   }
 
   .lens-board-kanban-card {
+    contain: layout style;
     border-radius: calc(var(--lens-radius-md) - 2px);
     border: 1px solid color-mix(in srgb, var(--lens-border-subtle) 80%, transparent);
     background: var(--lens-surface-control);
@@ -1834,7 +1849,7 @@
     display: none;
   }
 
-  /* More tabs beyond an edge: that edge fades (hand check 2026-11-25: "All tasks" cut with no sign). */
+  /* More tabs beyond an edge: that edge fades (hand check "All tasks" cut with no sign). */
   .lens-board-track-tabs[data-more="end"] {
     mask-image: linear-gradient(to right, #000 calc(100% - 2.5rem), transparent);
   }
@@ -2213,6 +2228,9 @@
   .lens-board-project-view .lens-board-kanban-col-body {
     gap: 0;
     padding: 0;
+  }
+  .lens-board-project-view .lens-board-kanban-vrow {
+    padding-block-end: 0;
   }
   .lens-board-project-view .lens-board-kanban-card {
     border: none;

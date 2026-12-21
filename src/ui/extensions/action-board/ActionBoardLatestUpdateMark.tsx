@@ -112,7 +112,7 @@ export function ActionItemLatestUpdateMark({
 }: {
   item: Pick<ActionItem, "latestUpdate"> & Partial<Pick<ActionItem, "egregoreProjectId">>;
 }) {
-  // T-981 r3 (real-app D): an owner change names the owner, never the stored id.
+  // (real-app D): an owner change names the owner, never the stored id.
   const ownerDisplay = useTicketOwnerDisplay();
   const latest = item.latestUpdate;
   if (!latest) return null;

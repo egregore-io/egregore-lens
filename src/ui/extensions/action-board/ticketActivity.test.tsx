@@ -59,7 +59,7 @@ describe("activity deduplication, human labels, and compact follow-up", () => {
       kind: "status_change",
       body: "In Progress → In Review",
       findings: [],
-      author: "vector",
+      author: "verifier",
       source: "auto",
       auto: true,
       createdAt: 5_000,
@@ -70,7 +70,7 @@ describe("activity deduplication, human labels, and compact follow-up", () => {
       kind: "note",
       body: "Status in_progress -> in_review",
       findings: [],
-      author: "vector",
+      author: "verifier",
       source: "cli",
       auto: false,
       createdAt: 5_001,
@@ -79,7 +79,7 @@ describe("activity deduplication, human labels, and compact follow-up", () => {
       itemId: baseItem.id,
       id: "upd_cli_dup_2",
       kind: "note",
-      body: "Assigned - -> vector",
+      body: "Assigned - -> verifier",
       findings: [],
       author: "triage",
       source: "cli",
@@ -91,7 +91,7 @@ describe("activity deduplication, human labels, and compact follow-up", () => {
       key: baseItem.id,
       type: "item.status_changed",
       createdAt: 5,
-      payload: { before: { status: "in_progress" }, after: { status: "in_review" }, actor: "vector" },
+      payload: { before: { status: "in_progress" }, after: { status: "in_review" }, actor: "verifier" },
     };
 
     const merged = ticketEvents(baseItem.id, [autoStatus, dupCliStatus, dupCliAssign], [mirroredBoardEvent]);
@@ -104,7 +104,7 @@ describe("activity deduplication, human labels, and compact follow-up", () => {
           id: "upd_cli_dup_1",
           kind: "note",
           body: "Status in_progress -> in_review",
-          author: "vector",
+          author: "verifier",
           auto: false,
           createdAt: 5_001,
         },
@@ -113,7 +113,7 @@ describe("activity deduplication, human labels, and compact follow-up", () => {
   });
 
   it("humanizes status, priority, event kinds, verdicts, and 40-char SHAs", () => {
-    const owner = (id: string) => ({ name: id === "a_runner" ? "Runner" : id, title: id, unknown: false });
+    const owner = (id: string) => ({ name: id === "a_tester" ? "Tester" : id, title: id, unknown: false });
     expect(formatUpdateSummary("status_change", "Status: in_progress -> in_review", owner).text).toBe(
       "In Progress → In Review",
     );
@@ -121,8 +121,8 @@ describe("activity deduplication, human labels, and compact follow-up", () => {
     expect(formatUpdateSummary("item.priority_changed", "Priority: medium -> urgent", owner).text).toBe(
       "Priority: Medium → Urgent",
     );
-    expect(formatUpdateSummary("review.started", "Review requested · a_runner", owner).text).toBe(
-      "Review requested · Runner",
+    expect(formatUpdateSummary("review.started", "Review requested · a_tester", owner).text).toBe(
+      "Review requested · Tester",
     );
     expect(formatUpdateSummary("review.verdict", "PASS · All green", owner).text).toBe("Passed · All green");
     expect(formatUpdateSummary("review.verdict", "HOLD · Missing test", owner).text).toBe("Held · Missing test");
@@ -157,7 +157,7 @@ describe("activity deduplication, human labels, and compact follow-up", () => {
         kind: "status_change",
         body: "Status: in_progress -> in_review",
         findings: [],
-        author: "vector",
+        author: "verifier",
         source: "auto",
         auto: true,
         createdAt: 4_000,

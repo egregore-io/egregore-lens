@@ -1,4 +1,4 @@
-// T-332 (C47 N1a): element picking in a mock-up. Lens's script runs in an isolated world of the guest,
+// (C47 N1a): element picking in a mock-up. Lens's script runs in an isolated world of the guest,
 // so it works with the mock-up's own scripts off and the page cannot see or call it. While armed it
 // reports the document's size, so the pane can show the whole page and place pins over it. While
 // picking it outlines the element under the pointer and, on click, reports the element's review key
@@ -100,7 +100,7 @@ function mockupPicker(nonce, picking, targets = [], focusKey, texts = [], edit =
     return el instanceof Element && Boolean(document.body) && document.body.contains(el) && el !== document.body ? el : null;
   };
   sendSize();
-  // T-1773: Edit (an element): hover outlines an element with its name and size, a click selects it
+  // Edit (an element): hover outlines an element with its name and size, a click selects it
   // and reports what the inspector shows. Lens sends the change set; the page shows it live. The
   // engine (electron/mockupEditEngine.cjs) is defined beside this function in the same world.
   if (edit && edit.on) {
@@ -211,7 +211,7 @@ function mockupPicker(nonce, picking, targets = [], focusKey, texts = [], edit =
     return label.slice(0, 80);
   };
   // The outline lives under <html>, outside <body>, so it never shifts a review key.
-  // T-1727: apply resolved Lens accent, contrast, and scale ONLY to the picker overlay
+  // apply resolved Lens accent, contrast, and scale ONLY to the picker overlay
   // so authored document art stays completely isolated.
   const outline = document.createElement("div");
   const tag = document.createElement("span");
@@ -357,7 +357,7 @@ function parseReport(text) {
   return { type: "pick", key: value.key, label: value.label, quote: value.quote, rect: { x, y, width, height } };
 }
 
-// T-1773: what the inspector may show of an element, bounded. Anything else in the report is dropped;
+// what the inspector may show of an element, bounded. Anything else in the report is dropped;
 // a malformed report is refused whole (undefined).
 const str = (v, n) => (typeof v === "string" && v.length <= n ? v : null);
 const num = (v) => (typeof v === "number" && Number.isFinite(v) && Math.abs(v) <= 1_000_000 ? v : null);
@@ -421,7 +421,7 @@ function sanitizeInspect(info) {
   };
 }
 
-// T-1773: the Edit spec Lens arms a guest with. Operations the engine would refuse are dropped here.
+// the Edit spec Lens arms a guest with. Operations the engine would refuse are dropped here.
 const specEngine = mockupEditEngine({});
 function sanitizeEditSpec(edit) {
   if (!edit || typeof edit !== "object" || edit.on !== true) return null;
@@ -435,7 +435,7 @@ function sanitizeEditSpec(edit) {
   return { on: true, ops: ops.map((op) => JSON.parse(JSON.stringify(op))), select, marks, hot: str(edit.hot, 2000) };
 }
 
-// T-1727: bounded, injection-safe Lens theme for the picker overlay only.
+// bounded, injection-safe Lens theme for the picker overlay only.
 const DEFAULT_PICKER_THEME = Object.freeze({ accent: "#2563eb", onAccent: "#ffffff", scale: 1 });
 const SAFE_PICKER_COLOR_RE = /^(?:#[0-9a-f]{3,8}|rgba?\(\s*[\d.\s,%\/]+\)|hsla?\(\s*[\d.\s,%\/deg]+\)|(?:ok)?(?:lch|lab)\(\s*[\d.\s,%\/deg-]+\)|color\(\s*[a-z0-9-]+\s+[\d.\s,%\/-]+\))$/i;
 function sanitizePickerColor(value, fallback) {

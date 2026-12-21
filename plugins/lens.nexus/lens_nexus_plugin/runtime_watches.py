@@ -35,7 +35,7 @@ class RuntimeWatchRegistry:
 
     The registry lock serializes callback publication against stop/replacement.
     Authentication changes revoke all entries, never mutate a running reader.
-    Multiplexes all watches onto one lazy daemon event-loop thread (T-610).
+    Multiplexes all watches onto one lazy daemon event-loop thread.
     """
     def __init__(self):
         self._lock = threading.RLock()

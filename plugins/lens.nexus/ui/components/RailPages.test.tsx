@@ -34,11 +34,11 @@ function makeUi(members: NexusMember[], invoke = vi.fn(async () => ({ ok: true }
   const storage = new Map<string, unknown>();
   const snapshot: NexusSnapshot = {
     status: { configured: true, connected: true, writeAuthenticated: true, gatewayUrl: GW },
-    threads: [{ name: "release", threadId: "t_r", members: ["timber"], lastAt: 1 }],
+    threads: [{ name: "release", threadId: "t_r", members: ["tester"], lastAt: 1 }],
     members,
     runtimes: [
-      { agentId: "a_rover", runtimeId: "s_rover", active: true, presence: "busy", harness: "codex", lastHeartbeat: 300 },
-      { agentId: "a_timber", runtimeId: "s_timber", active: true, presence: "busy", harness: "codex", lastHeartbeat: 900 },
+      { agentId: "a_reviewer", runtimeId: "s_reviewer", active: true, presence: "busy", harness: "codex", lastHeartbeat: 300 },
+      { agentId: "a_tester", runtimeId: "s_tester", active: true, presence: "busy", harness: "codex", lastHeartbeat: 900 },
       { agentId: "a_kal", runtimeId: "s_kal", active: true, presence: "online", harness: "claude", lastHeartbeat: 100 },
     ],
     avatars: new Map(),
@@ -78,10 +78,10 @@ function makeUi(members: NexusMember[], invoke = vi.fn(async () => ({ ok: true }
 }
 
 const ROSTER = [
-  member("timber", "codex", "busy"),
+  member("tester", "codex", "busy"),
   member("kal", "claude", "online"),
-  member("rover", "codex", "busy"),
-  member("bravo", "claude", "offline"),
+  member("reviewer", "codex", "busy"),
+  member("builder", "claude", "offline"),
 ];
 
 describe("Filter agents page", () => {
@@ -92,23 +92,23 @@ describe("Filter agents page", () => {
     const page = render(<FilterAgentsView ui={ui} />);
     const matching = () =>
       within(page.container.querySelector<HTMLElement>('[data-testid="nexus-filters-matching"]')!)
-        .getAllByRole("button", { name: /^(theo|kal|rook|bob)/ })
-        .map((row) => row.textContent?.match(/^(theo|kal|rook|bob)/)?.[0]);
+        .getAllByRole("button", { name: /^(tester|kal|reviewer|builder)/ })
+        .map((row) => row.textContent?.match(/^(tester|kal|reviewer|builder)/)?.[0]);
     const railNames = () =>
       [...document.querySelectorAll('[data-testid="nexus-rail"] .nx-sess-title-name')].map((el) => el.textContent);
-    expect(matching()).toEqual(["bravo", "kal", "rover", "timber"]);
+    expect(matching()).toEqual(["builder", "kal", "reviewer", "tester"]);
 
     fireEvent.change(within(page.container).getByLabelText("Presence"), { target: { value: "busy" } });
-    expect(matching()).toEqual(["rover", "timber"]);
-    expect(railNames()).toEqual(["rover", "timber"]);
+    expect(matching()).toEqual(["reviewer", "tester"]);
+    expect(railNames()).toEqual(["reviewer", "tester"]);
 
     fireEvent.change(within(page.container).getByLabelText("Sort"), { target: { value: "recent" } });
-    expect(matching()).toEqual(["timber", "rover"]);
-    expect(railNames()).toEqual(["timber", "rover"]);
+    expect(matching()).toEqual(["tester", "reviewer"]);
+    expect(railNames()).toEqual(["tester", "reviewer"]);
 
     fireEvent.change(within(page.container).getByLabelText("Presence"), { target: { value: "all" } });
     fireEvent.change(within(page.container).getByLabelText("Harness"), { target: { value: "claude" } });
-    expect(matching()).toEqual(["kal", "bravo"]);
+    expect(matching()).toEqual(["kal", "builder"]);
     expect(storage.get("rail.agentFilter")).toEqual({ harness: "claude", presence: "all", sort: "recent" });
 
     fireEvent.click(within(page.container).getByRole("button", { name: /^kal/ }));
@@ -170,7 +170,7 @@ describe("Channel actions sheet", () => {
 
 describe("Linked machine actions sheet", () => {
   const remotes = [
-    member("vector@studio", "codex", "busy", { remote: true, node: "studio", remoteName: "vector", agentId: "a_vector" }),
+    member("checker@studio", "codex", "busy", { remote: true, node: "studio", remoteName: "checker", agentId: "a_checker" }),
     member("orbit@studio", "claude", "online", { remote: true, node: "studio", remoteName: "orbit", agentId: "a_orbit" }),
   ];
 

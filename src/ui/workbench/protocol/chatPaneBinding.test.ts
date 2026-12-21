@@ -20,7 +20,7 @@ describe("chat pane binding", () => {
       resolverId: "lens.example.conversation",
       target: {
         nested: { two: 2, one: 1 },
-        target: "harbor",
+        target: "helper",
         mode: "session",
       },
     };
@@ -28,7 +28,7 @@ describe("chat pane binding", () => {
       resolverId: "lens.example.conversation",
       target: {
         mode: "session",
-        target: "harbor",
+        target: "helper",
         nested: { one: 1, two: 2 },
       },
     };
@@ -40,7 +40,7 @@ describe("chat pane binding", () => {
   });
 
   it("includes resolver id in stable identity", () => {
-    const target = { target: "harbor", mode: "session" };
+    const target = { target: "helper", mode: "session" };
 
     expect(
       chatPaneBindingEquals(
@@ -762,11 +762,11 @@ describe("chat pane binding resolver ownership and lifetime (C13 §1)", () => {
     );
     const legacy: ChatPaneBinding = {
       resolverId: "lens.alpha.conversation",
-      target: { mode: "session", target: "alpha", agentId: "a_alpha", sessionId: "s_1" },
+      target: { mode: "session", target: "ace", agentId: "a_ace", sessionId: "s_1" },
     };
     const canonical: ChatPaneBinding = {
       resolverId: "lens.alpha.conversation",
-      target: { mode: "session", agentId: "a_alpha", sessionId: "s_1" },
+      target: { mode: "session", agentId: "a_ace", sessionId: "s_1" },
     };
     // Before markReady(), plugin normalizeTarget must not run.
     expect(chatPaneBindingEquals(legacy, canonical)).toBe(false);

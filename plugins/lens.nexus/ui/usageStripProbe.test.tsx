@@ -32,7 +32,7 @@ describe("NexusUsageStrip Antigravity + Codex auto-probe", () => {
     const agy = makeAccount({
       id: "acc_01AGY_STALE_EMPTY",
       harness: "antigravity",
-      label: "antigravity (owner@example.com)",
+      label: "antigravity (supervisor@example.com)",
       usage: {
         windows: [],
         observedAt: "2026-12-15T17:28:28Z",

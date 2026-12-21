@@ -95,7 +95,7 @@ describe("useNerveSearch through the backend (A2 searchProjectDocs)", () => {
     path: "/home/p1/docs/close-brief.md",
     section: "briefs",
     match: "body" as const,
-    snippet: "Closes T-603 once Bravo passes it",
+    snippet: "Closes T-603 once Bot passes it",
     line: 12,
     updated_at: 5,
   };
@@ -131,7 +131,7 @@ describe("useNerveSearch through the backend (A2 searchProjectDocs)", () => {
       status: "ready",
       truncated: true,
       results: [
-        { slug: "close-brief", title: "Close brief", snippet: "Closes T-603 once Bravo passes it", kind: "docs", path: hit.path, section: "briefs", match: "body", line: 12 },
+        { slug: "close-brief", title: "Close brief", snippet: "Closes T-603 once Bot passes it", kind: "docs", path: hit.path, section: "briefs", match: "body", line: 12 },
       ],
     });
   });

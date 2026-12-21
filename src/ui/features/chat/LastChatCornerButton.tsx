@@ -8,7 +8,7 @@ const CORNER_PROXIMITY_X_PX = 140;
 const CORNER_PROXIMITY_Y_PX = 120;
 
 export type LastChatCornerButtonProps = {
-  /** Display title of the chat that will open (e.g. "rover", "New conversation"). */
+  /** Display title of the chat that will open (e.g. "reviewer", "New conversation"). */
   chatTitle: string;
   /** True while the floating chat card is already open (hides the trigger). */
   hidden?: boolean;
@@ -25,7 +25,7 @@ export function LastChatCornerButton({
   hidden: hiddenByCaller = false,
   onOpen,
 }: LastChatCornerButtonProps) {
-  // v23 (B-099, A-018): the corner trigger also stays out of the way while any
+  // (B-099, A-018): the corner trigger also stays out of the way while any
   // pane is expanded.
   const layout = useLayoutPortOptional();
   const hidden = hiddenByCaller || Boolean(layout?.state.maximized);
@@ -42,7 +42,7 @@ export function LastChatCornerButton({
       return;
     }
 
-    // T-648: Cache the container bounds across ResizeObserver/window resize and
+    // Cache the container bounds across ResizeObserver/window resize and
     // skip proximity work while any panel/floating drag is active so global
     // pointermove never forces synchronous getBoundingClientRect() reflows.
     let cachedRect: {

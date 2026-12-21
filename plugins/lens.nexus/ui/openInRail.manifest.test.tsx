@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-965: opening an agent session IN THE RAIL keeps that CHAT in the rail;
+// opening an agent session IN THE RAIL keeps that CHAT in the rail;
 // the Session Brief opens only when asked for (Details / the peek's or rail's
 // brief action). Opening in MAIN still pairs the Brief in the rail.
 //
@@ -68,7 +68,7 @@ vi.mock("@/runtime/transports/nativeBackend", async (importActual) => ({
       return { configured: true, connected: true, writeAuthenticated: true, gatewayUrl: A, recordingMode: "gateway" };
     }
     if (wire === "nexus.members") return { members: fake.members };
-    if (wire === "nexus.threads") return { threads: [{ name: "ops", members: ["alpha"], lastAt: 1 }] };
+    if (wire === "nexus.threads") return { threads: [{ name: "ops", members: ["sender"], lastAt: 1 }] };
     return {};
   }),
 }));
@@ -79,15 +79,15 @@ vi.mock("@/stores/ai/providers", () => ({
 
 const PROJECT = "p1";
 const LINK: ProjectRuntimeLink = {
-  id: "link-alpha",
+  id: "link-sender",
   project_id: PROJECT,
   kind: "nexus-agent",
   source: A,
-  target_id: "a_alpha",
+  target_id: "a_sender",
   role: "related",
   created_at: 1,
   updated_at: 1,
-  metadata: { label: "alpha" },
+  metadata: { label: "sender" },
   provider_id: "lens.nexus",
   integration_id: "nexus",
 };
@@ -233,7 +233,7 @@ beforeEach(async () => {
   // Keep both on the same installed runtime visit.
   installLensRuntime(runtime);
   fake.members = [
-    { name: "alpha", agentId: "a_alpha", sessionId: "s_1", identity: "identity-alpha", agent: "claude", presence: "online" },
+    { name: "sender", agentId: "a_sender", sessionId: "s_1", identity: "identity-sender", agent: "claude", presence: "online" },
   ];
 });
 afterEach(async () => {
@@ -267,7 +267,7 @@ function MountedLayout() {
   );
 }
 
-const AGENT_A_SESSION = { mode: "session", target: "alpha", agentId: "a_alpha", sessionId: "s_1", gatewayUrl: A };
+const AGENT_A_SESSION = { mode: "session", target: "sender", agentId: "a_sender", sessionId: "s_1", gatewayUrl: A };
 
 async function mountWorkbench() {
   await registerAndActivateNexus();
@@ -294,7 +294,7 @@ async function mountWorkbench() {
       </div>
       <div data-testid="peek-host">
         <ReferenceScope value={{ gateway: A }}>
-          <ReferenceText text="ping @alpha" />
+          <ReferenceText text="ping @sender" />
         </ReferenceScope>
       </div>
       <MountedLayout />
@@ -302,7 +302,7 @@ async function mountWorkbench() {
     </LensRuntimeProvider>,
   );
   await waitFor(() =>
-    expect(mounted.current().fleet.members.find((member) => member.label === "alpha")).toMatchObject({ openable: true }),
+    expect(mounted.current().fleet.members.find((member) => member.label === "sender")).toMatchObject({ openable: true }),
   );
   return mounted;
 }
@@ -326,7 +326,7 @@ async function settle() {
   });
 }
 
-/** The rail's active tab is Alpha's chat, it renders the chat, and no Brief shows. */
+/** The rail's active tab is Developer's chat, it renders the chat, and no Brief shows. */
 function expectRailShowsAgentAChat(current: () => Probe) {
   const state = current().layout.state;
   const railActive = state.regions.right.activeSurfaceId;
@@ -341,7 +341,7 @@ function expectRailShowsAgentAChat(current: () => Probe) {
   expect(within(activePanel).getByTestId("nexus-conversation")).toBeTruthy();
   expect(within(activePanel).queryByTestId("nexus-agent-brief")).toBeNull();
   expect(within(activePanel).queryByTestId("nexus-agent-brief-surface")).toBeNull();
-  // T-1827 keeps recently visited background tabs warm in the leaf, so a paired
+  // keeps recently visited background tabs warm in the leaf, so a paired
   // Brief behind the active chat may remain mounted only inside a hidden, inert panel.
   for (const hiddenBrief of rail.querySelectorAll<HTMLElement>(
     '[data-testid="nexus-agent-brief"], [data-testid="nexus-agent-brief-surface"]',
@@ -357,11 +357,11 @@ function expectRailShowsAgentAChat(current: () => Probe) {
 }
 
 function railRow() {
-  return within(screen.getByTestId("nexus-rail-host")).getByRole("button", { name: /^ada/i });
+  return within(screen.getByTestId("nexus-rail-host")).getByRole("button", { name: /^sender/i });
 }
 
 function fleetRow() {
-  return within(screen.getByTestId("fleet-host")).getByRole("button", { name: /^ada,/i });
+  return within(screen.getByTestId("fleet-host")).getByRole("button", { name: /^sender,/i });
 }
 
 async function openFromMenu(row: HTMLElement, item: string) {
@@ -438,7 +438,7 @@ describe("opening an agent session in the rail keeps its chat there", () => {
     const briefId = surfacesOf(current, "nexus-agent-brief")[0]!.id;
     expect(current().layout.state.regions.right.activeSurfaceId).toBe(briefId);
 
-    const chip = within(screen.getByTestId("peek-host")).getByRole("button", { name: /@ada/ });
+    const chip = within(screen.getByTestId("peek-host")).getByRole("button", { name: /@sender/ });
     fireEvent.pointerEnter(chip, { pointerType: "mouse" });
     fireEvent.pointerMove(chip, { pointerType: "mouse" });
     const dialog = await screen.findByRole("dialog", {}, { timeout: 2000 });
@@ -472,8 +472,8 @@ describe("opening an agent session in the rail keeps its chat there", () => {
     const briefId = surfacesOf(current, "nexus-agent-brief")[0]!.id;
     expect(current().layout.state.regions.right.activeSurfaceId).toBe(briefId);
     expect(current().layout.state.surfaces[briefId]?.params).toMatchObject({
-      target: "alpha",
-      agentId: "a_alpha",
+      target: "sender",
+      agentId: "a_sender",
       sessionId: "s_1",
       gatewayUrl: A,
     });
@@ -483,7 +483,7 @@ describe("opening an agent session in the rail keeps its chat there", () => {
   });
 });
 
-// T-910 r2 (Owner, item 4): an ordinary open replaces main's one thing; the
+// (Operator, item 4): an ordinary open replaces main's one thing; the
 // explicit way to tab something in is the right-click "Open as tab in main".
 describe("Open as tab in main", () => {
   function mainPaneTabs(current: () => Probe): string[] {
@@ -495,29 +495,29 @@ describe("Open as tab in main", () => {
   }
 
   it("on agent B with agent A in main: main holds A and B and shows its strip", async () => {
-    fake.members.push({ name: "bravo", agentId: "a_bravo", sessionId: "s_2", identity: "identity-bravo", agent: "claude", presence: "online" });
+    fake.members.push({ name: "implementer", agentId: "a_implementer", sessionId: "s_2", identity: "identity-implementer", agent: "claude", presence: "online" });
     const { current } = await mountWorkbench();
     await openInMainFromRail(current);
     const agentASurface = current().layout.state.regions.main.activeSurfaceId!;
     expect(mainPaneTabs(current)).toEqual([agentASurface]);
     expect(mainStrip()).toBeNull();
 
-    const agentBRow = within(screen.getByTestId("nexus-rail-host")).getByRole("button", { name: /^bob/i });
+    const agentBRow = within(screen.getByTestId("nexus-rail-host")).getByRole("button", { name: /^implementer/i });
     await openFromMenu(agentBRow, "Open as tab in main");
 
     const state = current().layout.state;
     const agentBSurface = state.regions.main.activeSurfaceId!;
-    expect(state.surfaces[agentBSurface]).toMatchObject({ extensionSurfaceId: "nexus-conversation", params: expect.objectContaining({ target: "bravo" }) });
+    expect(state.surfaces[agentBSurface]).toMatchObject({ extensionSurfaceId: "nexus-conversation", params: expect.objectContaining({ target: "implementer" }) });
     expect(mainPaneTabs(current)).toEqual([agentASurface, agentBSurface]);
     expect(state.surfaces[agentBSurface]?.tabbedIn).toBe(true);
     expect(mainStrip()).not.toBeNull();
   });
 
   it("an ordinary open of agent B still replaces A in main, with no strip", async () => {
-    fake.members.push({ name: "bravo", agentId: "a_bravo", sessionId: "s_2", identity: "identity-bravo", agent: "claude", presence: "online" });
+    fake.members.push({ name: "implementer", agentId: "a_implementer", sessionId: "s_2", identity: "identity-implementer", agent: "claude", presence: "online" });
     const { current } = await mountWorkbench();
     await openInMainFromRail(current);
-    const agentBRow = within(screen.getByTestId("nexus-rail-host")).getByRole("button", { name: /^bob/i });
+    const agentBRow = within(screen.getByTestId("nexus-rail-host")).getByRole("button", { name: /^implementer/i });
     await openFromMenu(agentBRow, "Open agent session in main");
     const agentBSurface = current().layout.state.regions.main.activeSurfaceId!;
     expect(mainPaneTabs(current)).toEqual([agentBSurface]);
@@ -525,7 +525,7 @@ describe("Open as tab in main", () => {
   });
 });
 
-// T-910 r2 (Owner): "Move to center" replaces main's one thing like any
+// (Operator): "Move to center" replaces main's one thing like any
 // ordinary open; the replaced chat keeps its draft. "Open as tab in main" is
 // the way to put it beside.
 describe("Move to center replaces; Open as tab in main tabs in", () => {
@@ -541,26 +541,26 @@ describe("Move to center replaces; Open as tab in main tabs in", () => {
     return within(main).getByRole("textbox") as HTMLTextAreaElement;
   }
   function agentBRow() {
-    return within(screen.getByTestId("nexus-rail-host")).getByRole("button", { name: /^bob/i });
+    return within(screen.getByTestId("nexus-rail-host")).getByRole("button", { name: /^implementer/i });
   }
   function addAgentB() {
-    fake.members.push({ name: "bravo", agentId: "a_bravo", sessionId: "s_2", identity: "identity-bravo", agent: "claude", presence: "online" });
+    fake.members.push({ name: "implementer", agentId: "a_implementer", sessionId: "s_2", identity: "identity-implementer", agent: "claude", presence: "online" });
   }
   async function agentAInMainAgentBInRail(current: () => Probe) {
     await openInMainFromRail(current);
     const agentASurface = current().layout.state.regions.main.activeSurfaceId!;
     await waitFor(() => expect(mainComposer()).toBeTruthy());
-    fireEvent.change(mainComposer(), { target: { value: "draft for alpha" } });
+    fireEvent.change(mainComposer(), { target: { value: "draft for sender" } });
     await openFromMenu(agentBRow(), "Open agent session in rail");
     const agentBSurface = current().layout.state.regions.right.activeSurfaceId!;
-    expect(current().layout.state.surfaces[agentBSurface]?.params).toMatchObject({ target: "bravo" });
-    return { ada, bob };
+    expect(current().layout.state.surfaces[agentBSurface]?.params).toMatchObject({ target: "implementer" });
+    return { agentASurface, agentBSurface };
   }
 
   it("Move to center on B in the rail, with A in main: main = [B], no strip, and A keeps its draft", async () => {
     addAgentB();
     const { current } = await mountWorkbench();
-    const { ada, bob } = await agentAInMainAgentBInRail(current);
+    const { agentASurface, agentBSurface } = await agentAInMainAgentBInRail(current);
 
     await act(async () => {
       current().layout.moveSurface(agentBSurface, "main");
@@ -572,7 +572,7 @@ describe("Move to center replaces; Open as tab in main tabs in", () => {
 
     // Reopening A replaces again and brings its draft back.
     await openInMainFromRail(current);
-    await waitFor(() => expect(mainComposer().value).toBe("draft for alpha"));
+    await waitFor(() => expect(mainComposer().value).toBe("draft for sender"));
     expect(mainPaneTabs(current)).toHaveLength(1);
     expect(mainStrip()).toBeNull();
   });
@@ -580,7 +580,7 @@ describe("Move to center replaces; Open as tab in main tabs in", () => {
   it("Open as tab in main on B in the rail, with A in main: main = [A, B] and the strip shows", async () => {
     addAgentB();
     const { current } = await mountWorkbench();
-    const { ada, bob } = await agentAInMainAgentBInRail(current);
+    const { agentASurface, agentBSurface } = await agentAInMainAgentBInRail(current);
 
     await openFromMenu(agentBRow(), "Open as tab in main");
     expect(mainPaneTabs(current)).toEqual([agentASurface, agentBSurface]);

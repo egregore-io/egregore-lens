@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Live plugin gate (Prism m_c657afb7/m_a206ae3f/m_258662e1): ONE documented
+// Live plugin gate (Maintainer m_c657afb7/m_a206ae3f/m_258662e1): ONE documented
 // isolated-lab command proving plugins/lens.nexus against the CANDIDATE
 // Nexus across every chat surface, with durable human attribution on every
 // mutation. Usage (inside the candidate lab ONLY):
@@ -31,7 +31,7 @@ export const LIVE_SURFACES = Object.freeze([
   { id: "LP16", surface: "typed-failures", title: "Typed auth/offline/queue-authority failures render and recover" },
 ]);
 
-// Pure attribution verdict (Prism m_a206ae3f): for every human-originating
+// Pure attribution verdict (Maintainer m_a206ae3f): for every human-originating
 // mutation the durable caller must remain the human principal; the selected
 // agent may appear ONLY as target (or as author of its own reply rows).
 export function attributionVerdict(row, { humanId, agentId }) {
@@ -111,7 +111,7 @@ export function assertLabBinding(env = process.env) {
   }
   const cfg = parseOcularEnv(env); // enforces NEXUS_LAB_ROOT + run/readiness binding
   // hostStateRefused is DERIVED from these checks, never hard-coded
-  // (Prism, dm m_316bc6ca + m_b9639d55): every stateful root must be a
+  // (Maintainer, dm m_316bc6ca + m_b9639d55): every stateful root must be a
   // canonical (symlink-resolved) descendant of NEXUS_LAB_ROOT, the manual
   // Gateway affordance must not be pre-empted by env, and no ambient host
   // Nexus identity/control vars may reach the counted process.
@@ -204,7 +204,7 @@ export function buildLivePluginResult({
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   // CLI branches live INSIDE the main guard: importers (aggregate.mjs) must
-  // never have their own --help/--list answered here (Prism m_2e7871d7).
+  // never have their own --help/--list answered here (Maintainer m_2e7871d7).
   const args = process.argv.slice(2);
   if (args.includes("--help")) {
     console.log("Usage: OCULAR_LAB=1 node tests/ocular/live-plugin.mjs [--list|--release]");
@@ -233,7 +233,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     try {
       await openNexusSurface(driver);
       manualGatewayConfigured = await configureGateway(driver);
-      // Identity snapshot BEFORE the visible sign-in (Prism's integrated
+      // Identity snapshot BEFORE the visible sign-in (Maintainer's integrated
       // review): the whoami/members waits accept ONLY rows the plugin
       // appends after this point — never preserved same-run rows.
       const identityIndex0 = restProvenanceRows().length;

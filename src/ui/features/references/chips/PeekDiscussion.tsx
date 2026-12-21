@@ -353,7 +353,7 @@ export function discussionReplyDraftKey(discussion: Pick<DiscussionReference, "t
 }
 
 /**
- * A discussion reference's foot (approved v2 Thread peek): an inline Reply
+ * A discussion reference's foot (approved revision 2 Thread peek): an inline Reply
  * that appends to exactly the referenced thread through the shared comment
  * path (saved, then sent to the owner and any @mentions), and a separate
  * open-thread action. A closed thread takes no reply; a draft survives a

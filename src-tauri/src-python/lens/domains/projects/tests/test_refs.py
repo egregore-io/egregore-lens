@@ -317,7 +317,7 @@ def test_lookup_attaches_latest_update_and_count(store) -> None:
                 item_id=task.id,
                 kind="started",
                 body="Started implementing T-510 pop-out card",
-                author="vector",
+                author="validator",
             ),
             _FakeHandle(),
         )
@@ -327,6 +327,6 @@ def test_lookup_attaches_latest_update_and_count(store) -> None:
     assert found.task.updateCount == 1
     assert found.task.latestUpdate is not None
     assert found.task.latestUpdate.kind == "started"
-    assert found.task.latestUpdate.author == "vector"
+    assert found.task.latestUpdate.author == "validator"
     assert found.task.latestUpdate.body == "Started implementing T-510 pop-out card"
     assert found.task.latestUpdate.auto is False

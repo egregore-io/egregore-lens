@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-842: the ticket, decision and agent peeks share one shell: header on
+// the ticket, decision and agent peeks share one shell: header on
 // top, the long parts in the one scrolling middle, actions in the foot.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -17,7 +17,7 @@ const longText = Array.from({ length: 80 }, (_, index) => `Paragraph ${index + 1
 const task = {
   ...EMPTY_DRAFT,
   id: "task-842", ref: "T-842", title: "Peeks have a maximum height", description: longText,
-  status: "in_progress" as const, assignee: { type: "profile" as const, id: "orbit" },
+  status: "in_progress" as const, assignee: { type: "profile" as const, id: "observer" },
   project: "Lens", egregoreProjectId: "", createdAt: 1, updatedAt: Date.now(),
 };
 const decision = {
@@ -154,9 +154,9 @@ describe("agent peek", () => {
   it("keeps the agent header on top, the conversation in the middle and the message box in the foot", async () => {
     const listeners = new Set<() => void>();
     const state: AgentPeekLiveState = {
-      name: "Bravo", harness: "codex", state: "working", work: "Reviewing T-842",
+      name: "Bot", harness: "codex", state: "working", work: "Reviewing T-842",
       messages: Array.from({ length: 30 }, (_, index) => ({
-        id: `m${index}`, mine: index % 2 === 0, author: index % 2 === 0 ? "Owner" : "Bravo", body: `Message ${index}`, when: Date.now() - 1000 * (30 - index),
+        id: `m${index}`, mine: index % 2 === 0, author: index % 2 === 0 ? "Host" : "Bot", body: `Message ${index}`, when: Date.now() - 1000 * (30 - index),
       })),
       canSend: true, send: vi.fn(async () => undefined), openMain: vi.fn(),
     };
@@ -168,25 +168,25 @@ describe("agent peek", () => {
       id: "t842.nexus/agent",
       grammar: { type: "sigil-name", sigil: "@" },
       provider: {
-        index: scope => scope.gateway === "http://g" ? new Map([["Bravo", { id: "g\na_Bravo\ns_Bravo", label: "Bravo" }]]) : null,
+        index: scope => scope.gateway === "http://g" ? new Map([["Bot", { id: "g\na_Bot\ns_Bot", label: "Bot" }]]) : null,
         confirm: token => ({ target: token }),
         openPeekSession: () => session,
       },
       open: vi.fn(() => true),
     }));
-    render(<ReferenceScope value={{ gateway: "http://g" }}><ReferenceText text="Ask @Bravo" /></ReferenceScope>);
-    const chip = screen.getByRole("button", { name: /@Bob/ });
+    render(<ReferenceScope value={{ gateway: "http://g" }}><ReferenceText text="Ask @Bot" /></ReferenceScope>);
+    const chip = screen.getByRole("button", { name: /@Bot/ });
     fireEvent.pointerEnter(chip, { pointerType: "mouse" });
     fireEvent.pointerMove(chip, { pointerType: "mouse" });
     const dialog = await screen.findByRole("dialog", {}, { timeout: 2000 });
-    const log = await within(dialog).findByRole("log", { name: "Conversation with Bravo" });
+    const log = await within(dialog).findByRole("log", { name: "Conversation with Bot" });
     expect(dialog.classList.contains("lens-peek")).toBe(true);
     const { shell, head, body, foot } = parts(dialog);
     expect(shell.classList.contains("lens-agent-peek")).toBe(true);
     expect(head.querySelector(".lens-agent-peek-head")).toBeTruthy();
     expect(head.contains(within(dialog).getByRole("button", { name: "Open in main area" }))).toBe(true);
     expect(body.contains(log)).toBe(true);
-    expect(foot.contains(within(dialog).getByRole("textbox", { name: "Message Bravo" }))).toBe(true);
+    expect(foot.contains(within(dialog).getByRole("textbox", { name: "Message Bot" }))).toBe(true);
     expect(foot.contains(within(dialog).getByRole("button", { name: "Collapse" }))).toBe(true);
   });
 });

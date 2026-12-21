@@ -133,17 +133,17 @@ describe("CompactingStrip (approved Mock-up B)", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-11-27T14:32:00Z"));
     const store = new NexusSessionStreamStore();
-    store.bindRuntimeSession("prism", "s_prism");
+    store.bindRuntimeSession("inspector", "s_inspector");
     store.apply({
-      session: "prism",
-      runtimeSessionId: "s_prism",
+      session: "inspector",
+      runtimeSessionId: "s_inspector",
       op: "compaction_state",
       state: "active",
       compaction: { operationId: "cmp-remount", phase: "started", source: "claude", trigger: "auto" },
     });
     store.apply({
-      session: "prism",
-      runtimeSessionId: "s_prism",
+      session: "inspector",
+      runtimeSessionId: "s_inspector",
       op: "compaction_state",
       state: "completed",
       compaction: {
@@ -156,7 +156,7 @@ describe("CompactingStrip (approved Mock-up B)", () => {
     });
 
     const first = render(
-      <CompactingStrip compaction={store.getSnapshot("prism").compaction} waitingCount={0} />,
+      <CompactingStrip compaction={store.getSnapshot("inspector").compaction} waitingCount={0} />,
     );
     expect(screen.getByTestId("nexus-compacting-strip").textContent).toContain("Context compacted");
     first.unmount();
@@ -165,7 +165,7 @@ describe("CompactingStrip (approved Mock-up B)", () => {
     act(() => {
       vi.advanceTimersByTime(60_000);
     });
-    render(<CompactingStrip compaction={store.getSnapshot("prism").compaction} waitingCount={0} />);
+    render(<CompactingStrip compaction={store.getSnapshot("inspector").compaction} waitingCount={0} />);
     expect(screen.queryByTestId("nexus-compacting-strip")).toBeNull();
     expect(screen.queryByText(/Context compacted/i)).toBeNull();
   });
@@ -240,18 +240,18 @@ describe("CompactionTranscriptMarker", () => {
 describe("Left rail compaction badge and waiting count (Mock-up B)", () => {
   it("shows avatar spinner badge while keeping the harness mark, plus waiting count badge", () => {
     const stream = new NexusSessionStreamStore();
-    const laneKey = "exact:prism";
-    stream.bindRuntimeSession(laneKey, "s_prism");
+    const laneKey = "exact:inspector";
+    stream.bindRuntimeSession(laneKey, "s_inspector");
     stream.apply({
       session: laneKey,
-      runtimeSessionId: "s_prism",
+      runtimeSessionId: "s_inspector",
       op: "compaction_state",
       state: "active",
       compaction: { operationId: "cmp-rail", phase: "started", source: "claude", trigger: "auto" },
     });
     stream.apply({
       session: laneKey,
-      runtimeSessionId: "s_prism",
+      runtimeSessionId: "s_inspector",
       op: "queue_snapshot",
       queueRevision: 2,
       queueSequence: 2,
@@ -266,18 +266,18 @@ describe("Left rail compaction badge and waiting count (Mock-up B)", () => {
       threads: [],
       members: [
         {
-          agentId: "a_prism",
-          name: "prism",
-          sessionId: "s_prism",
+          agentId: "a_inspector",
+          name: "inspector",
+          sessionId: "s_inspector",
           agent: "claude",
           role: null,
           presence: "busy",
           currentWork: null,
         },
         {
-          agentId: "a_bravo",
-          name: "bravo",
-          sessionId: "s_bravo",
+          agentId: "a_implementer",
+          name: "implementer",
+          sessionId: "s_implementer",
           agent: "codex",
           role: null,
           presence: "online",
@@ -298,7 +298,7 @@ describe("Left rail compaction badge and waiting count (Mock-up B)", () => {
         refresh: vi.fn(),
       },
       sessionStream: stream,
-      sessionLaneKey: (name: string) => (name === "prism" ? laneKey : `exact:${name}`),
+      sessionLaneKey: (name: string) => (name === "inspector" ? laneKey : `exact:${name}`),
       ctx: {
         storage: { get: (_k: string, fb: unknown) => fb, set: vi.fn() },
         fail: vi.fn(),
@@ -327,7 +327,7 @@ describe("Left rail compaction badge and waiting count (Mock-up B)", () => {
     act(() => {
       stream.apply({
         session: laneKey,
-        runtimeSessionId: "s_prism",
+        runtimeSessionId: "s_inspector",
         op: "queue_authority",
         available: false,
         phase: "refresh",
@@ -340,18 +340,18 @@ describe("Left rail compaction badge and waiting count (Mock-up B)", () => {
 
   it("vetoes rail compacting and waiting badges when exact runtime is stopped while roster remains online, and recovers on fresh live runtime", () => {
     const stream = new NexusSessionStreamStore();
-    const laneKey = "exact:a_prism:s_prism";
-    stream.bindRuntimeSession(laneKey, "s_prism");
+    const laneKey = "exact:a_inspector:s_inspector";
+    stream.bindRuntimeSession(laneKey, "s_inspector");
     stream.apply({
       session: laneKey,
-      runtimeSessionId: "s_prism",
+      runtimeSessionId: "s_inspector",
       op: "compaction_state",
       state: "active",
       compaction: { operationId: "cmp-rail-1", phase: "started", source: "claude", trigger: "auto" },
     });
     stream.apply({
       session: laneKey,
-      runtimeSessionId: "s_prism",
+      runtimeSessionId: "s_inspector",
       op: "queue_snapshot",
       queueRevision: 1,
       queueSequence: 1,
@@ -365,9 +365,9 @@ describe("Left rail compaction badge and waiting count (Mock-up B)", () => {
       threads: [],
       members: [
         {
-          agentId: "a_prism",
-          name: "prism",
-          sessionId: "s_prism",
+          agentId: "a_inspector",
+          name: "inspector",
+          sessionId: "s_inspector",
           agent: "claude",
           role: null,
           presence: "online",
@@ -376,8 +376,8 @@ describe("Left rail compaction badge and waiting count (Mock-up B)", () => {
       ],
       runtimes: [
         {
-          agentId: "a_prism",
-          runtimeId: "s_prism",
+          agentId: "a_inspector",
+          runtimeId: "s_inspector",
           active: true,
           presence: "online",
           harness: "claude",
@@ -430,8 +430,8 @@ describe("Left rail compaction badge and waiting count (Mock-up B)", () => {
             harness: "claude",
           },
           {
-            agentId: "a_prism",
-            runtimeId: "s_prism",
+            agentId: "a_inspector",
+            runtimeId: "s_inspector",
             active: false,
             presence: "offline",
             stoppedAt: 2,
@@ -451,8 +451,8 @@ describe("Left rail compaction badge and waiting count (Mock-up B)", () => {
         ...baseSnapshot,
         runtimes: [
           {
-            agentId: "a_prism",
-            runtimeId: "s_prism",
+            agentId: "a_inspector",
+            runtimeId: "s_inspector",
             active: true,
             presence: "online",
             harness: "claude",
@@ -466,7 +466,7 @@ describe("Left rail compaction badge and waiting count (Mock-up B)", () => {
     act(() => {
       stream.apply({
         session: laneKey,
-        runtimeSessionId: "s_prism",
+        runtimeSessionId: "s_inspector",
         op: "compaction_state",
         state: "active",
         compaction: { operationId: "cmp-rail-2", phase: "started", source: "claude", trigger: "manual" },
@@ -529,16 +529,16 @@ describe("isRuntimeCompactionLive & findExactRuntimeForMember", () => {
 
     const matched = findExactRuntimeForMember(
       [
-        { agentId: "a2", runtimeId: "s2", name: "prism", active: false, presence: "offline", harness: "claude" },
+        { agentId: "a2", runtimeId: "s2", name: "inspector", active: false, presence: "offline", harness: "claude" },
         { agentId: "a1", runtimeId: "s1", active: true, presence: "online", harness: "claude" },
       ],
-      { agentId: "a1", sessionId: "s1", name: "prism" },
+      { agentId: "a1", sessionId: "s1", name: "inspector" },
     );
     expect(matched?.agentId).toBe("a1");
     expect(
       findExactRuntimeForMember(
-        [{ agentId: "a2", runtimeId: "s2", name: "prism", active: true, presence: "online", harness: "claude" }],
-        { agentId: "a1", sessionId: "s1", name: "prism" },
+        [{ agentId: "a2", runtimeId: "s2", name: "inspector", active: true, presence: "online", harness: "claude" }],
+        { agentId: "a1", sessionId: "s1", name: "inspector" },
       ),
     ).toBeNull();
 
@@ -563,7 +563,7 @@ describe("isRuntimeCompactionLive & findExactRuntimeForMember", () => {
       findExactRuntimeForMember([localRuntime], {
         agentId: "a1",
         sessionId: "s1",
-        name: "alpha@box2",
+        name: "sender@box2",
         remote: true,
         node: "box2",
       }),
@@ -572,14 +572,14 @@ describe("isRuntimeCompactionLive & findExactRuntimeForMember", () => {
       findExactRuntimeForMember([peerRuntime], {
         agentId: "a1",
         sessionId: "s1",
-        name: "alpha",
+        name: "sender",
       }),
     ).toBeNull();
     expect(
       findExactRuntimeForMember([localRuntime, peerRuntime], {
         agentId: "a1",
         sessionId: "s1",
-        name: "alpha@box2",
+        name: "sender@box2",
         remote: true,
         node: "box2",
       }),
@@ -590,7 +590,7 @@ describe("isRuntimeCompactionLive & findExactRuntimeForMember", () => {
 describe("Lane header: Antigravity label and no-signal harness indicator", () => {
   const baseMember = (over: Partial<NexusMember> = {}): NexusMember => ({
     agentId: "a_1",
-    name: "ray",
+    name: "relayer",
     sessionId: "s_1",
     agent: "opencode",
     role: null,
@@ -610,7 +610,7 @@ describe("Lane header: Antigravity label and no-signal harness indicator", () =>
 
   it("maps agy to Antigravity and keeps header state pill as 'working'", () => {
     const decl = buildLaneHeader({
-      member: baseMember({ name: "nimbus", agent: "agy" }),
+      member: baseMember({ name: "maintainer", agent: "agy" }),
       runtime: baseRuntime({ harness: "agy", transport: "pty" }),
       turnActive: true,
       workingSince: 0,
@@ -618,7 +618,7 @@ describe("Lane header: Antigravity label and no-signal harness indicator", () =>
       face: "chat",
       setFace: vi.fn(),
       onInterrupt: vi.fn(),
-      avatarSeed: "nimbus",
+      avatarSeed: "maintainer",
     });
     const harness = decl.items.find((i) => i.id === "harness");
     expect(harness?.label).toContain("Antigravity");
@@ -633,7 +633,7 @@ describe("Lane header: Antigravity label and no-signal harness indicator", () =>
     ["pi", "Pi does not report compaction"],
   ] as const)("keeps the no-signal telemetry icon one step away in ⋯ (v23 A-001) for %s", (agent, expectedLabel) => {
     const decl = buildLaneHeader({
-      member: baseMember({ name: "ray", agent }),
+      member: baseMember({ name: "relayer", agent }),
       runtime: baseRuntime({ harness: agent }),
       turnActive: true,
       workingSince: 0,
@@ -641,7 +641,7 @@ describe("Lane header: Antigravity label and no-signal harness indicator", () =>
       face: "chat",
       setFace: vi.fn(),
       onInterrupt: vi.fn(),
-      avatarSeed: "ray",
+      avatarSeed: "relayer",
     });
     const indicator = decl.items.find((i) => i.id === "compaction-unsupported");
     expect(indicator).toBeTruthy();
@@ -654,7 +654,7 @@ describe("Lane header: Antigravity label and no-signal harness indicator", () =>
     "omits no-signal telemetry icon for compaction-reporting harness %s",
     (agent) => {
       const decl = buildLaneHeader({
-        member: baseMember({ name: "ray", agent }),
+        member: baseMember({ name: "relayer", agent }),
         runtime: baseRuntime({ harness: agent }),
         turnActive: true,
         workingSince: 0,
@@ -662,7 +662,7 @@ describe("Lane header: Antigravity label and no-signal harness indicator", () =>
         face: "chat",
         setFace: vi.fn(),
         onInterrupt: vi.fn(),
-        avatarSeed: "ray",
+        avatarSeed: "relayer",
       });
       expect(decl.items.find((i) => i.id === "compaction-unsupported")).toBeUndefined();
     },
@@ -674,12 +674,12 @@ describe("isRuntimeCompactionLive recovery invalidation without manual clear", (
     "keeps old-op vetoed across ready -> %s -> ready(same live runtime) until a fresh start arrives",
     (outage) => {
       const stream = new NexusSessionStreamStore();
-      const laneKey = "exact:a_harbor:s_harbor";
-      stream.bindRuntimeSession(laneKey, "s_harbor");
-      const binding = { gatewayUrl: "http://nexus", agentId: "a_harbor", runtimeId: "s_harbor" };
+      const laneKey = "exact:a_integrator:s_integrator";
+      stream.bindRuntimeSession(laneKey, "s_integrator");
+      const binding = { gatewayUrl: "http://nexus", agentId: "a_integrator", runtimeId: "s_integrator" };
       const liveRow = {
-        agentId: "a_harbor",
-        runtimeId: "s_harbor",
+        agentId: "a_integrator",
+        runtimeId: "s_integrator",
         harness: "claude",
         active: true,
         presence: "online",
@@ -698,11 +698,11 @@ describe("isRuntimeCompactionLive recovery invalidation without manual clear", (
         kind: "frame",
         connectionGeneration: 1,
         subscriptionId: "s1",
-        frame: { t: "runtime.snapshot", subscriptionId: "s1", agentId: "a_harbor", sequence: 1, runtimes: [liveRow] },
+        frame: { t: "runtime.snapshot", subscriptionId: "s1", agentId: "a_integrator", sequence: 1, runtimes: [liveRow] },
       });
       stream.apply({
         session: laneKey,
-        runtimeSessionId: "s_harbor",
+        runtimeSessionId: "s_integrator",
         op: "compaction_state",
         state: "active",
         compaction: { operationId: "old-op", phase: "started", source: "claude", trigger: "auto" },
@@ -728,7 +728,7 @@ describe("isRuntimeCompactionLive recovery invalidation without manual clear", (
           kind: "frame",
           connectionGeneration: 1,
           subscriptionId: "s1",
-          frame: { t: "runtime.unavailable", subscriptionId: "s1", agentId: "a_harbor", sequence: 2, reason: "unavailable" },
+          frame: { t: "runtime.unavailable", subscriptionId: "s1", agentId: "a_integrator", sequence: 2, reason: "unavailable" },
         });
       } else if (outage === "stopped") {
         snap = reduceRuntimeSnapshotState(snap, {
@@ -739,7 +739,7 @@ describe("isRuntimeCompactionLive recovery invalidation without manual clear", (
           frame: {
             t: "runtime.snapshot",
             subscriptionId: "s1",
-            agentId: "a_harbor",
+            agentId: "a_integrator",
             sequence: 2,
             runtimes: [{ ...liveRow, active: false, presence: "offline", stoppedAt: 2 }],
           },
@@ -750,7 +750,7 @@ describe("isRuntimeCompactionLive recovery invalidation without manual clear", (
           kind: "frame",
           connectionGeneration: 1,
           subscriptionId: "s1",
-          frame: { t: "runtime.snapshot", subscriptionId: "s1", agentId: "a_harbor", sequence: 2, runtimes: [] },
+          frame: { t: "runtime.snapshot", subscriptionId: "s1", agentId: "a_integrator", sequence: 2, runtimes: [] },
         });
       } else {
         snap = reduceRuntimeSnapshotState(snap, {
@@ -776,7 +776,7 @@ describe("isRuntimeCompactionLive recovery invalidation without manual clear", (
           kind: "frame",
           connectionGeneration: 2,
           subscriptionId: "s2",
-          frame: { t: "runtime.snapshot", subscriptionId: "s2", agentId: "a_harbor", sequence: 1, runtimes: [liveRow] },
+          frame: { t: "runtime.snapshot", subscriptionId: "s2", agentId: "a_integrator", sequence: 1, runtimes: [liveRow] },
         });
       } else {
         snap = reduceRuntimeSnapshotState(snap, {
@@ -784,7 +784,7 @@ describe("isRuntimeCompactionLive recovery invalidation without manual clear", (
           kind: "frame",
           connectionGeneration: 1,
           subscriptionId: "s1",
-          frame: { t: "runtime.snapshot", subscriptionId: "s1", agentId: "a_harbor", sequence: 3, runtimes: [liveRow] },
+          frame: { t: "runtime.snapshot", subscriptionId: "s1", agentId: "a_integrator", sequence: 3, runtimes: [liveRow] },
         });
       }
       expect(snap.phase).toBe("ready");
@@ -793,7 +793,7 @@ describe("isRuntimeCompactionLive recovery invalidation without manual clear", (
       // 4. Fresh compaction start event on the recovered live runtime displays normally.
       stream.apply({
         session: laneKey,
-        runtimeSessionId: "s_harbor",
+        runtimeSessionId: "s_integrator",
         op: "compaction_state",
         state: "active",
         compaction: { operationId: "fresh-op", phase: "started", source: "claude", trigger: "manual" },

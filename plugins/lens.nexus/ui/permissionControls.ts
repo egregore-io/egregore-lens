@@ -87,7 +87,7 @@ function buildSettledNotice(rows: readonly LaneHookRequest[]): ControlRequestSet
     if (
       row.state === "pending" ||
       row.settledAtMs === undefined ||
-      // T-1170 B2: a settlement restored from the asks table after a reload
+      // B2: a settlement restored from the asks table after a reload
       // is history, not news: it never brings the brief notice back.
       row.restored
     ) {
@@ -168,7 +168,7 @@ function permissionControl(
   viewerOwnsSession = true,
   ownerName?: string | null,
 ): ControlRequestContract {
-  // Plank must-hold (remote-talk v1): a permission request in a remote session
+  // Visitor must-hold (remote-talk revision 1): a permission request in a remote session
   // the viewer does not own is NEVER drawn with Allow, Deny, or Cancel buttons.
   if (!viewerOwnsSession) {
     const waitingTitle = ownerName?.trim()

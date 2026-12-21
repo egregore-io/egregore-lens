@@ -1,4 +1,4 @@
-"""Canonical project scope resolution and legacy name-in-project_id repair (T-1879).
+"""Canonical project scope resolution and legacy name-in-project_id repair.
 
 Callers (older CLI builds, direct IPC/MCP callers, or legacy tickets) can pass
 a project display name like ``"Nexus"`` where a canonical ``projects.id`` UUID
@@ -193,7 +193,7 @@ def repair_named_project_ids_in_conn(
 ) -> dict[str, int]:
     """Repair legacy rows in ``action_items`` and ``board_items`` whose
     ``project_id`` stores an unambiguous project display name instead of a
-    canonical ``projects.id`` (T-1879).
+    canonical ``projects.id``.
 
     Properties:
     - Scans candidates in bounded ``batch_size`` pages filtered in SQL to only

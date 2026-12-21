@@ -1,4 +1,4 @@
-"""Typed Host Data API (`DataLayer`, `PluginDataAPI`, handles) for C24 / T-1133 / T-1326.
+"""Typed Host Data API (`DataLayer`, `PluginDataAPI`, handles) for C24 /.
 
 Zero ``sqlite3`` imports, zero SQL strings, and zero ``.db`` filesystem paths
 appear in this module or any value it returns.
@@ -476,7 +476,7 @@ class CollectionHandle(Generic[T]):
 
 
 class RelationalStoreHandle:
-    """Host-managed relational door for declared plugin/core stores (T-1896).
+    """Host-managed relational door for declared plugin/core stores.
 
     Plugins and domains never import ``sqlite3`` or construct ``.db`` paths;
     all connections, ownership checks, read-only enforcement, permissions,
@@ -1198,7 +1198,7 @@ class PluginDataAPI:
         )
 
     def relational(self, store: str | None = None, *, store_id: str | None = None) -> RelationalStoreHandle:
-        """Open a host-managed relational handle for a declared store (T-1896)."""
+        """Open a host-managed relational handle for a declared store."""
         meta = (
             self._engine.get_store_meta(store_id)
             if store_id
@@ -1219,7 +1219,7 @@ class PluginDataAPI:
 
 
 class DataLayer:
-    """Host-level C24 / T-1896 Data Layer coordinator over a swappable ``StorageBackend``."""
+    """Host-level C24 / Data Layer coordinator over a swappable ``StorageBackend``."""
 
     def __init__(
         self,
@@ -1241,7 +1241,7 @@ class DataLayer:
         return self._engine.backend_kind
 
     def adopt_legacy_stores_at_startup(self) -> dict[str, str]:
-        """Adopt pre-T-1896 plugin SQLite files ONCE at startup before stores open (T-1896 r3)."""
+        """Adopt pre-plugin SQLite files ONCE at startup before stores open."""
         fn = getattr(self._engine, "adopt_legacy_stores_at_startup", None)
         if callable(fn):
             return fn()
@@ -1526,7 +1526,7 @@ def open_relational_handle(
     data_root: Path | None = None,
 ) -> RelationalStoreHandle:
     """Return a managed :class:`RelationalStoreHandle` backed by ``BackendHost.data``
-    or the process-shared :class:`DataLayer` registry (T-1896).
+    or the process-shared:class:`DataLayer` registry.
 
     When ``host_data`` is provided (normal plugin runtime), this opens the
     manifest-declared store directly via ``host.data.relational(slug)``.

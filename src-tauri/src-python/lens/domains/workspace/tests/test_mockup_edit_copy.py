@@ -1,4 +1,4 @@
-"""T-1773: Mock-ups' "Save as new version" creates <stem>-edit-N.html and its edits.json beside the
+"""Mock-ups' "Save as new version" creates <stem>-edit-N.html and its edits.json beside the
 reviewed page in a project's own mockups folder, through the copy door, and nothing else there.
 
 Everything runs in a synthetic project in a private data home (the fixtures of the project-document
@@ -23,7 +23,7 @@ def _folder(project_id: str, data: Path) -> Path:
     folder = data / "projects" / project_id / "mockups" / "t1754-integrations-mockups"
     folder.mkdir(parents=True)
     (folder / "integrations-v2.html").write_text("<html><body><main id=app></main><script>render()</script></body></html>", "utf-8")
-    (folder / ".mockup-owner").write_text("Maintainer\n", "utf-8")
+    (folder / ".mockup-owner").write_text("Orator\n", "utf-8")
     return folder.resolve()
 
 

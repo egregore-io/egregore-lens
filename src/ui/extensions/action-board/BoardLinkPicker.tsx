@@ -5,7 +5,7 @@ import { isOpen } from "./actionBoardColumns";
 import type { ActionItem, CreateLink } from "./actionBoardModel";
 import "./boardLinkPicker.css";
 
-// The ticket page owns the single board_links read. Merge it with pre-v2
+// The ticket page owns the single board_links read. Merge it with pre-revision 2
 // associations at the folds, without asking the runtime per fold.
 export const TicketLinks = createContext<{
   rows: BoardLink[];

@@ -1,4 +1,4 @@
-"""A comment thread's message carries the least it can (Owner, TH-5): the entry
+"""A comment thread's message carries the least it can (Operator, TH-5): the entry
 and a one-line pointer, inside a byte budget; the rest comes from history."""
 from __future__ import annotations
 

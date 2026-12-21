@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
-// Slice 4 of the review-comment redesign (T-981 / T-1035), as Owner's rule of 2026-12-10
+// Slice 4 of the review-comment redesign, as the rule in the earlier design
 // reworked it: in a THREAD, an @mention sends THAT comment to the agent (plus the owner),
 // and never makes them a standing participant: the next comment goes to whom it mentions
-// plus the owner. The labelled "Add <name> to thread and send" (T-968 / TH-364) stays
+// plus the owner. The labelled "Add <name> to thread and send" (TH-364) stays
 // retired: the action is the thread's ordinary Send. A typed @name of a linked agent counts
 // the same as one picked from the list (the chip in the field is the route). Threads keep
 // sending at once (no save-then-send; that is only for review notes). Through the REAL
@@ -114,7 +114,7 @@ describe("an @mention in a thread sends that comment to the agent, plus the owne
     // No labelled add-and-send: the thread's own Send, naming who it goes to.
     expect(screen.queryByRole("button", { name: /Add .* to thread and send/ })).toBeNull();
     expect(screen.queryByText("Add & send")).toBeNull();
-    const send = screen.getByRole("button", { name: /Send.*(trisha and ray|ray and trisha)/ });
+    const send = screen.getByRole("button", { name: /Send.*(triage and ray|ray and triage)/ });
     // No join hover: a mention changes who THIS comment goes to, nothing later.
     expect(send.getAttribute("title") ?? "").not.toMatch(/later comments|joins/i);
     fireEvent.click(send);
@@ -126,10 +126,10 @@ describe("an @mention in a thread sends that comment to the agent, plus the owne
     const next = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /^Comment on/ });
     type(next, "and one more thing");
     await flush();
-    fireEvent.click(screen.getByRole("button", { name: /^Send[^#]* to trisha$/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Send[^#]* to triage$/ }));
     await waitFor(() => expect(host.send).toHaveBeenCalledTimes(1));
     expect(host.send.mock.calls[0]![0].linkId).toBe(COORDINATOR.linkId);
-    // A send adds nobody to the thread (T-981, Owner 12-10): only triage's own row is there.
+    // A send adds nobody to the thread: only manager's own row is there.
     expect(await members(thread.id)).toEqual(["a_triage"]);
   });
 
@@ -141,7 +141,7 @@ describe("an @mention in a thread sends that comment to the agent, plus the owne
     const field = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /^Comment on/ });
     type(field, "fyi @ray take a look");
     await flush();
-    fireEvent.click(screen.getByRole("button", { name: /Send.*(trisha and ray|ray and trisha)/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Send.*(triage and ray|ray and triage)/ }));
     await waitFor(() => expect(host.send).toHaveBeenCalledTimes(2));
     expect(host.send.mock.calls.map(([target]) => target.linkId).sort()).toEqual([RAY.linkId, COORDINATOR.linkId]);
     // The owner went through her existing row on the thread.
@@ -158,7 +158,7 @@ describe("an @mention in a thread sends that comment to the agent, plus the owne
     await flush();
     type(field, "fyi take a look");
     await flush();
-    fireEvent.click(screen.getByRole("button", { name: /Send to trisha/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Send to triage/ }));
     await waitFor(() => expect(host.send).toHaveBeenCalledTimes(1));
     expect(host.send.mock.calls[0]![0].linkId).toBe(COORDINATOR.linkId);
     expect(await members(thread.id)).toEqual(["a_triage"]);

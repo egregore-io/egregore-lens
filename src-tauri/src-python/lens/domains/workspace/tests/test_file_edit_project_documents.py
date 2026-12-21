@@ -4,7 +4,7 @@ Separate from C44 workspace links (which exclude the internal home). Admits an
 existing user-authored Markdown page under plans/, docs/ or reports/ of an
 existing, not retired project, whose verified home matches the project's trusted
 internal folder record, by the page owner's own eligibility rules. Everything
-here uses a synthetic project in a private data home; nothing of Owner's.
+here uses a synthetic project in a private data home; nothing of Operator's.
 """
 
 from __future__ import annotations

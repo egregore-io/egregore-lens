@@ -230,7 +230,7 @@ describe("C36 title seat precedence", () => {
   });
 
   it("never invokes the factory during render (an abandoned render creates nothing)", () => {
-    const provider = fakeProvider(() => ({ title: "bravo" }));
+    const provider = fakeProvider(() => ({ title: "bot" }));
     const extension = registerSurface({ header: "descriptor", headerFactory: provider.factory });
     const markup = renderToStaticMarkup(<Header target={pane(extension, "s-ssr")} />);
     expect(provider.factory).not.toHaveBeenCalled();
@@ -241,22 +241,22 @@ describe("C36 title seat precedence", () => {
 describe("C36 descriptor rendering through the fallback seat", () => {
   it("fills title, avatar, subtitle and status; avatar decorative, status labelled", () => {
     const provider = fakeProvider(() => ({
-      title: "bravo",
-      leading: { kind: "avatar", seed: "a_bravo" },
+      title: "bot",
+      leading: { kind: "avatar", seed: "a_bot" },
       subtitle: "claude",
       status: { tone: "positive", label: "online" },
     }));
     const extension = registerSurface({ header: "descriptor", headerFactory: provider.factory });
     const view = render(<Header target={pane(extension, "s-full")} />);
     const chip = view.container.querySelector(".lens-header-chip") as HTMLElement;
-    expect(chip.getAttribute("title")).toBe("bravo");
+    expect(chip.getAttribute("title")).toBe("bot");
     expect(chip.querySelector('[data-icon="ext"]')).toBeNull();
     const avatar = chip.querySelector('[data-surface-header="avatar"]') as HTMLElement;
     expect(avatar.getAttribute("aria-hidden")).toBe("true");
     expect(avatar.innerHTML).toBe(
-      renderToStaticMarkup(<Identicon seed="a_bravo" className="lens-shell-glyph-sm u-shrink-0" />),
+      renderToStaticMarkup(<Identicon seed="a_bot" className="lens-shell-glyph-sm u-shrink-0" />),
     );
-    expect(chip.querySelector('[data-surface-header="title"]')?.textContent).toBe("bravo");
+    expect(chip.querySelector('[data-surface-header="title"]')?.textContent).toBe("bot");
     expect(chip.querySelector('[data-surface-header="subtitle"]')?.textContent).toBe("claude");
     const status = screen.getByRole("img", { name: "Status: online" });
     expect(status.closest('[data-surface-header="status"]')?.getAttribute("data-tone")).toBe("positive");
@@ -295,7 +295,7 @@ describe("C36 descriptor rendering through the fallback seat", () => {
       leading: { kind: "avatar", seed: "雪".repeat(256) },
     }],
     ["an unknown glyph id", { leading: { kind: "glyph", id: "rocket" } }],
-    ["an extra field", { title: "bravo", html: "<b>bravo</b>" }],
+    ["an extra field", { title: "bot", html: "<b>bot</b>" }],
     ["a malformed status", { status: "online" }],
   ])("treats %s as absent: exactly the fallback", (_label, raw) => {
     const provider = fakeProvider(() => raw as unknown as SurfaceHeaderDescriptor);
@@ -305,10 +305,10 @@ describe("C36 descriptor rendering through the fallback seat", () => {
   });
 
   it("updates when the provider notifies and keeps a stable snapshot otherwise", () => {
-    const provider = fakeProvider(() => ({ title: "bravo" }));
+    const provider = fakeProvider(() => ({ title: "bot" }));
     const extension = registerSurface({ header: "descriptor", headerFactory: provider.factory });
     const view = render(<Header target={pane(extension, "s-live")} />);
-    expect(chipText(view.container)).toBe("bravo");
+    expect(chipText(view.container)).toBe("bot");
     provider.set(provider.handles[0]!, { title: "robert" });
     expect(chipText(view.container)).toBe("robert");
     provider.set(provider.handles[0]!, null);
@@ -321,16 +321,16 @@ describe("C36 instance-bound handle lifetime", () => {
     const provider = fakeProvider((instance) => ({ title: `who:${instance.params.target}` }));
     const extension = registerSurface({ header: "descriptor", headerFactory: provider.factory });
     const a = render(<Header target={pane(extension, "s-a", { params: { target: "alice" } })} />);
-    const b = render(<Header target={pane(extension, "s-b", { params: { target: "bravo" } })} />);
+    const b = render(<Header target={pane(extension, "s-b", { params: { target: "bot" } })} />);
     expect(chipText(a.container)).toBe("who:alice");
-    expect(chipText(b.container)).toBe("who:bravo");
+    expect(chipText(b.container)).toBe("who:bot");
     expect(provider.factory.mock.calls.map(([instance]) => instance)).toEqual([
       { surfaceInstanceId: "s-a", params: { target: "alice" } },
-      { surfaceInstanceId: "s-b", params: { target: "bravo" } },
+      { surfaceInstanceId: "s-b", params: { target: "bot" } },
     ]);
     provider.set(provider.handles[0]!, { title: "alice renamed" });
     expect(chipText(a.container)).toBe("alice renamed");
-    expect(chipText(b.container)).toBe("who:bravo");
+    expect(chipText(b.container)).toBe("who:bot");
   });
 
   it("passes a frozen string-only params snapshot", () => {
@@ -388,7 +388,7 @@ describe("C36 instance-bound handle lifetime", () => {
   });
 
   it("unsubscribes and disposes exactly once on unmount", () => {
-    const provider = fakeProvider(() => ({ title: "bravo" }));
+    const provider = fakeProvider(() => ({ title: "bot" }));
     const extension = registerSurface({ header: "descriptor", headerFactory: provider.factory });
     const view = render(<Header target={pane(extension, "s-u")} />);
     view.unmount();
@@ -397,7 +397,7 @@ describe("C36 instance-bound handle lifetime", () => {
   });
 
   it("keeps one live owner under StrictMode double invocation", () => {
-    const provider = fakeProvider(() => ({ title: "bravo" }));
+    const provider = fakeProvider(() => ({ title: "bot" }));
     const extension = registerSurface({ header: "descriptor", headerFactory: provider.factory });
     const view = render(
       <StrictMode>
@@ -407,21 +407,21 @@ describe("C36 instance-bound handle lifetime", () => {
     expect(provider.live()).toHaveLength(1);
     expect(provider.handles.every((handle) => handle.disposed <= 1 && handle.unsubscribed <= 1)).toBe(true);
     expect(provider.live()[0]!.listeners.size).toBe(1);
-    expect(chipText(view.container)).toBe("bravo");
+    expect(chipText(view.container)).toBe("bot");
     view.unmount();
     expect(provider.live()).toHaveLength(0);
     expect(provider.handles.every((handle) => handle.disposed === 1 && handle.unsubscribed === 1)).toBe(true);
   });
 
   it("shares one owner when the same pane is rendered twice in the chrome", () => {
-    const provider = fakeProvider(() => ({ title: "bravo" }));
+    const provider = fakeProvider(() => ({ title: "bot" }));
     const extension = registerSurface({ header: "descriptor", headerFactory: provider.factory });
     const target = pane(extension, "s-twice");
     const first = render(<Header target={target} />);
     const second = render(<Header target={target} />);
     expect(provider.factory).toHaveBeenCalledTimes(1);
-    expect(chipText(first.container)).toBe("bravo");
-    expect(chipText(second.container)).toBe("bravo");
+    expect(chipText(first.container)).toBe("bot");
+    expect(chipText(second.container)).toBe("bot");
     first.unmount();
     expect(provider.handles[0]!.disposed).toBe(0);
     provider.set(provider.handles[0]!, { title: "still one owner" });
@@ -452,13 +452,13 @@ describe("C36 instance-bound handle lifetime", () => {
   }
 
   it("retires on registry removal with the seat still mounted and fences late notifications", async () => {
-    const provider = fakeProvider(() => ({ title: "bravo" }));
+    const provider = fakeProvider(() => ({ title: "bot" }));
     const extension = registerSurface({ header: "descriptor", headerFactory: provider.factory });
     const target = pane(extension, "s-removed");
     // The chrome keeps rendering the seat it resolved; nothing re-resolves it.
     const Seat = headerFor(target);
     const view = render(<Seat pane={target} paneId={target.id} slot="main" />);
-    expect(chipText(view.container)).toBe("bravo");
+    expect(chipText(view.container)).toBe("bot");
     const handle = provider.handles[0]!;
     // Real removal; the seat is NOT unmounted and no other UI event happens.
     await act(async () => {
@@ -501,7 +501,7 @@ describe("C36 instance-bound handle lifetime", () => {
   });
 
   it("retires on replacement even when the SAME contribution object is registered again", () => {
-    const provider = fakeProvider(() => ({ title: "bravo" }));
+    const provider = fakeProvider(() => ({ title: "bot" }));
     let contribution: ExtensionSurfaceContribution | null = null;
     const extension = registerBundledExtension(
       { id: "lens.c36.same-object", name: "C36 Seat", description: "d", status: "installed", Icon },
@@ -524,7 +524,7 @@ describe("C36 instance-bound handle lifetime", () => {
     registered.push(extension);
     const target = pane(extension, "s-same-object");
     const stale = render(<Header target={target} />);
-    expect(chipText(stale.container)).toBe("bravo");
+    expect(chipText(stale.container)).toBe("bot");
     act(() => {
       registered.push(registerBundledExtension(
         { id: extension.id, name: "C36 Seat", description: "again", status: "installed", Icon },
@@ -535,7 +535,7 @@ describe("C36 instance-bound handle lifetime", () => {
     expect([provider.handles[0]!.unsubscribed, provider.handles[0]!.disposed]).toEqual([1, 1]);
     expect(chipText(stale.container)).toBe("# Team <Leaders> & co");
     const fresh = render(<Header target={target} />);
-    expect(chipText(fresh.container)).toBe("bravo");
+    expect(chipText(fresh.container)).toBe("bot");
     expect(provider.factory).toHaveBeenCalledTimes(2);
     expect(provider.live()).toHaveLength(1);
     act(() => provider.handles[0]!.captured[0]!());
@@ -617,7 +617,7 @@ describe("C36 instance-bound handle lifetime", () => {
   );
 
   it("reads the seat's contribution fields once at build, not on every render", () => {
-    const provider = fakeProvider(() => ({ title: "bravo" }));
+    const provider = fakeProvider(() => ({ title: "bot" }));
     const reads = { header: 0, headerFactory: 0, HeaderControls: 0 };
     const contribution = {
       id: "conversation",
@@ -645,11 +645,11 @@ describe("C36 instance-bound handle lifetime", () => {
     view.rerender(<Header target={{ ...target, title: "again" }} />);
     view.rerender(<Header target={{ ...target, title: "and again" }} />);
     expect(reads).toEqual(afterBuild);
-    expect(chipText(view.container)).toBe("bravo");
+    expect(chipText(view.container)).toBe("bot");
   });
 
   it("retires on replacement even when the SAME factory is registered again", () => {
-    const provider = fakeProvider(() => ({ title: "bravo" }));
+    const provider = fakeProvider(() => ({ title: "bot" }));
     const extension = registerSurface({ header: "descriptor", headerFactory: provider.factory });
     const target = pane(extension, "s-same-factory");
     const stale = render(<Header target={target} />);
@@ -660,7 +660,7 @@ describe("C36 instance-bound handle lifetime", () => {
     expect(chipText(stale.container)).toBe("# Team <Leaders> & co");
     const fresh = render(<Header target={target} />);
     expect(provider.factory).toHaveBeenCalledTimes(2);
-    expect(chipText(fresh.container)).toBe("bravo");
+    expect(chipText(fresh.container)).toBe("bot");
   });
 
   it("contains a synchronous notification followed by a subscribe throw", () => {
@@ -796,7 +796,7 @@ describe("C36 presentation state stays out of layout", () => {
       regionAffinity: "main",
       extensionId: extension.id,
       extensionSurfaceId: "conversation",
-      params: { target: "bravo" },
+      params: { target: "bot" },
     };
     const base = createDefaultLayout(createIdFactory());
     const layout = { ...base, surfaces: { ...base.surfaces, [surface.id]: surface } };
@@ -809,7 +809,7 @@ describe("C36 presentation state stays out of layout", () => {
     expect(after).toBe(before);
     expect(after).not.toContain("descriptor-only");
     expect(surface.title).toBe("Stored title");
-    expect(surface.params).toEqual({ target: "bravo" });
+    expect(surface.params).toEqual({ target: "bot" });
   });
 });
 
@@ -863,33 +863,33 @@ describe("C36 Amendment 1: subtitle mark in the header", () => {
   }
 
   it("replaces the subtitle text with the drawn mark: no duplicated harness text", () => {
-    const { view } = renderDescriptor({ title: "bravo", subtitle: "codex", subtitleMark: ONLINE }, "s-mark-known");
+    const { view } = renderDescriptor({ title: "bot", subtitle: "codex", subtitleMark: ONLINE }, "s-mark-known");
     const chip = view.container.querySelector(".lens-header-chip") as HTMLElement;
     expect(chip.querySelector('[data-surface-header="subtitle"]')).toBeNull();
     const mark = screen.getByRole("img", { name: "Codex, online" });
     expect(mark.closest('[data-surface-header="subtitle-mark"]')).not.toBeNull();
     expect(mark.querySelector("svg")).not.toBeNull();
-    expect(chip.textContent).toBe("bravo");
+    expect(chip.textContent).toBe("bot");
   });
 
   it("shows the subtitle text for an unknown mark id, with the same name and tooltip", async () => {
-    const { view } = renderDescriptor({ title: "bravo", subtitle: "codex", subtitleMark: { ...ONLINE, id: "codex:gpt-5" } }, "s-mark-unknown");
+    const { view } = renderDescriptor({ title: "bot", subtitle: "codex", subtitleMark: { ...ONLINE, id: "codex:gpt-5" } }, "s-mark-unknown");
     const mark = screen.getByRole("img", { name: "Codex, online" });
     expect(mark.querySelector("svg")).toBeNull();
-    expect(view.container.querySelector(".lens-header-chip")?.textContent).toBe("bobcodex");
+    expect(view.container.querySelector(".lens-header-chip")?.textContent).toBe("botcodex");
     act(() => mark.focus());
     expect((await screen.findByRole("tooltip")).textContent).toBe("Online");
   });
 
   it("keeps the plain subtitle when the mark is malformed, without discarding the header", () => {
-    const { view } = renderDescriptor({ title: "bravo", subtitle: "codex", subtitleMark: { ...ONLINE, src: "x" } }, "s-mark-bad");
-    expect(view.container.querySelector('[data-surface-header="title"]')?.textContent).toBe("bravo");
+    const { view } = renderDescriptor({ title: "bot", subtitle: "codex", subtitleMark: { ...ONLINE, src: "x" } }, "s-mark-bad");
+    expect(view.container.querySelector('[data-surface-header="title"]')?.textContent).toBe("bot");
     expect(view.container.querySelector('[data-surface-header="subtitle"]')?.textContent).toBe("codex");
     expect(screen.queryByRole("img", { name: "Codex, online" })).toBeNull();
   });
 
   it("is a keyboard tab stop whose focus shows the tooltip; never a button", async () => {
-    renderDescriptor({ title: "bravo", subtitle: "codex", subtitleMark: OFFLINE }, "s-mark-focus");
+    renderDescriptor({ title: "bot", subtitle: "codex", subtitleMark: OFFLINE }, "s-mark-focus");
     const mark = screen.getByRole("img", { name: "Codex, offline" });
     expect(mark.getAttribute("tabindex")).toBe("0");
     expect(document.querySelector(".lens-header-chip button")).toBeNull();
@@ -898,8 +898,8 @@ describe("C36 Amendment 1: subtitle mark in the header", () => {
   });
 
   it("draws normal and muted emphasis without touching the title's contrast", () => {
-    renderDescriptor({ title: "bravo", subtitle: "codex", subtitleMark: ONLINE }, "s-mark-normal");
-    renderDescriptor({ title: "atlas", subtitle: "codex", subtitleMark: OFFLINE }, "s-mark-muted");
+    renderDescriptor({ title: "bot", subtitle: "codex", subtitleMark: ONLINE }, "s-mark-normal");
+    renderDescriptor({ title: "analyst", subtitle: "codex", subtitleMark: OFFLINE }, "s-mark-muted");
     const normal = screen.getByRole("img", { name: "Codex, online" });
     const muted = screen.getByRole("img", { name: "Codex, offline" });
     expect(normal.getAttribute("data-emphasis")).toBe("normal");
@@ -913,7 +913,7 @@ describe("C36 Amendment 1: subtitle mark in the header", () => {
   });
 
   it("adds no core rule hiding a provider's status beside a mark", () => {
-    renderDescriptor({ title: "bravo", subtitle: "codex", subtitleMark: ONLINE, status: { tone: "positive", label: "online" } }, "s-mark-status");
+    renderDescriptor({ title: "bot", subtitle: "codex", subtitleMark: ONLINE, status: { tone: "positive", label: "online" } }, "s-mark-status");
     expect(screen.getByRole("img", { name: "Status: online" })).toBeTruthy();
     expect(screen.getByRole("img", { name: "Codex, online" })).toBeTruthy();
   });

@@ -11,8 +11,8 @@ function makeItem(overrides: Partial<PaletteItem> & Pick<PaletteItem, "id" | "ki
 
 describe("fuzzyScore", () => {
   it("matches case-insensitive subsequences and rewards tighter matches", () => {
-    const tight = fuzzyScore("rover", "rk");
-    const loose = fuzzyScore("r_something_k", "rk");
+    const tight = fuzzyScore("scout", "st");
+    const loose = fuzzyScore("s_omething_t", "st");
     expect(tight).not.toBeNull();
     expect(loose).not.toBeNull();
     expect(tight!).toBeGreaterThan(loose!);
@@ -23,39 +23,39 @@ describe("fuzzyScore", () => {
 describe("rankPaletteItems", () => {
   it("ranks exact name first ahead of prefix, substring, fuzzy, and sessions", () => {
     const items: PaletteItem[] = [
-      makeItem({ id: "s1", kind: "session", label: "Open session: rover", hint: "session", recentAt: 9_000 }),
-      makeItem({ id: "p-brook", kind: "person", label: "brook", exactNames: ["brook"], recentAt: 8_000 }),
-      makeItem({ id: "p-rooker", kind: "person", label: "rooker", exactNames: ["rooker"], recentAt: 7_000 }),
-      makeItem({ id: "p-rover", kind: "person", label: "rover", exactNames: ["rover"], recentAt: 1_000 }),
+      makeItem({ id: "s1", kind: "session", label: "Open session: scout", hint: "session", recentAt: 9_000 }),
+      makeItem({ id: "p-subscout", kind: "person", label: "subscout", exactNames: ["subscout"], recentAt: 8_000 }),
+      makeItem({ id: "p-scout-lead", kind: "person", label: "scout-lead", exactNames: ["scout-lead"], recentAt: 7_000 }),
+      makeItem({ id: "p-scout", kind: "person", label: "scout", exactNames: ["scout"], recentAt: 1_000 }),
     ];
 
-    const ranked = rankPaletteItems(items, "rover");
+    const ranked = rankPaletteItems(items, "scout");
     expect(ranked.map((item) => item.id)).toEqual([
-      "p-rover",
-      "p-rooker",
+      "p-scout",
+      "p-scout-lead",
       "s1",
-      "p-brook",
+      "p-subscout",
     ]);
   });
 
   it("orders by recent within the same match tier", () => {
     const items: PaletteItem[] = [
-      makeItem({ id: "p-rover", kind: "person", label: "rover", exactNames: ["rover"], recentAt: 1_000 }),
-      makeItem({ id: "p-robin", kind: "person", label: "robin", exactNames: ["robin"], recentAt: 5_000 }),
-      makeItem({ id: "p-rowan", kind: "person", label: "rowan", exactNames: ["rowan"], recentAt: 3_000 }),
+      makeItem({ id: "p-scout", kind: "person", label: "scout", exactNames: ["scout"], recentAt: 1_000 }),
+      makeItem({ id: "p-scribe", kind: "person", label: "scribe", exactNames: ["scribe"], recentAt: 5_000 }),
+      makeItem({ id: "p-scanner", kind: "person", label: "scanner", exactNames: ["scanner"], recentAt: 3_000 }),
     ];
 
-    expect(rankPaletteItems(items, "ro").map((item) => item.id)).toEqual([
-      "p-robin",
-      "p-rowan",
-      "p-rover",
+    expect(rankPaletteItems(items, "sc").map((item) => item.id)).toEqual([
+      "p-scribe",
+      "p-scanner",
+      "p-scout",
     ]);
   });
 
   it("matches fuzzy subsequences for agent names and channels", () => {
     const items: PaletteItem[] = [
       makeItem({ id: "p-triage", kind: "person", label: "triage", exactNames: ["triage"] }),
-      makeItem({ id: "p-rover", kind: "person", label: "rover", exactNames: ["rover"] }),
+      makeItem({ id: "p-scout", kind: "person", label: "scout", exactNames: ["scout"] }),
       makeItem({
         id: "c-lens",
         kind: "channel",
@@ -65,8 +65,8 @@ describe("rankPaletteItems", () => {
       }),
     ];
 
-    expect(rankPaletteItems(items, "rk").map((item) => item.id)).toEqual(["p-rover"]);
-    expect(rankPaletteItems(items, "trsh").map((item) => item.id)).toEqual(["p-triage"]);
+    expect(rankPaletteItems(items, "st").map((item) => item.id)).toEqual(["p-scout"]);
+    expect(rankPaletteItems(items, "trg").map((item) => item.id)).toEqual(["p-triage"]);
     expect(rankPaletteItems(items, "#egln").map((item) => item.id)).toEqual(["c-lens"]);
   });
 
@@ -108,7 +108,7 @@ describe("rankPaletteItems", () => {
       makeItem({ id: "cmd-1", kind: "command", label: "New conversation", hint: "chat" }),
       makeItem({ id: "sess-1", kind: "session", label: "Open session: old", hint: "session", recentAt: 100 }),
       makeItem({ id: "p-a", kind: "person", label: "alice", recentAt: 1_000 }),
-      makeItem({ id: "p-b", kind: "person", label: "bravo", recentAt: 5_000 }),
+      makeItem({ id: "p-b", kind: "person", label: "bot", recentAt: 5_000 }),
       makeItem({ id: "c-1", kind: "channel", label: "#ops", recentAt: 3_000 }),
     ];
 
@@ -123,11 +123,11 @@ describe("rankPaletteItems", () => {
 
   it("incorporates palette selection timestamps when ranking recent items", () => {
     const items: PaletteItem[] = [
-      makeItem({ id: "p-rover", kind: "person", label: "rover", exactNames: ["rover"], recentAt: 1_000 }),
-      makeItem({ id: "p-robin", kind: "person", label: "robin", exactNames: ["robin"], recentAt: 5_000 }),
+      makeItem({ id: "p-scout", kind: "person", label: "scout", exactNames: ["scout"], recentAt: 1_000 }),
+      makeItem({ id: "p-scribe", kind: "person", label: "scribe", exactNames: ["scribe"], recentAt: 5_000 }),
     ];
 
-    const ranked = rankPaletteItems(items, "ro", (id) => (id === "p-rover" ? 9_000 : 0));
-    expect(ranked.map((item) => item.id)).toEqual(["p-rover", "p-robin"]);
+    const ranked = rankPaletteItems(items, "sc", (id) => (id === "p-scout" ? 9_000 : 0));
+    expect(ranked.map((item) => item.id)).toEqual(["p-scout", "p-scribe"]);
   });
 });

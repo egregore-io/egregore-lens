@@ -68,7 +68,7 @@ class HookCappedLane(HookArgs):
 
 
 class HookCapacity(HookArgs):
-    """T-1170 B2: the renderer reports lanes it left unwatched at the 64-watch cap."""
+    """B2: the renderer reports lanes it left unwatched at the 64-watch cap."""
     gateway_url: str
     watched: int
     capped: list[HookCappedLane] = []
@@ -184,7 +184,7 @@ Digest = Annotated[str, Field(strict=True, pattern=r"^[a-f0-9]{64}$")]
 
 
 class RuleContext(HookArgs):
-    """Optional Gateway-attested rule authority context (T-118 Stage 2)."""
+    """Optional Gateway-attested rule authority context (Stage 2)."""
     project_id: Identity
     tool_id: Identity
     mcp_server: Identity | None = None

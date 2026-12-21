@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Coordinator 12-10 (T-981 display): the "owner isn't reachable" line never shows a raw id. The
+// Coordinator 12-10 (display): the "owner isn't reachable" line never shows a raw id. The
 // owner resolver names it, else "Unknown agent" with the id only on hover.
 import { render, screen } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";

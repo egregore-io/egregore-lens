@@ -1,4 +1,4 @@
-/* Nexus page kit (T-1522). Lens tokens only; the darker Nexus panel comes
+/* Nexus page kit. Lens tokens only; the darker Nexus panel comes
    from .nx-home (--nx-panel, --nx-edge). */
 .nx-page {
   max-width: 81rem;
@@ -321,7 +321,7 @@ button.nx-list-row:disabled {
   }
 }
 @container nx-dash (max-width: 30rem) {
-  /* v5 phone: the copy keeps its natural width, so a long subtitle sends the
+  /* phone: the copy keeps its natural width, so a long subtitle sends the
      header actions below it (Sessions, Harnesses) while a short one keeps
      them beside the title (New agent). */
   .nx-page-head-copy {
@@ -478,7 +478,7 @@ button.nx-list-row:disabled {
   flex-wrap: wrap;
 }
 
-/* Page-level actions (v5 Keep job / Delete job). */
+/* Page-level actions (Keep job / Delete job). */
 .nx-page-actions .lens-button {
   gap: var(--lens-space-2);
 }

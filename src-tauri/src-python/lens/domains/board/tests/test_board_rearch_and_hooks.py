@@ -1,5 +1,5 @@
-"""T-1297: Action Board re-architecture (one core item + unified link model + zero-loss
-local migration) and Action Board hooks (v2 spec: D3 immediate normal assignment,
+"""Action Board re-architecture (one core item + unified link model + zero-loss
+local migration) and Action Board hooks (revision 2 spec: D3 immediate normal assignment,
 D4 role-based PASS auto-assignment, D5 5s coalescing / 15m verified-idle reminders,
 D6 reviewer as reviewed_by link, actor self-exclusion, replay idempotency)."""
 from __future__ import annotations
@@ -141,7 +141,7 @@ def _seed_legacy_board(db_path: Path) -> None:
             """INSERT INTO action_decision_events
                (id, decision_id, number, action, option_key, option_label, text, note, by_json, source, decision_revision, created_at)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            ("devt-1", "dec-1", 1, "approve", "a", "Yes", None, "Approved", json.dumps({"id": "owner", "label": "Owner"}), "local_user", 1, now),
+            ("devt-1", "dec-1", 1, "approve", "a", "Yes", None, "Approved", json.dumps({"id": "operator", "label": "Operator"}), "local_user", 1, now),
         )
         # 5) Legacy documents
         conn.execute(
@@ -166,7 +166,7 @@ def _seed_legacy_board(db_path: Path) -> None:
                VALUES (?, ?, ?, ?, ?, ?, ?)""",
             ("upd-1", "board-story-1", "builder_a", "started", "ui", "Started work", now),
         )
-        # Simulate a pre-v2 database where board_v2_migrated has not been recorded yet.
+        # Simulate a pre-revision 2 database where board_v2_migrated has not been recorded yet.
         conn.execute("DELETE FROM board_meta WHERE key = 'board_v2_migrated'")
         conn.commit()
     finally:
@@ -175,16 +175,16 @@ def _seed_legacy_board(db_path: Path) -> None:
 
 def test_zero_loss_migration_from_legacy_tables(tmp_path: Path):
     from lens.stores import scaffold_cache as sc
-    from lens.stores.board_schema import ensure_board_v2_schema
+    from lens.stores.board_schema import ensure_board_schema
 
     db_path = tmp_path / "ui-cache.sqlite3"
     _seed_legacy_board(db_path)
 
     conn = sc._connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         # Idempotent second run must not duplicate or fail.
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
 
         items = {
             row[0]: {"type": row[1], "title": row[2], "project_id": row[3], "owner": row[4]}
@@ -230,13 +230,13 @@ def test_zero_loss_migration_from_legacy_tables(tmp_path: Path):
 def test_review_round_links_preserve_history_and_project_reviewer(tmp_path: Path):
     from lens.domains.board import store as board_store
     from lens.stores import scaffold_cache as sc
-    from lens.stores.board_schema import ensure_board_v2_schema
+    from lens.stores.board_schema import ensure_board_schema
 
     db_path = tmp_path / "ui-cache.sqlite3"
     sc.UI_CACHE_DB_PATH = db_path
     conn = sc._connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
     finally:
         conn.close()
 
@@ -302,13 +302,13 @@ def test_hooks_rules_pass_auto_assign_and_verified_idle_reminders(tmp_path: Path
     from lens.domains.board import store as board_store
     from lens.domains.projects import role_policies
     from lens.stores import scaffold_cache as sc
-    from lens.stores.board_schema import ensure_board_v2_schema
+    from lens.stores.board_schema import ensure_board_schema
 
     db_path = tmp_path / "ui-cache.sqlite3"
     sc.UI_CACHE_DB_PATH = db_path
     conn = sc._connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         now = time.time()
         conn.execute("BEGIN IMMEDIATE")
         conn.execute(
@@ -486,13 +486,13 @@ def test_unlinked_idea_isolation_missing_links_coalescing_mention_and_retry(tmp_
     from lens.domains.board import store as board_store
     from lens.domains.projects import role_policies
     from lens.stores import scaffold_cache as sc
-    from lens.stores.board_schema import ensure_board_v2_schema
+    from lens.stores.board_schema import ensure_board_schema
 
     db_path = tmp_path / "ui-cache.sqlite3"
     sc.UI_CACHE_DB_PATH = db_path
     conn = sc._connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         now = time.time()
         conn.execute("BEGIN IMMEDIATE")
         conn.execute(
@@ -599,13 +599,13 @@ def test_d5_inbox_rules_lens_msg_turn_end_15m_digest_and_overflow(tmp_path: Path
     from lens.domains.board import store as board_store
     from lens.domains.projects import role_policies
     from lens.stores import scaffold_cache as sc
-    from lens.stores.board_schema import ensure_board_v2_schema
+    from lens.stores.board_schema import ensure_board_schema
 
     db_path = tmp_path / "ui-cache.sqlite3"
     sc.UI_CACHE_DB_PATH = db_path
     conn = sc._connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         now = time.time()
         conn.execute("BEGIN IMMEDIATE")
         conn.execute(
@@ -893,13 +893,13 @@ def test_backend_scheduler_single_owner_periodic_ticks_and_wake(tmp_path: Path):
     from lens.domains.board import store as board_store
     from lens.domains.projects import role_policies
     from lens.stores import scaffold_cache as sc
-    from lens.stores.board_schema import ensure_board_v2_schema
+    from lens.stores.board_schema import ensure_board_schema
 
     db_path = tmp_path / "ui-cache.sqlite3"
     sc.UI_CACHE_DB_PATH = db_path
     conn = sc._connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         now = time.time()
         conn.execute("BEGIN IMMEDIATE")
         conn.execute(
@@ -997,7 +997,7 @@ def test_backend_scheduler_single_owner_periodic_ticks_and_wake(tmp_path: Path):
 
 def test_migration_and_repair_handle_iso8601_and_numeric_timestamps(tmp_path: Path):
     """Regression for 28540d5c0: legacy rows with ISO-8601 string timestamps (e.g.
-    '2026-12-09T04:14:54Z') must migrate cleanly without crashing action_items_list,
+    'T04:14:54Z') must migrate cleanly without crashing action_items_list,
     and already-migrated rows with text ISO timestamps must self-heal."""
     import asyncio
     from datetime import datetime, timezone
@@ -1005,14 +1005,14 @@ def test_migration_and_repair_handle_iso8601_and_numeric_timestamps(tmp_path: Pa
     from lens.domains.board import store as board_store
     from lens.domains.projects.action_items import action_items_list_impl
     from lens.stores import scaffold_cache as sc
-    from lens.stores.board_schema import ensure_board_v2_schema
+    from lens.stores.board_schema import ensure_board_schema
 
     db_path = tmp_path / "ui-cache.sqlite3"
     sc.UI_CACHE_DB_PATH = db_path
     iso_str = "2026-12-09T04:14:54Z"
     expected_epoch = datetime(2026, 12, 9, 4, 14, 54, tzinfo=timezone.utc).timestamp()
 
-    # 1. Seed a legacy action_items row with ISO-8601 text in updated_at (exact Owner DB failure shape)
+    # 1. Seed a legacy action_items row with ISO-8601 text in updated_at (exact Operator DB failure shape)
     #    plus ISO strings in action_decisions and action_item_updates.
     conn = sc._connect_ui_cache_db()
     try:
@@ -1039,7 +1039,7 @@ def test_migration_and_repair_handle_iso8601_and_numeric_timestamps(tmp_path: Pa
                 "medium",
                 json.dumps({"type": "agent", "id": "builder_a"}),
                 "",
-                json.dumps({"type": "user", "id": "owner"}),
+                json.dumps({"type": "user", "id": "operator"}),
                 None,
                 "proj_iso",
                 "",
@@ -1068,9 +1068,9 @@ def test_migration_and_repair_handle_iso8601_and_numeric_timestamps(tmp_path: Pa
             INSERT INTO action_item_updates (id, item_id, kind, body, author, source, created_at)
             VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
-            ("upd_iso_1", "item_iso_1", "note", "ISO update", "owner", "ui", iso_str),
+            ("upd_iso_1", "item_iso_1", "note", "ISO update", "operator", "ui", iso_str),
         )
-        # Simulate pre-v2 DB upgrade so migrate_legacy_board_to_v2 runs on next connect.
+        # Simulate pre-revision 2 DB upgrade so migrate_legacy_board_schema runs on next connect.
         conn.execute("DELETE FROM board_items")
         conn.execute("DELETE FROM board_events")
         conn.execute("DELETE FROM board_aliases")
@@ -1089,7 +1089,7 @@ def test_migration_and_repair_handle_iso8601_and_numeric_timestamps(tmp_path: Pa
     assert abs(migrated["completedAt"] - expected_epoch) < 1e-3
 
     # 2. Simulate an already-migrated DB that still has ISO text in board_items/board_links
-    #    and verify ensure_board_v2_schema repairs it automatically.
+    #    and verify ensure_board_schema repairs it automatically.
     conn = sqlite3.connect(db_path)
     try:
         conn.execute(
@@ -1098,7 +1098,7 @@ def test_migration_and_repair_handle_iso8601_and_numeric_timestamps(tmp_path: Pa
         )
         conn.execute("DELETE FROM board_meta WHERE key = 'board_v2_ts_repaired'")
         conn.commit()
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         row = conn.execute(
             "SELECT typeof(updated_at), updated_at, typeof(status_changed_at), status_changed_at FROM board_items WHERE id = ?",
             ("item_iso_1",),
@@ -1110,7 +1110,7 @@ def test_migration_and_repair_handle_iso8601_and_numeric_timestamps(tmp_path: Pa
 
 
 def test_board_delivery_uses_automation_notification_identity_never_operator_dm(monkeypatch):
-    """T-1297 sender identity: Action Board notifications must be delivered via
+    """sender identity: Action Board notifications must be delivered via
     nexus.notify_board_agent with server-fixed source='lens.action-board' (never
     caller-supplied, never operator DM)."""
     import asyncio
@@ -1130,7 +1130,7 @@ def test_board_delivery_uses_automation_notification_identity_never_operator_dm(
         if cmd == "nexus.members":
             return {
                 "members": [
-                    {"name": "kernel", "agentId": "a_kernel_1", "presence": "online"},
+                    {"name": "engineer", "agentId": "a_engineer_1", "presence": "online"},
                 ]
             }
         if cmd == "nexus.notify_board_agent":
@@ -1143,7 +1143,7 @@ def test_board_delivery_uses_automation_notification_identity_never_operator_dm(
     msg_id = asyncio.run(
         board_delivery.deliver_via_lens_nexus_async(
             None,
-            "kernel",
+            "engineer",
             "Reminder (active build): T-1248",
             priority="normal",
             idempotency_key="t1297-rem-1",
@@ -1153,7 +1153,7 @@ def test_board_delivery_uses_automation_notification_identity_never_operator_dm(
     assert msg_id == "m_notif_1"
     notify_calls = [p for c, p in calls if c == "nexus.notify_board_agent"]
     assert len(notify_calls) == 1
-    assert notify_calls[0]["agentId"] == "a_kernel_1"
+    assert notify_calls[0]["agentId"] == "a_engineer_1"
     assert "source" not in notify_calls[0]
     assert notify_calls[0]["idempotencyKey"] == "t1297-rem-1"
     assert all(c not in ("nexus.dm", "nexus.dm_agent", "nexus.notify_agent") for c, _ in calls)
@@ -1172,7 +1172,7 @@ def test_board_delivery_uses_automation_notification_identity_never_operator_dm(
         )
     assert all(c not in ("nexus.dm", "nexus.dm_agent", "nexus.notify_agent") for c, _ in calls)
 
-    # 3. Runner HOLD regression: caller CANNOT spoof source (extra="forbid" rejects source='lens.usage',
+    # 3. Maintainer HOLD regression: caller CANNOT spoof source (extra="forbid" rejects source='lens.usage',
     #    and NexusBackend.notify_board_agent hardcodes source="lens.action-board").
     repo_root = Path(__file__).resolve().parents[6]
     nexus_plugin_dir = str(repo_root / "plugins" / "lens.nexus")
@@ -1215,7 +1215,7 @@ def test_board_delivery_uses_automation_notification_identity_never_operator_dm(
 
 
 def test_blocked_reminder_fires_once_then_pauses_daily_and_owner_note_acknowledges(tmp_path: Path):
-    """T-1297 PA blocked-reminder spam regression:
+    """PA blocked-reminder spam regression:
     - A blocked ticket fires ONE reminder after the idle threshold, then pauses for the
       daily repeat window (24h = 86_400s), NOT every 10 minutes.
     - Waking up and going idle again does NOT re-arm the blocked reminder.
@@ -1226,13 +1226,13 @@ def test_blocked_reminder_fires_once_then_pauses_daily_and_owner_note_acknowledg
     from lens.domains.board import store as board_store
     from lens.domains.projects import role_policies
     from lens.stores import scaffold_cache as sc
-    from lens.stores.board_schema import ensure_board_v2_schema
+    from lens.stores.board_schema import ensure_board_schema
 
     db_path = tmp_path / "ui-cache.sqlite3"
     sc.UI_CACHE_DB_PATH = db_path
     conn = sc._connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         now = time.time()
         conn.execute("BEGIN IMMEDIATE")
         conn.execute(
@@ -1246,9 +1246,9 @@ def test_blocked_reminder_fires_once_then_pauses_daily_and_owner_note_acknowledg
     role_policies.set_policy(
         "proj_blk",
         {
-            "pm": "triage",
+            "pm": "triager",
             "members": {
-                "triage": {"roles": ["pm"]},
+                "triager": {"roles": ["pm"]},
                 "pa": {"roles": ["pa"]},
             },
             "coalesceWindowSec": 5,
@@ -1262,7 +1262,7 @@ def test_blocked_reminder_fires_once_then_pauses_daily_and_owner_note_acknowledg
         project_id="proj_blk",
         status="blocked",
         owner="pa",
-        actor="triage",
+        actor="triager",
     )
 
     sent: list[dict[str, Any]] = []
@@ -1315,9 +1315,9 @@ def test_blocked_reminder_fires_once_then_pauses_daily_and_owner_note_acknowledg
     # 4. Status changes out of blocked and back into blocked -> resets reminder clock cleanly!
     sent.clear()
     reblk_ms = t0 + 46 * 3_600_000 + 10_000
-    ev_unblk = board_store.update_item(t_blk["id"], status="in_progress", actor="triage")
+    ev_unblk = board_store.update_item(t_blk["id"], status="in_progress", actor="triager")
     board_hooks.process_event(ev_unblk["event"], now_ms=t0 + 46 * 3_600_000)
-    ev_reblk = board_store.update_item(t_blk["id"], status="blocked", actor="triage")
+    ev_reblk = board_store.update_item(t_blk["id"], status="blocked", actor="triager")
     board_hooks.process_event(ev_reblk["event"], now_ms=reblk_ms)
     # Align status_changed_at with the simulated +46h clock so the earlier +20h note predates re-block.
     conn = sc._connect_ui_cache_db()
@@ -1335,7 +1335,7 @@ def test_blocked_reminder_fires_once_then_pauses_daily_and_owner_note_acknowledg
 
 
 def test_inbox_digest_only_notifies_new_unread_items_not_every_15m(tmp_path: Path):
-    """T-1297 inbox digest regression:
+    """inbox digest regression:
     - Once an unread item has been notified, the 15-minute digest MUST NOT re-nag about it
       when no new unread items have arrived.
     - When a new unread item arrives later, the digest includes ONLY the new unnotified item(s),
@@ -1343,13 +1343,13 @@ def test_inbox_digest_only_notifies_new_unread_items_not_every_15m(tmp_path: Pat
     from lens.domains.board import inbox as board_inbox
     from lens.domains.projects import role_policies
     from lens.stores import scaffold_cache as sc
-    from lens.stores.board_schema import ensure_board_v2_schema
+    from lens.stores.board_schema import ensure_board_schema
 
     db_path = tmp_path / "ui-cache.sqlite3"
     sc.UI_CACHE_DB_PATH = db_path
     conn = sc._connect_ui_cache_db()
     try:
-        ensure_board_v2_schema(conn)
+        ensure_board_schema(conn)
         now = time.time()
         conn.execute("BEGIN IMMEDIATE")
         conn.execute(
@@ -1363,8 +1363,8 @@ def test_inbox_digest_only_notifies_new_unread_items_not_every_15m(tmp_path: Pat
     role_policies.set_policy(
         "proj_dig",
         {
-            "pm": "triage",
-            "members": {"triage": {"roles": ["pm"]}},
+            "pm": "triager",
+            "members": {"triager": {"roles": ["pm"]}},
             "coalesceWindowSec": 5,
             "idleThresholdSec": 600,
         },
@@ -1376,12 +1376,12 @@ def test_inbox_digest_only_notifies_new_unread_items_not_every_15m(tmp_path: Pat
         sent.append({"to": recipient_id, "body": body, "priority": priority, "key": idempotency_key})
         return f"m_{len(sent)}"
 
-    idle_lead = {"triage": {"fresh": True, "turnActive": False, "backgroundTasks": 0, "liveSubagents": 0}}
+    idle_lead = {"triager": {"fresh": True, "turnActive": False, "backgroundTasks": 0, "liveSubagents": 0}}
     t0 = int(time.time() * 1000) + 60_000
 
     # 1. Unread item #1 arrives -> notified once immediately.
     board_inbox.send_message(
-        to="triage",
+        to="triager",
         topic="Mentioned on T-1055",
         body="First unread item",
         priority="normal",
@@ -1404,11 +1404,11 @@ def test_inbox_digest_only_notifies_new_unread_items_not_every_15m(tmp_path: Pat
 
     # 3. New unread item #2 arrives at +61m -> digest mentions ONLY the new item!
     board_inbox.send_message(
-        to="triage",
+        to="triager",
         topic="Review ready on T-1297",
         body="Second unread item",
         priority="normal",
-        sender_id="kernel",
+        sender_id="engineer",
         now_ms=t0 + 61 * 60_000,
     )
     res2 = board_inbox.evaluate_inbox_digests(

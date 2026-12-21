@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-1817: the phone switcher's one order comes from the Gateway's DM times
+// the phone switcher's one order comes from the Gateway's DM times
 // (cross-device), never-talked agents go last A–Z, service identities are
 // hidden, presence never moves a row, and the phone's own list is used only
 // when the read fails.
@@ -21,24 +21,24 @@ function agent(name: string, extra: Partial<NexusMember> = {}): NexusMember {
 }
 
 const ROSTER: NexusMember[] = [
-  agent("vector", { presence: "busy" }),
-  agent("Orbit", { presence: "busy" }),
-  agent("kernel", { presence: "offline" }),
-  agent("runner"),
-  agent("triage", { presence: "offline" }),
-  agent("Timber"),
-  agent("nimbus", { presence: "busy" }),
-  agent("Bravo"),
-  agent("atlas@alpha", { node: "alpha", remote: true, remoteName: "atlas" }),
+  agent("tester", { presence: "busy" }),
+  agent("Designer", { presence: "busy" }),
+  agent("builder", { presence: "offline" }),
+  agent("planner"),
+  agent("scheduler", { presence: "offline" }),
+  agent("Reviewer"),
+  agent("checker", { presence: "busy" }),
+  agent("Auditor"),
+  agent("assessor@alpha", { node: "alpha", remote: true, remoteName: "assessor" }),
   // Services: harness `other` (nexus register --agent other) and a script identity.
   agent("build-queue", { agent: "other" }),
   agent("box-outbox", { agent: "other", presence: "busy" }),
   agent("nightly-sync", { agent: "", kind: "app", tier: "system" }),
 ];
 
-// Talked to on the desktop, newest first: triage, kernel, atlas@alpha, Timber, runner, vector.
+// Talked to on the desktop, newest first: scheduler, builder, assessor@alpha, Reviewer, planner, tester.
 const DM_TIMES: Record<string, number> = {
-  triage: 6_000, kernel: 5_000, "atlas@alpha": 4_000, Timber: 3_000, runner: 2_000, vector: 1_000,
+  scheduler: 6_000, builder: 5_000, "assessor@alpha": 4_000, Reviewer: 3_000, planner: 2_000, tester: 1_000,
   "build-queue": 9_000,
 };
 
@@ -57,7 +57,7 @@ function makeUi(invoke: ((verb: string, args: Record<string, unknown>) => unknow
   return { ui, invoke: spy };
 }
 
-const CURRENT_AGENT = { name: "Orbit", agentId: "a_Orbit", sessionId: "s_Orbit" };
+const CURRENT_AGENT = { name: "Designer", agentId: "a_Designer", sessionId: "s_Designer" };
 
 function sections(container: HTMLElement) {
   return [...container.querySelectorAll(".lens-agent-switcher-section")].map(node => node.textContent);
@@ -88,7 +88,7 @@ describe("service identities", () => {
     expect(isServiceMember(agent("build-queue", { agent: "other" }))).toBe(true);
     expect(isServiceMember(agent("x", { agent: "", tier: "system" }))).toBe(true);
     expect(isServiceMember(agent("x", { agent: "", kind: "app" }))).toBe(true);
-    expect(isServiceMember(agent("vector"))).toBe(false);
+    expect(isServiceMember(agent("tester"))).toBe(false);
     expect(isServiceMember(agent("hermes", { agent: "hermes" }))).toBe(false);
     const listed = switcherOrder(ROSTER).map(member => member.name);
     expect(listed).not.toContain("build-queue");
@@ -104,8 +104,8 @@ describe("ranking", () => {
   it("orders by the newest DM, then never-talked agents in the rail's A–Z", () => {
     const { list, recent } = switcherRanking(base, new Map(Object.entries(DM_TIMES)));
     expect(list.map(member => member.name)).toEqual([
-      "triage", "kernel", "atlas@alpha", "Timber", "runner", "vector",
-      "Bravo", "nimbus", "Orbit",
+      "scheduler", "builder", "assessor@alpha", "Reviewer", "planner", "tester",
+      "Auditor", "checker", "Designer",
     ]);
     expect(recent).toBe(5);
   });
@@ -120,7 +120,7 @@ describe("ranking", () => {
   });
 
   it("counts only talked-to agents as Recent", () => {
-    expect(switcherRanking(base, new Map([["Timber", 1], ["Bravo", 2]])).recent).toBe(2);
+    expect(switcherRanking(base, new Map([["Reviewer", 1], ["Auditor", 2]])).recent).toBe(2);
     expect(switcherRanking(base, new Map()).recent).toBe(0);
   });
 });
@@ -133,8 +133,8 @@ describe("PhoneAgentSwitcher", () => {
     await waitFor(() => expect(list.dataset.recency).toBe("ready"));
     expect(sections(view.container)).toEqual(["Recent", "All agents4"]);
     expect(names(view.container)).toEqual([
-      "triage", "kernel", "atlas@alpha", "Timber", "runner",
-      "vector", "Bravo", "nimbus", "Orbit",
+      "scheduler", "builder", "assessor@alpha", "Reviewer", "planner",
+      "tester", "Auditor", "checker", "Designer",
     ]);
     // One read for the whole roster, services never asked about.
     expect(invoke).toHaveBeenCalledTimes(1);
@@ -145,15 +145,15 @@ describe("PhoneAgentSwitcher", () => {
   });
 
   it("falls back to this phone's list when the Gateway read fails", async () => {
-    for (const name of ["nimbus", "Timber", "vector"]) recordPhoneRecentAgent(GW, { name, agentId: `a_${name}` });
+    for (const name of ["checker", "Reviewer", "tester"]) recordPhoneRecentAgent(GW, { name, agentId: `a_${name}` });
     const { ui } = makeUi(() => Promise.reject(new Error("history not served")));
     const view = render(<PhoneAgentSwitcher ui={ui} current={CURRENT_AGENT} close={vi.fn()} settings={vi.fn()} />);
     const list = view.container.querySelector<HTMLElement>(".lens-agent-switcher-list")!;
     await waitFor(() => expect(list.dataset.recency).toBe("failed"));
     expect(sections(view.container)).toEqual(["Recent", "All agents5"]);
     expect(names(view.container)).toEqual([
-      "Orbit", "vector", "Timber", "nimbus",
-      "Bravo", "kernel", "runner", "triage", "atlas@alpha",
+      "Designer", "tester", "Reviewer", "checker",
+      "Auditor", "builder", "planner", "scheduler", "assessor@alpha",
     ]);
   });
 
@@ -164,10 +164,10 @@ describe("PhoneAgentSwitcher", () => {
     cleanup();
     const second = first;
     second.invoke!.mockRejectedValueOnce(new Error("down"));
-    Object.assign(second.ui.store.getSnapshot(), { conversationRevisions: { "dm:vector": 1 } });
+    Object.assign(second.ui.store.getSnapshot(), { conversationRevisions: { "dm:tester": 1 } });
     const again = render(<PhoneAgentSwitcher ui={second.ui} current={CURRENT_AGENT} close={vi.fn()} settings={vi.fn()} />);
     await waitFor(() => expect(second.invoke).toHaveBeenCalledTimes(2));
-    expect(names(again.container).slice(0, 5)).toEqual(["triage", "kernel", "atlas@alpha", "Timber", "runner"]);
+    expect(names(again.container).slice(0, 5)).toEqual(["scheduler", "builder", "assessor@alpha", "Reviewer", "planner"]);
   });
 });
 
@@ -183,14 +183,14 @@ it("reuses a warm result until a DM arrives, then updates the order", async () =
   const {ui, invoke} = makeUi(answering(DM_TIMES));
   const sheet = () => <PhoneAgentSwitcher ui={ui} current={CURRENT_AGENT} close={vi.fn()} settings={vi.fn()} />;
   const first = render(sheet());
-  await waitFor(() => expect(names(first.container)[0]).toBe("triage"));
+  await waitFor(() => expect(names(first.container)[0]).toBe("scheduler"));
   first.unmount();
   const second = render(sheet());
-  expect(names(second.container)[0]).toBe("triage");
+  expect(names(second.container)[0]).toBe("scheduler");
   expect(invoke).toHaveBeenCalledTimes(1);
-  invoke!.mockResolvedValueOnce({times: {...DM_TIMES, Bob: 9999999}});
-  Object.assign(ui.store.getSnapshot(), { conversationRevisions: { "dm:Bravo": 1 } });
+  invoke!.mockResolvedValueOnce({times: {...DM_TIMES, Auditor: 9999999}});
+  Object.assign(ui.store.getSnapshot(), { conversationRevisions: { "dm:Auditor": 1 } });
   second.rerender(sheet());
-  await waitFor(() => expect(names(second.container)[0]).toBe("Bravo"));
+  await waitFor(() => expect(names(second.container)[0]).toBe("Auditor"));
   expect(invoke).toHaveBeenCalledTimes(2);
 });

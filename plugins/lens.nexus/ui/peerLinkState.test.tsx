@@ -28,12 +28,12 @@ vi.mock("@/stores/ai/providers", () => ({
   disconnect() {}
 };
 
-const OPERATOR = "operator";
+const OPERATOR = "supervisorlogin";
 const GATEWAY = "http://127.0.0.1:8795";
 
 const ECHO_UNREACHABLE: NexusMember = {
   agentId: "a_echo",
-  name: "echo@owner-test",
+  name: "echo@supervisor-test",
   sessionId: "s_echo",
   agent: "claude",
   kind: "remote.agent",
@@ -41,7 +41,7 @@ const ECHO_UNREACHABLE: NexusMember = {
   presence: "unreachable",
   currentWork: null,
   remote: true,
-  node: "owner-test",
+  node: "supervisor-test",
   remoteName: "echo",
 };
 
@@ -101,7 +101,7 @@ function makeHarness(options: {
     if (verb === "dm_agent") {
       return options.dmAgentResult ? options.dmAgentResult() : { status: "accepted", messageId: "m_dm_1" };
     }
-    if (verb === "links_list") return { node: "desktop", ownerName: "Owner", ...options.links() };
+    if (verb === "links_list") return { node: "desktop", ownerName: "Supervisor", ...options.links() };
     if (verb === "link_invites_list") return { node: "desktop", invites: [] };
     return {};
   });
@@ -179,8 +179,8 @@ describe("peer link helpers", () => {
   });
 
   it("maps origin delivery fields to a row status", () => {
-    expect(peerDmDeliveryOf({ deliveryStatus: "waiting_for_peer", waitingReason: "waiting for Milan's machine" }))
-      .toEqual({ outgoingStatus: "waiting", outgoingReason: "waiting for Milan's machine" });
+    expect(peerDmDeliveryOf({ deliveryStatus: "waiting_for_peer", waitingReason: "waiting for Outpost's machine" }))
+      .toEqual({ outgoingStatus: "waiting", outgoingReason: "waiting for Outpost's machine" });
     expect(peerDmDeliveryOf({ deliveryStatus: "not_delivered", deliveryError: "peer refused the DM" }))
       .toEqual({ outgoingStatus: "not_delivered", outgoingReason: "peer refused the DM" });
     expect(peerDmDeliveryOf({ deliveryStatus: "delivered" })).toBeNull();
@@ -192,7 +192,7 @@ describe("Machines view: connection state, queued count and versions", () => {
   const links = () => ({
     localNexusVersion: "0.2.5",
     links: [
-      link({ node: "laptop", ownerName: "Milan", remoteNexusVersion: "0.2.4", queuedDmCount: 0 }),
+      link({ node: "laptop", ownerName: "Outpost", remoteNexusVersion: "0.2.4", queuedDmCount: 0 }),
       link({ node: "studio", status: "disconnected", queuedDmCount: 3 }),
       link({ node: "rack", status: "connected", rosterSynced: false, remoteNexusVersion: "0.2.5", queuedDmCount: 0 }),
       link({ node: "lab", status: "error", lastError: "handshake rejected", queuedDmCount: 0 }),
@@ -257,21 +257,21 @@ describe("remote DM composer and waiting-for-peer status", () => {
     const h = makeHarness({
       links: () => ({
         localNexusVersion: "0.2.5",
-        links: [link({ node: "owner-test", ownerName: "Milan", status: "disconnected", queuedDmCount: 0 })],
+        links: [link({ node: "supervisor-test", ownerName: "Outpost", status: "disconnected", queuedDmCount: 0 })],
       }),
       dmAgentResult: () => ({
         status: "accepted",
         messageId: "m_queued_1",
         queued: true,
         deliveryStatus: "waiting_for_peer",
-        waitingReason: "waiting for Milan's machine",
+        waitingReason: "waiting for Outpost's machine",
       }),
     });
     try {
       await h.ui.store.refresh();
       renderDm(h.ui);
       const banner = await screen.findByTestId("nexus-remote-dm-queue-banner");
-      expect(banner.textContent).toContain("wait for Milan's machine and deliver when it reconnects");
+      expect(banner.textContent).toContain("wait for Outpost's machine and deliver when it reconnects");
       expect(screen.queryByTestId("nexus-remote-unreachable-banner")).toBeNull();
       const input = (await screen.findByRole("textbox")) as HTMLTextAreaElement;
       fireEvent.change(input, { target: { value: "see you when you're back" } });
@@ -286,7 +286,7 @@ describe("remote DM composer and waiting-for-peer status", () => {
       expect(input.value).toBe("");
       act(() => h.emitDm());
       await waitFor(() => {
-        expect(deliveryStatusOf("see you when you're back")?.textContent).toBe("Waiting for Milan's machine");
+        expect(deliveryStatusOf("see you when you're back")?.textContent).toBe("Waiting for Outpost's machine");
       });
       // The existing delivery line, worded with the Gateway's reason (no checkmark).
       expect(deliveryStatusOf("see you when you're back")?.querySelector(".lens-chat-user-delivery-check")).toBeNull();
@@ -297,7 +297,7 @@ describe("remote DM composer and waiting-for-peer status", () => {
 
   it.each(["refused", "pending"] as const)("still blocks a %s peer link", async (approvalState) => {
     const h = makeHarness({
-      links: () => ({ links: [link({ node: "owner-test", approvalState, status: "disconnected", queuedDmCount: 0 })] }),
+      links: () => ({ links: [link({ node: "supervisor-test", approvalState, status: "disconnected", queuedDmCount: 0 })] }),
     });
     try {
       await h.ui.store.refresh();
@@ -314,7 +314,7 @@ describe("remote DM composer and waiting-for-peer status", () => {
 
   it("still blocks an errored link", async () => {
     const h = makeHarness({
-      links: () => ({ links: [link({ node: "owner-test", status: "error", queuedDmCount: 0 })] }),
+      links: () => ({ links: [link({ node: "supervisor-test", status: "error", queuedDmCount: 0 })] }),
     });
     try {
       await h.ui.store.refresh();
@@ -334,19 +334,19 @@ describe("remote DM composer and waiting-for-peer status", () => {
       summary: null,
       body: "queued hello",
       deliveryStatus: "waiting_for_peer",
-      waitingReason: "waiting for Milan's machine",
+      waitingReason: "waiting for Outpost's machine",
     };
     const failing: Entry = { ...entry, messageId: "m_wait_2", when: 1_700_000_002_000, body: "queued second" };
     const h = makeHarness({
-      links: () => ({ links: [link({ node: "owner-test", ownerName: "Milan", status: "disconnected", queuedDmCount: 2 })] }),
+      links: () => ({ links: [link({ node: "supervisor-test", ownerName: "Outpost", status: "disconnected", queuedDmCount: 2 })] }),
       dmEntries: [entry, failing],
     });
     try {
       await h.ui.store.refresh();
       renderDm(h.ui);
       await waitFor(() => {
-        expect(deliveryStatusOf("queued hello")?.textContent).toBe("Waiting for Milan's machine");
-        expect(deliveryStatusOf("queued second")?.textContent).toBe("Waiting for Milan's machine");
+        expect(deliveryStatusOf("queued hello")?.textContent).toBe("Waiting for Outpost's machine");
+        expect(deliveryStatusOf("queued second")?.textContent).toBe("Waiting for Outpost's machine");
       });
 
       h.dmEntries[0] = { ...entry, deliveryStatus: "delivered", waitingReason: undefined };

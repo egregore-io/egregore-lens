@@ -1,4 +1,4 @@
-// Whole-message Reply (v23 A-095..A-099, B-121..B-124, Ruling 5):
+// Whole-message Reply (A-095..A-099, B-121..B-124, Ruling 5):
 //
 // Distinct from Quote (excerpting highlighted words) and ListItemReply (answering
 // numbered items). At most one message reply target waits in the composer as a
@@ -8,7 +8,7 @@
 // every recipient (human, model, DM, channel, native session) reads it cleanly
 // and it survives Queue, Steer, Send now, and history reload:
 //
-//   > Replying to triage, message m_4079e6ae:
+// > Replying to manager, message m_4079e6ae:
 //   > first line of the original message
 //
 //   sounds good, shipping now

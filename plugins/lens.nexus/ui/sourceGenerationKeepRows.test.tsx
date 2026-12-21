@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// T-967: Owner's lanes emptied when the Lens backend rotated its source generation (its Gateway
+// Operator's lanes emptied when the Lens backend rotated its source generation (its Gateway
 // auth scope re-resolved, e.g. across a Gateway restart). Rows are kept only under the SAME
 // positively proven viewer identity (minted local-operator name + project on the same Gateway);
 // a stale discarded read is retried quietly by the history poll; any other rotation clears.
@@ -26,7 +26,7 @@ function harness() {
   const state = {
     statusGeneration: "g1",
     observeGeneration: "g1",
-    operator: "owner" as string | null,
+    operator: "supervisor" as string | null,
     project: "default" as string | null,
     revisions: [1, 2, 3],
     hasBefore: false,
@@ -121,7 +121,7 @@ function make() { const h = harness(); uis.push(h.ui); return h; }
 
 it("only a viewer key naming a minted local-operator identity counts as proof", () => {
   // The viewer key form the runtime compares (store.cacheAuthority).
-  expect(provenViewerKey(viewerAuthorityKey(binding.gateway, false, "owner", "default"))).not.toBeNull();
+  expect(provenViewerKey(viewerAuthorityKey(binding.gateway, false, "supervisor", "default"))).not.toBeNull();
   expect(provenViewerKey(viewerAuthorityKey(binding.gateway, true, null, null))).toBeNull();
   expect(provenViewerKey(null)).toBeNull();
   expect(provenViewerKey(undefined)).toBeNull();

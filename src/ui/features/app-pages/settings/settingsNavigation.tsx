@@ -148,7 +148,7 @@ export function SettingsLinkBridge() {
   useEffect(
     () =>
       bindSettingsLinkOpener((next) => {
-        // T-1771: plugin access left Settings; old Plugins links open it in the Plugins page.
+        // plugin access left Settings; old Plugins links open it in the Plugins page.
         if (next.pageId === LEGACY_PLUGINS_SETTINGS_PAGE) {
           openPluginAccessArea();
           showPluginsPage((ref) => target.current.navigation.to(ref));

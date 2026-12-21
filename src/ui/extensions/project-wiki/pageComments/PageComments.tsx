@@ -6,7 +6,7 @@
 // - PageCommentBlockFrame / PageBlockCommentButton: one rendered part of the
 //   page and its comment button, with how many comments sit on it.
 // - PageCommentsLayer: the page body with comment-on-selection, the comment
-//   panel beside it, and the drafts bar (Send N to the owner, Owner means save
+// panel beside it, and the drafts bar (Send N to the owner, Operator means save
 //   here, Unassigned asks for an owner).
 import "./page-comments.css";
 import {

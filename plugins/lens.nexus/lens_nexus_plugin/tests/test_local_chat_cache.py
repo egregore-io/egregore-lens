@@ -1,4 +1,4 @@
-"""Tests for T-1755 derived local chat cache and Gateway restart offline detection."""
+"""Tests for derived local chat cache and Gateway restart offline detection."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ def _msg(mid: str, body: str, when: int = 1, sender: str = "agent") -> dict:
         "messageId": mid,
         "from": sender,
         "sender": sender,
-        "mine": sender == "owner",
+        "mine": sender == "director",
         "when": when,
         "body": body,
     }
@@ -68,11 +68,11 @@ def test_store_keeps_last_k_bounds_total_size_and_isolates_viewers(tmp_path: Pat
     messages = [_msg(f"m{i}", f"body-{i}", when=i) for i in range(75)]
     res = store.write(
         gateway_url="http://127.0.0.1:4100/",
-        operator_name="owner",
+        operator_name="director",
         operator_project="proj-a",
         kind="session",
         conversation_key="session:a_1:s_1",
-        target="vector",
+        target="validator",
         agent_id="a_1",
         session_id="s_1",
         messages=messages,
@@ -85,7 +85,7 @@ def test_store_keeps_last_k_bounds_total_size_and_isolates_viewers(tmp_path: Pat
 
     loaded = store.read(
         gateway_url="http://127.0.0.1:4100",
-        operator_name="owner",
+        operator_name="director",
         operator_project="proj-a",
         kind="session",
         conversation_key="session:a_1:s_1",
@@ -99,7 +99,7 @@ def test_store_keeps_last_k_bounds_total_size_and_isolates_viewers(tmp_path: Pat
     # Different project or different operator cannot read proj-a's cached rows.
     assert store.read(
         gateway_url="http://127.0.0.1:4100",
-        operator_name="owner",
+        operator_name="director",
         operator_project="proj-b",
         kind="session",
         conversation_key="session:a_1:s_1",
@@ -127,8 +127,8 @@ def test_store_keeps_last_k_bounds_total_size_and_isolates_viewers(tmp_path: Pat
         operator_name="other",
         operator_project="proj-b",
         kind="dm",
-        conversation_key="dm:bravo",
-        target="bravo",
+        conversation_key="dm:clerk",
+        target="clerk",
         messages=[_msg("x1", "hi")],
     )
     assert store.read_unambiguous_gateway(
@@ -141,7 +141,7 @@ def test_store_keeps_last_k_bounds_total_size_and_isolates_viewers(tmp_path: Pat
     for idx in range(6):
         store.write(
             gateway_url="http://127.0.0.1:4100",
-            operator_name="owner",
+            operator_name="director",
             operator_project="proj-a",
             kind="thread",
             conversation_key=f"thread:chan-{idx}",
@@ -150,7 +150,7 @@ def test_store_keeps_last_k_bounds_total_size_and_isolates_viewers(tmp_path: Pat
         )
     with sqlite3.connect(store.path) as conn:
         count = conn.execute(
-            "SELECT COUNT(*) FROM local_chat_cache WHERE operator_name='owner' AND operator_project='proj-a'"
+            "SELECT COUNT(*) FROM local_chat_cache WHERE operator_name='director' AND operator_project='proj-a'"
         ).fetchone()[0]
     assert count == 4
 
@@ -160,44 +160,44 @@ def test_store_self_heals_corrupt_db_refuses_symlink_and_clears(tmp_path: Path):
     store.path.write_bytes(b"not a valid sqlite database!!")
     assert store.read(
         gateway_url="http://127.0.0.1:4100",
-        operator_name="owner",
+        operator_name="director",
         operator_project="default",
         kind="dm",
-        conversation_key="dm:alice",
+        conversation_key="dm:approver",
     ) is None
     # Recreated cleanly on next write.
     store.write(
         gateway_url="http://127.0.0.1:4100",
-        operator_name="owner",
+        operator_name="director",
         operator_project="default",
         kind="dm",
-        conversation_key="dm:alice",
-        target="alice",
+        conversation_key="dm:approver",
+        target="approver",
         messages=[_msg("d1", "after heal")],
     )
     loaded = store.read(
         gateway_url="http://127.0.0.1:4100",
-        operator_name="owner",
+        operator_name="director",
         operator_project="default",
         kind="dm",
-        conversation_key="dm:alice",
+        conversation_key="dm:approver",
     )
     assert loaded is not None and loaded["messages"][0]["body"] == "after heal"
 
     # Safe to clear.
     cleared = store.clear(
         gateway_url="http://127.0.0.1:4100",
-        operator_name="owner",
+        operator_name="director",
         operator_project="default",
     )
     assert cleared["ok"] is True
     assert cleared["cleared"] >= 1
     assert store.read(
         gateway_url="http://127.0.0.1:4100",
-        operator_name="owner",
+        operator_name="director",
         operator_project="default",
         kind="dm",
-        conversation_key="dm:alice",
+        conversation_key="dm:approver",
     ) is None
 
     # Refuses symlinked cache path.
@@ -208,11 +208,11 @@ def test_store_self_heals_corrupt_db_refuses_symlink_and_clears(tmp_path: Path):
     with pytest.raises(OSError, match="symlink"):
         store.write(
             gateway_url="http://127.0.0.1:4100",
-            operator_name="owner",
+            operator_name="director",
             operator_project="default",
             kind="dm",
-            conversation_key="dm:alice",
-            target="alice",
+            conversation_key="dm:approver",
+            target="approver",
             messages=[_msg("d2", "blocked")],
         )
 
@@ -225,14 +225,14 @@ def test_backend_chat_cache_read_works_while_gateway_is_offline(tmp_path: Path):
     backend = NexusBackend(_Host())
     gateway = "http://127.0.0.1:4100"
     # Simulate a previously proved viewer whose Gateway is now completely down.
-    backend._channel_history_identity = lambda gw: ("owner", "default") if gw == gateway else None
+    backend._channel_history_identity = lambda gw: ("director", "default") if gw == gateway else None
     written = asyncio.run(
         backend.chat_cache_write(
             bridge_models.NexusChatCacheWriteArgs(
                 expectedGatewayUrl=gateway,
                 kind="dm",
-                conversationKey="dm:triage",
-                target="triage",
+                conversationKey="dm:translator",
+                target="translator",
                 messages=[_msg("m1", "stay visible")],
             ),
             None,
@@ -240,7 +240,7 @@ def test_backend_chat_cache_read_works_while_gateway_is_offline(tmp_path: Path):
     )
     assert written["ok"] is True
     # Capture _last_proved_viewer as real _channel_history_identity does, then drop live auth.
-    backend._last_proved_viewer = (gateway, "owner", "default")
+    backend._last_proved_viewer = (gateway, "director", "default")
     backend._channel_history_identity = lambda gw: None
     # Make _resolve_gateway explode if called — chat_cache_read must NEVER contact Gateway.
     async def _explode():
@@ -252,7 +252,7 @@ def test_backend_chat_cache_read_works_while_gateway_is_offline(tmp_path: Path):
             bridge_models.NexusChatCacheReadArgs(
                 expectedGatewayUrl=gateway,
                 kind="dm",
-                conversationKey="dm:triage",
+                conversationKey="dm:translator",
             ),
             None,
         )
@@ -315,7 +315,7 @@ def test_single_discovery_gateway_restart_reports_offline_gateway_url(monkeypatc
 
 
 def test_store_projects_paint_only_tool_summaries_without_full_args_or_results(tmp_path: Path):
-    """T-1909: SQLite chat cache stores only paint-only tool summaries, never full args/results."""
+    """SQLite chat cache stores only paint-only tool summaries, never full args/results."""
     import json
 
     store = LocalChatCacheStore(tmp_path, max_messages=50, max_conversation_bytes=64 * 1024)
@@ -324,7 +324,7 @@ def test_store_projects_paint_only_tool_summaries_without_full_args_or_results(t
         {
             "key": f"k:t{i}",
             "messageId": f"t{i}",
-            "from": "Timber",
+            "from": "Steward",
             "when": i,
             "body": "",
             "tool": {
@@ -339,11 +339,11 @@ def test_store_projects_paint_only_tool_summaries_without_full_args_or_results(t
     ]
     res = store.write(
         gateway_url="http://127.0.0.1:4100",
-        operator_name="owner",
+        operator_name="director",
         operator_project="default",
         kind="session",
-        conversation_key="session:a_timber:s_timber",
-        target="Timber",
+        conversation_key="session:a_steward:s_steward",
+        target="Steward",
         messages=tool_rows,
     )
     assert res["ok"] is True
@@ -353,10 +353,10 @@ def test_store_projects_paint_only_tool_summaries_without_full_args_or_results(t
 
     loaded = store.read(
         gateway_url="http://127.0.0.1:4100",
-        operator_name="owner",
+        operator_name="director",
         operator_project="default",
         kind="session",
-        conversation_key="session:a_timber:s_timber",
+        conversation_key="session:a_steward:s_steward",
     )
     assert loaded is not None
     assert len(loaded["messages"]) == 50

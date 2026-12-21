@@ -21,7 +21,7 @@ import type { RailDomain, RailShellState } from "@/stores/workbench/railShell";
 import type { ProjectRailSurfaceEntry } from "./projectRailSlots";
 import { FILES_IN_CENTER_TITLE } from "@/ui/features/files/filesSurface";
 
-// v27 collapsed 48px icon spine (B-008): rendered ONLY when `shell.mode === "spine"`.
+// collapsed 48px icon spine (B-008): rendered ONLY when `shell.mode === "spine"`.
 // Exact canonical order:
 //   Projects · Chat · [Editor, when pinned] · Nexus · Action Board · New agent session (+) · Plugins
 //   [any extra user-pinned extensions] · grow · divider · Settings · Expand sidebar.

@@ -1,5 +1,5 @@
 /**
- * Typed IPC contract for Lens unified proxy & ticket analytics (`analytics.*`, T-1631 / T-1626).
+ * Typed IPC contract for Lens unified proxy & ticket analytics (`analytics.*`).
  *
  * Strictly counts, timestamps, pricing/budget configs, and opaque identifiers —
  * never prompt text, response bodies, tool outputs, or credentials.

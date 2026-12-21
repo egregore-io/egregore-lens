@@ -49,7 +49,7 @@ def _config_root() -> Path:
 
 
 def _bundled_themes_root() -> Path:
-    """Themes shipped WITH the app (Obsidian Prism / Nocturne — Owner's three-
+    """Themes shipped WITH the app (Obsidian Prism / Nocturne — Operator's three-
     theme lineup; Obsidian Void is the foundations default, no theme file).
     Same ``<id>/theme.css`` shape as user themes; a user theme with the same
     id shadows the bundled one (Obsidian parity)."""

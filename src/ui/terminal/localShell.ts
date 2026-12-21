@@ -6,21 +6,21 @@ import type {
 import { LOCAL_ELECTRON_TERMINAL_PROVIDER_ID } from "./provider/electronTerminalProvider";
 
 /**
- * The user's own shell (T-970): a real PTY from the Electron terminal host, rendered by the
+ * The user's own shell: a real PTY from the Electron terminal host, rendered by the
  * same `TerminalPane` as agent terminals. The renderer names only the `user-shell` profile and
  * the folder; Lens main resolves the passwd login shell (`-l -i`, checked against
- * /etc/shells) and its allowlisted env (T-975 L1).
+ * /etc/shells) and its allowlisted env (L1).
  *
- * Picker shells are keyed by folder. A session's Shell tab (T-910 story 3) instead uses the
+ * Picker shells are keyed by folder. A session's Shell tab (story 3) instead uses the
  * exact session identity, independent of its starting cwd; only explicit Shell or Run
  * supplies that cwd, and its binding is reattach-only. The Main shell is the one folderless
- * endpoint. `operatorDrawer` is the wire name main checks for a managed Shell (T-975); it
+ * endpoint. `operatorDrawer` is the wire name main checks for a managed Shell; it
  * predates Shell tabs and stays the IPC contract.
  */
 export const LOCAL_SHELL_ENDPOINT_PREFIX = "local-shell";
 export const LOCAL_SESSION_SHELL_ENDPOINT_PREFIX = "local-session-shell:";
 export const LOCAL_SHELL_TITLE = "Shell";
-/** The one Shell not tied to a session (Owner: "a main one can carry everything"). */
+/** The one Shell not tied to a session (Operator: "a main one can carry everything"). */
 export const MAIN_SHELL_TITLE = "Main shell";
 
 type LocalShellOptions = { operatorDrawer?: true; sessionKey?: string };
@@ -105,7 +105,7 @@ export function localShellOpenInput(
 }
 
 /**
- * The Main shell tab (T-910 story 3): one per window, not tied to a session, on the folderless
+ * The Main shell tab (story 3): one per window, not tied to a session, on the folderless
  * local endpoint. `cwd` is only where it starts the first time; reopening jumps to it.
  */
 export function mainShellOpenInput(cwd?: string | null): SurfaceOpenInput {
@@ -126,7 +126,7 @@ export function mainShellOpenInput(cwd?: string | null): SurfaceOpenInput {
   };
 }
 
-/** A session's Shell tab ("Timber · Shell"): the exact session endpoint, reattach-only. */
+/** A session's Shell tab ("Sender · Shell"): the exact session endpoint, reattach-only. */
 export function sessionShellOpenInput(sessionKey: string, title: string = LOCAL_SHELL_TITLE): SurfaceOpenInput {
   return {
     kind: "terminal",

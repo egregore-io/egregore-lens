@@ -1,6 +1,6 @@
 import type { ComponentType } from "react";
 
-// Public-clean editor types (v6 §5.1). Zero CodeMirror types may appear in this file.
+// Public-clean editor types (§5.1). Zero CodeMirror types may appear in this file.
 
 export type EditorDocumentId = string & { readonly __editorDocumentId: unique symbol };
 

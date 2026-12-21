@@ -50,7 +50,7 @@ describe("Fleet row hover", () => {
     const ui = fakeUi({
       sourceEpoch: 1, rosterEpoch: 1,
       status: { configured: true, connected: true, gatewayUrl: gateway } as NexusStatus,
-      threads: [{ name: "design", members: ["Alpha", "Bravo", "Lin"], lastAt: 100 }],
+      threads: [{ name: "design", members: ["Sender", "Implementer", "Lin"], lastAt: 100 }],
     });
     return { ui, row: view({ ui, onSelect, runtimeLinks: [runtimeLink("nexus-thread", "design", { source: gateway })] }) };
   }
@@ -101,74 +101,74 @@ describe("Fleet row hover", () => {
       const finish = (body: string) => reply.resolve({ entries: [{ from: operator, when: 100, summary: null, body }] });
       return { epoch: store.getSnapshot().sourceEpoch, history, off, row, finish, onSelect };
     }
-    const alice = await activate("alice");
-    const first = render(alice.row);
+    const approver = await activate("approver");
+    const first = render(approver.row);
     hoverRow();
-    await waitFor(() => expect(alice.history).toHaveBeenCalledOnce(), { timeout: 2500 });
+    await waitFor(() => expect(approver.history).toHaveBeenCalledOnce(), { timeout: 2500 });
     if (prior === "warm") {
-      await act(async () => alice.finish("Private to Alice"));
-      expect((await screen.findByRole("tooltip")).textContent).toContain("Private to Alice");
+      await act(async () => approver.finish("Private to Approver"));
+      expect((await screen.findByRole("tooltip")).textContent).toContain("Private to Approver");
       first.unmount();
     }
-    act(() => alice.off());
-    const secondActivation = await activate("beacon");
-    expect(secondActivation.epoch).toBe(alice.epoch);
+    act(() => approver.off());
+    const secondActivation = await activate("helper");
+    expect(secondActivation.epoch).toBe(approver.epoch);
     if (prior === "warm") render(secondActivation.row);
     else first.rerender(secondActivation.row);
     const button = hoverRow();
-    if (prior === "pending") await act(async () => alice.finish("Private to Alice"));
+    if (prior === "pending") await act(async () => approver.finish("Private to Approver"));
     await waitFor(() => expect(secondActivation.history.mock.calls.length > 0 || screen.queryByRole("tooltip") !== null).toBe(true), { timeout: 2500 });
-    expect.soft(screen.queryByRole("tooltip")?.textContent ?? "").not.toContain("Private to Alice");
+    expect.soft(screen.queryByRole("tooltip")?.textContent ?? "").not.toContain("Private to Approver");
     expect(secondActivation.history).toHaveBeenCalledOnce();
-    await act(async () => secondActivation.finish("Only Beacon can read this"));
+    await act(async () => secondActivation.finish("Only Helper can read this"));
     const card = await screen.findByRole("tooltip");
-    await waitFor(() => expect(card.textContent).toContain("Only Beacon can read this"));
-    expect(card.textContent).not.toContain("Private to Alice");
+    await waitFor(() => expect(card.textContent).toContain("Only Helper can read this"));
+    expect(card.textContent).not.toContain("Private to Approver");
     fireEvent.click(button);
     expect(secondActivation.onSelect).toHaveBeenCalledWith("link-design");
-    expect(alice.onSelect).not.toHaveBeenCalled();
+    expect(approver.onSelect).not.toHaveBeenCalled();
   });
 
   it("shows the linked agent’s roster facts and keeps the Fleet row’s own click", async () => {
     const ui = fakeUi({
       rosterEpoch: 1, sourceEpoch: 1,
-      members: [member({ name: "Alpha", agentId: "a_alpha", sessionId: "s_alpha", currentWork: "Review the design notes." })],
+      members: [member({ name: "Sender", agentId: "a_sender", sessionId: "s_sender", currentWork: "Review the design notes." })],
     });
     const { agent } = createNexusReferenceOwners({ store: ui.store, messages: new NexusLoadedMessages() });
     cleanups.push(registerScopedReferenceKind({ id: "lens.nexus/agent", grammar: { type: "sigil-name", sigil: "@" },
       provider: agent, open: () => true }));
     const onSelect = vi.fn();
-    const link = agentLink("a_alpha");
+    const link = agentLink("a_sender");
     render(view({ ui, onSelect, runtimeLinks: [link] }));
-    const row = within(screen.getByRole("region", { name: "Linked agents" })).getByRole("button", { name: /^Ada,/ });
+    const row = within(screen.getByRole("region", { name: "Linked agents" })).getByRole("button", { name: /^Sender,/ });
     fireEvent.pointerEnter(row, { pointerType: "mouse" });
     fireEvent.pointerMove(row, { pointerType: "mouse" });
-    // The agent row's hover is its details card (T-638), not the reference peek.
-    const card = await screen.findByRole("region", { name: "Alpha details" }, { timeout: 2000 });
+    // The agent row's hover is its details card, not the reference peek.
+    const card = await screen.findByRole("region", { name: "Sender details" }, { timeout: 2000 });
     await waitFor(() => expect(card.textContent).toContain("Review the design notes."));
-    // v5 preview: name, status pill, current work, harness.
-    expect(card.textContent).toMatch(/Ada.*Idle.*Codex/);
+    // preview: name, status pill, current work, harness.
+    expect(card.textContent).toMatch(/Sender.*Idle.*Codex/);
     fireEvent.click(row);
     expect(onSelect).toHaveBeenCalledWith(link.id);
   });
 
   it("shows the waiting marks on the row and its open hover card until the exact lane settles", async () => {
-    const agentOption = member({ name: "Alpha", agentId: "a_alpha", sessionId: "s_alpha" });
-    const ui = fakeUi({ rosterEpoch: 1, sourceEpoch: 1, members: [agentOption] });
+    const agentMember = member({ name: "Sender", agentId: "a_sender", sessionId: "s_sender" });
+    const ui = fakeUi({ rosterEpoch: 1, sourceEpoch: 1, members: [agentMember] });
     const { agent } = createNexusReferenceOwners({ store: ui.store, messages: new NexusLoadedMessages() });
     cleanups.push(registerScopedReferenceKind({ id: "lens.nexus/agent", grammar: { type: "sigil-name", sigil: "@" },
       provider: agent, open: () => true }));
-    render(view({ ui, runtimeLinks: [agentLink("a_alpha")] }));
+    render(view({ ui, runtimeLinks: [agentLink("a_sender")] }));
     let settle: ReturnType<typeof reportLaneAttention> | undefined;
     try {
-      act(() => { settle = reportLaneAttention(agentAttentionEndpoint(GATEWAY, agentOption)!, "waiting", 2); });
-      const row = screen.getByRole("button", { name: "Alpha, waiting on you (2)" });
+      act(() => { settle = reportLaneAttention(agentAttentionEndpoint(GATEWAY, agentMember)!, "waiting", 2); });
+      const row = screen.getByRole("button", { name: "Sender, waiting on you (2)" });
       expect(row.querySelector(".nx-agent-ident-wrap > .nx-agent-waiting-dot")).toBeTruthy();
       expect(row.querySelector(".nx-agent-waiting-mark")?.textContent).toBe("2");
       fireEvent.pointerEnter(row, { pointerType: "mouse" });
       fireEvent.pointerMove(row, { pointerType: "mouse" });
-      // The agent row's hover is its details card (T-638), not the reference peek.
-      const card = await screen.findByRole("region", { name: "Alpha details" }, { timeout: 2000 });
+      // The agent row's hover is its details card, not the reference peek.
+      const card = await screen.findByRole("region", { name: "Sender details" }, { timeout: 2000 });
       await waitFor(() => expect(card.querySelector('.nx-adp-state[data-state="waiting"]')).toBeTruthy());
       expect(card.querySelector(".nx-adp-state")?.textContent).toBe("Waiting on you (2)");
       act(() => settle?.());
@@ -192,7 +192,7 @@ describe("Fleet row hover", () => {
     await waitFor(() => expect(threadHistory).toHaveBeenCalledWith("design", 2, GATEWAY), { timeout: 2000 });
     expectChannelFactsOrNoCard();
     await act(async () => result.resolve([
-      { from: "Alpha", when: 10, summary: null, body: "Earlier update." },
+      { from: "Sender", when: 10, summary: null, body: "Earlier update." },
       { from: "Lin", when: 20, summary: null, body: "Latest design decision." },
     ]));
     const card = await screen.findByRole("tooltip");
@@ -323,7 +323,7 @@ describe("Nexus project integration: threads", () => {
     expect(listed.threads[0]!.resolution).toEqual({ state: "unavailable", reason: "Nexus is not connected" });
   });
 
-  // v27 project bar (C-019, C-020): the fleet (agents) first, then channels.
+  // project bar (C-019, C-020): the fleet (agents) first, then channels.
   it("lists linked agents first, then channels, with channel terminology throughout", () => {
     render(view({ runtimeLinkActions: fakeActions() }));
     expect(screen.getAllByRole("region").map(region => region.getAttribute("aria-label"))).toEqual([
@@ -336,14 +336,14 @@ describe("Nexus project integration: threads", () => {
 
   it("shows a saved manager without offering a replacement while the roster is offline", () => {
     const ui = { ...fakeUi({ members: [], gatewayOffline: true }), ctx: { backend: { invoke: vi.fn() } } };
-    render(<ProjectWidgetManagerContext.Provider value={{ linkId: "link-alpha", menuItems: new Map(), status: null }}>
+    render(<ProjectWidgetManagerContext.Provider value={{ linkId: "link-sender", menuItems: new Map(), status: null }}>
       {view({ ui, mode: "expanded", agentLaunch: { projectName: "Atlas", folders: [] },
-        runtimeLinks: [agentLink("alpha", { metadata: { label: "Alpha" } })] })}
+        runtimeLinks: [agentLink("sender", { metadata: { label: "Sender" } })] })}
     </ProjectWidgetManagerContext.Provider>);
     const card = within(screen.getByRole("region", { name: "Project manager" }));
-    expect(card.getByText("Alpha").closest(".nx-project-agent-chip")).toBeTruthy();
+    expect(card.getByText("Sender").closest(".nx-project-agent-chip")).toBeTruthy();
     const roster = within(screen.getByRole("region", { name: "Linked agents" }));
-    expect(roster.getByText("Alpha").closest(".nx-project-agent-chip")).toBeTruthy();
+    expect(roster.getByText("Sender").closest(".nx-project-agent-chip")).toBeTruthy();
     expect(roster.getByText("Project manager")).toBeTruthy();
     expect(roster.queryByText("PM")).toBeNull();
     expect(card.queryByText(/Choose Make PM/)).toBeNull();
@@ -351,7 +351,7 @@ describe("Nexus project integration: threads", () => {
   });
 
   it("puts the designated PM first in the rail and keeps the other agents in stored order", () => {
-    const names = ["nimbus", "alpha", "triage", "quartz"];
+    const names = ["maintainer", "sender", "coordinator", "scribe"];
     const ui = fakeUi({ members: names.map(name => member({ name, sessionId: name, agentId: name })) });
     const runtimeLinks = names.map(name => agentLink(name));
     const summary = (linkId: string | null) => (
@@ -359,12 +359,12 @@ describe("Nexus project integration: threads", () => {
         {view({ ui, runtimeLinks })}
       </ProjectWidgetManagerContext.Provider>
     );
-    const { rerender } = render(summary("link-triage"));
+    const { rerender } = render(summary("link-coordinator"));
     const rows = within(screen.getByRole("region", { name: "Linked agents" }));
     const order = () => rows.getAllByRole("button").map(row => row.getAttribute("aria-label")?.split(",")[0]);
-    expect(order()).toEqual(["triage", "nimbus", "alpha", "quartz"]);
-    rerender(summary("link-quartz"));
-    expect(order()).toEqual(["quartz", "nimbus", "alpha", "triage"]);
+    expect(order()).toEqual(["coordinator", "maintainer", "sender", "scribe"]);
+    rerender(summary("link-scribe"));
+    expect(order()).toEqual(["scribe", "maintainer", "sender", "coordinator"]);
     rerender(summary(null));
     expect(order()).toEqual(names);
   });
@@ -505,7 +505,7 @@ describe("Nexus project integration: where the link chooser opens", () => {
   it("opens to the right of the +, its top aligned with the button, shrunk to the room below it", () => {
     const restore = withHeight(900);
     try {
-      render(view({ ui: fakeUi({ members: [member({ name: "Alpha", agentId: "a1", sessionId: "s1" })] }), runtimeLinkActions: fakeActions() }));
+      render(view({ ui: fakeUi({ members: [member({ name: "Sender", agentId: "a1", sessionId: "s1" })] }), runtimeLinkActions: fakeActions() }));
       atRect(linkButton(), 367);
       openPicker();
       const picker = document.querySelector(".nx-project-picker");
@@ -525,7 +525,7 @@ describe("Nexus project integration: where the link chooser opens", () => {
   it("does not shrink below a usable height near the window's bottom: the chooser moves up instead, inside the window", () => {
     const restore = withHeight(600);
     try {
-      render(view({ ui: fakeUi({ members: [member({ name: "Alpha", agentId: "a1", sessionId: "s1" })] }), runtimeLinkActions: fakeActions() }));
+      render(view({ ui: fakeUi({ members: [member({ name: "Sender", agentId: "a1", sessionId: "s1" })] }), runtimeLinkActions: fakeActions() }));
       atRect(linkButton(), 520);
       openPicker();
       expect(chooser().getAttribute("data-align")).toBe("start");
@@ -536,7 +536,7 @@ describe("Nexus project integration: where the link chooser opens", () => {
   });
 
   it("closes on Escape and opens again beside the +", async () => {
-    render(view({ ui: fakeUi({ members: [member({ name: "Alpha", agentId: "a1", sessionId: "s1" })] }), runtimeLinkActions: fakeActions() }));
+    render(view({ ui: fakeUi({ members: [member({ name: "Sender", agentId: "a1", sessionId: "s1" })] }), runtimeLinkActions: fakeActions() }));
     openPicker();
     fireEvent.keyDown(pickerInput(), { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Link an agent or channel" })).toBeNull());
@@ -557,13 +557,13 @@ describe("Nexus project integration: the project bar's chooser (host sessions)",
         { id: "s-own", title: "Rail work", detail: "running", running: true, linked: true, linkedLabel: "In this project", alsoIn: [] },
       ],
       linkSession: vi.fn(async () => ({ ok: true, text: "Linked Gateway fix. It stays in its own project too." })),
-      alsoIn: (kind, _source, targetId) => (kind === "nexus-agent" && targetId === "a_alpha" ? ["Nexus"] : []),
+      alsoIn: (kind, _source, targetId) => (kind === "nexus-agent" && targetId === "a_sender" ? ["Nexus"] : []),
       ...overrides,
     };
   }
   function renderInBar(host: ProjectLinkPickerHost, runtimeLinks: ProjectIntegrationRuntimeLink[] = []) {
     const ui = fakeUi({
-      members: [member({ name: "Alpha", agentId: "a_alpha", sessionId: "s1" }), member({ name: "Bo", agentId: "a_bo", sessionId: "s2" })],
+      members: [member({ name: "Sender", agentId: "a_sender", sessionId: "s1" }), member({ name: "Bo", agentId: "a_bo", sessionId: "s2" })],
       threads: [{ name: "release", members: [], lastAt: 1 }],
     });
     render(
@@ -578,7 +578,7 @@ describe("Nexus project integration: the project bar's chooser (host sessions)",
     fireEvent.click(screen.getByRole("button", { name: "Link an agent, channel or session" }));
     const chooser = screen.getByRole("dialog", { name: "Link an agent, channel or session" });
     expect(within(chooser).getAllByRole("group").map(group => group.getAttribute("aria-label"))).toEqual(["Agents", "Channels", "Sessions"]);
-    const agentOption = within(within(chooser).getByRole("group", { name: "Agents" })).getByRole("option", { name: "Alpha" });
+    const agentOption = within(within(chooser).getByRole("group", { name: "Agents" })).getByRole("option", { name: "Sender" });
     expect(agentOption.textContent).toContain("also in Nexus");
     expect(agentOption.getAttribute("aria-description")).toContain("also in Nexus");
     const sessions = within(chooser).getByRole("group", { name: "Sessions" });
@@ -599,7 +599,7 @@ describe("Nexus project integration: the project bar's chooser (host sessions)",
   });
 
   it("heads the bar's agent list with the host's FLEET label (no Agents title) and puts channels after it with a count", () => {
-    renderInBar(barHost(), [agentLink("a_alpha"), runtimeLink("nexus-thread", "release")]);
+    renderInBar(barHost(), [agentLink("a_sender"), runtimeLink("nexus-thread", "release")]);
     expect(screen.queryByRole("heading", { name: "Agents" })).toBeNull();
     expect(screen.getByRole("heading", { name: /^Channels/ }).textContent).toMatch(/Channels\s*1/);
   });
@@ -609,18 +609,18 @@ describe("Nexus project integration: Unlink with Undo (C-025)", () => {
   it("unlinks only the association, says the agent stays, and Undo links it again", async () => {
     const actions = fakeActions();
     render(view({
-      ui: fakeUi({ members: [member({ name: "alpha", agentId: "a_alpha", sessionId: "s_alpha" })] }),
-      runtimeLinks: [agentLink("a_alpha")],
+      ui: fakeUi({ members: [member({ name: "sender", agentId: "a_sender", sessionId: "s_sender" })] }),
+      runtimeLinks: [agentLink("a_sender")],
       runtimeLinkActions: actions,
     }));
-    openActions("alpha");
+    openActions("sender");
     fireEvent.click(screen.getByRole("menuitem", { name: "Unlink" }));
-    expect(await screen.findByText("Unlinked alpha. The agent itself stays.")).toBeTruthy();
+    expect(await screen.findByText("Unlinked sender. The agent itself stays.")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Undo" }));
     await waitFor(() => expect(actions.add).toHaveBeenCalledWith(expect.objectContaining({
-      kind: "nexus-agent", source: GATEWAY, targetId: "a_alpha",
+      kind: "nexus-agent", source: GATEWAY, targetId: "a_sender",
     })));
-    expect(await screen.findByText("Linked alpha again.")).toBeTruthy();
+    expect(await screen.findByText("Linked sender again.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
   });
 });
@@ -628,7 +628,7 @@ describe("Nexus project integration: Unlink with Undo (C-025)", () => {
 describe("Nexus project integration: linking threads", () => {
   it("keeps both section headers above their own rows and remembers each disclosure on reopen", () => {
     const ui = fakeUi({
-      members: [member({ name: "Alpha", agentId: "a1", sessionId: "s1" })],
+      members: [member({ name: "Sender", agentId: "a1", sessionId: "s1" })],
       threads: [{ name: "release", members: [], lastAt: 1 }],
     });
     render(view({ ui, runtimeLinkActions: fakeActions() }));
@@ -643,15 +643,15 @@ describe("Nexus project integration: linking threads", () => {
     }
     fireEvent.click(header("Agents"));
     expect(header("Agents").getAttribute("aria-expanded")).toBe("false");
-    expect(screen.queryByRole("option", { name: "Alpha" })).toBeNull();
+    expect(screen.queryByRole("option", { name: "Sender" })).toBeNull();
     expect(screen.getByRole("option", { name: "#release" })).toBeTruthy();
     fireEvent.keyDown(header("Agents"), { key: "Escape" });
     openPicker();
     expect(header("Agents").getAttribute("aria-expanded")).toBe("false");
 
-    fireEvent.change(pickerInput(), { target: { value: "ad" } });
+    fireEvent.change(pickerInput(), { target: { value: "send" } });
     expect(header("Agents").getAttribute("aria-expanded")).toBe("true");
-    expect(screen.getByRole("option", { name: "Alpha" })).toBeTruthy();
+    expect(screen.getByRole("option", { name: "Sender" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Channels 0" })).toBeTruthy();
     expect(within(screen.getByRole("group", { name: "Channels" })).getByText("No matches")).toBeTruthy();
     fireEvent.change(pickerInput(), { target: { value: "" } });
@@ -667,7 +667,7 @@ describe("Nexus project integration: linking threads", () => {
   it("moves from the last eligible agent to the first eligible channel with the arrow keys", () => {
     render(view({
       ui: fakeUi({
-        members: [member({ name: "Alpha", agentId: "a1", sessionId: "s1" })],
+        members: [member({ name: "Sender", agentId: "a1", sessionId: "s1" })],
         threads: [
           { name: "linked", members: [], lastAt: 1 },
           { name: "release", members: [], lastAt: 2 },
@@ -680,26 +680,26 @@ describe("Nexus project integration: linking threads", () => {
     const input = pickerInput();
     const activeLabel = () => document.getElementById(input.getAttribute("aria-activedescendant")!)?.getAttribute("aria-label");
     fireEvent.keyDown(input, { key: "ArrowDown" });
-    expect(activeLabel()).toBe("Alpha");
+    expect(activeLabel()).toBe("Sender");
     fireEvent.keyDown(input, { key: "ArrowDown" });
     expect(activeLabel()).toBe("#release");
     fireEvent.keyDown(input, { key: "ArrowUp" });
-    expect(activeLabel()).toBe("Alpha");
+    expect(activeLabel()).toBe("Sender");
   });
 
   it("opens one searchable picker with both groups and checked, disabled local links", () => {
     const actions = fakeActions();
     render(view({
       ui: fakeUi({
-        members: [member({ name: "alpha", agentId: "a_alpha", sessionId: "s_alpha" })],
+        members: [member({ name: "sender", agentId: "a_sender", sessionId: "s_sender" })],
         threads: [
           { name: "zeta", members: [], lastAt: 1 },
-          { name: "alpha", members: ["alpha"], lastAt: 2 },
+          { name: "alpha", members: ["sender"], lastAt: 2 },
           { name: "linked", members: [], lastAt: 3 },
         ],
       }),
       runtimeLinks: [
-        agentLink("a_alpha"), runtimeLink("nexus-thread", "linked"),
+        agentLink("a_sender"), runtimeLink("nexus-thread", "linked"),
         runtimeLink("nexus-thread", "zeta", { id: "link-zeta-b", source: OTHER_GATEWAY }),
       ],
       runtimeLinkActions: actions,
@@ -718,14 +718,14 @@ describe("Nexus project integration: linking threads", () => {
     expect(within(channels).getAllByRole("option")).toEqual(
       ["#alpha", "#linked", "#zeta"].map(name => within(channels).getByRole("option", { name })),
     );
-    for (const name of [/ada/, /#linked/]) {
+    for (const name of [/sender/, /#linked/]) {
       const option = within(list).getByRole("option", { name });
       expect(option.getAttribute("aria-disabled")).toBe("true");
       expect(option.getAttribute("aria-selected") === "true" || option.getAttribute("aria-checked") === "true").toBe(true);
       fireEvent.click(option);
     }
-    expect(within(list).getByRole("option", { name: "alpha" }).querySelector(".nx-identicon")).toBeTruthy();
-    expect(within(list).getByRole("option", { name: "alpha" }).querySelector(".nx-project-presence")).toBeTruthy();
+    expect(within(list).getByRole("option", { name: "sender" }).querySelector(".nx-identicon")).toBeTruthy();
+    expect(within(list).getByRole("option", { name: "sender" }).querySelector(".nx-project-presence")).toBeTruthy();
     expect(within(channels).getByRole("option", { name: "#alpha" }).textContent).toContain("1");
     expect(actions.add).not.toHaveBeenCalled();
     expect(within(channels).getByRole("option", { name: /#zeta/ }).getAttribute("aria-disabled")).not.toBe("true");
@@ -842,8 +842,8 @@ describe("Nexus project integration: linking agents", () => {
       view({
         ui: fakeUi({
           members: [
-            member({ name: "alpha", agentId: "a_alpha", sessionId: "s_alpha_1" }),
-            member({ name: "alpha", agentId: "a_alpha", sessionId: "s_alpha_2", presence: "offline" }),
+            member({ name: "sender", agentId: "a_sender", sessionId: "s_sender_1" }),
+            member({ name: "sender", agentId: "a_sender", sessionId: "s_sender_2", presence: "offline" }),
             member({ name: "human", agentId: null, sessionId: "s_human", agent: "human" }),
             member({ name: "staged", agentId: "", sessionId: "s_staged" }),
             member({ name: "internal", agentId: "a_internal", sessionId: "s_int", agent: "egregore" }),
@@ -856,8 +856,8 @@ describe("Nexus project integration: linking agents", () => {
     openPicker();
     const options = within(screen.getByRole("group", { name: "Agents" })).getAllByRole("option");
     expect(options).toHaveLength(2);
-    expect(options[0]?.textContent).toContain("alpha");
-    expect(options[1]?.textContent).toContain("bo");
+    expect(options[0]?.textContent).toContain("bo");
+    expect(options[1]?.textContent).toContain("sender");
   });
 
   it("tells two agents with the same name apart in the picker", () => {
@@ -865,8 +865,8 @@ describe("Nexus project integration: linking agents", () => {
       view({
         ui: fakeUi({
           members: [
-            member({ name: "alpha", agentId: "a_alpha_one", sessionId: "s1" }),
-            member({ name: "alpha", agentId: "a_alpha_two", sessionId: "s2" }),
+            member({ name: "sender", agentId: "a_sender_one", sessionId: "s1" }),
+            member({ name: "sender", agentId: "a_sender_two", sessionId: "s2" }),
           ],
         }),
         runtimeLinkActions: fakeActions(),
@@ -874,36 +874,36 @@ describe("Nexus project integration: linking agents", () => {
     );
     openPicker();
     const group = within(screen.getByRole("group", { name: "Agents" }));
-    expect(group.getByRole("option", { name: /ada \(a_ada_one\)/ })).toBeTruthy();
-    expect(group.getByRole("option", { name: /ada \(a_ada_two\)/ })).toBeTruthy();
+    expect(group.getByRole("option", { name: /sender \(a_sender_one\)/ })).toBeTruthy();
+    expect(group.getByRole("option", { name: /sender \(a_sender_two\)/ })).toBeTruthy();
   });
 
   it("links the chosen agent by its Gateway identity and the exact Gateway URL", async () => {
     const actions = fakeActions();
     render(
       view({
-        ui: fakeUi({ members: [member({ name: "alpha", agentId: "a_alpha", sessionId: "s_alpha" })] }),
+        ui: fakeUi({ members: [member({ name: "sender", agentId: "a_sender", sessionId: "s_sender" })] }),
         runtimeLinkActions: actions,
       }),
     );
-    linkAgent("alpha");
+    linkAgent("sender");
     await waitFor(() => expect(actions.add).toHaveBeenCalledTimes(1));
     expect(actions.add).toHaveBeenCalledWith({
       kind: "nexus-agent",
       source: GATEWAY,
-      targetId: "a_alpha",
-      metadata: { label: "alpha" },
+      targetId: "a_sender",
+      metadata: { label: "sender" },
     });
     expect(screen.queryByRole("listbox")).toBeNull();
   });
 
   it("refuses a replaced channel even when its name and Gateway are unchanged", async () => {
     const actions = fakeActions();
-    const channel = { name: "atlas", threadId: "first", members: [], lastAt: 1 };
+    const channel = { name: "surveyor", threadId: "first", members: [], lastAt: 1 };
     const harness = mutableUi({ threads: [channel] });
     render(view({ runtimeLinkActions: actions, ui: harness.ui }));
     openPicker();
-    const option = screen.getByRole("option", { name: /atlas/ });
+    const option = screen.getByRole("option", { name: /surveyor/ });
     harness.setThreadsQuietly([{ ...channel, threadId: "replacement" }]);
     fireEvent.click(option);
     expect(actions.add).not.toHaveBeenCalled();
@@ -912,10 +912,10 @@ describe("Nexus project integration: linking agents", () => {
 
   it("refuses an option captured before the connected Gateway changed", async () => {
     const actions = fakeActions();
-    const harness = mutableUi({ members: [member({ name: "alpha", agentId: "a_alpha", sessionId: "s1" })] });
+    const harness = mutableUi({ members: [member({ name: "sender", agentId: "a_sender", sessionId: "s1" })] });
     render(view({ runtimeLinkActions: actions, ui: harness.ui }));
     openPicker();
-    const option = screen.getByRole("option", { name: "alpha" });
+    const option = screen.getByRole("option", { name: "sender" });
     harness.setGatewayQuietly(OTHER_GATEWAY);
     fireEvent.click(option);
     await screen.findByRole("alert");
@@ -940,7 +940,7 @@ describe("Nexus project integration: linking agents", () => {
       view({
         ui: fakeUi({
           status: { configured: true, connected: true, gatewayUrl },
-          members: [member({ name: "alpha", agentId: "a_alpha", sessionId: "s_alpha" })],
+          members: [member({ name: "sender", agentId: "a_sender", sessionId: "s_sender" })],
         }),
         runtimeLinkActions: actions,
       }),
@@ -976,18 +976,18 @@ describe("Nexus project integration: linking agents", () => {
     const actions = fakeActions({ add: result });
     render(
       view({
-        ui: fakeUi({ members: [member({ name: "alpha", agentId: "a_alpha", sessionId: "s_alpha" })] }),
+        ui: fakeUi({ members: [member({ name: "sender", agentId: "a_sender", sessionId: "s_sender" })] }),
         runtimeLinkActions: actions,
       }),
     );
-    linkAgent("alpha");
+    linkAgent("sender");
     expect(await screen.findByText(text)).toBeTruthy();
     await act(async () => {});
     expect(actions.add).toHaveBeenCalledTimes(1);
   });
 
   it("has no link control when the host gives no writer", () => {
-    render(view({ ui: fakeUi({ members: [member({ name: "alpha", agentId: "a_alpha", sessionId: "s1" })] }) }));
+    render(view({ ui: fakeUi({ members: [member({ name: "sender", agentId: "a_sender", sessionId: "s1" })] }) }));
     expect(screen.queryByRole("button", { name: "Link an agent or channel" })).toBeNull();
   });
 
@@ -1011,24 +1011,24 @@ describe("Nexus project integration: linked agents", () => {
     render(
       view({
         ui: fakeUi({
-          members: [member({ name: "alpha-renamed", agentId: "a_alpha", sessionId: "s_alpha", presence: "busy" })],
+          members: [member({ name: "sender-renamed", agentId: "a_sender", sessionId: "s_sender", presence: "busy" })],
         }),
-        runtimeLinks: [agentLink("a_alpha", { metadata: { label: "alpha" } })],
+        runtimeLinks: [agentLink("a_sender", { metadata: { label: "sender" } })],
       }),
     );
-    const row = screen.getByRole("button", { name: /ada-renamed/ });
+    const row = screen.getByRole("button", { name: /sender-renamed/ });
     expect(row.textContent).toContain("busy");
-    expect(screen.queryByText("alpha")).toBeNull();
+    expect(screen.queryByText("sender")).toBeNull();
   });
 
   it("resolves a relaunched local agent by stored name when its old agent id is gone, while refusing ambiguous duplicates", () => {
     const { unmount } = render(
       view({
-        ui: fakeUi({ members: [member({ name: "alpha", agentId: "a_new_alpha", sessionId: "s_new_alpha" })] }),
-        runtimeLinks: [agentLink("a_alpha", { metadata: { label: "alpha" } })],
+        ui: fakeUi({ members: [member({ name: "sender", agentId: "a_new_sender", sessionId: "s_new_sender" })] }),
+        runtimeLinks: [agentLink("a_sender", { metadata: { label: "sender" } })],
       }),
     );
-    expect(screen.getByRole("button", { name: /ada/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /sender/ })).toBeTruthy();
     expect(screen.queryByText("Not on this Gateway")).toBeNull();
     unmount();
 
@@ -1036,86 +1036,86 @@ describe("Nexus project integration: linked agents", () => {
       view({
         ui: fakeUi({
           members: [
-            member({ name: "alpha", agentId: "a_alpha_1", sessionId: "s_1" }),
-            member({ name: "alpha", agentId: "a_alpha_2", sessionId: "s_2" }),
+            member({ name: "sender", agentId: "a_sender_1", sessionId: "s_1" }),
+            member({ name: "sender", agentId: "a_sender_2", sessionId: "s_2" }),
           ],
         }),
-        runtimeLinks: [agentLink("a_alpha", { metadata: { label: "alpha" } })],
+        runtimeLinks: [agentLink("a_sender", { metadata: { label: "sender" } })],
       }),
     );
-    expect(screen.queryByRole("button", { name: /ada/ })).toBeNull();
-    expect(screen.getByText("More than one agent named alpha on this Gateway")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /sender/ })).toBeNull();
+    expect(screen.getByText("More than one agent named sender on this Gateway")).toBeTruthy();
   });
 
   it("shows the same agent id linked on another Gateway as unavailable", () => {
     render(
       view({
-        ui: fakeUi({ members: [member({ name: "alpha", agentId: "a_alpha", sessionId: "s_alpha" })] }),
-        runtimeLinks: [agentLink("a_alpha", { source: OTHER_GATEWAY, metadata: { label: "alpha" } })],
+        ui: fakeUi({ members: [member({ name: "sender", agentId: "a_sender", sessionId: "s_sender" })] }),
+        runtimeLinks: [agentLink("a_sender", { source: OTHER_GATEWAY, metadata: { label: "sender" } })],
       }),
     );
-    expect(screen.queryByRole("button", { name: /ada/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /sender/ })).toBeNull();
     expect(screen.getByText("Linked on another Gateway")).toBeTruthy();
   });
 
   it("shows a null-source agent link as unresolved with no remove and no open", () => {
     render(
       view({
-        ui: fakeUi({ members: [member({ name: "alpha", agentId: "a_alpha", sessionId: "s_alpha" })] }),
-        runtimeLinks: [agentLink("a_alpha", { source: null, metadata: { label: "alpha" } })],
+        ui: fakeUi({ members: [member({ name: "sender", agentId: "a_sender", sessionId: "s_sender" })] }),
+        runtimeLinks: [agentLink("a_sender", { source: null, metadata: { label: "sender" } })],
         runtimeLinkActions: fakeActions(),
       }),
     );
     expect(screen.getByText("Unresolved source — relink required")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Actions for alpha" })).toBeNull();
-    expect(screen.queryByRole("button", { name: /^ada/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Actions for sender" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^sender/ })).toBeNull();
   });
 
   it("lists a link created outside this panel without an Unlink control", () => {
     render(
       view({
-        ui: fakeUi({ members: [member({ name: "alpha", agentId: "a_alpha", sessionId: "s_alpha" })] }),
-        runtimeLinks: [agentLink("a_alpha", { provider_id: null, integration_id: null })],
+        ui: fakeUi({ members: [member({ name: "sender", agentId: "a_sender", sessionId: "s_sender" })] }),
+        runtimeLinks: [agentLink("a_sender", { provider_id: null, integration_id: null })],
         runtimeLinkActions: fakeActions(),
       }),
     );
-    expect(screen.getByRole("button", { name: /^ada/ })).toBeTruthy();
-    // The row's hover is its details card (T-638), so the note is in its accessible name, not a title.
-    expect(screen.getByRole("button", { name: /^ada/ }).getAttribute("aria-label")).toContain("Linked outside this panel");
-    expect(screen.getByRole("button", { name: /^ada/ }).getAttribute("title")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Actions for alpha" })).toBeNull();
+    expect(screen.getByRole("button", { name: /^sender/ })).toBeTruthy();
+    // The row's hover is its details card, so the note is in its accessible name, not a title.
+    expect(screen.getByRole("button", { name: /^sender/ }).getAttribute("aria-label")).toContain("Linked outside this panel");
+    expect(screen.getByRole("button", { name: /^sender/ }).getAttribute("title")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Actions for sender" })).toBeNull();
   });
 
   it("removes its own link by id and explains a not_found refusal", async () => {
     const actions = fakeActions({ remove: refusal("not_found") });
     render(
       view({
-        ui: fakeUi({ members: [member({ name: "alpha", agentId: "a_alpha", sessionId: "s_alpha" })] }),
-        runtimeLinks: [agentLink("a_alpha")],
+        ui: fakeUi({ members: [member({ name: "sender", agentId: "a_sender", sessionId: "s_sender" })] }),
+        runtimeLinks: [agentLink("a_sender")],
         runtimeLinkActions: actions,
       }),
     );
-    openActions("alpha");
+    openActions("sender");
     fireEvent.click(screen.getByRole("menuitem", { name: "Unlink" }));
     expect(
       await screen.findByText("This link was not created here and can't be removed from this panel."),
     ).toBeTruthy();
     expect(actions.remove).toHaveBeenCalledTimes(1);
-    expect(actions.remove).toHaveBeenCalledWith({ id: "link-a_alpha" });
-    expect(screen.getByRole("button", { name: /^ada/ })).toBeTruthy();
+    expect(actions.remove).toHaveBeenCalledWith({ id: "link-a_sender" });
+    expect(screen.getByRole("button", { name: /^sender/ })).toBeTruthy();
   });
 
   it("selects an agent by its link id", () => {
     const onSelect = vi.fn();
     render(
       view({
-        ui: fakeUi({ members: [member({ name: "alpha", agentId: "a_alpha", sessionId: "s_alpha" })] }),
-        runtimeLinks: [agentLink("a_alpha")],
+        ui: fakeUi({ members: [member({ name: "sender", agentId: "a_sender", sessionId: "s_sender" })] }),
+        runtimeLinks: [agentLink("a_sender")],
         onSelect,
       }),
     );
-    fireEvent.click(screen.getByRole("button", { name: /ada/ }));
-    expect(onSelect).toHaveBeenCalledWith("link-a_alpha");
+    fireEvent.click(screen.getByRole("button", { name: /sender/ }));
+    expect(onSelect).toHaveBeenCalledWith("link-a_sender");
   });
 });
 
@@ -1132,42 +1132,42 @@ describe("Nexus project integration: compact rows", () => {
       view({
         ui: fakeUi({
           members: [
-            member({ name: "prism", agentId: "a_prism", sessionId: "s_prism", presence: "online" }),
-            member({ name: "ray", agentId: "a_ray", sessionId: "s_ray", presence: "offline" }),
+            member({ name: "inspector", agentId: "a_inspector", sessionId: "s_inspector", presence: "online" }),
+            member({ name: "relayer", agentId: "a_relayer", sessionId: "s_relayer", presence: "offline" }),
           ],
         }),
-        runtimeLinks: [agentLink("a_prism"), agentLink("a_ray")],
+        runtimeLinks: [agentLink("a_inspector"), agentLink("a_relayer")],
       }),
     );
-    const projectAgentButton = screen.getByRole("button", { name: "prism, online" });
+    const projectAgentButton = screen.getByRole("button", { name: "inspector, online" });
     expect(projectAgentButton.querySelector("svg.nx-identicon")).toBeTruthy();
     expect(projectAgentButton.querySelector(".nx-project-presence")?.getAttribute("data-state")).toBe("online");
-    // No native title: the hover is the details card (T-638), which states the presence.
+    // No native title: the hover is the details card, which states the presence.
     expect(projectAgentButton.getAttribute("title")).toBeNull();
-    expect(visibleText(projectAgentButton)).toBe("prism");
+    expect(visibleText(projectAgentButton)).toBe("inspector");
     fireEvent.pointerEnter(projectAgentButton, { pointerType: "mouse" });
     fireEvent.pointerMove(projectAgentButton, { pointerType: "mouse" });
-    const card = await screen.findByRole("region", { name: "prism details" }, { timeout: 2000 });
+    const card = await screen.findByRole("region", { name: "inspector details" }, { timeout: 2000 });
     expect(card.querySelector(".nx-adp-state")?.getAttribute("data-state")).toBe("online");
     expect(card.querySelector(".nx-adp-state")?.textContent).toBe("Idle");
-    const ray = screen.getByRole("button", { name: "ray, offline" });
-    expect(ray.querySelector(".nx-project-presence")?.getAttribute("data-state")).toBe("offline");
-    expect(visibleText(ray)).toBe("ray");
+    const relayer = screen.getByRole("button", { name: "relayer, offline" });
+    expect(relayer.querySelector(".nx-project-presence")?.getAttribute("data-state")).toBe("offline");
+    expect(visibleText(relayer)).toBe("relayer");
   });
 
   it("puts actions in an icon menu and unavailable link reasons on the row hover", () => {
     render(
       view({
-        ui: fakeUi({ members: [member({ name: "alpha", agentId: "a_alpha", sessionId: "s_alpha" })] }),
+        ui: fakeUi({ members: [member({ name: "sender", agentId: "a_sender", sessionId: "s_sender" })] }),
         runtimeLinks: [
-          agentLink("a_alpha"),
+          agentLink("a_sender"),
           agentLink("a_gone", { metadata: { label: "gone" } }),
           agentLink("a_ext", { provider_id: null, integration_id: null, metadata: { label: "ext" } }),
         ],
         runtimeLinkActions: fakeActions(),
       }),
     );
-    const menu = screen.getByRole("button", { name: "Actions for alpha" });
+    const menu = screen.getByRole("button", { name: "Actions for sender" });
     expect(visibleText(menu)).toBe("");
     expect(menu.querySelector("svg")).toBeTruthy();
     const gone = screen.getByText("gone").closest(".nx-project-link-main")!;
@@ -1202,9 +1202,9 @@ describe("project agent launch", () => {
   function setup() {
     const store = mutableUi({
       threads: [{ name: "testing", threadId: "th_1", members: [], lastAt: 10 }],
-      members: [member({ name: "Bravo", agentId: "a_bravo", sessionId: "s_bravo" })],
+      members: [member({ name: "Implementer", agentId: "a_implementer", sessionId: "s_implementer" })],
     });
-    const invoke = vi.fn().mockResolvedValue({ name: "Alpha", sessionId: "s_alpha" });
+    const invoke = vi.fn().mockResolvedValue({ name: "Sender", sessionId: "s_sender" });
     const addThreadMember = vi.fn().mockResolvedValue(undefined);
     const actions = fakeActions();
     const ui = { ...store.ui, ctx: { backend: { invoke } }, addThreadMember };
@@ -1216,7 +1216,7 @@ describe("project agent launch", () => {
   const confirm = () => fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Launch agent" }));
 
   it("keeps thread launch dialog-only until dismissed and leaves Jobs on its own route", async () => {
-    const store = mutableUi({ members: [member({ name: "Bravo", agentId: "a_bravo", sessionId: "s_bravo" })] });
+    const store = mutableUi({ members: [member({ name: "Implementer", agentId: "a_implementer", sessionId: "s_implementer" })] });
     const onConsumed = vi.fn();
     const invoke = vi.fn();
     const ui = { ...store.ui, ctx: { backend: { invoke } } };
@@ -1238,10 +1238,10 @@ describe("project agent launch", () => {
     const { store, invoke, actions, addThreadMember } = setup();
     addThreadMember.mockRejectedValueOnce(new Error("not available"));
     invoke.mockImplementationOnce(async () => {
-      store.setMembers([member({ name: "Alpha", sessionId: "s_alpha", agentId: "a_alpha" })]);
-      return { name: "Alpha", sessionId: "s_alpha" };
+      store.setMembers([member({ name: "Sender", sessionId: "s_sender", agentId: "a_sender" })]);
+      return { name: "Sender", sessionId: "s_sender" };
     });
-    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Alpha" } });
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Sender" } });
     expect(screen.getByDisplayValue("Review TH-4.")).toBeTruthy();
     fireEvent.click(screen.getByRole("checkbox", { name: /testing/ }));
     review();
@@ -1250,21 +1250,21 @@ describe("project agent launch", () => {
     confirm();
     const retry = await screen.findByRole("button", { name: /Retry.*testing/ });
     expect(invoke).toHaveBeenCalledWith("agent_launch", expect.objectContaining({
-      name: "Alpha", project: "Atlas", cwd: "/workspace/server", initialPrompt: expect.stringContaining("Review TH-4."),
+      name: "Sender", project: "Atlas", cwd: "/workspace/server", initialPrompt: expect.stringContaining("Review TH-4."),
     }));
-    expect(actions.add).toHaveBeenCalledWith(expect.objectContaining({ targetId: "a_alpha", source: GATEWAY }));
+    expect(actions.add).toHaveBeenCalledWith(expect.objectContaining({ targetId: "a_sender", source: GATEWAY }));
     fireEvent.click(retry);
     await waitFor(() => expect(addThreadMember).toHaveBeenCalledTimes(2));
-    expect(addThreadMember).toHaveBeenCalledWith("testing", "Alpha", { gatewayUrl: GATEWAY, sourceEpoch: 0, threadId: "th_1" });
+    expect(addThreadMember).toHaveBeenCalledWith("testing", "Sender", { gatewayUrl: GATEWAY, sourceEpoch: 0, threadId: "th_1" });
     expect(invoke).toHaveBeenCalledTimes(1);
     expect(actions.add).toHaveBeenCalledTimes(1);
   });
 
   it("blocks a duplicate name and refuses a gateway change between review and confirm", () => {
     const { store, invoke } = setup();
-    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "bravo" } });
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "implementer" } });
     expect(screen.getByRole<HTMLButtonElement>("button", { name: "Review launch" }).disabled).toBe(true);
-    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Alpha" } });
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Sender" } });
     review();
     store.setGatewayQuietly(OTHER_GATEWAY);
     confirm();
@@ -1275,11 +1275,11 @@ describe("project agent launch", () => {
   it("checks an interrupted launch without replaying it or linking a namesake", async () => {
     const { invoke, store, actions } = setup();
     invoke.mockRejectedValueOnce(new Error("lost connection"));
-    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Alpha" } });
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Sender" } });
     review();
     confirm();
     const check = await screen.findByRole("button", { name: "Check runtime" });
-    act(() => store.setMembers([member({ name: "Alpha", sessionId: "other", agentId: "a_other" })]));
+    act(() => store.setMembers([member({ name: "Sender", sessionId: "other", agentId: "a_other" })]));
     fireEvent.click(check);
     await screen.findByText(/Verify its session/);
     expect(invoke).toHaveBeenCalledOnce();
@@ -1289,24 +1289,24 @@ describe("project agent launch", () => {
   it("waits for the receipt session and only links that session on refresh", async () => {
     const { invoke, store, actions } = setup();
     invoke.mockImplementationOnce(async () => {
-      store.setMembers([member({ name: "Alpha", sessionId: "other", agentId: "a_other" })]);
-      return { name: "Alpha", sessionId: "s_alpha" };
+      store.setMembers([member({ name: "Sender", sessionId: "other", agentId: "a_other" })]);
+      return { name: "Sender", sessionId: "s_sender" };
     });
-    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Alpha" } });
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Sender" } });
     review();
     confirm();
     const check = await screen.findByRole("button", { name: "Check runtime" });
     expect(actions.add).not.toHaveBeenCalled();
-    act(() => store.setMembers([member({ name: "Alpha", sessionId: "s_alpha", agentId: "a_alpha" })]));
+    act(() => store.setMembers([member({ name: "Sender", sessionId: "s_sender", agentId: "a_sender" })]));
     fireEvent.click(check);
     await screen.findByText(/Project link · Linked/);
-    expect(actions.add).toHaveBeenCalledWith(expect.objectContaining({ targetId: "a_alpha" }));
+    expect(actions.add).toHaveBeenCalledWith(expect.objectContaining({ targetId: "a_sender" }));
     expect(invoke).toHaveBeenCalledOnce();
   });
 
   it("can skip the project link and join nothing", async () => {
     const { invoke, actions, addThreadMember } = setup();
-    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Alpha" } });
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Sender" } });
     fireEvent.click(screen.getByRole("checkbox", { name: /Link to Atlas/ }));
     review();
     confirm();
@@ -1320,13 +1320,13 @@ describe("project agent launch", () => {
     const { host, props, store, invoke, actions } = setup();
     let finish!: (value: unknown) => void;
     invoke.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
-    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Alpha" } });
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Sender" } });
     review();
     confirm();
     host.rerender(view({ ...props, projectId: "another", agentLaunch: { projectName: "New", folders: [] } }));
     await act(async () => {
-      store.setMembers([member({ name: "Alpha", sessionId: "s_alpha", agentId: "a_alpha" })]);
-      finish({ name: "Alpha", sessionId: "s_alpha" });
+      store.setMembers([member({ name: "Sender", sessionId: "s_sender", agentId: "a_sender" })]);
+      finish({ name: "Sender", sessionId: "s_sender" });
     });
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(actions.add).not.toHaveBeenCalled();
@@ -1370,35 +1370,35 @@ describe("Nexus project integration: open", () => {
   // agent's chat as its own right-panel tab, bound to the exact identity.
   it("opens an agent link as a side chat bound to the captured current session and Gateway", () => {
     const harness = mutableUi({
-      members: [member({ name: "alpha", agentId: "a_alpha", sessionId: "s_alpha_1" })],
+      members: [member({ name: "sender", agentId: "a_sender", sessionId: "s_sender_1" })],
     });
     const binding = createProjectNexusIntegrationBinding(harness.ui);
-    harness.setMembers([member({ name: "alpha-renamed", agentId: "a_alpha", sessionId: "s_alpha_2" })]);
+    harness.setMembers([member({ name: "sender-renamed", agentId: "a_sender", sessionId: "s_sender_2" })]);
 
     expect(
       binding.open({
         projectId: "project-7",
-        selectedId: "link-a_alpha",
-        runtimeLinks: [agentLink("a_alpha")],
+        selectedId: "link-a_sender",
+        runtimeLinks: [agentLink("a_sender")],
       }),
     ).toEqual({
       extensionId: "lens.nexus",
       surfaceId: "nexus-conversation",
       params: {
         mode: "session",
-        target: "alpha-renamed",
-        agentId: "a_alpha",
-        sessionId: "s_alpha_2",
+        target: "sender-renamed",
+        agentId: "a_sender",
+        sessionId: "s_sender_2",
         gatewayUrl: GATEWAY,
         projectId: "project-7",
       },
-      title: "alpha-renamed",
+      title: "sender-renamed",
       chatBinding: {
         resolverId: "lens.nexus.conversation",
-        target: { mode: "session", gatewayUrl: GATEWAY, agentId: "a_alpha", sessionId: "s_alpha_2" },
+        target: { mode: "session", gatewayUrl: GATEWAY, agentId: "a_sender", sessionId: "s_sender_2" },
         bindingRef: {
-          subject: { kind: "lens.plugins.nexus.agent", id: "a_alpha", label: "alpha-renamed" },
-          title: "alpha-renamed",
+          subject: { kind: "lens.plugins.nexus.agent", id: "a_sender", label: "sender-renamed" },
+          title: "sender-renamed",
         },
       },
     });
@@ -1406,10 +1406,10 @@ describe("Nexus project integration: open", () => {
 
   it("opens a link made outside this panel the same way, by its exact agent", () => {
     const binding = createProjectNexusIntegrationBinding(
-      fakeUi({ members: [member({ name: "alpha", agentId: "a_alpha", sessionId: "s_alpha" })] }),
+      fakeUi({ members: [member({ name: "sender", agentId: "a_sender", sessionId: "s_sender" })] }),
     );
-    const external = agentLink("a_alpha", { provider_id: null, integration_id: null });
-    const own = agentLink("a_alpha");
+    const external = agentLink("a_sender", { provider_id: null, integration_id: null });
+    const own = agentLink("a_sender");
     const open = (link: typeof own) =>
       binding.open({ projectId: "project-7", selectedId: link.id, runtimeLinks: [link] });
     expect(open(external)).toEqual(open(own));
@@ -1417,46 +1417,46 @@ describe("Nexus project integration: open", () => {
   });
 
   it.each<[string, Parameters<ReturnType<typeof createProjectNexusIntegrationBinding>["open"]>[0], Partial<NexusSnapshot>?]>([
-    ["no selection", { projectId: "project-7", selectedId: null, runtimeLinks: [agentLink("a_alpha")] }],
-    ["an unknown link id", { projectId: "project-7", selectedId: "link-missing", runtimeLinks: [agentLink("a_alpha")] }],
-    ["no runtime links in the input", { projectId: "project-7", selectedId: "link-a_alpha" }],
+    ["no selection", { projectId: "project-7", selectedId: null, runtimeLinks: [agentLink("a_sender")] }],
+    ["an unknown link id", { projectId: "project-7", selectedId: "link-missing", runtimeLinks: [agentLink("a_sender")] }],
+    ["no runtime links in the input", { projectId: "project-7", selectedId: "link-a_sender" }],
     [
       "a link of another project",
-      { projectId: "project-7", selectedId: "link-a_alpha", runtimeLinks: [agentLink("a_alpha", { project_id: "project-8" })] },
+      { projectId: "project-7", selectedId: "link-a_sender", runtimeLinks: [agentLink("a_sender", { project_id: "project-8" })] },
     ],
     [
       "a source mismatch",
-      { projectId: "project-7", selectedId: "link-a_alpha", runtimeLinks: [agentLink("a_alpha", { source: OTHER_GATEWAY })] },
+      { projectId: "project-7", selectedId: "link-a_sender", runtimeLinks: [agentLink("a_sender", { source: OTHER_GATEWAY })] },
     ],
-    ["a null source", { projectId: "project-7", selectedId: "link-a_alpha", runtimeLinks: [agentLink("a_alpha", { source: null })] }],
+    ["a null source", { projectId: "project-7", selectedId: "link-a_sender", runtimeLinks: [agentLink("a_sender", { source: null })] }],
     [
       "a missing member",
-      { projectId: "project-7", selectedId: "link-a_alpha", runtimeLinks: [agentLink("a_alpha")] },
-      { members: [member({ name: "alpha", agentId: "a_other", sessionId: "s_other" })] },
+      { projectId: "project-7", selectedId: "link-a_sender", runtimeLinks: [agentLink("a_sender")] },
+      { members: [member({ name: "sender", agentId: "a_other", sessionId: "s_other" })] },
     ],
     [
       "an ambiguous member",
-      { projectId: "project-7", selectedId: "link-a_alpha", runtimeLinks: [agentLink("a_alpha")] },
+      { projectId: "project-7", selectedId: "link-a_sender", runtimeLinks: [agentLink("a_sender")] },
       {
         members: [
-          member({ name: "alpha", agentId: "a_alpha", sessionId: "s1" }),
-          member({ name: "alpha", agentId: "a_alpha", sessionId: "s2" }),
+          member({ name: "sender", agentId: "a_sender", sessionId: "s1" }),
+          member({ name: "sender", agentId: "a_sender", sessionId: "s2" }),
         ],
       },
     ],
     [
       "a disconnected Gateway",
-      { projectId: "project-7", selectedId: "link-a_alpha", runtimeLinks: [agentLink("a_alpha")] },
+      { projectId: "project-7", selectedId: "link-a_sender", runtimeLinks: [agentLink("a_sender")] },
       { status: { configured: true, connected: false, gatewayUrl: GATEWAY } },
     ],
     [
       "a link kind this integration does not own",
-      { projectId: "project-7", selectedId: "link-a_alpha", runtimeLinks: [agentLink("a_alpha", { kind: "session" })] },
+      { projectId: "project-7", selectedId: "link-a_sender", runtimeLinks: [agentLink("a_sender", { kind: "session" })] },
     ],
   ])("opens no conversation for %s", (_label, input, overrides) => {
     const binding = createProjectNexusIntegrationBinding(
       fakeUi({
-        members: [member({ name: "alpha", agentId: "a_alpha", sessionId: "s_alpha" })],
+        members: [member({ name: "sender", agentId: "a_sender", sessionId: "s_sender" })],
         ...overrides,
       }),
     );
@@ -1517,16 +1517,16 @@ describe("Nexus project integration: fleet source", () => {
     const binding = createProjectNexusIntegrationBinding(
       fakeUi({
         members: [
-          member({ name: "alpha-renamed", agentId: "a_alpha", sessionId: "s1", presence: "busy", currentWork: "reviewing" }),
+          member({ name: "sender-renamed", agentId: "a_sender", sessionId: "s1", presence: "busy", currentWork: "reviewing" }),
           member({ name: "bo", agentId: "a_bo", sessionId: "s2", presence: "offline" }),
           member({ name: "cy", agentId: "a_cy", sessionId: "s3", presence: "stale" }),
-          member({ name: "alpha", agentId: "a_imposter", sessionId: "s4" }),
+          member({ name: "sender", agentId: "a_imposter", sessionId: "s4" }),
         ],
       }),
     );
     expect(
       binding.fleet!.getSnapshot([
-        agentLink("a_alpha", { metadata: { label: "alpha" } }),
+        agentLink("a_sender", { metadata: { label: "sender" } }),
         agentLink("a_bo"),
         agentLink("a_cy"),
         agentLink("a_gone", { metadata: { label: "gone" } }),
@@ -1536,7 +1536,7 @@ describe("Nexus project integration: fleet source", () => {
       ]),
     ).toEqual([
       // Amendment 1: the mark carries harness + state; the detail is its fallback.
-      { linkId: "link-a_alpha", label: "alpha-renamed", state: "online", activity: "working", currentWork: "reviewing", detail: "codex", detailMark: { id: "codex", label: "Codex, online", tooltip: "Online", emphasis: "normal" }, agentId: "a_alpha", sessionId: "s1" },
+      { linkId: "link-a_sender", label: "sender-renamed", state: "online", activity: "working", currentWork: "reviewing", detail: "codex", detailMark: { id: "codex", label: "Codex, online", tooltip: "Online", emphasis: "normal" }, agentId: "a_sender", sessionId: "s1" },
       { linkId: "link-a_bo", label: "bo", state: "offline", detail: "codex", detailMark: { id: "codex", label: "Codex, offline", tooltip: "Offline", emphasis: "muted" } },
       { linkId: "link-a_cy", label: "cy", state: "unavailable", detail: "codex", detailMark: { id: "codex", label: "Codex, status unknown", tooltip: "Status unknown", emphasis: "muted" } },
       { linkId: "link-a_gone", label: "gone", state: "unavailable" },
@@ -1587,21 +1587,21 @@ describe("Nexus project integration: fleet source", () => {
   it("gives no mark from a roster that was not read from the link's source", () => {
     const binding = createProjectNexusIntegrationBinding(
       fakeUi({
-        members: [member({ name: "alpha", agentId: "a_alpha", sessionId: "s1" })],
+        members: [member({ name: "sender", agentId: "a_sender", sessionId: "s1" })],
         errors: { members: "roster unavailable" },
       }),
     );
-    const [row] = binding.fleet!.getSnapshot([agentLink("a_alpha")])!;
+    const [row] = binding.fleet!.getSnapshot([agentLink("a_sender")])!;
     expect(row).not.toHaveProperty("detailMark");
     expect(row?.detail).toBe("codex");
   });
 
   it("withholds activity and work text from a roster whose refresh failed", () => {
     const binding = createProjectNexusIntegrationBinding(fakeUi({
-      members: [member({ name: "alpha", agentId: "a_alpha", sessionId: "s1", presence: "busy", currentWork: "old turn" })],
+      members: [member({ name: "sender", agentId: "a_sender", sessionId: "s1", presence: "busy", currentWork: "old turn" })],
       errors: { members: "roster unavailable" },
     }));
-    const [row] = binding.fleet!.getSnapshot([agentLink("a_alpha")])!;
+    const [row] = binding.fleet!.getSnapshot([agentLink("a_sender")])!;
     expect(row).not.toHaveProperty("currentWork");
     expect(row).not.toHaveProperty("activity");
   });
@@ -1610,18 +1610,18 @@ describe("Nexus project integration: fleet source", () => {
     const binding = createProjectNexusIntegrationBinding(
       fakeUi({
         status: { configured: true, connected: false, gatewayUrl: GATEWAY },
-        members: [member({ name: "alpha", agentId: "a_alpha", sessionId: "s1", presence: "offline" })],
+        members: [member({ name: "sender", agentId: "a_sender", sessionId: "s1", presence: "offline" })],
       }),
     );
-    expect(binding.fleet!.getSnapshot([agentLink("a_alpha", { metadata: { label: "alpha" } })])).toEqual([
-      { linkId: "link-a_alpha", label: "alpha", state: "unavailable" },
+    expect(binding.fleet!.getSnapshot([agentLink("a_sender", { metadata: { label: "sender" } })])).toEqual([
+      { linkId: "link-a_sender", label: "sender", state: "unavailable" },
     ]);
   });
 
   it("reuses the store's own subscription and refresh, with no poller of its own", async () => {
     const refresh = vi.fn(async () => undefined);
     const subscribe = vi.fn(() => () => undefined);
-    const ui = fakeUi({ members: [member({ name: "alpha", agentId: "a_alpha", sessionId: "s1" })] });
+    const ui = fakeUi({ members: [member({ name: "sender", agentId: "a_sender", sessionId: "s1" })] });
     const binding = createProjectNexusIntegrationBinding({
       ...ui,
       store: { ...ui.store, refresh, subscribe },
@@ -1629,19 +1629,19 @@ describe("Nexus project integration: fleet source", () => {
     const listener = () => undefined;
     binding.fleet!.subscribe(listener);
     expect(subscribe).toHaveBeenCalledWith(listener);
-    await expect(binding.fleet!.refresh([agentLink("a_alpha")])).resolves.toEqual([
-      { linkId: "link-a_alpha", label: "alpha", state: "online", detail: "codex", detailMark: { id: "codex", label: "Codex, online", tooltip: "Online", emphasis: "normal" }, agentId: "a_alpha", sessionId: "s1" },
+    await expect(binding.fleet!.refresh([agentLink("a_sender")])).resolves.toEqual([
+      { linkId: "link-a_sender", label: "sender", state: "online", detail: "codex", detailMark: { id: "codex", label: "Codex, online", tooltip: "Online", emphasis: "normal" }, agentId: "a_sender", sessionId: "s1" },
     ]);
     expect(refresh).toHaveBeenCalledTimes(1);
   });
 
   it("reports an exactly resolved agent's current-session working directory, on demand (C35)", async () => {
     const invoke = vi.fn(async (_command: string, args?: Record<string, unknown>) => {
-      if (args?.agentId === "a_alpha") {
+      if (args?.agentId === "a_sender") {
         return {
           runtimes: [
-            { agentId: "a_alpha", runtimeId: "s0", active: false, presence: "offline", harness: "codex", cwd: "/old" },
-            { agentId: "a_alpha", runtimeId: "s1", active: true, presence: "online", harness: "codex", cwd: "/work/lens-alpha" },
+            { agentId: "a_sender", runtimeId: "s0", active: false, presence: "offline", harness: "codex", cwd: "/old" },
+            { agentId: "a_sender", runtimeId: "s1", active: true, presence: "online", harness: "codex", cwd: "/work/lens-sender" },
             { agentId: "a_other", runtimeId: "s9", presence: "online", harness: "codex", cwd: "/elsewhere" },
           ],
         };
@@ -1653,7 +1653,7 @@ describe("Nexus project integration: fleet source", () => {
     });
     const ui = fakeUi({
       members: [
-        member({ name: "alpha", agentId: "a_alpha", sessionId: "s1" }),
+        member({ name: "sender", agentId: "a_sender", sessionId: "s1" }),
         member({ name: "bo", agentId: "a_bo", sessionId: "s2" }),
         member({ name: "cy", agentId: "a_cy", sessionId: "s3" }),
       ],
@@ -1661,39 +1661,39 @@ describe("Nexus project integration: fleet source", () => {
     const binding = createProjectNexusIntegrationBinding({ ...ui, ctx: { backend: { invoke: invoke as unknown as Invoke } } });
     await expect(
       binding.fleet!.workdirs!([
-        agentLink("a_alpha"),
+        agentLink("a_sender"),
         agentLink("a_bo"),
         agentLink("a_cy"),
         agentLink("a_gone"),
         agentLink("a_elsewhere", { source: OTHER_GATEWAY }),
         runtimeLink("nexus-thread", "thread-one"),
       ]),
-    ).resolves.toEqual([{ linkId: "link-a_alpha", path: "/work/lens-alpha" }]);
+    ).resolves.toEqual([{ linkId: "link-a_sender", path: "/work/lens-sender" }]);
     // Only exactly resolved agents are read, through the existing command.
     expect(invoke.mock.calls).toEqual([
-      ["agent_runtimes", { agentId: "a_alpha" }],
+      ["agent_runtimes", { agentId: "a_sender" }],
       ["agent_runtimes", { agentId: "a_bo" }],
       ["agent_runtimes", { agentId: "a_cy" }],
     ]);
   });
 
   it("reads no working directories without the backend door, and drops rows read across a Gateway change", async () => {
-    const agentOption = member({ name: "alpha", agentId: "a_alpha", sessionId: "s1" });
+    const agentMember = member({ name: "sender", agentId: "a_sender", sessionId: "s1" });
     await expect(
-      createProjectNexusIntegrationBinding(fakeUi({ members: [agentOption] })).fleet!.workdirs!([agentLink("a_alpha")]),
+      createProjectNexusIntegrationBinding(fakeUi({ members: [agentMember] })).fleet!.workdirs!([agentLink("a_sender")]),
     ).resolves.toBeNull();
 
-    let snapshot = snapshotWith({ members: [agentOption] });
+    let snapshot = snapshotWith({ members: [agentMember] });
     const invoke = vi.fn(async () => {
       snapshot = { ...snapshot, status: { ...snapshot.status!, gatewayUrl: OTHER_GATEWAY } };
-      return { runtimes: [{ agentId: "a_alpha", runtimeId: "s1", active: true, presence: "online", harness: "codex", cwd: "/work" }] };
+      return { runtimes: [{ agentId: "a_sender", runtimeId: "s1", active: true, presence: "online", harness: "codex", cwd: "/work" }] };
     });
     const binding = createProjectNexusIntegrationBinding({
       ...fakeUi(),
       store: { getSnapshot: () => snapshot, subscribe: () => () => undefined, refresh: async () => undefined },
       ctx: { backend: { invoke: invoke as unknown as Invoke } },
     });
-    await expect(binding.fleet!.workdirs!([agentLink("a_alpha")])).resolves.toEqual([]);
+    await expect(binding.fleet!.workdirs!([agentLink("a_sender")])).resolves.toEqual([]);
   });
 
   it("projects compacting state only for active online lanes and notifies fleet subscribers on stream updates", async () => {
@@ -1701,13 +1701,13 @@ describe("Nexus project integration: fleet source", () => {
     const stream = new NexusSessionStreamStore();
     const ui = fakeUi({
       members: [
-        member({ name: "alpha", agentId: "a_alpha", sessionId: "s1", presence: "busy" }),
+        member({ name: "sender", agentId: "a_sender", sessionId: "s1", presence: "busy" }),
         member({ name: "bo", agentId: "a_bo", sessionId: "s2", presence: "offline" }),
       ],
     });
     const laneKey = (name: string, authority?: { agentId: string; sessionId: string; gatewayUrl?: string }) =>
       authority ? `${authority.gatewayUrl ?? GATEWAY}::${authority.agentId}::${authority.sessionId}` : name;
-    const agentLane = laneKey("alpha", { gatewayUrl: GATEWAY, agentId: "a_alpha", sessionId: "s1" });
+    const agentLane = laneKey("sender", { gatewayUrl: GATEWAY, agentId: "a_sender", sessionId: "s1" });
     const boLane = laneKey("bo", { gatewayUrl: GATEWAY, agentId: "a_bo", sessionId: "s2" });
     stream.bindRuntimeSession(agentLane, "s1");
     stream.bindRuntimeSession(boLane, "s2");
@@ -1721,7 +1721,7 @@ describe("Nexus project integration: fleet source", () => {
     const unsubscribe = binding.fleet!.subscribe(listener);
 
     // Idle/non-compacting rows omit compacting property completely.
-    const initialRows = binding.fleet!.getSnapshot([agentLink("a_alpha"), agentLink("a_bo")])!;
+    const initialRows = binding.fleet!.getSnapshot([agentLink("a_sender"), agentLink("a_bo")])!;
     expect("compacting" in initialRows[0]!).toBe(false);
     expect("compacting" in initialRows[1]!).toBe(false);
 
@@ -1752,7 +1752,7 @@ describe("Nexus project integration: fleet source", () => {
     });
 
     expect(listener).toHaveBeenCalled();
-    const activeRows = binding.fleet!.getSnapshot([agentLink("a_alpha"), agentLink("a_bo")])!;
+    const activeRows = binding.fleet!.getSnapshot([agentLink("a_sender"), agentLink("a_bo")])!;
     expect(activeRows[0]?.compacting).toEqual({ trigger: "auto", waitingCount: 1 });
     expect("compacting" in activeRows[1]!).toBe(false);
 
@@ -1762,10 +1762,10 @@ describe("Nexus project integration: fleet source", () => {
   it("vetoes fleet and linked-row compacting when exact runtime is stopped despite online roster, and recovers on fresh live evidence", async () => {
     const { NexusSessionStreamStore } = await import("./sessionStreamStore");
     const stream = new NexusSessionStreamStore();
-    const agentOption = member({ name: "alpha", agentId: "a_alpha", sessionId: "s1", presence: "online" });
+    const agentMember = member({ name: "sender", agentId: "a_sender", sessionId: "s1", presence: "online" });
     const laneKey = (name: string, authority?: { agentId: string; sessionId: string; gatewayUrl?: string }) =>
       authority ? `${authority.gatewayUrl ?? GATEWAY}::${authority.agentId}::${authority.sessionId}` : name;
-    const agentLane = laneKey("alpha", { gatewayUrl: GATEWAY, agentId: "a_alpha", sessionId: "s1" });
+    const agentLane = laneKey("sender", { gatewayUrl: GATEWAY, agentId: "a_sender", sessionId: "s1" });
     stream.bindRuntimeSession(agentLane, "s1");
     stream.apply({
       session: agentLane,
@@ -1786,10 +1786,10 @@ describe("Nexus project integration: fleet source", () => {
     });
 
     let currentSnapshot = snapshotWith({
-      members: [agentOption],
+      members: [agentMember],
       runtimes: [
         {
-          agentId: "a_alpha",
+          agentId: "a_sender",
           runtimeId: "s1",
           active: false,
           presence: "offline",
@@ -1826,10 +1826,10 @@ describe("Nexus project integration: fleet source", () => {
 
     const binding = createProjectNexusIntegrationBinding(ui);
     // Exact stopped runtime vetoes fleet compacting even while roster member is still online.
-    const vetoedRows = binding.fleet!.getSnapshot([agentLink("a_alpha")])!;
+    const vetoedRows = binding.fleet!.getSnapshot([agentLink("a_sender")])!;
     expect("compacting" in vetoedRows[0]!).toBe(false);
 
-    render(view({ ui, runtimeLinks: [agentLink("a_alpha")] }));
+    render(view({ ui, runtimeLinks: [agentLink("a_sender")] }));
     expect(screen.queryByTestId("projects-fleet-compacting")).toBeNull();
 
     // Clearing stale start + restoring live active runtime does not revive old episode;
@@ -1838,10 +1838,10 @@ describe("Nexus project integration: fleet source", () => {
       stream.clearCompaction(agentLane);
       commitSnapshot(
         snapshotWith({
-          members: [agentOption],
+          members: [agentMember],
           runtimes: [
             {
-              agentId: "a_alpha",
+              agentId: "a_sender",
               runtimeId: "s1",
               active: true,
               presence: "online",
@@ -1851,7 +1851,7 @@ describe("Nexus project integration: fleet source", () => {
         }),
       );
     });
-    expect("compacting" in binding.fleet!.getSnapshot([agentLink("a_alpha")])![0]!).toBe(false);
+    expect("compacting" in binding.fleet!.getSnapshot([agentLink("a_sender")])![0]!).toBe(false);
     expect(screen.queryByTestId("projects-fleet-compacting")).toBeNull();
 
     act(() => {
@@ -1863,7 +1863,7 @@ describe("Nexus project integration: fleet source", () => {
         compaction: { operationId: "cmp-fleet-recover", phase: "started", source: "codex", trigger: "manual" },
       });
     });
-    expect(binding.fleet!.getSnapshot([agentLink("a_alpha")])![0]?.compacting).toEqual({
+    expect(binding.fleet!.getSnapshot([agentLink("a_sender")])![0]?.compacting).toEqual({
       trigger: "manual",
       waitingCount: 1,
     });
@@ -1871,16 +1871,16 @@ describe("Nexus project integration: fleet source", () => {
   });
 
   it("propagates jobRole onto fleet rows, omits role pills on project rail rows, and assigns via kebab menu", async () => {
-    const agentOption = member({
-      agentId: "a_alpha",
-      name: "alpha",
+    const agentMember = member({
+      agentId: "a_sender",
+      name: "sender",
       sessionId: "s1",
       presence: "online",
       jobRole: "builder-backend",
     });
     const setAgentJobRole = vi.fn().mockResolvedValue(undefined);
     const ui: ProjectNexusUi = {
-      ...fakeUi({ members: [agentOption], sourceEpoch: 1, rosterEpoch: 1 }),
+      ...fakeUi({ members: [agentMember], sourceEpoch: 1, rosterEpoch: 1 }),
       renameAgent: vi.fn(),
       killAgent: vi.fn(),
       deleteAgent: vi.fn(),
@@ -1888,26 +1888,26 @@ describe("Nexus project integration: fleet source", () => {
     };
 
     const binding = createProjectNexusIntegrationBinding(ui);
-    const fleetRows = binding.fleet!.getSnapshot([agentLink("a_alpha")]);
+    const fleetRows = binding.fleet!.getSnapshot([agentLink("a_sender")]);
     expect(fleetRows?.[0]?.jobRole).toBe("builder-backend");
 
     render(
       <ProjectNexusIntegrationView
         mode="summary"
         projectId="project-7"
-        runtimeLinks={[agentLink("a_alpha")]}
+        runtimeLinks={[agentLink("a_sender")]}
         selectedId={null}
         onSelect={vi.fn()}
         ui={ui}
       />,
     );
 
-    const row = screen.getByRole("button", { name: /^ada,/i });
+    const row = screen.getByRole("button", { name: /^sender,/i });
     expect(row.textContent).not.toContain("Builder backend");
     expect(row.getAttribute("aria-label")).toContain("Builder backend");
 
     // Kebab menu exposes Job role submenu.
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Actions for alpha" }), {
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Actions for sender" }), {
       button: 0,
       ctrlKey: false,
       pointerType: "mouse",
@@ -1918,34 +1918,34 @@ describe("Nexus project integration: fleet source", () => {
     fireEvent.click(await screen.findByRole("menuitem", { name: "Reviewer" }));
 
     await vi.waitFor(() => {
-      expect(setAgentJobRole).toHaveBeenCalledWith("a_alpha", "reviewer", GATEWAY);
+      expect(setAgentJobRole).toHaveBeenCalledWith("a_sender", "reviewer", GATEWAY);
     });
   });
 
   it("reports activity='waiting' on fleet rows from live lane attention and notifies fleet subscribers (C-014)", () => {
-    const agentOption = member({
-      agentId: "a_alpha",
-      name: "alpha",
+    const agentMember = member({
+      agentId: "a_sender",
+      name: "sender",
       sessionId: "s1",
       presence: "busy",
     });
-    const ui = fakeUi({ members: [agentOption], sourceEpoch: 1, rosterEpoch: 1 });
+    const ui = fakeUi({ members: [agentMember], sourceEpoch: 1, rosterEpoch: 1 });
     const binding = createProjectNexusIntegrationBinding(ui);
-    const links = [agentLink("a_alpha")];
+    const links = [agentLink("a_sender")];
     const listener = vi.fn();
     const unsub = binding.fleet!.subscribe(listener);
 
     try {
       expect(binding.fleet!.getSnapshot(links)?.[0]?.activity).toBe("working");
 
-      const settle = reportLaneAttention(agentAttentionEndpoint(GATEWAY, agentOption)!, "waiting", 1);
+      const settle = reportLaneAttention(agentAttentionEndpoint(GATEWAY, agentMember)!, "waiting", 1);
       try {
         expect(listener).toHaveBeenCalledTimes(1);
         expect(binding.fleet!.getSnapshot(links)?.[0]?.activity).toBe("waiting");
 
         // Failed roster refresh must not report live waiting activity.
         const staleBinding = createProjectNexusIntegrationBinding(
-          fakeUi({ members: [agentOption], errors: { members: "roster unavailable" } }),
+          fakeUi({ members: [agentMember], errors: { members: "roster unavailable" } }),
         );
         expect(staleBinding.fleet!.getSnapshot(links)?.[0]?.activity).toBeUndefined();
       } finally {
@@ -1960,7 +1960,7 @@ describe("Nexus project integration: fleet source", () => {
   });
 
   it("drops operator identity to null during authority switch A->B while B is held, on noteAuthorityChange, and on holdOffline, and never falls back to identityName", async () => {
-    let operatorName = "Alice";
+    let operatorName = "Approver";
     let operatorProject: string | null = "proj-a";
     let gatewayUrl = GATEWAY;
     let writeAuthenticated = true;
@@ -2006,11 +2006,11 @@ describe("Nexus project integration: fleet source", () => {
     const unsub = binding.operator!.subscribe(listener);
 
     try {
-      expect(binding.operator!.getSnapshot()).toEqual({ name: "Alice", source: GATEWAY });
+      expect(binding.operator!.getSnapshot()).toEqual({ name: "Approver", source: GATEWAY });
 
       // Switch authority A -> B while B's roster fetch is held:
       // announceAuthority advances sourceEpoch and clears rosterEpoch while A's status remains in snapshot.
-      operatorName = "Owner";
+      operatorName = "Principal";
       operatorProject = "proj-b";
       gatewayUrl = OTHER_GATEWAY;
       holdMembers = true;
@@ -2018,12 +2018,12 @@ describe("Nexus project integration: fleet source", () => {
       await vi.waitFor(() => {
         expect(store.replacingPublishedAuthority).toBe(true);
       });
-      expect(store.getSnapshot().status?.localOperatorName).toBe("Alice");
+      expect(store.getSnapshot().status?.localOperatorName).toBe("Approver");
       expect(binding.operator!.getSnapshot()).toBeNull();
 
       pendingMembers.release?.();
       await switching;
-      expect(binding.operator!.getSnapshot()).toEqual({ name: "Owner", source: OTHER_GATEWAY });
+      expect(binding.operator!.getSnapshot()).toEqual({ name: "Principal", source: OTHER_GATEWAY });
 
       // noteAuthorityChange immediately drops operator to null while next read is pending
       holdMembers = true;
@@ -2036,7 +2036,7 @@ describe("Nexus project integration: fleet source", () => {
       expect(binding.operator!.getSnapshot()).toBeNull();
       pendingMembers.release?.();
       await reauthing;
-      expect(binding.operator!.getSnapshot()).toEqual({ name: "Owner", source: OTHER_GATEWAY });
+      expect(binding.operator!.getSnapshot()).toEqual({ name: "Principal", source: OTHER_GATEWAY });
 
       // Missing/empty gatewayUrl cannot prove authority -> returns null
       holdMembers = false;
@@ -2047,7 +2047,7 @@ describe("Nexus project integration: fleet source", () => {
       gatewayUrl = OTHER_GATEWAY;
       store.noteAuthorityChange();
       await store.refresh();
-      expect(binding.operator!.getSnapshot()).toEqual({ name: "Owner", source: OTHER_GATEWAY });
+      expect(binding.operator!.getSnapshot()).toEqual({ name: "Principal", source: OTHER_GATEWAY });
 
       // holdOffline (gatewayOffline: true) immediately drops operator to null
       const currentEpoch = store.getSnapshot().sourceEpoch;
@@ -2186,7 +2186,7 @@ function fakeActions(results: { add?: RuntimeLinkResult; remove?: RuntimeLinkRes
       id,
       kind: "nexus-agent",
       source: GATEWAY,
-      targetId: "a_alpha",
+      targetId: "a_sender",
       role: "related",
       createdAt: 1,
       updatedAt: 1,
@@ -2194,7 +2194,7 @@ function fakeActions(results: { add?: RuntimeLinkResult; remove?: RuntimeLinkRes
   });
   return {
     add: vi.fn(async () => results.add ?? committed("link-new")),
-    remove: vi.fn(async () => results.remove ?? committed("link-a_alpha")),
+    remove: vi.fn(async () => results.remove ?? committed("link-a_sender")),
   } satisfies ProjectRuntimeLinkActions;
 }
 

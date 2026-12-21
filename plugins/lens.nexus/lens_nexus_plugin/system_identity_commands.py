@@ -1,4 +1,4 @@
-"""Script system identities for Nexus > Jobs (T-1661).
+"""Script system identities for Nexus > Jobs.
 
 Thin reads and the two controls over the Gateway routes that already proxy the
 daemon's ``local.system.*`` queries (the same methods ``nexus admin scripts``

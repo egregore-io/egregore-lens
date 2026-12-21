@@ -96,7 +96,7 @@ import { MOCKUPS_SURFACE_TITLE } from "@/ui/features/mockups/mockupsSurface";
 // Every export here is a pure function: same inputs produce the same output and
 // nothing is mutated in place. Id minting is injected via `IdFactory` so the
 // reducer stays deterministic under test. See
-// docs/plans/surface-tiling-multiplexer/02-domain-model.md and 03-layout-port.md.
+// the design notes and 03-layout-port.md.
 // ---------------------------------------------------------------------------
 
 export type IdFactory = (prefix: string) => string;
@@ -827,7 +827,7 @@ function matchingSurface(
       ) {
         continue;
       }
-      // An app page is its contribution (T-910: pages are tabs now, so two
+      // An app page is its contribution (pages are tabs now, so two
       // different pages can be open side by side; one kind is not one page).
       if (
         input.kind === "page" &&
@@ -1088,7 +1088,7 @@ export function createDefaultLayout(ids: IdFactory): WorkbenchLayoutState {
 }
 
 /**
- * T-1806 (T-910 story 4): a pop-out's first layout. The same layout model as the main
+ * (story 4): a pop-out's first layout. The same layout model as the main
  * window, one per OS window; its left region stays closed (a pop-out draws its own slim
  * rail, if its window type has one, instead of the main window's rail).
  */
@@ -1618,7 +1618,7 @@ function focusExistingSurface(
  * Open `input` as THE content of a region. In the work area (main) only a
  * takeover replaces the whole region (an exclusive claim, or a region held
  * by one); every other open is a tab (`openTab`), so the panes and tabs
- * already open stay (T-910 story 1).
+ * already open stay (story 1).
  */
 export function replaceRegionSurface(
   state: WorkbenchLayoutState,
@@ -2140,7 +2140,7 @@ export function swapSplitCompanion(
 }
 
 /**
- * v23 rail pair (register B-083): clear a rail split of two leaves and return
+ * rail pair (register B-083): clear a rail split of two leaves and return
  * the companion (and any tabs in its leaf) back into its partner's tab stack
  * without closing the surface. Scoped to rail regions (non-`main`).
  */
@@ -2429,7 +2429,7 @@ export function moveSurface(
   }
 
   // Re-home the surface affinity and attach to target. A move is not a
-  // deliberate tab-in (T-910 r2): the mark is dropped.
+  // deliberate tab-in: the mark is dropped.
   const { tabbedIn: _wasTabbedIn, ...unmarked } = surface;
   const movedSurface: SurfaceInstance = {
     ...unmarked,
@@ -2447,7 +2447,7 @@ export function moveSurface(
   }
   const existingTargetTree = target.tree ? closeLeaf(target.tree, surfaceId) : null;
   const movedLeaf: TileLeaf = { id: ids("leaf"), type: "leaf", surfaceId };
-  // T-910 r2 (Owner): moving into main (Move to center, Back to a rail
+  // (Operator): moving into main (Move to center, Back to a rail
   // instance) is an ordinary open: the placement table decides, so it
   // replaces main's one thing. "Open as tab in main" is the way to tab in.
   const mainResolution =
@@ -2474,7 +2474,7 @@ export function moveSurface(
       insertTabIntoLeafById(existingTargetTree, mainResolution.leafId, surfaceId),
       surfaceId,
     );
-    // T-910 r2.1 (item 4): the static Files tab joins main the same way
+    // (item 4): the static Files tab joins main the same way
     // whichever path brings it: marked (and main's base with it), so the next
     // ordinary open does not replace it.
     next = {
@@ -2783,7 +2783,7 @@ function surfaceMatchesOpenInput(
   );
 }
 
-/** T-910 r2.3: another tab of `leafId` (main) that is the same thing as
+/** another tab of `leafId` (main) that is the same thing as
  *  `surface`, by surfaceMatchesOpenInput, else null. */
 export function sameThingInLeaf(
   state: WorkbenchLayoutState,
@@ -2801,7 +2801,7 @@ export function sameThingInLeaf(
 }
 
 /**
- * T-1806 (T-910 story 4): one instance per thing across OS windows. A tab open in another
+ * (story 4): one instance per thing across OS windows. A tab open in another
  * window matches an open only when they name the same subject: the same tab, the same
  * chat (binding or session), the same terminal endpoint, the same app page, the same
  * plugin view (with its dedupe params). Kind-only seats are per window and never match
@@ -2867,7 +2867,7 @@ export type OpenTabLocation =
   | { placement: "floating"; surface: SurfaceInstance; overlayId: string };
 
 /**
- * T-910 railfix r4: the ONE reveal of the window's existing Files or Browser
+ * railfix r4: the ONE reveal of the window's existing Files or Browser
  * tab when it sits in, or is parked in, a right rail that refuses default
  * opens (`rightRailRefusesDefaultOpen`: closed in the view, or held by a
  * takeover). The same instance floats (no copy), the rail stays closed, and a
@@ -2893,7 +2893,7 @@ export function revealRefusedRailSurface(
 }
 
 /**
- * One instance per thing (T-910 story 1): where the open thing this open
+ * One instance per thing (story 1): where the open thing this open
  * asks for already lives, by the same match every open uses
  * (surfaceMatchesOpenInput: chat binding, session, terminal endpoint,
  * extension view, page, dedupe params, cardinality). The work area (main) is
@@ -3389,7 +3389,7 @@ export function openRegion(
   return restoreRegion(state, regionId, ids);
 }
 
-/** Clean-slate reset of the transient regions (Owner: every new chat is a
+/** Clean-slate reset of the transient regions (Operator: every new chat is a
  * clean slate — CLEAN it). Right + bottom close AND drop their trees
  * INCLUDING previousTree, so a later "Show side panel" starts fresh instead
  * of resurrecting the previous session's panes. Main and the left rail are
@@ -3876,7 +3876,7 @@ export function normalizeLayoutChatBindings(
   return clearOrphanMaximized(removeUnreferencedSurfaces(next));
 }
 
-// --- Left-rail panes & chrome (T-639 Step 5) -------------------------------
+// --- Left-rail panes & chrome (Step 5) -------------------------------
 
 function markActiveLeftPanes(
   panes: readonly WorkbenchPane[],
@@ -4094,20 +4094,20 @@ export function healLeftRailPanes(
   });
 }
 
-// --- Panes and tabs (T-910 story 1) -----------------------------------------
+// --- Panes and tabs (story 1) -----------------------------------------
 
 export type OpenTabOptions = {
   /** Where the tab goes; absent, the kind's default (paneTabs DEFAULT_PANE_TARGET). */
   target?: PaneTarget;
   /** The surface the open came from (its pane is "the current pane"). */
   from?: string | null;
-  /** T-910 r2: "Open as tab in main": a tab beside main's one thing, not in
+  /** "Open as tab in main": a tab beside main's one thing, not in
    * its place (a deliberate tab-in; main's strip shows). */
   asTab?: boolean;
-  /** T-910 railfix r3: the view keeps the right rail closed (its slot lock).
+  /** railfix r3: the view keeps the right rail closed (its slot lock).
    * The layout store fills it; with a rail default it floats the tab. */
   rightRailLockedClosed?: boolean;
-  /** T-910 railfix r5: visibility-only reveal from the pane door; preserves
+  /** railfix r5: visibility-only reveal from the pane door; preserves
    * existing per-open bindings when floating a parked rail tab. */
   revealOnly?: boolean;
   /** Keep the navigation gate: an open with no navigation provenance fails
@@ -4147,8 +4147,8 @@ function replaceLeafById(tree: TileNode, leafId: string, next: TileLeaf): TileNo
 }
 
 /**
- * T-910 r2.1 (item 6, Owner: Timber plus 13 tabbed-in agents came back without
- * Timber): a deliberate tab-in to a pane makes the pane's shown base part of
+ * (item 6, Operator: Sender plus 13 tabbed-in agents came back without
+ * Sender): a deliberate tab-in to a pane makes the pane's shown base part of
  * the set the user built, so a restore keeps it too. Only the shown base is
  * marked: an old non-deliberate pile still prunes to it. One helper for every
  * deliberate path (openTab "as tab"/named pane/Files, moveTab, moveSurface).
@@ -4171,7 +4171,7 @@ function markDeliberateTabIn(
 }
 
 /**
- * T-910 r2: put `surfaceId` in the place of the pane's one thing.
+ * put `surfaceId` in the place of the pane's one thing.
  * r2.1: that is the tab being shown (an ordinary open navigates what you
  * see), except the window's static Files tab, which is never replaced: with
  * Files shown, the first other tab is. The newcomer takes over that slot's
@@ -4270,7 +4270,7 @@ export function openTab(
   }
 
   const resolution = resolvePaneTarget(state, input, options);
-  // T-910 railfix: a kind whose default is the right rail (the static Files
+  // railfix: a kind whose default is the right rail (the static Files
   // and Browser tabs) opens there, as an ordinary rail open.
   if (resolution?.kind === "rail") {
     // r3: a rail closed in the view or held by a takeover keeps its owner;
@@ -4305,7 +4305,7 @@ export function openTab(
     resolved.remappedFromSurfaceId,
   );
   const newLeaf = (): TileLeaf => ({ id: ids("leaf"), type: "leaf", surfaceId: surface.id });
-  // T-910 r2: an opener that named a pane tabs in deliberately (kept across
+  // an opener that named a pane tabs in deliberately (kept across
   // a restore); a plain open into main replaces its shown thing.
   if (resolution.kind === "tab") surface.tabbedIn = true;
   const replaced =
@@ -4322,7 +4322,7 @@ export function openTab(
       : resolution.kind === "split"
         ? splitLeafById(main.tree, resolution.leafId, resolution.edge, newLeaf(), ids("split"))
         : {
-            // main-v3: the bottom split spans the whole work area.
+            // main design: the bottom split spans the whole work area.
             id: ids("split"),
             type: "split",
             direction: "column",
@@ -4370,7 +4370,7 @@ export function moveTab(
   if (surface.regionClaim === "exclusive" || surface.companionOf) return state;
   if (surface.presentation === "inspector") return state;
   const sourceRegionId = findSurfaceRegion(state, surfaceId);
-  // T-910 r2.1 (item 5): a floating window is a source too; the same
+  // (item 5): a floating window is a source too; the same
   // instance (id, state) leaves its overlay and joins the pane.
   const floatingSource =
     !sourceRegionId && state.floating.some((overlay) => overlay.ref.surfaceId === surfaceId);
@@ -4383,7 +4383,7 @@ export function moveTab(
   const sourceLeaf =
     sourceRegionId === "main" ? leafHoldingSurface(main.tree, surfaceId) : null;
 
-  // T-910 r2.3 (item 6): a pane never holds two tabs of the same thing (the
+  // (item 6): a pane never holds two tabs of the same thing (the
   // one identity match every open uses). Dropped onto a pane that already
   // shows it, the moved tab closes (its chat's draft is retained by the
   // draft registry when it unmounts) and the pane's own tab is focused.
@@ -4412,7 +4412,7 @@ export function moveTab(
       surfaceId,
       tabSurfaceIds: order.length > 1 ? order : undefined,
     });
-    // T-910 r2: placed on its strip by hand: a deliberate tab (r2.1: and
+    // placed on its strip by hand: a deliberate tab (r2.1: and
     // the pane's base with it).
     const marked = { ...state, surfaces: markDeliberateTabIn(state.surfaces, main.tree, sourceLeaf.id, surfaceId) };
     return focusSurface(withRegion(marked, "main", { ...cloneRegion(main), tree }), surfaceId);
@@ -4450,7 +4450,7 @@ export function moveTab(
     tree,
     activeSurfaceId: surfaceId,
   });
-  // T-910 r2.1: a drop on a strip marks the pane's base as deliberate too.
+  // a drop on a strip marks the pane's base as deliberate too.
   const baseMarked =
     target.kind === "tab" ? markDeliberateTabIn(next.surfaces, targetTree, target.leafId, surfaceId) : next.surfaces;
   next = {
@@ -4463,7 +4463,7 @@ export function moveTab(
         ...(sourceRegionId !== "main" && surface.closePolicy !== "locked"
           ? { closePolicy: defaultClosePolicy("main", false) }
           : {}),
-        // T-910 r2: dropped onto a pane's strip (or after a dwell): a
+        // dropped onto a pane's strip (or after a dwell): a
         // deliberate tab-in, kept across a restore.
         ...(target.kind === "tab" ? { tabbedIn: true } : {}),
       },
@@ -4516,7 +4516,7 @@ function takeTabOut(
 }
 
 /**
- * Whether a tab may leave this window for another OS window (T-1806, T-910 story 4): the
+ * Whether a tab may leave this window for another OS window (story 4): the
  * same tabs that may move between panes (moveTab's rule): not a takeover, not the Brief
  * or a Brief companion, not a locked tab (the main chat lane, shown as Workspace when the
  * chat is off), not a left-rail pane. An in-window float may leave too.
@@ -4532,7 +4532,7 @@ export function canTabLeaveWindow(state: WorkbenchLayoutState, surfaceId: string
 }
 
 /**
- * T-1806 (T-910 story 4): the tab has moved to another OS window. It leaves this window
+ * (story 4): the tab has moved to another OS window. It leaves this window
  * entirely: no kept tree restores it here and no surface record stays behind (unlike a
  * close, which keeps a closed rail's tree to restore). Main is never left empty (its
  * filler applies).
@@ -4588,7 +4588,7 @@ export function windowTabIds(state: WorkbenchLayoutState): string[] {
 }
 
 /**
- * T-1806 (T-910 story 4): a tab arriving from another OS window. It keeps its surface id
+ * (story 4): a tab arriving from another OS window. It keeps its surface id
  * (so the state it brought, keyed by that id, is its own) and lands like any open: in its
  * kind's default pane, or focused where an identical tab already is. In a window that
  * already holds work (the main window taking tabs back), it tabs in beside main's shown
@@ -4630,7 +4630,7 @@ export function adoptTab(
 
 /**
  * Put an open tab in its kind's default pane (paneTabs DEFAULT_PANE_TARGET), keeping its
- * surface id and so its state (T-910 story 3: a Shell left in the retired bottom drawer
+ * surface id and so its state (story 3: a Shell left in the retired bottom drawer
  * moves to the work area's bottom split). When the work area has no bottom split yet, one
  * is made spanning the work area, as an open would. A tab only parked in a closed region's
  * kept tree is dropped from there (that region is not shown). Focus is not moved.
@@ -4647,7 +4647,7 @@ export function moveTabToDefaultPane(
     return purgeSurfaceFromPreservedTrees(state, surfaceId);
   }
   const resolution = resolvePaneTarget(state, surface, {});
-  // T-910 r2: a kind whose default is main replaces main's one thing; moving an
+  // a kind whose default is main replaces main's one thing; moving an
   // open tab there is not this helper's job (it re-homes bottom-split kinds).
   // A rail default (Files, Browser) is not this helper's job either.
   if (!resolution || resolution.kind === "replace" || resolution.kind === "rail") return state;

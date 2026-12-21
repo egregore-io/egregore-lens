@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Owner 2026-11-25: "hover should work for every chip too". The chips the
+//: "hover should work for every chip too". The chips the
 // app already draws (a ticket or decision number, the owner on a task, a
 // recipient, a channel row) show the same peek on hover; a chip that is a
 // control keeps its own click (copy, open a menu) and is never blocked.
@@ -14,7 +14,7 @@ import { resetReferenceDataForTests } from "./referenceData";
 
 const task = {
   id: "task-242", ref: "T-242", title: "Message to an agy agent refused", description: "**Now:** PASSED",
-  status: "in_review", assignee: { type: "profile", id: "nimbus" }, project: "Nexus", egregoreProjectId: "", updatedAt: Date.now(),
+  status: "in_review", assignee: { type: "profile", id: "navigator" }, project: "Nexus", egregoreProjectId: "", updatedAt: Date.now(),
 };
 const lookupRef = vi.fn(async (ref: string): Promise<unknown> => {
   if (ref === "T-242") return { ref, kind: "task", task };
@@ -57,16 +57,16 @@ describe("existing chips peek on hover, keeping their own click", () => {
     const { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } = await import("@/ui/design/primitives");
     render(
       <DropdownMenu>
-        <PeekFor person={{ name: "nimbus", role: "Owner of this task" }} anchor="inline">
+        <PeekFor person={{ name: "navigator", role: "Owner of this task" }} anchor="inline">
           <DropdownMenuTrigger asChild>
-            <button type="button">neon</button>
+            <button type="button">navigator</button>
           </DropdownMenuTrigger>
         </PeekFor>
-        <DropdownMenuContent><DropdownMenuItem>paul</DropdownMenuItem></DropdownMenuContent>
+        <DropdownMenuContent><DropdownMenuItem>peer</DropdownMenuItem></DropdownMenuContent>
       </DropdownMenu>,
     );
-    const trigger = screen.getByRole("button", { name: "nimbus" });
-    expect(trigger.getAttribute("title")).toBe("nimbus");
+    const trigger = screen.getByRole("button", { name: "navigator" });
+    expect(trigger.getAttribute("title")).toBe("navigator");
     hover(trigger);
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 1200));
@@ -74,7 +74,7 @@ describe("existing chips peek on hover, keeping their own click", () => {
     expect(screen.queryByRole("tooltip")).toBeNull();
     expect(screen.queryByRole("dialog")).toBeNull();
     fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false, pointerType: "mouse" });
-    expect(await screen.findByRole("menuitem", { name: "prism" })).toBeTruthy();
+    expect(await screen.findByRole("menuitem", { name: "peer" })).toBeTruthy();
   });
 
   it("a channel row on the connected Gateway peeks at the channel's latest messages", async () => {
@@ -91,7 +91,7 @@ describe("existing chips peek on hover, keeping their own click", () => {
     render(<PeekFor channel="Nexus" scope={{ gateway: "http://g" }}><button type="button"># Nexus</button></PeekFor>);
     hover(screen.getByRole("button", { name: "# Nexus" }));
     const peek = await screen.findByRole("tooltip", { name: "#Nexus preview" }, { timeout: 2000 });
-    await waitFor(() => expect(peek.textContent).toMatch(/6 members.*trisha.*Right\. Ticket hover/));
+    await waitFor(() => expect(peek.textContent).toMatch(/6 members.*triage.*Right\. Ticket hover/));
     expect(peek.querySelector('.lens-peek-lead[data-lead="channel"] svg.lens-refchip-icon')).not.toBeNull();
     expect(peek.querySelector(".lens-refchip-amp")).toBeNull();
   });

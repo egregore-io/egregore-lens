@@ -1,4 +1,4 @@
-"""Admin reads for the memory, secrets and proxy pages (T-1526, T-1530, T-1529).
+"""Admin reads for the memory, secrets and proxy pages.
 
 Routes through the authenticated Nexus Gateway HTTP API:
   - GET /api/v1/admin/memory?windowHours=24&agentId=
@@ -53,7 +53,7 @@ def _proxy_activity(data: Any) -> dict[str, Any] | None:
         if not isinstance(point, dict) or not _text(point.get("start")) or _count(point.get("count")) is None:
             return None
         points.append({"start": point["start"], "count": point["count"], "errors": _count(point.get("errors")) or 0})
-    # The Gateway allows a route with no agent (T-1620): it keeps a null agentId and
+    # The Gateway allows a route with no agent: it keeps a null agentId and
     # the totals and points stay. A malformed route entry is dropped, never the totals.
     routes = []
     for route in routes_raw:

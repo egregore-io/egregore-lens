@@ -20,7 +20,7 @@ function opened(bytes: Buffer, text: string, bom = false) {
   };
 }
 
-// Bravo's fixture shape (T-517): above the bridge's 500,000-character string cap.
+// Reviewer's fixture shape: above the bridge's 500,000-character string cap.
 const large = Array.from({ length: 16000 }, (_, index) => `export const value${index} = ${index}; // filler\n`).join("") +
   "// END-OF-FILE-MARKER-T517\n";
 
@@ -63,7 +63,7 @@ describe("transport truncation", () => {
     await expect(editBaselineIsWhole(opened(bytes, "héllo\n", false))).resolves.toBe(false);
   });
 
-  // Bravo's P2 (c21db3c3): the size and the digest must both be proved.
+  // Reviewer's P2 (c21db3c3): the size and the digest must both be proved.
   it("fails closed when Web Crypto is unavailable, even for the whole text", async () => {
     vi.stubGlobal("crypto", undefined);
     const whole = Buffer.from("abcdef", "utf8");

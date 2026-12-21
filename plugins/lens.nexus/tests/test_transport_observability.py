@@ -81,9 +81,9 @@ def test_lens_nexus_plugin_installs_lens_trace_context_hooks() -> None:
     from lens_nexus_plugin import backend as plugin_backend
 
     plugin_backend._install_transport_observability()
-    token = set_trace_id("tr_t1490_check")
+    token = set_trace_id("tr_header_check")
     try:
-        assert http_transport._inject_trace_header({}) == {"X-Nexus-Trace-Id": "tr_t1490_check"}
-        assert ws_transport._trace_headers({}) == {"X-Nexus-Trace-Id": "tr_t1490_check"}
+        assert http_transport._inject_trace_header({}) == {"X-Nexus-Trace-Id": "tr_header_check"}
+        assert ws_transport._trace_headers({}) == {"X-Nexus-Trace-Id": "tr_header_check"}
     finally:
         reset_trace_id(token)

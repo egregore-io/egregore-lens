@@ -1,4 +1,4 @@
-"""T-1644 regression tests: project member read exposes memberSince and secret-free memberAccount."""
+"""regression tests: project member read exposes memberSince and secret-free memberAccount."""
 from __future__ import annotations
 
 import asyncio
@@ -70,42 +70,42 @@ def test_member_since_stamped_preserved_and_reset_on_readd() -> None:
     store = AgentConfigStore(_MemStorage())
 
     # Initial add stamps joinedAt
-    r1 = store.set_project_member("proj-a", "a_vector", role_id="builder", now=1_700_000_100.0)
-    assert r1["joinedAt"] == 1_700_000_100_000
-    eff1 = store.resolve_effective_view(harness="claude", project="proj-a", agent_id="a_vector")
+    added = store.set_project_member("proj-a", "a_auditor", role_id="builder", now=1_700_000_100.0)
+    assert added["joinedAt"] == 1_700_000_100_000
+    eff1 = store.resolve_effective_view(harness="claude", project="proj-a", agent_id="a_auditor")
     assert eff1["memberSince"] == 1_700_000_100_000
 
     # Role change inside same project preserves original joinedAt
-    r2 = store.set_project_member("proj-a", "a_vector", role_id="reviewer", now=1_700_009_999.0)
-    assert r2["roleId"] == "reviewer"
-    assert r2["joinedAt"] == 1_700_000_100_000
+    role_changed = store.set_project_member("proj-a", "a_auditor", role_id="reviewer", now=1_700_009_999.0)
+    assert role_changed["roleId"] == "reviewer"
+    assert role_changed["joinedAt"] == 1_700_000_100_000
 
     # Separate project gets its own independent joinedAt
-    r_other = store.set_project_member("proj-b", "a_vector", role_id="pm", now=1_700_020_000.0)
+    r_other = store.set_project_member("proj-b", "a_auditor", role_id="pm", now=1_700_020_000.0)
     assert r_other["joinedAt"] == 1_700_020_000_000
     assert (
-        store.resolve_effective_view(harness="claude", project="proj-a", agent_id="a_vector")[
+        store.resolve_effective_view(harness="claude", project="proj-a", agent_id="a_auditor")[
             "memberSince"
         ]
         == 1_700_000_100_000
     )
     assert (
-        store.resolve_effective_view(harness="claude", project="proj-b", agent_id="a_vector")[
+        store.resolve_effective_view(harness="claude", project="proj-b", agent_id="a_auditor")[
             "memberSince"
         ]
         == 1_700_020_000_000
     )
 
     # Removing and re-adding stamps a fresh joinedAt
-    assert store.remove_project_member("proj-a", "a_vector") is True
+    assert store.remove_project_member("proj-a", "a_auditor") is True
     assert (
-        store.resolve_effective_view(harness="claude", project="proj-a", agent_id="a_vector")[
+        store.resolve_effective_view(harness="claude", project="proj-a", agent_id="a_auditor")[
             "memberSince"
         ]
         is None
     )
-    r3 = store.set_project_member("proj-a", "a_vector", role_id="builder", now=1_700_050_000.0)
-    assert r3["joinedAt"] == 1_700_050_000_000
+    re_added = store.set_project_member("proj-a", "a_auditor", role_id="builder", now=1_700_050_000.0)
+    assert re_added["joinedAt"] == 1_700_050_000_000
 
 
 def test_legacy_project_member_without_joined_at_is_not_fabricated() -> None:
@@ -116,17 +116,17 @@ def test_legacy_project_member_without_joined_at_is_not_fabricated() -> None:
                 "multiGroupMode": False,
                 "groups": {},
                 "agentGroups": {},
-                "agentRoles": {"a_vector": "builder"},
-                "agentProjects": {"a_vector": "proj-legacy"},
+                "agentRoles": {"a_auditor": "builder"},
+                "agentProjects": {"a_auditor": "proj-legacy"},
                 "projectMembers": {
                     "proj-legacy": {
-                        "a_vector": {"roleId": "builder"},
+                        "a_auditor": {"roleId": "builder"},
                         "a_bad_bool": {"roleId": "builder", "joinedAt": True},
                         "a_bad_neg": {"roleId": "builder", "joinedAt": -5},
                         "a_bad_str": {"roleId": "builder", "joinedAt": "2026-01-01"},
                     }
                 },
-                "agentDefaultProject": {"a_vector": "proj-legacy"},
+                "agentDefaultProject": {"a_auditor": "proj-legacy"},
                 "scopes": {},
                 "migrations": {},
             }
@@ -134,14 +134,14 @@ def test_legacy_project_member_without_joined_at_is_not_fabricated() -> None:
     )
     store = AgentConfigStore(storage)
 
-    for aid in ("a_vector", "a_bad_bool", "a_bad_neg", "a_bad_str"):
+    for aid in ("a_auditor", "a_bad_bool", "a_bad_neg", "a_bad_str"):
         eff = store.resolve_effective_view(harness="claude", project="proj-legacy", agent_id=aid)
         assert eff["memberSince"] is None
 
     # Updating role on legacy member must NOT fabricate a join timestamp
-    updated = store.set_project_member("proj-legacy", "a_vector", role_id="reviewer", now=1_700_099_000.0)
+    updated = store.set_project_member("proj-legacy", "a_auditor", role_id="reviewer", now=1_700_099_000.0)
     assert updated["joinedAt"] is None
-    eff_after = store.resolve_effective_view(harness="claude", project="proj-legacy", agent_id="a_vector")
+    eff_after = store.resolve_effective_view(harness="claude", project="proj-legacy", agent_id="a_auditor")
     assert eff_after["memberSince"] is None
 
     # assign_agent_role also preserves existing joinedAt and stamps brand-new ones
@@ -178,30 +178,30 @@ def test_select_member_account_matching_and_secret_stripping() -> None:
             "profileMode": "isolated",
             "expectedHandle": "old@example.com",
             "status": "disabled",
-            "attachedIdentities": [{"agentId": "a_vector", "name": "vector"}],
+            "attachedIdentities": [{"agentId": "a_auditor", "name": "auditor"}],
         },
         {
             "id": "acc_claude_active",
             "harness": "claude",
             "label": "Work Claude",
             "profileMode": "isolated",
-            "expectedHandle": "owner@example.com",
+            "expectedHandle": "overseer@example.com",
             "status": "active",
             "token": "sk-secret-never-expose",
             "secret": "top-secret",
             "cookie": "session=xyz",
             "authRevision": 7,
             "configManifest": {"version": 1, "files": {"auth.json": "secret"}},
-            "attachedIdentities": [{"agentId": "a_vector", "name": "vector", "presence": "online"}],
+            "attachedIdentities": [{"agentId": "a_auditor", "name": "auditor", "presence": "online"}],
         },
         {
             "id": "acc_agy_active",
             "harness": "antigravity",
             "label": "AGY Personal",
             "profileMode": "isolated",
-            "expectedHandle": "owner-agy@example.com",
+            "expectedHandle": "overseer-agy@example.com",
             "status": "active",
-            "attachedIdentities": [{"agentId": "a_orbit", "name": "Orbit"}],
+            "attachedIdentities": [{"agentId": "a_designer", "name": "Designer"}],
         },
         {
             "id": "acc_name_only",
@@ -209,38 +209,38 @@ def test_select_member_account_matching_and_secret_stripping() -> None:
             "label": "Wrong Match",
             "profileMode": "isolated",
             "status": "active",
-            "attachedIdentities": [{"agentId": "a_other", "name": "vector"}],
+            "attachedIdentities": [{"agentId": "a_other", "name": "auditor"}],
         },
     ]
 
     # Active claude account wins and secret fields are stripped
-    chosen = select_member_account(accounts, agent_id="a_vector", harness="claude")
+    chosen = select_member_account(accounts, agent_id="a_auditor", harness="claude")
     assert chosen == {
         "id": "acc_claude_active",
         "label": "Work Claude",
         "harness": "claude",
         "profileMode": "isolated",
-        "expectedHandle": "owner@example.com",
+        "expectedHandle": "overseer@example.com",
         "status": "active",
     }
 
     # Alias normalization: antigravity <-> agy
-    agy_chosen = select_member_account(accounts, agent_id="a_orbit", harness="agy")
+    agy_chosen = select_member_account(accounts, agent_id="a_designer", harness="agy")
     assert agy_chosen == {
         "id": "acc_agy_active",
         "label": "AGY Personal",
         "harness": "agy",
         "profileMode": "isolated",
-        "expectedHandle": "owner-agy@example.com",
+        "expectedHandle": "overseer-agy@example.com",
         "status": "active",
     }
 
     # Harness mismatch does not return another harness's account
-    assert select_member_account(accounts, agent_id="a_vector", harness="codex") is None
+    assert select_member_account(accounts, agent_id="a_auditor", harness="codex") is None
 
     # Unattached agent does not inherit host_default or name-only matches
     assert select_member_account(accounts, agent_id="a_unattached", harness="claude") is None
-    assert select_member_account(accounts, agent_id="vector", harness="codex") is None
+    assert select_member_account(accounts, agent_id="auditor", harness="codex") is None
 
     # Direct projection strips unknown/invalid keys
     assert project_member_account_metadata({"id": "acc_1", "harness": "claude", "secret": "x"}) == {
@@ -260,7 +260,7 @@ def test_agent_config_read_wires_member_account_and_member_since_with_gateway_fe
     host = _FakeHost(tmp_path)
     backend = NexusBackend(host)  # type: ignore[arg-type]
     store = backend._require_agent_config_store()
-    store.set_project_member("proj-alpha", "a_vector", role_id="builder", now=1_700_500_000.0)
+    store.set_project_member("proj-alpha", "a_auditor", role_id="builder", now=1_700_500_000.0)
 
     transport = _StubTransport(
         {
@@ -271,10 +271,10 @@ def test_agent_config_read_wires_member_account_and_member_since_with_gateway_fe
                     "harness": "claude",
                     "label": "Work Claude",
                     "profileMode": "isolated",
-                    "expectedHandle": "owner@work.test",
+                    "expectedHandle": "overseer@work.test",
                     "status": "active",
                     "token": "secret-token",
-                    "attachedIdentities": [{"agentId": "a_vector", "name": "vector"}],
+                    "attachedIdentities": [{"agentId": "a_auditor", "name": "auditor"}],
                 }
             ],
         }
@@ -293,14 +293,14 @@ def test_agent_config_read_wires_member_account_and_member_since_with_gateway_fe
             NexusAgentConfigReadArgs(
                 harness="claude",
                 project="proj-alpha",
-                agentId="a_vector",
+                agentId="a_auditor",
                 expectedGatewayUrl="http://127.0.0.1:43123",
             ),
             None,  # type: ignore[arg-type]
         )
     )
     dumped = res.model_dump(by_alias=True)
-    assert dumped["projectMembers"]["proj-alpha"]["a_vector"] == {
+    assert dumped["projectMembers"]["proj-alpha"]["a_auditor"] == {
         "roleId": "builder",
         "joinedAt": 1_700_500_000_000,
     }
@@ -310,7 +310,7 @@ def test_agent_config_read_wires_member_account_and_member_since_with_gateway_fe
         "label": "Work Claude",
         "harness": "claude",
         "profileMode": "isolated",
-        "expectedHandle": "owner@work.test",
+        "expectedHandle": "overseer@work.test",
         "status": "active",
     }
     assert transport.paths == ["/api/v1/accounts"]
@@ -322,7 +322,7 @@ def test_agent_config_read_wires_member_account_and_member_since_with_gateway_fe
             NexusAgentConfigReadArgs(
                 harness="claude",
                 project="proj-alpha",
-                agentId="a_vector",
+                agentId="a_auditor",
                 expectedGatewayUrl="http://remote-gateway.example:9000",
             ),
             None,  # type: ignore[arg-type]
@@ -355,7 +355,7 @@ def test_agent_config_read_wires_member_account_and_member_since_with_gateway_fe
             NexusAgentConfigReadArgs(
                 harness="claude",
                 project="proj-alpha",
-                agentId="a_vector",
+                agentId="a_auditor",
                 expectedGatewayUrl="http://127.0.0.1:43123",
             ),
             None,  # type: ignore[arg-type]

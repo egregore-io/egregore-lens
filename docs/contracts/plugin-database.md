@@ -1,6 +1,6 @@
 # Plugin Database (C24) — RATIFIED
 
-**Status:** 🟢 RATIFIED (Owner 2026-12-14, TH-580; T-1133 / T-1326) · **Build:** T-1326
+**Status:** 🟢 RATIFIED (Operator 2026-12-14, TH-580; T-1133 / T-1326) · **Build:** T-1326
 
 How plugins get, name, and use databases. Extends what plugin-contracts-v1
 already ratified — *"your plugin id is your namespace for everything —
@@ -15,7 +15,7 @@ migrations. Nothing else does — not plugins, not the CLI, not MCP tools, not
 scripts, not agents. Plugins never receive raw SQLite connections, SQL strings,
 or `.db` file paths.
 
-## Naming convention (I1 — the rule Owner set)
+## Naming convention (I1 — the rule Operator set)
 
 Every plugin-owned database is named under the plugin namespace:
 
@@ -39,7 +39,7 @@ lens.plugins.<plugin-id>.<slug>
 - **Server-hosted databases** (e.g. an sqld namespace): the database name is the
   same string, `lens.plugins.<plugin-id>.<slug>`.
 
-## Ratified Decisions (Owner 2026-12-11 & 2026-12-14, TH-580)
+## Ratified Decisions (Operator 2026-12-11 & 2026-12-14, TH-580)
 
 1. **Door shape → Typed Host Data API (`BackendHost.data`):** Plugins inherit
    host base datatypes (`LensRecord`, `LensLink`, `LensEvent`, `LensExtension`,

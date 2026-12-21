@@ -1,4 +1,4 @@
-/* T-1156: MCP Hub access management (By agent, By tool, Can X call Y?, History).
+/* MCP Hub access management (By agent, By tool, Can X call Y?, History).
  * Pure Lens design tokens; responsive at 630px and 736px pane widths. */
 @layer lens-features {
   .nx-mcp-page {

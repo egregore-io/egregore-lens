@@ -77,7 +77,7 @@ describe("ComposerInput runtimeMode indicator", () => {
     expect(tooltip.textContent ?? "").not.toMatch(TRANSPORT_LEAK_RE);
   });
 
-  // T-910 story 2: the slim variant retired; a narrow composer folds the
+  // story 2: the slim variant retired; a narrow composer folds the
   // runtime mode into More instead of dropping it.
   it("a narrow composer keeps the runtime mode, folded into More", () => {
     const rect = vi

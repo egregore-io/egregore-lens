@@ -17,12 +17,12 @@ describe("30s PACT watchdog during compaction or busy turn", () => {
   it("defers failure while compacting or busy, renders neutral waiting label, settles on PACT, and fails once idle", () => {
     let activity: "idle" | "busy" | "compacting" = "compacting";
     const outgoing = new SessionOutgoingRows({ settleTimeoutMs: 30_000 });
-    const lane = "lane:triage";
+    const lane = "lane:planner";
     outgoing.begin(lane, {
       clientMessageId: "c1",
       gateway: "http://127.0.0.1:4100",
-      agentId: "a_triage",
-      sessionId: "s_triage",
+      agentId: "a_planner",
+      sessionId: "s_planner",
       text: "hello during compact",
       canonical: [],
       isCurrent: () => true,
@@ -33,13 +33,13 @@ describe("30s PACT watchdog during compaction or busy turn", () => {
 
     // 30s elapses while compacting -> must NOT fail; projects neutral outgoingWaiting="compacting".
     vi.advanceTimersByTime(30_000);
-    let projected = outgoing.project(lane, [], "Owner");
+    let projected = outgoing.project(lane, [], "Supervisor");
     expect(projected).toHaveLength(1);
     expect(projected[0]!.outgoingStatus).toBe("sent");
     expect(projected[0]!.outgoingWaiting).toBe("compacting");
     expect(projected[0]!.outgoingReason).toBeUndefined();
 
-    const msgCompacting = toChatMessage(projected[0]!, "dm", "triage");
+    const msgCompacting = toChatMessage(projected[0]!, "dm", "planner");
     render(
       <ChatTurn
         role="user"
@@ -54,11 +54,11 @@ describe("30s PACT watchdog during compaction or busy turn", () => {
     // Agent transitions from compacting to busy -> another 30s -> still neutral Waiting for agent…
     activity = "busy";
     vi.advanceTimersByTime(30_000);
-    projected = outgoing.project(lane, [], "Owner");
+    projected = outgoing.project(lane, [], "Supervisor");
     expect(projected[0]!.outgoingStatus).toBe("sent");
     expect(projected[0]!.outgoingWaiting).toBe("busy");
 
-    const msgBusy = toChatMessage(projected[0]!, "dm", "triage");
+    const msgBusy = toChatMessage(projected[0]!, "dm", "planner");
     render(
       <ChatTurn
         role="user"
@@ -73,7 +73,7 @@ describe("30s PACT watchdog during compaction or busy turn", () => {
     // Agent goes idle and PACT still never records -> after 30s idle window, flips cleanly to failed.
     activity = "idle";
     vi.advanceTimersByTime(30_000);
-    projected = outgoing.project(lane, [], "Owner");
+    projected = outgoing.project(lane, [], "Supervisor");
     expect(projected[0]!.outgoingStatus).toBe("failed");
     expect(projected[0]!.outgoingWaiting).toBeUndefined();
     expect(projected[0]!.outgoingReason).toBe("Not recorded in agent context after 30s");
@@ -86,15 +86,15 @@ describe("30s PACT watchdog during compaction or busy turn", () => {
         {
           key: "canon:1",
           clientMessageId: "c1",
-          author: "Owner",
+          author: "Supervisor",
           authorKind: "human",
-          sessionId: "s_triage",
+          sessionId: "s_planner",
           mine: true,
           when: Date.now(),
           body: "hello during compact",
         },
       ],
-      "Owner",
+      "Supervisor",
     );
     expect(projected[0]!.outgoingStatus).toBe("in_context");
     expect(projected[0]!.outgoingWaiting).toBeUndefined();
@@ -103,12 +103,12 @@ describe("30s PACT watchdog during compaction or busy turn", () => {
   it("clears outgoingWaiting on observe() PACT settle and falls back to failed if activityState throws", () => {
     let shouldThrow = false;
     const outgoing = new SessionOutgoingRows({ settleTimeoutMs: 30_000 });
-    const lane = "lane:triage";
+    const lane = "lane:planner";
     outgoing.begin(lane, {
       clientMessageId: "c-obs",
       gateway: "http://127.0.0.1:4100",
-      agentId: "a_triage",
-      sessionId: "s_triage",
+      agentId: "a_planner",
+      sessionId: "s_planner",
       text: "observe settle",
       canonical: [],
       isCurrent: () => true,
@@ -120,7 +120,7 @@ describe("30s PACT watchdog during compaction or busy turn", () => {
     });
     outgoing.confirmTier(lane, "c-obs", "hook");
     vi.advanceTimersByTime(30_000);
-    expect(outgoing.project(lane, [], "Owner")[0]!.outgoingWaiting).toBe("compacting");
+    expect(outgoing.project(lane, [], "Supervisor")[0]!.outgoingWaiting).toBe("compacting");
 
     // Primary live path: observe() settles via pact_recorded event and clears waitingState.
     outgoing.observe({
@@ -135,7 +135,7 @@ describe("30s PACT watchdog during compaction or busy turn", () => {
               kind: "pact_recorded",
               tier: "pact",
               state: "in_context",
-              sessionId: "s_triage",
+              sessionId: "s_planner",
               clientMessageId: "c-obs",
               ts: Date.now(),
             },
@@ -149,15 +149,15 @@ describe("30s PACT watchdog during compaction or busy turn", () => {
         {
           key: "canon:obs",
           clientMessageId: "c-obs",
-          author: "Owner",
+          author: "Supervisor",
           authorKind: "human",
-          sessionId: "s_triage",
+          sessionId: "s_planner",
           mine: true,
           when: Date.now(),
           body: "observe settle",
         },
       ],
-      "Owner",
+      "Supervisor",
     );
     expect(settled[0]!.outgoingStatus).toBe("in_context");
     expect(settled[0]!.outgoingWaiting).toBeUndefined();
@@ -166,8 +166,8 @@ describe("30s PACT watchdog during compaction or busy turn", () => {
     outgoing.begin(lane, {
       clientMessageId: "c-throw",
       gateway: "http://127.0.0.1:4100",
-      agentId: "a_triage",
-      sessionId: "s_triage",
+      agentId: "a_planner",
+      sessionId: "s_planner",
       text: "throws on probe",
       canonical: [],
       isCurrent: () => true,
@@ -179,7 +179,7 @@ describe("30s PACT watchdog during compaction or busy turn", () => {
     outgoing.confirmTier(lane, "c-throw", "hook");
     shouldThrow = true;
     vi.advanceTimersByTime(30_000);
-    const failed = outgoing.project(lane, [], "Owner").find((r) => r.clientMessageId === "c-throw");
+    const failed = outgoing.project(lane, [], "Supervisor").find((r) => r.clientMessageId === "c-throw");
     expect(failed?.outgoingStatus).toBe("failed");
     expect(failed?.outgoingWaiting).toBeUndefined();
   });

@@ -72,13 +72,13 @@ function note(
     entries: [{ author, body: "Comment " + id, time: "10:00" }],
   };
 }
-const a = note("a", 1, "Owner");
-const b = note("b", 2, "Bravo", true);
+const a = note("a", 1, "Host");
+const b = note("b", 2, "Bot", true);
 function setup(overrides: Partial<ReviewLayerProps> = {}) {
   const props: ReviewLayerProps = {
     fileName: "brief.pdf",
     kind: "pdf",
-    versions: [{ number: 1, author: "Owner" }],
+    versions: [{ number: 1, author: "Host" }],
     version: 1,
     notes: [a, b],
     recipientLabel: "Triage",
@@ -90,7 +90,7 @@ function setup(overrides: Partial<ReviewLayerProps> = {}) {
     onDelete: vi.fn().mockResolvedValue(undefined),
     onKeep: vi.fn().mockResolvedValue(undefined),
     onSend: vi.fn().mockResolvedValue(undefined),
-    // T-1035 slice 1: the host says who each waiting note goes to (the Send island's chips).
+    // slice 1: the host says who each waiting note goes to (the Send island's chips).
     sendRoutes: [{ key: "triage", label: "Triage", seed: "triage", noteIds: ["a", "b"] }],
     onSaveEdits: vi.fn().mockResolvedValue(undefined),
     ...overrides,
@@ -177,7 +177,7 @@ it("filters notes by status and author and jumps from a page-grouped row to the 
   fireEvent.click(button("Resolved 1"));
   expect(screen.queryByText("Comment a")).toBeNull();
   fireEvent.click(button("All"));
-  fireEvent.click(button("Only Owner"));
+  fireEvent.click(button("Only Host"));
   expect(screen.queryByText("Comment b")).toBeNull();
   fireEvent.click(button(/Comment a/));
   expect(screen.getByRole("dialog", { name: "Note 1" })).toBeTruthy();
@@ -206,7 +206,7 @@ it("the Send island has no camera; it sends the waiting notes and shows Nexus's 
   const { props, view } = setup({
     onSend: vi.fn().mockResolvedValue({
       sent: ["Triage"],
-      failed: [{ label: "bravo", error: "Gateway refused: session closed" }],
+      failed: [{ label: "bot", error: "Gateway refused: session closed" }],
       notices: ["@zed isn't a live agent."],
     }),
   });
@@ -217,7 +217,7 @@ it("the Send island has no camera; it sends the waiting notes and shows Nexus's 
   const island = await screen.findByRole("group", { name: "Send waiting notes" });
   expect(within(island).getByRole("status").textContent).toBe("Sent to @Triage");
   expect(within(island).getAllByRole("alert").map((line) => line.textContent)).toEqual([
-    "Not sent to @bravo: Gateway refused: session closed",
+    "Not sent to @bot: Gateway refused: session closed",
     "@zed isn't a live agent.",
   ]);
   // No Retry anywhere: what was not sent stays said, and nothing sends again by itself.
@@ -234,13 +234,13 @@ it("the working banner lists every recipient it was sent to, owner first, as Sen
   view.rerender(
     <ReviewLayer
       {...props}
-      notes={[{ ...a, state: "working", sentTo: [{ label: "bravo", seed: "a_bravo" }, { label: "Triage", seed: "a_triage" }] }, b]}
+      notes={[{ ...a, state: "working", sentTo: [{ label: "bot", seed: "a_bot" }, { label: "Triage", seed: "a_triage" }] }, b]}
     />,
   );
-  const banner = screen.getByLabelText("Delivered to Triage, bravo");
+  const banner = screen.getByLabelText("Delivered to Triage, bot");
   expect([...banner.querySelectorAll(".lens-comments-mention-chip")].map((chip) => chip.textContent)).toEqual([
     "@Triage",
-    "@bravo",
+    "@bot",
   ]);
   expect(screen.getByText("Waiting for v2")).toBeTruthy();
   expect(view.container.querySelector(".review-spinner")).toBeNull();
@@ -259,7 +259,7 @@ it("sends only eligible notes and reflects working and returned versions from th
   expect(
     within(screen.getByRole("dialog")).getByText("Waiting for Triage"),
   ).toBeTruthy();
-  // T-1035 slice 1: nothing waits, so there is no Send to press (the island confirms, then leaves).
+  // slice 1: nothing waits, so there is no Send to press (the island confirms, then leaves).
   expect(screen.queryByRole("button", { name: /^Send \d/ })).toBeNull();
   view.rerender(
     <ReviewLayer
@@ -278,8 +278,8 @@ it("keeps outdated notes and exposes earlier versions without newer notes", asyn
   const { props, view } = setup({
     version: 2,
     versions: [
-      { number: 1, author: "Owner" },
-      { number: 2, author: "Owner" },
+      { number: 1, author: "Host" },
+      { number: 2, author: "Host" },
     ],
     notes: [
       { ...a, outdated: true },
@@ -379,11 +379,11 @@ it("keeps the displayed version while a reply is being typed and releases it aft
 
 it("clears author and status filters when placing another note", () => {
   setup();
-  fireEvent.click(button("Only Bravo"));
+  fireEvent.click(button("Only Bot"));
   fireEvent.click(button("Resolved 1"));
   fireEvent.click(button("Select region"));
   expect(button("All").getAttribute("aria-pressed")).toBe("true");
-  expect(button("Only Bravo").getAttribute("aria-pressed")).toBe("false");
+  expect(button("Only Bot").getAttribute("aria-pressed")).toBe("false");
 });
 
 it("minimizes to a pin badge preserving unsent reply and draft text, restores focus, and expands on pin or rail click", () => {
@@ -486,7 +486,7 @@ it("preserves minimize and close intent while a new-note Save is pending", async
     ),
   ).toBe("draft");
 
-  const savedNote = note("new", 3, "Owner");
+  const savedNote = note("new", 3, "Host");
   view.rerender(<ReviewLayer {...props} notes={[a, b, savedNote]} />);
   finishSave("new");
   await waitFor(() =>
@@ -511,7 +511,7 @@ it("preserves minimize and close intent while a new-note Save is pending", async
   noteToolBtn.focus();
   expect(document.activeElement).toBe(noteToolBtn);
 
-  const inverseSavedNote = note("new-inv", 4, "Owner");
+  const inverseSavedNote = note("new-inv", 4, "Host");
   view.rerender(
     <ReviewLayer {...props} notes={[a, b, savedNote, inverseSavedNote]} />,
   );
@@ -537,7 +537,7 @@ it("preserves minimize and close intent while a new-note Save is pending", async
   fireEvent.click(button("Close"));
   expect(screen.queryByRole("dialog")).toBeNull();
 
-  const secondNote = note("new-2", 5, "Owner");
+  const secondNote = note("new-2", 5, "Host");
   view.rerender(
     <ReviewLayer
       {...props}
@@ -689,7 +689,7 @@ it("renders human badge for user entries and Identicon for agent entries", () =>
     resolved: false,
     state: "unsent",
     entries: [
-      { author: "Operator", authorType: "user", body: "Human note", time: "1m" },
+      { author: "Operator One", authorType: "user", body: "Human note", time: "1m" },
       { author: "Triage", authorType: "agent", body: "Agent reply", time: "now" },
     ],
   };
@@ -708,7 +708,7 @@ it("renders human badge for user entries and Identicon for agent entries", () =>
   const dialog = screen.getByRole("dialog", { name: "Note 1" });
   const humanBadge = dialog.querySelector('[data-avatar="human"]')!;
   expect(humanBadge).toBeTruthy();
-  expect(humanBadge.textContent).toBe("ET");
+  expect(humanBadge.textContent).toBe("OO");
   expect(humanBadge.querySelector("svg")).toBeNull();
 
   // Agent entry keeps Identicon SVG and does not render data-avatar="human"
@@ -776,13 +776,13 @@ it("freezes mention mutations while Save is held", async () => {
   const draftField = screen.getByRole("textbox", { name: /what should change/i }) as HTMLTextAreaElement;
   fireEvent.change(draftField, { target: { value: "Please ask @triage" } });
   const mentionBtn = screen.getByRole("button", { name: "Mention an agent" }) as HTMLButtonElement;
-  // T-981: the mention is the chip inside the field (there is no chip row with a remove button).
+  // the mention is the chip inside the field (there is no chip row with a remove button).
   const inField = () => [...draftField.closest(".lens-comments-mention-field")!
     .querySelectorAll(".lens-comments-mention-ink .lens-comments-mention-chip")].map((chip) => chip.getAttribute("data-mention"));
   expect(mentionBtn.disabled).toBe(false);
   expect(inField()).toEqual(["triage"]);
 
-  // Owner 2026-12-10: a typed @name is the route itself (read from the saved text at Send; no pick).
+  //: a typed @name is the route itself (read from the saved text at Send; no pick).
   expect(draftField.value).toBe("Please ask @triage");
 
   fireEvent.click(button("Save"));
@@ -795,8 +795,8 @@ it("freezes mention mutations while Save is held", async () => {
   expect(onCreateNote).toHaveBeenCalledTimes(1);
 
   const savedNote: ReviewNote = {
-    ...note("saved-mention", 3, "Owner"),
-    entries: [{ author: "Owner", body: "Please ask @triage", time: "now" }],
+    ...note("saved-mention", 3, "Host"),
+    entries: [{ author: "Host", body: "Please ask @triage", time: "now" }],
   };
   view.rerender(<ReviewLayer {...props} notes={[a, b, savedNote]} />);
   finishSave("saved-mention");
@@ -847,7 +847,7 @@ it("keeps a saved card minimized when Notes is closed and the floating draft is 
   ).toBe("draft");
 
   // Resolve Save -> saved card stays minimized and does NOT reopen as a dialog
-  const savedNote = note("n-saved", 3, "Owner");
+  const savedNote = note("n-saved", 3, "Host");
   view.rerender(
     <ReviewLayer
       {...props}

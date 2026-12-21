@@ -1,4 +1,4 @@
-// Agent profile (profile-v7): hero with the avatar picker, then Overview,
+// Agent profile (profile design): hero with the avatar picker, then Overview,
 // Skills and tools, and Access. Nexus stays unopinionated: no roles here.
 // The avatar, account, library, Access and next-start notice are the shared
 // sections in agentShared.tsx, which the Agent Brief renders too.
@@ -211,8 +211,13 @@ export function AgentProfile({
         <SkillsAndTools
           library={grants.library}
           config={grants.config}
+          hubEffective={grants.hubEffective}
+          toolRequirements={grants.toolRequirements}
           readOnly={grants.readOnly}
+          hubReadOnly={grants.hubReadOnly}
           write={grants.write}
+          onHubGrant={grants.hubGrant}
+          onResetHubTools={grants.resetHubTools}
           agentId={agentId}
           ui={ui}
           agentName={m.name}

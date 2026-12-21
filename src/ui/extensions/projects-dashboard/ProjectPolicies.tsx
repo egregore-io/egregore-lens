@@ -93,10 +93,10 @@ export function ClosePolicy({ projectId }: { projectId: string }) {
       const form = new FormData(event.currentTarget);
       const kinds = (key: string) => String(form.get(key)).split(",").map(x => x.trim()).filter(Boolean);
       void write(door => door.setClosePolicy?.(projectId, {
-        ...data.policy, earlOnlyKinds: kinds("earl"), pmAllowedKinds: kinds("pm"),
+        ...data.policy, oversightOnlyKinds: kinds("oversight"), pmAllowedKinds: kinds("pm"),
       }));
     }}>
-      <label>Earl only<input name="earl" defaultValue={data.policy.earlOnlyKinds.join(", ")} /></label>
+      <label>Oversight only<input name="oversight" defaultValue={data.policy.oversightOnlyKinds.join(", ")} /></label>
       <label>PM allowed<input name="pm" defaultValue={data.policy.pmAllowedKinds.join(", ")} /></label>
       <Button type="submit" size="sm" disabled={busy}>Save close policy</Button>
     </form>}

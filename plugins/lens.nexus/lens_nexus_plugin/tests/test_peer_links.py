@@ -1,4 +1,4 @@
-"""Focused tests for T-894 remote agents, remote session node routing, and `/api/v1/links`."""
+"""Focused tests for remote agents, remote session node routing, and `/api/v1/links`."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ from lens_nexus_plugin.projections.observe import ObserveReader, ObserveRegistry
 
 def test_remote_member_agent_and_runtime_models_preserve_remote_fields():
     local_member = Member.model_validate(
-        {"agentId": "a_1", "name": "alpha", "sessionId": "s_1", "presence": "online"}
+        {"agentId": "a_1", "name": "aide", "sessionId": "s_1", "presence": "online"}
     )
     local_dump = local_member.model_dump(by_alias=True)
     assert "remote" not in local_dump
@@ -44,38 +44,38 @@ def test_remote_member_agent_and_runtime_models_preserve_remote_fields():
     remote_member = Member.model_validate(
         {
             "agentId": "a_1",
-            "name": "alpha@laptop",
+            "name": "aide@laptop",
             "sessionId": "s_1",
             "presence": "unreachable",
             "remote": True,
             "node": "laptop",
-            "remoteName": "alpha",
+            "remoteName": "aide",
         }
     )
     assert remote_member.remote is True
     assert remote_member.node == "laptop"
-    assert remote_member.remote_name == "alpha"
+    assert remote_member.remote_name == "aide"
     assert remote_member.presence == "unreachable"
 
     remote_agent = Agent.model_validate(
         {
             "agentId": "a_1",
-            "name": "alpha@laptop",
+            "name": "aide@laptop",
             "disabled": False,
             "remote": True,
             "node": "laptop",
-            "remoteName": "alpha",
+            "remoteName": "aide",
         }
     )
     assert remote_agent.remote is True
     assert remote_agent.node == "laptop"
-    assert remote_agent.remote_name == "alpha"
+    assert remote_agent.remote_name == "aide"
 
     remote_runtime = Runtime.model_validate(
         {
             "runtimeId": "s_1",
             "agentId": "a_1",
-            "name": "alpha@laptop",
+            "name": "aide@laptop",
             "presence": "unreachable",
             "harness": "claude",
             "remote": True,
@@ -87,12 +87,12 @@ def test_remote_member_agent_and_runtime_models_preserve_remote_fields():
 
 
 def test_session_target_ws_url_propagates_remote_node():
-    local = SessionTarget("http://127.0.0.1:8795", "a_1", "s_1", name="alpha")
+    local = SessionTarget("http://127.0.0.1:8795", "a_1", "s_1", name="aide")
     local_qs = parse_qs(urlsplit(local.ws_url).query)
     assert "node" not in local_qs
 
     remote = SessionTarget(
-        "http://127.0.0.1:8795", "a_1", "s_1", name="alpha@laptop", node="Laptop"
+        "http://127.0.0.1:8795", "a_1", "s_1", name="aide@laptop", node="Laptop"
     )
     remote_qs = parse_qs(urlsplit(remote.ws_url).query)
     assert remote_qs["node"] == ["laptop"]
@@ -102,15 +102,15 @@ def test_session_target_ws_url_propagates_remote_node():
 
 def test_observe_reader_and_registry_isolate_local_and_remote_sessions():
     registry = ObserveRegistry()
-    local_key = registry._reader_key("http://127.0.0.1:8795", "alpha", "s_1", "a_1")
+    local_key = registry._reader_key("http://127.0.0.1:8795", "aide", "s_1", "a_1")
     remote_key = registry._reader_key(
-        "http://127.0.0.1:8795", "alpha@laptop", "s_1", "a_1", "laptop"
+        "http://127.0.0.1:8795", "aide@laptop", "s_1", "a_1", "laptop"
     )
     assert local_key != remote_key
 
     reader = ObserveReader.__new__(ObserveReader)
     reader._base_url = "http://127.0.0.1:8795"
-    reader.name = "alpha@laptop"
+    reader.name = "aide@laptop"
     reader.expected_agent_id = "a_1"
     reader.expected_session_id = "s_1"
     reader.expected_node = "laptop"
@@ -134,14 +134,14 @@ async def test_enrich_member_affordances_skips_remote_agents():
     remote = NexusMember.model_validate(
         {
             "agentId": "a_1",
-            "name": "bravo@laptop",
+            "name": "courier@laptop",
             "sessionId": "s_1",
             "kind": "trusted.agent",
             "agent": "claude",
             "presence": "online",
             "remote": True,
             "node": "laptop",
-            "remoteName": "bravo",
+            "remoteName": "courier",
         }
     )
     await backend._enrich_member_affordances(remote)
@@ -253,7 +253,7 @@ async def test_peer_links_backend_commands_cover_full_api_and_501():
                     "localNode": "workstation",
                     "link": {
                         "node": "peerbox",
-                        "url": "http://100.64.0.1:8795",
+                        "url": "http://100.64.0.9:8795",
                         "direction": "outbound",
                         "mode": "owner",
                         "generation": 1,
@@ -275,7 +275,7 @@ async def test_peer_links_backend_commands_cover_full_api_and_501():
                         {
                             "node": "laptop",
                             "subjectKind": "agent",
-                            "subjectId": "a_alpha",
+                            "subjectId": "a_aide",
                             "capabilities": ["session.read", "dm"],
                             "createdAt": 1000,
                         }
@@ -295,7 +295,7 @@ async def test_peer_links_backend_commands_cover_full_api_and_501():
                     }
                 },
             )
-        if request.method == "DELETE" and path == "/api/v1/links/laptop/grants/agent/a_alpha":
+        if request.method == "DELETE" and path == "/api/v1/links/laptop/grants/agent/a_aide":
             return httpx.Response(200, json={"ok": True})
         if request.method == "GET" and path == "/api/v1/links/laptop/threads":
             return httpx.Response(
@@ -360,7 +360,7 @@ async def test_peer_links_backend_commands_cover_full_api_and_501():
     )
     assert accepted.link.node == "peerbox"
 
-    # T-1000: peer grants were retired in Nexus 0.2.2; Lens no longer exposes grant commands.
+    # peer grants were retired in Nexus 0.2.2; Lens no longer exposes grant commands.
     for retired in ("link_grants_list", "link_grant_upsert", "link_grant_revoke", "link_grants_revoke_all"):
         assert not hasattr(backend, retired)
 
@@ -393,16 +393,16 @@ async def test_talk_only_endpoints_preview_approval_presence_and_hitl_status():
             return httpx.Response(
                 200,
                 json={
-                    "node": "dev-host.example.invalid",
-                    "ownerName": "Owner",
+                    "node": "overseer-desktop",
+                    "ownerName": "Overseer",
                     "fingerprint": "nxk_112233445566",
                     "links": [
                         {
-                            "node": "dana-desktop",
+                            "node": "copyist-desktop",
                             "direction": "inbound",
                             "mode": "talk",
                             "approvalState": "pending",
-                            "ownerName": "Dana",
+                            "ownerName": "Copyist",
                             "fingerprint": "nxk_aabbccddeeff",
                             "generation": 1,
                             "status": "connected",
@@ -413,11 +413,11 @@ async def test_talk_only_endpoints_preview_approval_presence_and_hitl_status():
                             "updatedAt": 2000,
                             "inUse": [
                                 {
-                                    "peerNode": "dana-desktop",
-                                    "callerName": "Dana",
-                                    "callerQualified": "Dana@dana-desktop",
-                                    "agentId": "a_alpha",
-                                    "sessionId": "s_alpha",
+                                    "peerNode": "copyist-desktop",
+                                    "callerName": "Copyist",
+                                    "callerQualified": "Copyist@copyist-desktop",
+                                    "agentId": "a_aide",
+                                    "sessionId": "s_aide",
                                     "since": 1500,
                                 }
                             ],
@@ -425,16 +425,16 @@ async def test_talk_only_endpoints_preview_approval_presence_and_hitl_status():
                     ],
                 },
             )
-        if request.method == "GET" and path == "/api/v1/links/dana-desktop":
+        if request.method == "GET" and path == "/api/v1/links/copyist-desktop":
             return httpx.Response(
                 200,
                 json={
                     "link": {
-                        "node": "dana-desktop",
+                        "node": "copyist-desktop",
                         "direction": "inbound",
                         "mode": "talk",
                         "approvalState": "approved",
-                        "ownerName": "Dana",
+                        "ownerName": "Copyist",
                         "fingerprint": "nxk_aabbccddeeff",
                         "generation": 1,
                         "status": "connected",
@@ -446,26 +446,26 @@ async def test_talk_only_endpoints_preview_approval_presence_and_hitl_status():
                     },
                     "grants": [
                         {
-                            "node": "dana-desktop",
+                            "node": "copyist-desktop",
                             "subjectKind": "agent",
-                            "subjectId": "a_alpha",
+                            "subjectId": "a_aide",
                             "capabilities": ["session.read", "session.prompt"],
                             "createdAt": 1000,
                         }
                     ],
                     "sharedThreads": [
-                        {"threadName": "core-leads", "node": "dana-desktop", "createdAt": 1000}
+                        {"threadName": "core-leads", "node": "copyist-desktop", "createdAt": 1000}
                     ],
                     "remoteAgents": [
-                        {"agentId": "a_r1", "name": "kai@dana-desktop", "remoteName": "kai"}
+                        {"agentId": "a_r1", "name": "janitor@copyist-desktop", "remoteName": "janitor"}
                     ],
                     "inUse": [
                         {
-                            "peerNode": "dana-desktop",
-                            "callerName": "Dana",
-                            "callerQualified": "Dana@dana-desktop",
-                            "agentId": "a_alpha",
-                            "sessionId": "s_alpha",
+                            "peerNode": "copyist-desktop",
+                            "callerName": "Copyist",
+                            "callerQualified": "Copyist@copyist-desktop",
+                            "agentId": "a_aide",
+                            "sessionId": "s_aide",
                             "since": 1500,
                         }
                     ],
@@ -475,14 +475,14 @@ async def test_talk_only_endpoints_preview_approval_presence_and_hitl_status():
             return httpx.Response(
                 201,
                 json={
-                    "localNode": "dev-host.example.invalid",
+                    "localNode": "overseer-desktop",
                     "token": "nxinv_talk_token",
                     "inviteCode": "nxinvite_talk_123",
                     "invite": {
                         "inviteId": "inv_talk",
                         "node": "*",
                         "mode": "talk",
-                        "ownerName": body.get("ownerName", "Owner"),
+                        "ownerName": body.get("ownerName", "Overseer"),
                         "expiresAt": 9999999999999,
                         "grants": body.get("grants", []),
                         "createdAt": 1000,
@@ -506,8 +506,8 @@ async def test_talk_only_endpoints_preview_approval_presence_and_hitl_status():
             return httpx.Response(
                 200,
                 json={
-                    "machine": "dev-host.example.invalid",
-                    "owner": "Owner",
+                    "machine": "overseer-desktop",
+                    "owner": "Overseer",
                     "mode": "talk",
                     "fingerprint": "nxk_112233445566",
                     "url": "http://100.64.0.1:8795",
@@ -516,17 +516,17 @@ async def test_talk_only_endpoints_preview_approval_presence_and_hitl_status():
                     "status": "valid",
                 },
             )
-        if request.method == "POST" and path == "/api/v1/links/dana-desktop/approve":
+        if request.method == "POST" and path == "/api/v1/links/copyist-desktop/approve":
             return httpx.Response(
                 200,
                 json={
                     "ok": True,
                     "link": {
-                        "node": "dana-desktop",
+                        "node": "copyist-desktop",
                         "direction": "inbound",
                         "mode": "talk",
                         "approvalState": "approved",
-                        "ownerName": "Dana",
+                        "ownerName": "Copyist",
                         "fingerprint": "nxk_aabbccddeeff",
                         "generation": 1,
                         "status": "connected",
@@ -535,17 +535,17 @@ async def test_talk_only_endpoints_preview_approval_presence_and_hitl_status():
                     },
                 },
             )
-        if request.method == "POST" and path == "/api/v1/links/dana-desktop/refuse":
+        if request.method == "POST" and path == "/api/v1/links/copyist-desktop/refuse":
             return httpx.Response(
                 200,
                 json={
                     "ok": True,
                     "link": {
-                        "node": "dana-desktop",
+                        "node": "copyist-desktop",
                         "direction": "inbound",
                         "mode": "talk",
                         "approvalState": "refused",
-                        "ownerName": "Dana",
+                        "ownerName": "Copyist",
                         "fingerprint": "nxk_aabbccddeeff",
                         "generation": 1,
                         "status": "disconnected",
@@ -554,40 +554,40 @@ async def test_talk_only_endpoints_preview_approval_presence_and_hitl_status():
                     },
                 },
             )
-        if request.method == "DELETE" and path == "/api/v1/links/dana-desktop/grants":
+        if request.method == "DELETE" and path == "/api/v1/links/copyist-desktop/grants":
             return httpx.Response(
                 200,
-                json={"ok": True, "node": "dana-desktop", "revokedCount": 3},
+                json={"ok": True, "node": "copyist-desktop", "revokedCount": 3},
             )
-        if request.method == "GET" and path == "/api/v1/sessions/s_alpha/presence":
+        if request.method == "GET" and path == "/api/v1/sessions/s_aide/presence":
             return httpx.Response(
                 200,
                 json={
-                    "sessionId": "s_alpha",
+                    "sessionId": "s_aide",
                     "inUse": [
                         {
-                            "peerNode": "dana-desktop",
-                            "callerName": "Dana",
-                            "callerQualified": "Dana@dana-desktop",
-                            "agentId": "a_alpha",
-                            "sessionId": "s_alpha",
+                            "peerNode": "copyist-desktop",
+                            "callerName": "Copyist",
+                            "callerQualified": "Copyist@copyist-desktop",
+                            "agentId": "a_aide",
+                            "sessionId": "s_aide",
                             "since": 1500,
                         }
                     ],
                     "lastPrompter": {
-                        "peerNode": "dana-desktop",
-                        "callerName": "Dana",
-                        "callerQualified": "Dana@dana-desktop",
+                        "peerNode": "copyist-desktop",
+                        "callerName": "Copyist",
+                        "callerQualified": "Copyist@copyist-desktop",
                         "at": 1700,
                     },
                 },
             )
-        if request.method == "GET" and path == "/api/v1/sessions/s_kai/hitl-status":
+        if request.method == "GET" and path == "/api/v1/sessions/s_janitor/hitl-status":
             return httpx.Response(
                 200,
                 json={
                     "state": "waiting_on_owner",
-                    "ownerName": "Dana",
+                    "ownerName": "Copyist",
                     "pendingCount": 1,
                     "updatedAt": 2500,
                 },
@@ -604,14 +604,14 @@ async def test_talk_only_endpoints_preview_approval_presence_and_hitl_status():
     handle = SimpleNamespace(emit=Mock())
 
     listed = await backend.links_list(NexusLinksListArgs(expectedGatewayUrl=gateway), handle)
-    assert listed.owner_name == "Owner"
+    assert listed.owner_name == "Overseer"
     assert listed.fingerprint == "nxk_112233445566"
     assert listed.links[0].approval_state == "pending"
-    assert listed.links[0].owner_name == "Dana"
-    assert listed.links[0].in_use[0].caller_qualified == "Dana@dana-desktop"
+    assert listed.links[0].owner_name == "Copyist"
+    assert listed.links[0].in_use[0].caller_qualified == "Copyist@copyist-desktop"
 
     detail = await backend.link_detail(
-        NexusLinkNodeArgs(expectedGatewayUrl=gateway, node="dana-desktop"), handle
+        NexusLinkNodeArgs(expectedGatewayUrl=gateway, node="copyist-desktop"), handle
     )
     assert detail.link.fingerprint == "nxk_aabbccddeeff"
     assert len(detail.grants) == 1
@@ -622,13 +622,13 @@ async def test_talk_only_endpoints_preview_approval_presence_and_hitl_status():
         NexusLinkInviteCreateArgs(
             expectedGatewayUrl=gateway,
             mode="talk",
-            ownerName="Owner",
+            ownerName="Overseer",
             expiresInMs=3600000,
         ),
         handle,
     )
     assert created.invite.node == "*"
-    assert created.invite.owner_name == "Owner"
+    assert created.invite.owner_name == "Overseer"
 
     preview = await backend.link_accept_preview(
         NexusLinkAcceptPreviewArgs(
@@ -638,8 +638,8 @@ async def test_talk_only_endpoints_preview_approval_presence_and_hitl_status():
         ),
         handle,
     )
-    assert preview.machine == "dev-host.example.invalid"
-    assert preview.owner == "Owner"
+    assert preview.machine == "overseer-desktop"
+    assert preview.owner == "Overseer"
     assert preview.mode == "talk"
 
     with pytest.raises(PluginCommandError) as used_exc:
@@ -657,39 +657,39 @@ async def test_talk_only_endpoints_preview_approval_presence_and_hitl_status():
     assert "invite_expired" in str(exp_exc.value)
 
     approved = await backend.link_approve(
-        NexusLinkNodeArgs(expectedGatewayUrl=gateway, node="dana-desktop"), handle
+        NexusLinkNodeArgs(expectedGatewayUrl=gateway, node="copyist-desktop"), handle
     )
     assert approved.link.approval_state == "approved"
 
     refused = await backend.link_refuse(
-        NexusLinkNodeArgs(expectedGatewayUrl=gateway, node="dana-desktop"), handle
+        NexusLinkNodeArgs(expectedGatewayUrl=gateway, node="copyist-desktop"), handle
     )
     assert refused.link.approval_state == "refused"
 
     presence = await backend.session_presence(
         NexusSessionPresenceArgs(
-            expectedGatewayUrl=gateway, sessionId="s_alpha", agentId="a_alpha"
+            expectedGatewayUrl=gateway, sessionId="s_aide", agentId="a_aide"
         ),
         handle,
     )
-    assert presence.in_use[0].caller_name == "Dana"
+    assert presence.in_use[0].caller_name == "Copyist"
     assert presence.last_prompter is not None
-    assert presence.last_prompter.caller_qualified == "Dana@dana-desktop"
+    assert presence.last_prompter.caller_qualified == "Copyist@copyist-desktop"
 
     hitl = await backend.session_hitl_status(
         NexusSessionHitlStatusArgs(
             expectedGatewayUrl=gateway,
-            sessionId="s_kai",
-            agentId="a_kai",
-            node="dana-desktop",
+            sessionId="s_janitor",
+            agentId="a_janitor",
+            node="copyist-desktop",
         ),
         handle,
     )
     assert hitl.state == "waiting_on_owner"
-    assert hitl.owner_name == "Dana"
+    assert hitl.owner_name == "Copyist"
     assert hitl.pending_count == 1
     assert any(
-        m == "GET" and p == "/api/v1/sessions/s_kai/hitl-status" and "node=dana-desktop" in q
+        m == "GET" and p == "/api/v1/sessions/s_janitor/hitl-status" and "node=copyist-desktop" in q
         for m, p, q, _ in seen
     )
 
@@ -698,8 +698,8 @@ def test_hook_request_frame_preserves_prompted_by_attribution():
     parsed = parse_frame(
         {
             "t": "acp.request",
-            "agentId": "a_alpha",
-            "sessionId": "s_alpha",
+            "agentId": "a_aide",
+            "sessionId": "s_aide",
             "runtimeId": "rt_1",
             "streamIncarnation": "inc_1",
             "seq": 1,
@@ -708,7 +708,7 @@ def test_hook_request_frame_preserves_prompted_by_attribution():
             "method": "session/request_permission",
             "createdAtMs": 1000,
             "params": {
-                "sessionId": "s_alpha",
+                "sessionId": "s_aide",
                 "toolCall": {"toolCallId": "tc_1", "title": "Run tests"},
                 "options": [
                     {"optionId": "allow", "name": "Allow once", "kind": "allow_once"},
@@ -716,17 +716,17 @@ def test_hook_request_frame_preserves_prompted_by_attribution():
                 ],
             },
             "promptedBy": {
-                "peerNode": "dana-desktop",
-                "callerName": "Dana",
-                "callerQualified": "Dana@dana-desktop",
+                "peerNode": "copyist-desktop",
+                "callerName": "Copyist",
+                "callerQualified": "Copyist@copyist-desktop",
                 "at": 950,
             },
         },
-        agent_id="a_alpha",
-        session_id="s_alpha",
+        agent_id="a_aide",
+        session_id="s_aide",
     )
-    assert parsed["promptedBy"]["callerQualified"] == "Dana@dana-desktop"
-    assert parsed["promptedBy"]["peerNode"] == "dana-desktop"
+    assert parsed["promptedBy"]["callerQualified"] == "Copyist@copyist-desktop"
+    assert parsed["promptedBy"]["peerNode"] == "copyist-desktop"
 
 
 def test_node_isolation_in_session_bound_observe_registry_and_lane_viewer():
@@ -735,7 +735,7 @@ def test_node_isolation_in_session_bound_observe_registry_and_lane_viewer():
 
     # 1. SDK SessionStream session.bound rejects remote frame on local target and wrong-node frame on peer target
     local_stream = SessionStream(
-        SessionTarget("http://127.0.0.1:8795", "a_shared", "s_shared", name="bravo"),
+        SessionTarget("http://127.0.0.1:8795", "a_shared", "s_shared", name="courier"),
         auth=NexusAuth(bearer="tok", gateway="http://127.0.0.1:8795"),
     )
     with pytest.raises(NexusProtocolError):
@@ -751,7 +751,7 @@ def test_node_isolation_in_session_bound_observe_registry_and_lane_viewer():
     )
 
     remote_stream = SessionStream(
-        SessionTarget("http://127.0.0.1:8795", "a_shared", "s_shared", name="bravo@laptop", node="laptop"),
+        SessionTarget("http://127.0.0.1:8795", "a_shared", "s_shared", name="courier@laptop", node="laptop"),
         auth=NexusAuth(bearer="tok", gateway="http://127.0.0.1:8795"),
     )
     with pytest.raises(NexusProtocolError):
@@ -769,7 +769,7 @@ def test_node_isolation_in_session_bound_observe_registry_and_lane_viewer():
     # 2. ObserveRegistry.lookup / stop with expected_node=None MUST NOT match a remote reader with same IDs
     registry = ObserveRegistry()
     remote_reader = SimpleNamespace(
-        name="bravo@laptop",
+        name="courier@laptop",
         _base_url="http://127.0.0.1:8795",
         expected_agent_id="a_shared",
         expected_session_id="s_shared",
@@ -777,21 +777,21 @@ def test_node_isolation_in_session_bound_observe_registry_and_lane_viewer():
         source_generation="gen1",
         stop=Mock(),
     )
-    remote_key = registry._reader_key("http://127.0.0.1:8795", "bravo@laptop", "s_shared", "a_shared", "laptop")
+    remote_key = registry._reader_key("http://127.0.0.1:8795", "courier@laptop", "s_shared", "a_shared", "laptop")
     registry._readers[remote_key] = remote_reader
     assert registry.lookup("http://127.0.0.1:8795", "a_shared", "s_shared") is None
     assert registry.lookup("http://127.0.0.1:8795", "a_shared", "s_shared", "laptop") is remote_reader
-    registry.stop("bravo", "s_shared", "a_shared", "http://127.0.0.1:8795", expected_node=None)
+    registry.stop("courier", "s_shared", "a_shared", "http://127.0.0.1:8795", expected_node=None)
     assert remote_key in registry._readers
     remote_reader.stop.assert_not_called()
-    registry.stop("bravo@laptop", "s_shared", "a_shared", "http://127.0.0.1:8795", expected_node="laptop")
+    registry.stop("courier@laptop", "s_shared", "a_shared", "http://127.0.0.1:8795", expected_node="laptop")
     assert remote_key not in registry._readers
     remote_reader.stop.assert_called_once()
 
     # 3. ObserveReader._emit_mutation carries node for remote and omits for local
     emitted: list[dict] = []
     obs_remote = ObserveReader.__new__(ObserveReader)
-    obs_remote.name = "bravo@laptop"
+    obs_remote.name = "courier@laptop"
     obs_remote._base_url = "http://127.0.0.1:8795"
     obs_remote.expected_agent_id = "a_shared"
     obs_remote.expected_session_id = "s_shared"
@@ -802,9 +802,9 @@ def test_node_isolation_in_session_bound_observe_registry_and_lane_viewer():
     assert emitted[-1]["node"] == "laptop"
 
     # 4. Lane history viewer scoping isolates local vs peer retained caches
-    local_viewer = NexusBackend._scoped_lane_viewer("human:owner", None)
-    peer_viewer = NexusBackend._scoped_lane_viewer("human:owner", "Laptop")
-    assert local_viewer == "human:owner"
+    local_viewer = NexusBackend._scoped_lane_viewer("human:overseer", None)
+    peer_viewer = NexusBackend._scoped_lane_viewer("human:overseer", "Laptop")
+    assert local_viewer == "human:overseer"
     assert peer_viewer != local_viewer
     assert "laptop" in peer_viewer
 
@@ -878,7 +878,7 @@ async def test_peer_prompt_steer_skip_local_journal_and_peer_interrupt_accepts_a
     # 1. Peer prompt MUST NOT write into the local node-less SubmissionJournal.
     res = await backend.prompt(
         NexusPromptArgs(
-            name="bravo@laptop",
+            name="courier@laptop",
             agentId="a_shared",
             sessionId="s_shared",
             node="laptop",
@@ -907,7 +907,7 @@ async def test_peer_prompt_steer_skip_local_journal_and_peer_interrupt_accepts_a
     backend._steer_attempt = fake_steer_attempt  # type: ignore[method-assign]
     steer_res = await backend.steer(
         NexusSteerArgs(
-            name="bravo@laptop",
+            name="courier@laptop",
             agentId="a_shared",
             sessionId="s_shared",
             node="laptop",
@@ -946,7 +946,7 @@ async def test_peer_prompt_steer_skip_local_journal_and_peer_interrupt_accepts_a
     backend._observers = SimpleNamespace(acquire=Mock(), release=Mock())  # type: ignore[assignment]
     int_res = await backend.interrupt(
         NexusInterruptArgs(
-            name="bravo@laptop",
+            name="courier@laptop",
             agentId="a_shared",
             sessionId="s_shared",
             node="laptop",
@@ -1014,7 +1014,7 @@ async def test_observe_reader_gates_mutation_sends_on_positive_captured_session_
         reader = ObserveReader(
             "http://127.0.0.1:8795",
             {},
-            "bravo@laptop" if expected_node else "bravo",
+            "courier@laptop" if expected_node else "courier",
             expected_agent_id="a_shared",
             expected_session_id="s_shared",
             expected_node=expected_node,
@@ -1068,7 +1068,7 @@ async def test_sdk_bound_session_interrupt_peer_vs_local():
     peer = client.sessions.bind(
         agent_id="a_shared",
         session_id="s_shared",
-        name="bravo@laptop",
+        name="courier@laptop",
         node="laptop",
     )
     peer.stream.start = lambda: None  # type: ignore[method-assign]
@@ -1092,7 +1092,7 @@ async def test_sdk_bound_session_interrupt_peer_vs_local():
     local = client.sessions.bind(
         agent_id="a_shared",
         session_id="s_shared",
-        name="bravo",
+        name="courier",
     )
     local.stream.start = lambda: None  # type: ignore[method-assign]
     local.stream.feed_frame(
@@ -1164,13 +1164,13 @@ async def test_links_list_uses_link_admin_auth_on_local_operator_and_handles_403
         if path == "/api/login":
             return httpx.Response(
                 200,
-                json={"name": "Owner", "project": "default", "mode": mode["login"]},
+                json={"name": "Overseer", "project": "default", "mode": mode["login"]},
             )
         if path == "/api/v1/whoami":
             return httpx.Response(
                 200,
                 json={
-                    "name": "Owner",
+                    "name": "Overseer",
                     "project": "default",
                     "sessionId": "local-operator",
                     "kind": "human",
@@ -1252,7 +1252,7 @@ async def test_links_list_uses_link_admin_auth_on_local_operator_and_handles_403
         if mode["login"] == "remote":
             raise daemon_ipc.DaemonIpcUnavailable("remote")
         return daemon_ipc.DaemonOperatorToken(
-            token="nx_op_test", daemon_boot_id="boot-test", name="Owner", project="default"
+            token="nx_op_test", daemon_boot_id="boot-test", name="Overseer", project="default"
         )
 
     monkeypatch.setattr(daemon_ipc, "fetch_operator_token", _fake_ipc)
@@ -1330,7 +1330,7 @@ async def test_links_list_fails_closed_during_pending_sign_in_and_never_mints_ol
         if path == "/api/v1/health":
             return httpx.Response(200, json={"ok": True})
         if path == "/api/login" and request.method == "GET":
-            return httpx.Response(200, json={"name": "Owner", "project": "default", "mode": "local-operator"})
+            return httpx.Response(200, json={"name": "Overseer", "project": "default", "mode": "local-operator"})
         if path == "/api/login" and request.method == "POST":
             return httpx.Response(
                 200,
@@ -1344,7 +1344,7 @@ async def test_links_list_fails_closed_during_pending_sign_in_and_never_mints_ol
             return httpx.Response(
                 200,
                 json={
-                    "name": "Owner",
+                    "name": "Overseer",
                     "project": "default",
                     "sessionId": "local-operator",
                     "kind": "human",
@@ -1404,7 +1404,7 @@ async def test_links_list_fails_closed_during_pending_sign_in_and_never_mints_ol
 
     async def _fake_ipc(**_kwargs):
         return daemon_ipc.DaemonOperatorToken(
-            token="nx_op_test", daemon_boot_id="boot-test", name="Owner", project="default"
+            token="nx_op_test", daemon_boot_id="boot-test", name="Overseer", project="default"
         )
 
     monkeypatch.setattr(daemon_ipc, "fetch_operator_token", _fake_ipc)
@@ -1415,7 +1415,7 @@ async def test_links_list_fails_closed_during_pending_sign_in_and_never_mints_ol
     requests.clear()
 
     login_task = asyncio.create_task(
-        backend.login(NexusLoginArgs(name="Owner", password="secret"), handle)
+        backend.login(NexusLoginArgs(name="Overseer", password="secret"), handle)
     )
     try:
         await asyncio.wait_for(login_post_entered.wait(), timeout=2.0)
@@ -1480,7 +1480,7 @@ async def test_explicit_credential_link_mutations_fail_closed_on_pending_login_a
             return httpx.Response(
                 200,
                 json={
-                    "name": "Owner",
+                    "name": "Overseer",
                     "project": "default",
                     "sessionId": "session-1",
                     "kind": "human",
@@ -1569,7 +1569,7 @@ async def test_explicit_credential_link_mutations_fail_closed_on_pending_login_a
 
     # 2. While login() is pending, both backend.link_upsert and pre-built client fail closed.
     login_task = asyncio.create_task(
-        backend.login(NexusLoginArgs(name="Owner", password="secret"), handle)
+        backend.login(NexusLoginArgs(name="Overseer", password="secret"), handle)
     )
     try:
         await asyncio.wait_for(login_post_entered.wait(), timeout=2.0)
@@ -1637,7 +1637,7 @@ async def test_explicit_credential_link_mutations_fail_closed_on_pending_login_a
 async def test_peer_observer_park_with_colliding_ids_keeps_local_active_and_checkpoints_only_peer(
     tmp_path, monkeypatch
 ):
-    """Bravo P1: releasing a peer lane whose agent/session IDs equal a local
+    """Reviewer P1: releasing a peer lane whose agent/session IDs equal a local
     lane must park and checkpoint only the peer reader (absent node = local)."""
     from lens_nexus_plugin import backend as backend_mod
     from lens_nexus_plugin import lane_history
@@ -1687,8 +1687,8 @@ async def test_peer_observer_park_with_colliding_ids_keeps_local_active_and_chec
             **extra,
         )
 
-    await be.observe_tail(args("bravo", None, expectedGatewayUrl=url), object())
-    await be.observe_tail(args("bravo@laptop", "laptop", expectedGatewayUrl=url), object())
+    await be.observe_tail(args("courier", None, expectedGatewayUrl=url), object())
+    await be.observe_tail(args("courier@laptop", "laptop", expectedGatewayUrl=url), object())
     # The cached resume read carries the exact node (absent = local).
     assert [call[3] if len(call) > 3 else None for call in cached_reads] == [None, "laptop"]
 
@@ -1699,7 +1699,7 @@ async def test_peer_observer_park_with_colliding_ids_keeps_local_active_and_chec
     local_reader._events.append({"id": "ev-local", "role": "agent", "when": 100, "text": "local-row"})
     peer_reader._events.append({"id": "ev-peer", "role": "agent", "when": 101, "text": "peer-row"})
 
-    await be.observe_park(args("bravo@laptop", "laptop", gateway=url), object())
+    await be.observe_park(args("courier@laptop", "laptop", gateway=url), object())
 
     assert peer_reader.parked
     assert not local_reader.parked

@@ -435,7 +435,7 @@ describe("Right-drawer state persistence (in-session triggers + restart round-tr
     });
     act(() => {
       wb1.engine.stores.surfaceState.getState().patch(mockupsId, {
-        doc: { path: "/repo/mockups/settings-v3.html", ticketId: "T-1271", sourceAgent: "kernel" },
+        doc: { path: "/repo/mockups/settings-v3.html", ticketId: "T-1271", sourceAgent: "keeper" },
         view: "canvas",
         notesOpen: true,
         canvasMode: "look",
@@ -452,8 +452,10 @@ describe("Right-drawer state persistence (in-session triggers + restart round-tr
     expect(restoredMockupsId).toBe(mockupsId);
 
     const restored = readMockupsSurfaceState(contractFor(wb2.engine, restoredMockupsId!));
-    expect(restored).toEqual({
-      doc: { path: "/repo/mockups/settings-v3.html", ticketId: "T-1271", sourceAgent: "kernel" },
+    // The rail restores open, so Mock-ups mounts at boot and fills its own
+    // defaults (runMode, runSelections); every saved field survives.
+    expect(restored).toMatchObject({
+      doc: { path: "/repo/mockups/settings-v3.html", ticketId: "T-1271", sourceAgent: "keeper" },
       view: "canvas",
       notesOpen: true,
       canvasMode: "look",

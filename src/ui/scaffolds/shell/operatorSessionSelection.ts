@@ -55,7 +55,7 @@ export function openChatOperatorShell(layout: LayoutPort, frame: string, session
 }
 
 /** While its own Shell tab is in use, the chat that owns that Shell keeps the selection
- * (T-910 story 3: the session's Shell is a tab, not a drawer following the selection). */
+ * (story 3: the session's Shell is a tab, not a drawer following the selection). */
 function isOwnShellTab(state: WorkbenchLayoutState, selection: Selection): boolean {
   return selection.sessionKey !== null &&
     sessionShellKeyOfTab(state, state.activeSurfaceId) === selection.sessionKey;

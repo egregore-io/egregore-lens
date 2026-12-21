@@ -1,7 +1,7 @@
 # Agent Peek Card with Chat in Place (T-481)
 
 Status: DRAFT (T-481) · 2026-11-29 · Lens References & Nexus UI
-Design authority: Owner's approved v4 mock-up (`index-v4.html` / `notes.md`: *"this is perfect"*)
+Design authority: Operator's approved v4 mock-up (`index-v4.html` / `notes.md`: *"this is perfect"*)
 
 ## 0. Decision — One Card, Full Hover Peek, Direct Click Navigation
 
@@ -38,7 +38,7 @@ ordinary author names and unresolved people do not gain a new identity.
 - **Hover or keyboard focus on `@agent` or `#channel` chips** opens the full interactive peek directly (`AgentPeekCard` expanded with transcript + composer; `ChannelPeekCard` with recent channel history + reply composer).
 - **Click on `T-<n>` ticket chips** follows T-510: outside Action Board, hovering or focusing previews the ticket in `ReferencePeek`. Clicking it dismisses any active hover peek and opens the real reading-width 2-column dimmed `ActionBoardTicketPopup` modal with `"Go to Action Board"` in its header (never pinning the compact `ReferencePeek` card); inside Action Board with a rail available, clicking opens the right rail directly.
 - Non-agent/channel/ticket peeks (`decision`, `file`, `message`, `question`, `discussion`) and Fleet/board-row clicks keep their existing behavior unchanged.
-- **People and agents named by the app, not written as `@agent`** (T-959, Owner 2026-12-03) open **no hover peek at all**: Action Board owner avatars, Control Center Activity rows and actors, comment authors and recipients, channel message authors, and owner chips inside ticket and decision peeks (`PeekFor person`, `ProjectPersonPeek`, `PersonChip`). They show only the plain name as a tooltip; their clicks (lane button, chip open and menu) are unchanged. The only agent hover peek outside `@agent` chips is the rails' details-only peek (`AgentDetailsPeek`, T-638) on Nexus rail and Projects rail Fleet rows.
+- **People and agents named by the app, not written as `@agent`** (T-959, Operator 2026-12-03) open **no hover peek at all**: Action Board owner avatars, Control Center Activity rows and actors, comment authors and recipients, channel message authors, and owner chips inside ticket and decision peeks (`PeekFor person`, `ProjectPersonPeek`, `PersonChip`). They show only the plain name as a tooltip; their clicks (lane button, chip open and menu) are unchanged. The only agent hover peek outside `@agent` chips is the rails' details-only peek (`AgentDetailsPeek`, T-638) on Nexus rail and Projects rail Fleet rows.
 
 A linked-node agent (T-1033) can be named with `@name@node` or a short
 `@name` only when the eligible local and peer roster does not make that short

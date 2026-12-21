@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Board view: finished columns start folded (Owner, 2026-11-25: "for done and
+// Board view: finished columns start folded ("for done and
 // cancelled can we have this folded by default?"). A column whose KIND is
 // terminal (done or dropped: Done, Cancelled, and any custom column of those
 // kinds) is drawn as the board's narrow strip (name, count) on every board on

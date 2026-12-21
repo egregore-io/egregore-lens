@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-// T-910 r2.3 (item 6), through the real layout store: Split right on Plank,
-// then the original Plank tab dropped on the new pane's strip. The pane keeps
-// its own Plank tab, focused, and the store flashes it (the same reveal cue a
+// (item 6), through the real layout store: Split right on Visitor,
+// then the original Visitor tab dropped on the new pane's strip. The pane keeps
+// its own Visitor tab, focused, and the store flashes it (the same reveal cue a
 // jump to an already-open tab uses); the dropped duplicate is closed.
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -17,10 +17,10 @@ const scribe: SurfaceOpenInput = {
   kind: "extension",
   extensionId: "lens.nexus",
   extensionSurfaceId: "nexus-conversation",
-  title: "Plank",
+  title: "Planner",
   chatBinding: {
     resolverId: "lens.nexus.conversation",
-    target: { mode: "session", gatewayUrl: "ws://gw", agentId: "a-plank", sessionId: "s-plank" },
+    target: { mode: "session", gatewayUrl: "ws://gw", agentId: "a-planner", sessionId: "s-planner" },
   },
 };
 

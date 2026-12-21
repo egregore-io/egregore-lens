@@ -228,7 +228,7 @@ describe("CommandPalette session navigation", () => {
     buildFeatures.egregoreChatEnabled = false;
     const open = vi.fn();
     registerPaletteItemSource("lens.nexus", {
-      getSnapshot: () => [{ id: "agent:rover", kind: "person", label: "rover", run: open }],
+      getSnapshot: () => [{ id: "agent:scout", kind: "person", label: "scout", run: open }],
       subscribe: () => () => {},
     });
     render(<CommandPalette close={closeMock} overlayRef={overlayRef} />);
@@ -237,7 +237,7 @@ describe("CommandPalette session navigation", () => {
     expect(input.getAttribute("placeholder")).not.toContain("session");
     expect(screen.queryByText("New conversation")).toBeNull();
     expect(screen.queryByText(/Open session:/)).toBeNull();
-    fireEvent.change(input, { target: { value: "rover" } });
+    fireEvent.change(input, { target: { value: "scout" } });
     fireEvent.keyDown(input, { key: "Enter" });
     expect(open).toHaveBeenCalledOnce();
     expect(mockNewChat).not.toHaveBeenCalled();
@@ -363,22 +363,22 @@ describe("CommandPalette contributed people and channels", () => {
     registerPaletteItemSource("lens.nexus", {
       getSnapshot: () => [
         {
-          id: "agent:robin",
+          id: "agent:scribe",
           kind: "person",
-          label: "robin",
-          exactNames: ["robin"],
-          avatarSeed: "robin",
+          label: "scribe",
+          exactNames: ["scribe"],
+          avatarSeed: "scribe",
           harness: { label: "Codex" },
           state: { label: "online", tone: "positive" },
           recentAt: 9_000,
           run: openRobin,
         },
         {
-          id: "agent:rover",
+          id: "agent:scout",
           kind: "person",
-          label: "rover",
-          exactNames: ["rover"],
-          avatarSeed: "rover",
+          label: "scout",
+          exactNames: ["scout"],
+          avatarSeed: "scout",
           harness: { label: "Claude Code" },
           state: { label: "busy", tone: "positive" },
           recentAt: 1_000,
@@ -405,21 +405,21 @@ describe("CommandPalette contributed people and channels", () => {
 
     const input = screen.getByTestId("palette-input");
 
-    // Prefix 'ro' orders more recent 'robin' before 'rover'.
-    fireEvent.change(input, { target: { value: "ro" } });
+    // The shared prefix puts the more recent scribe first.
+    fireEvent.change(input, { target: { value: "sc" } });
     const prefixItems = screen.getAllByTestId("palette-item");
-    expect(prefixItems[0]!.textContent).toContain("robin");
-    expect(prefixItems[1]!.textContent).toContain("rover");
+    expect(prefixItems[0]!.textContent).toContain("scribe");
+    expect(prefixItems[1]!.textContent).toContain("scout");
 
-    // Exact 'rover' puts rover first with avatar SVG, harness, and state.
-    fireEvent.change(input, { target: { value: "rover" } });
+    // An exact match puts scout first with avatar SVG, harness, and state.
+    fireEvent.change(input, { target: { value: "scout" } });
     const exactItems = screen.getAllByTestId("palette-item");
-    expect(exactItems[0]!.textContent).toContain("rover");
+    expect(exactItems[0]!.textContent).toContain("scout");
     expect(exactItems[0]!.textContent).toContain("Claude Code");
     expect(exactItems[0]!.textContent).toContain("busy");
     expect(exactItems[0]!.querySelector("svg.lens-shell-palette-avatar")).not.toBeNull();
 
-    // Enter closes the palette and opens rover's chat.
+    // Enter closes the palette and opens scout's chat.
     fireEvent.keyDown(input, { key: "Enter" });
     expect(closeMock).toHaveBeenCalledTimes(1);
     expect(openReviewer).toHaveBeenCalledTimes(1);
@@ -464,18 +464,18 @@ describe("CommandPalette contributed people and channels", () => {
     const listeners = new Set<() => void>();
     let rows = [
       {
-        id: "agent:robin",
+        id: "agent:scribe",
         kind: "person" as const,
-        label: "robin",
-        exactNames: ["robin"],
+        label: "scribe",
+        exactNames: ["scribe"],
         recentAt: 9_000,
         run: openRobin,
       },
       {
-        id: "agent:rover",
+        id: "agent:scout",
         kind: "person" as const,
-        label: "rover",
-        exactNames: ["rover"],
+        label: "scout",
+        exactNames: ["scout"],
         recentAt: 1_000,
         run: openReviewer,
       },
@@ -491,20 +491,20 @@ describe("CommandPalette contributed people and channels", () => {
 
     render(React.createElement(CommandPalette, { close: closeMock, overlayRef }));
     const input = screen.getByTestId("palette-input");
-    fireEvent.change(input, { target: { value: "ro" } });
+    fireEvent.change(input, { target: { value: "sc" } });
 
-    // Initial order: robin (0, active), rover (1).
+    // Scribe starts first and scout second.
     let items = screen.getAllByTestId("palette-item");
-    expect(items.slice(0, 2).map((el) => el.textContent?.trim())).toEqual(["robin", "rover"]);
+    expect(items.slice(0, 2).map((el) => el.textContent?.trim())).toEqual(["scribe", "scout"]);
     expect(items[0]!.getAttribute("data-active")).toBe("true");
 
-    // ArrowDown explicitly selects rover (index 1).
+    // ArrowDown explicitly selects scout (index 1).
     fireEvent.keyDown(input, { key: "ArrowDown" });
     items = screen.getAllByTestId("palette-item");
-    expect(items[1]!.textContent?.trim()).toBe("rover");
+    expect(items[1]!.textContent?.trim()).toBe("scout");
     expect(items[1]!.getAttribute("data-active")).toBe("true");
 
-    // Live activity flips rank order: rover jumps to index 0, robin moves to index 1.
+    // Live activity moves scout to index 0.
     act(() => {
       rows = [
         { ...rows[0]!, recentAt: 9_000 },
@@ -514,11 +514,11 @@ describe("CommandPalette contributed people and channels", () => {
     });
 
     items = screen.getAllByTestId("palette-item");
-    expect(items.slice(0, 2).map((el) => el.textContent?.trim())).toEqual(["rover", "robin"]);
+    expect(items.slice(0, 2).map((el) => el.textContent?.trim())).toEqual(["scout", "scribe"]);
     expect(items[0]!.getAttribute("data-active")).toBe("true");
     expect(items[1]!.getAttribute("data-active")).toBe("false");
 
-    // Enter must open rover, not whatever moved into old index 1.
+    // Enter must follow the selected item to its new position.
     fireEvent.keyDown(input, { key: "Enter" });
     expect(openReviewer).toHaveBeenCalledTimes(1);
     expect(openRobin).not.toHaveBeenCalled();
@@ -530,18 +530,18 @@ describe("CommandPalette contributed people and channels", () => {
     const listeners = new Set<() => void>();
     let rows = [
       {
-        id: "agent:robin",
+        id: "agent:scribe",
         kind: "person" as const,
-        label: "robin",
-        exactNames: ["robin"],
+        label: "scribe",
+        exactNames: ["scribe"],
         recentAt: 9_000,
         run: openRobin,
       },
       {
-        id: "agent:rover",
+        id: "agent:scout",
         kind: "person" as const,
-        label: "rover",
-        exactNames: ["rover"],
+        label: "scout",
+        exactNames: ["scout"],
         recentAt: 1_000,
         run: openReviewer,
       },
@@ -557,20 +557,20 @@ describe("CommandPalette contributed people and channels", () => {
 
     render(React.createElement(CommandPalette, { close: closeMock, overlayRef }));
     const input = screen.getByTestId("palette-input");
-    fireEvent.change(input, { target: { value: "ro" } });
+    fireEvent.change(input, { target: { value: "sc" } });
     fireEvent.keyDown(input, { key: "ArrowDown" });
 
-    // Remove the explicitly selected item (rover).
+    // Remove the explicitly selected scout.
     act(() => {
       rows = [rows[0]!];
       for (const listener of listeners) listener();
     });
 
     const remaining = screen.getAllByTestId("palette-item");
-    expect(remaining.some((el) => el.textContent?.trim() === "rover")).toBe(false);
+    expect(remaining.some((el) => el.textContent?.trim() === "scout")).toBe(false);
     expect(remaining.every((el) => el.getAttribute("data-active") === "false")).toBe(true);
 
-    // Pressing Enter must NOT silently open robin or close the palette.
+    // Enter must leave the palette open without opening scribe.
     fireEvent.keyDown(input, { key: "Enter" });
     expect(openRobin).not.toHaveBeenCalled();
     expect(openReviewer).not.toHaveBeenCalled();

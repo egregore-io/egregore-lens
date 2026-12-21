@@ -1,4 +1,4 @@
-"""Shared ticket label normalization and fixed impact:* tag validation (T-1745)."""
+"""Shared ticket label normalization and fixed impact:* tag validation."""
 from __future__ import annotations
 
 from typing import Literal, Sequence

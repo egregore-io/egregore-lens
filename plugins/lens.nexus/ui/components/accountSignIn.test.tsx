@@ -38,7 +38,7 @@ type Fake = {
 
 function fakeBackend(opts: { accounts?: AccountView[]; identityProxy?: Record<string, unknown> } = {}): Fake {
   let accounts = opts.accounts ?? [
-    account("acc_work", "claude", "Work Claude", { attachedIdentities: [{ agentId: "a_tri", name: "triage" }] }),
+    account("acc_work", "claude", "Work Claude", { attachedIdentities: [{ agentId: "a_tri", name: "tracker" }] }),
     account("acc_herm", "hermes", "Hermes box"),
   ];
   let status: LoginStatusResponse | null = null;
@@ -367,7 +367,7 @@ describe("Agent Account dropdown", () => {
     const add = await screen.findByRole("button", { name: "Add account" });
     expect((add as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText(/Sign-in is unavailable here/)).toBeTruthy();
-    expect((await screen.findByRole("button", { name: /Work Claude/ })).textContent).toContain("triage");
+    expect((await screen.findByRole("button", { name: /Work Claude/ })).textContent).toContain("tracker");
   });
 
   it("opens each palette request once, including a second request on the same surface", async () => {
@@ -388,15 +388,15 @@ describe("Agent Account dropdown", () => {
     const real = fake.invoke.getMockImplementation() as (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
     let reject = true;
     fake.invoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
-      if (cmd === "identity_attach_account" && args?.agentId === "a_orbit" && reject) {
+      if (cmd === "identity_attach_account" && args?.agentId === "a_drafter" && reject) {
         reject = false;
         throw new Error("offline");
       }
       return real(cmd, args);
     });
     const ui = Object.assign(fakeUi(fake), { store: { getSnapshot: () => ({ members: [
-      { agentId: "a_tri", name: "triage", agent: "claude" },
-      { agentId: "a_orbit", name: "Orbit", agent: "claude" },
+      { agentId: "a_tri", name: "tracker", agent: "claude" },
+      { agentId: "a_drafter", name: "Drafter", agent: "claude" },
       { agentId: "a_remote", name: "Remote", agent: "claude", remote: true },
       { agentId: "a_other", name: "Other", agent: "codex" },
     ] }) } });
@@ -410,15 +410,15 @@ describe("Agent Account dropdown", () => {
     fake.finish("succeeded");
     await tick();
     expect(within(dialog).getAllByRole("checkbox")).toHaveLength(2);
-    expect((within(dialog).getByLabelText("triage") as HTMLInputElement).checked).toBe(true);
-    expect((within(dialog).getByLabelText("Orbit") as HTMLInputElement).checked).toBe(false);
-    fireEvent.click(within(dialog).getByLabelText("Orbit"));
+    expect((within(dialog).getByLabelText("tracker") as HTMLInputElement).checked).toBe(true);
+    expect((within(dialog).getByLabelText("Drafter") as HTMLInputElement).checked).toBe(false);
+    fireEvent.click(within(dialog).getByLabelText("Drafter"));
     expect(fake.calls("identity_attach_account")).toEqual([]);
     fireEvent.click(within(dialog).getByText("Use account"));
-    await within(dialog).findByText(/Couldn't switch Orbit/);
+    await within(dialog).findByText(/Couldn't switch Drafter/);
     fireEvent.click(within(dialog).getByText("Use account"));
     await waitFor(() => expect(screen.queryByTestId("nexus-signin-dialog")).toBeNull());
-    expect(fake.calls("identity_attach_account")).toEqual(["a_orbit", "a_tri", "a_orbit"].map(agentId =>
+    expect(fake.calls("identity_attach_account")).toEqual(["a_drafter", "a_tri", "a_drafter"].map(agentId =>
       ({ agentId, accountId: "acc_new", replace: true })));
   });
 

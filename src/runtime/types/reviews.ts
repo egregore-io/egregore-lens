@@ -172,7 +172,7 @@ export interface DesignRunRead {
   /** The revision a branch created. */
   created?: string | null;
   /**
-   * T-1743: derived at read time from a plain mock-up folder (no design-run.json). Its boards are the
+   * derived at read time from a plain mock-up folder (no design-run.json). Its boards are the
    * folder's own pages, approvals stay on each file, and nothing (branch, scope) writes to the folder.
    */
   derived?: boolean;

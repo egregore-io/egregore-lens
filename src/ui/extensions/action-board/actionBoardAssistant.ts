@@ -56,7 +56,7 @@ export async function createActionPatchesWithAssistant({
       text,
     });
   }
-  // Fenced to the visit it started on (Bravo 2026-11-24): after EVERY await,
+  // Fenced to the visit it started on: after EVERY await,
   // here and inside its helpers (the profile read, the session creation, a
   // refused send and its fallback, the result, the messages), nothing more is
   // sent or read once Lens switched runtime. The prompt carries no board
@@ -438,7 +438,7 @@ type CreateDoor = (
 /**
  * The assistant's tickets through the store's create door, one by one, all
  * to the VISIT current when the capture started (its door and runtime
- * installation; board split (a), Bravo 2026-11-24): it stops before any further
+ * installation; board split (a)): it stops before any further
  * write once Lens switched runtime, A to B to the same A included. An absent status is sent empty (the store
  * applies the project's own start column), an explicit one exactly as
  * written. A refusal or a switch rejects with CaptureIncompleteError, naming

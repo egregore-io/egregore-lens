@@ -103,7 +103,7 @@ export type SurfaceHeaderDescriptor = Readonly<{
     | Readonly<{ kind: "glyph"; id: SurfaceHeaderGlyphId }>
     | Readonly<{ kind: "avatar"; seed: string }>;
   status?: Readonly<{ tone: SurfaceHeaderStatusTone; label: string }>;
-  /** Optional tab-strip activity indicator kept live even while the tab is inactive/unmounted (T-1545). */
+  /** Optional tab-strip activity indicator kept live even while the tab is inactive/unmounted. */
   tabStatus?: Readonly<{ tone: SurfaceHeaderStatusTone; label: string }>;
 }>;
 

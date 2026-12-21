@@ -261,18 +261,18 @@ describe("dashboard decisions source", () => {
 
   it("never shows a replaced runtime's held answer under the rebuilt owner", async () => {
     const held = deferred<ActionDecisionsListResult>();
-    const onR1 = owner({ kind: "all" }, () => held.promise);
-    const stopR1 = subscribeDashboardDecisions(onR1, () => undefined);
-    stopR1();
-    const onR2 = owner({ kind: "all" }, async () => page([decision("D-2", "From R2")], 1));
+    const onFirst = owner({ kind: "all" }, () => held.promise);
+    const stopFirst = subscribeDashboardDecisions(onFirst, () => undefined);
+    stopFirst();
+    const onSecond = owner({ kind: "all" }, async () => page([decision("D-2", "From R2")], 1));
     const seen: string[][] = [];
-    subscribe(onR2, () => seen.push(refs(readDashboardDecisions(onR2))));
+    subscribe(onSecond, () => seen.push(refs(readDashboardDecisions(onSecond))));
     held.resolve(page([decision("D-1", "From R1")], 1));
     await flush();
-    expect(readDashboardDecisions(onR2)).toMatchObject({ state: "current", openTotal: 1 });
-    expect(refs(readDashboardDecisions(onR2))).toEqual(["D-2"]);
+    expect(readDashboardDecisions(onSecond)).toMatchObject({ state: "current", openTotal: 1 });
+    expect(refs(readDashboardDecisions(onSecond))).toEqual(["D-2"]);
     expect(seen.flat()).not.toContain("D-1");
-    expect(readDashboardDecisions(onR1)).toBeNull();
+    expect(readDashboardDecisions(onFirst)).toBeNull();
   });
 
   it("fails a first read with no rows or total, and keeps the last rows visibly stale after a success", async () => {

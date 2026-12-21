@@ -16,7 +16,7 @@ if (process.env.LENS_ELECTRON_USER_DATA_DIR) {
   app.setPath("sessionData", userDataDir);
 }
 
-// T-662: Bound V8 old-space headroom so Chromium triggers incremental/major GC
+// Bound V8 old-space headroom so Chromium triggers incremental/major GC
 // proactively instead of letting dead JS objects expand toward the 4 GiB default
 // ceiling before collecting. Overridable via LENS_RENDERER_MAX_OLD_SPACE_MB.
 if (app && app.commandLine && typeof app.commandLine.appendSwitch === "function") {
@@ -438,7 +438,7 @@ const browserGuestHost = createBrowserGuestHost({
   artifactRoots: {},
   electronSession: session,
 });
-// T-332: Lens serves mock-ups itself on a private session; installed once the app is ready.
+// Lens serves mock-ups itself on a private session; installed once the app is ready.
 let mockups = null;
 const mockupOwners = new Set();
 const mockupPicking = createMockupPicking({ randomNonce: () => require("node:crypto").randomBytes(16).toString("hex") });
@@ -504,7 +504,7 @@ const legacyChat =
   process.argv.includes("--legacy-chat") || process.env.LENS_LEGACY_CHAT === "1";
 
 // The one Lens app document a workbench window loads: the configured dev server URL in dev,
-// the packaged index.html otherwise. The terminal IPC pins the same entry (T-975 L1).
+// the packaged index.html otherwise. The terminal IPC pins the same entry (L1).
 const lensAppEntry = isDev
   ? { devUrl }
   : { packagedEntry: path.join(rootDir, "dist", "index.html") };
@@ -512,7 +512,7 @@ const lensAppEntry = isDev
 function loadAppWindow(win, windowId = null) {
   const params = new URLSearchParams();
   if (legacyChat) params.set("legacyChat", "1");
-  // T-1806: a pop-out loads the same app entry and learns which window it is.
+  // a pop-out loads the same app entry and learns which window it is.
   if (windowId) params.set("lensWindow", windowId);
   const search = params.toString() ? `?${params.toString()}` : "";
   if (lensAppEntry.devUrl) {
@@ -529,7 +529,7 @@ let quittingWorkbench = false;
 const workbenchWindows = new WeakSet();
 
 /** The one hardening every Lens workbench window gets: the main window and every pop-out
- * (T-1806) use exactly these preferences and this preload. */
+ * use exactly these preferences and this preload. */
 function workbenchWebPreferences() {
   return {
     preload: path.join(__dirname, "preload.cjs"),
@@ -553,8 +553,8 @@ function initialWindowBackgroundColor() {
 
 /**
  * Create and load a Lens workbench window: the main window (no `windowId`) or a pop-out
- * (`windowId`, T-1806). Both run through here, so a pop-out gets the same webPreferences,
- * preload, navigation, external-link, guest and permission guards, and the same T-975
+ * (`windowId`). Both run through here, so a pop-out gets the same webPreferences,
+ * preload, navigation, external-link, guest and permission guards, and the same
  * document tracking as the main window; it loads the same app entry (same CSP).
  */
 async function createWindow({ windowId = null, bounds = null, onCreated } = {}) {
@@ -578,7 +578,7 @@ async function createWindow({ windowId = null, bounds = null, onCreated } = {}) 
     getContents: () => webContents.getAllWebContents(),
     quitting: () => signalQuitRequested || quittingWorkbench,
   });
-  // Before the app entry loads, so its commit is witnessed for terminal admission (T-975 L1).
+  // Before the app entry loads, so its commit is witnessed for terminal admission (L1).
   terminalIpc.trackWindow(win.webContents);
 
   // Forward renderer console + load/crash diagnostics to the terminal so frontend
@@ -672,7 +672,7 @@ async function createWindow({ windowId = null, bounds = null, onCreated } = {}) 
   });
   // Web links that ask for a new window (Streamdown "Open link", _blank) open in the
   // system browser; the app never spawns a child window for them, and main-frame
-  // navigations away from the pinned app entry are refused (T-1101).
+  // navigations away from the pinned app entry are refused.
   installExternalLinkHandler(
     win,
     shell,
@@ -684,7 +684,7 @@ async function createWindow({ windowId = null, bounds = null, onCreated } = {}) 
     isKnownPartition: (partition) =>
       Boolean(mockups?.isPartition(partition)) || browserGuestHost.isKnownPartition(partition),
   });
-  // T-332: a mock-up's own scripts may run (MOCKUP_SCRIPTS); they get no alert/confirm/prompt.
+  // a mock-up's own scripts may run (MOCKUP_SCRIPTS); they get no alert/confirm/prompt.
   win.webContents.on("will-attach-webview", (_event, webPreferences, params) => {
     if (mockups?.isPartition(params?.partition)) hardenMockupWebviewPreferences(webPreferences);
   });
@@ -815,7 +815,7 @@ function assertWorkbenchMainFrame(event, what) {
   }
 }
 
-// T-332: register a mock-up with Lens's own host and get the address its <webview> loads. The
+// register a mock-up with Lens's own host and get the address its <webview> loads. The
 // address never leaves the pane; the person sees the file and its ticket.
 ipcMain.handle("lens:mockup-open", async (event, input) => {
   assertWorkbenchMainFrame(event, "open a mock-up");
@@ -840,7 +840,7 @@ ipcMain.handle("lens:mockup-open", async (event, input) => {
   return { token, url, partition: mockups.partitionName, scripts: mockups.host.scripts };
 });
 
-// T-332: arm a mock-up guest this window hosts. Reports come back as lens:mockup-report
+// arm a mock-up guest this window hosts. Reports come back as lens:mockup-report
 // {webContentsId, type: "size", width, height} and, while picking, {..., type: "pick", key, label, quote, rect}.
 ipcMain.handle("lens:mockup-pick", (event, input) => {
   assertWorkbenchMainFrame(event, "pick in a mock-up");
@@ -859,7 +859,7 @@ ipcMain.handle("lens:mockup-close", (event, token) => {
   if (typeof token === "string") mockups?.host.close(token, event.sender.id);
 });
 
-// T-1726: keep Electron window background aligned with resolved Lens Appearance.
+// keep Electron window background aligned with resolved Lens Appearance.
 ipcMain.handle("lens:set-window-appearance", async (event, input) => {
   assertWorkbenchMainFrame(event, "set window appearance");
   const bg = typeof input?.backgroundColor === "string" ? input.backgroundColor.trim() : "";
@@ -925,14 +925,14 @@ function detachBrowserGuestDestroyListener(key) {
 }
 
 // Local shells answer only the main frame of a Lens workbench window whose committed document
-// is the pinned Lens app entry (T-975 L1); createWindow tracks each window before loading it.
+// is the pinned Lens app entry (L1); createWindow tracks each window before loading it.
 const terminalIpc = createTerminalIpc({
   isWorkbench: (contents) => workbenchWindows.has(contents),
   appEntry: lensAppEntry,
 });
 terminalIpc.install(ipcMain);
 
-// T-1806: pop-outs are real OS windows; tabs (and a terminal tab's PTY) move between
+// pop-outs are real OS windows; tabs (and a terminal tab's PTY) move between
 // them. The pop-out list (ids, bounds, mirrored layouts) lives beside Chromium's own
 // state in userData; an older build never reads it.
 function popoutStorePath() {
@@ -986,7 +986,7 @@ ipcMain.handle("lens:browser-dispose-guest", (_event, input) => {
 });
 
 ipcMain.handle("lens:write-image-attachment", async (_event, input) => {
-  // T-1893: Persist chat image attachments in durable LENS_DATA_HOME/attachments
+  // Persist chat image attachments in durable LENS_DATA_HOME/attachments
   // instead of ephemeral /tmp so thumbnails survive reboots and tmpfiles sweeps.
   const dataHome = resolveLensDataHome();
   const baseDir = lensAttachmentsRoot();
@@ -1189,7 +1189,7 @@ app.whenReady().then(() => {
   });
   bridge.start();
   const createStartAt = Date.now();
-  // T-1875: Start creating and loading the main window immediately before requiring
+  // Start creating and loading the main window immediately before requiring
   // and booting mobileServer.cjs so synchronous module loading never delays first paint.
   void createWindow()
     .then((win) => {
@@ -1222,7 +1222,7 @@ app.whenReady().then(() => {
           // Best-effort boot telemetry; never block startup.
         }
       }
-      // T-1806: pop-outs of the last run come back one at a time, after the main window.
+      // pop-outs of the last run come back one at a time, after the main window.
       return osWindows.restore();
     })
     .catch((error) => console.error("Could not open Lens window", error));
@@ -1265,7 +1265,7 @@ app.on("activate", () => {
 });
 
 app.on("before-quit", () => {
-  // T-1806: quitting keeps every pop-out (and its tabs) for the next start.
+  // quitting keeps every pop-out (and its tabs) for the next start.
   quittingWorkbench = true;
   osWindows.beginQuit();
   stopAttachmentRetention();

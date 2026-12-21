@@ -75,7 +75,7 @@ export function ActionsWidget({
   // The checkbox carries the row's displayed intent. "Done" is resolved
   // against the ticket's loaded board BEFORE anything happens; with no
   // done-kind column the check refuses (the row stays as it was). The write
-  // goes through the one dispatch (board feature successor, Bravo 2026-11-24).
+  // goes through the one dispatch (board feature successor).
   // Why the last check was refused (no done-kind column, or the store's
   // refusal), said in the widget, only while that check's intent is current.
   const [refusal, setRefusal] = useState<string | null>(null);

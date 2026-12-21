@@ -1,4 +1,4 @@
-// T-969: the backend's typed proof that a send/inject was NOT admitted.
+// the backend's typed proof that a send/inject was NOT admitted.
 //
 // sessions/service.py raises SendNotAdmittedError before any turn or runtime
 // queue entry exists; the Python bridge maps that exception TYPE to the code

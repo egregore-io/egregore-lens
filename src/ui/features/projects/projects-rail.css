@@ -1,5 +1,5 @@
 /* Projects rail + create-project modal shard — component-owned styles and
-   rail variants under @layer lens-features without !important (T-1730). */
+   rail variants under @layer lens-features without !important. */
 
 @layer lens-features {
   /* --- Shared rail vocabulary ----------------------------------------- */
@@ -176,7 +176,7 @@
 
   /* Base-rail sections (Running · Pinned · Projects · Sessions): each body caps
      its height and scrolls internally, so a long Projects/Sessions list never
-     buries Running/Pinned (Owner). The outer ScrollArea handles the remainder;
+     buries Running/Pinned (Operator). The outer ScrollArea handles the remainder;
      empty sections stay short (max-height only caps, never reserves). */
   .lens-rail-section-body {
     max-height: 42vh;
@@ -191,7 +191,7 @@
     padding: var(--lens-space-2);
   }
 
-  /* --- Collapsible spine shell (Owner 2026-07-05) ------------------------ */
+  /* --- Collapsible spine shell ------------------------ */
 
   /* Root goes ROW: spine column + one domain panel. Overrides the column
      direction .lens-rail-root sets above (later rule, same specificity). */
@@ -217,7 +217,7 @@
     height: 34px;
   }
 
-  /* v23: "where you are" carries the accent — a wash plus a short bar on the
+  /* "where you are" carries the accent — a wash plus a short bar on the
      plate's inner edge. Nothing else in the rail uses the accent. */
   .lens-spine-btn[data-rail-active="true"] {
     background: var(--lens-accent-wash);
@@ -1062,7 +1062,7 @@
 
   /* ONE size for every session row — tree rows (SESSIONS list) were
      dropping to the xs button size while flat rows sat at sm, so the two
-     lists disagreed and both read too small (Owner). */
+     lists disagreed and both read too small (Operator). */
   .lens-rail-session-title {
     font-size: var(--lens-text-sm);
     line-height: 1.45;
@@ -1449,7 +1449,7 @@
   }
 
   /* Create Project modal surface & control variants (migrated from
-     src/app/styles/projects.css without !important, T-1730). */
+     src/app/styles/projects.css without !important). */
   .lens-create-project-modal {
     color: var(--lens-text-secondary);
   }
@@ -1667,7 +1667,7 @@
     border-radius: calc(var(--lens-radius-md) - 3px);
     padding: calc(var(--lens-space-1) / 2) var(--lens-space-2);
     color: var(--lens-text-muted);
-    font-size: var(--lens-text-xs); /* was 0.6875rem — unreadably small (Owner) */
+    font-size: var(--lens-text-xs); /* was 0.6875rem — unreadably small (Operator) */
     text-align: left;
     cursor: pointer;
   }
@@ -1788,7 +1788,7 @@
   }
 
   /* The sigil renders through a mask so --lens-rail-sigil-ink colors it —
-     the logo is theme property (Owner). Replaces the img + light-mode
+     the logo is theme property (Operator). Replaces the img + light-mode
      invert hack, which no token could reach. */
   .lens-rail-sigil-mark {
     display: block;
@@ -1822,7 +1822,7 @@
     color: var(--lens-rail-wordmark-ink);
   }
 
-  /* ALWAYS MONOCHROME (Owner ruling, 2026-07-09): the primary action is a
+  /* ALWAYS MONOCHROME (Operator ruling): the primary action is a
      white fill on dark themes / ink on light — bound to text-primary so it
      flips with the mode and NO theme accent ever colors it. Color carries
      identity and runtime state, never the primary chrome action. */
@@ -1832,7 +1832,7 @@
     justify-content: center;
     gap: var(--lens-space-2);
     height: 38px; /* lens-style-allow: wire-spec 2a metrics */
-    /* Darker grey than the strong ring (Owner: quieter chrome on Void). */
+    /* Darker grey than the strong ring (Operator: quieter chrome on Void). */
     border: 1px solid var(--lens-border-default);
     border-radius: var(--lens-radius-md);
     background: var(--lens-rail-primary-bg);
@@ -1841,7 +1841,7 @@
     cursor: pointer;
   }
 
-  /* Plain typographic + (Owner: no icon) — a touch larger than the label,
+  /* Plain typographic + (Operator: no icon) — a touch larger than the label,
      optically lowered to sit on the text baseline. */
   .lens-rail-newchat-plus {
     font-size: 16px; /* lens-style-allow: wire-spec 2a metrics */
@@ -1900,7 +1900,7 @@
     padding: 13px 14px; /* lens-style-allow: wire-spec 2a metrics */
     min-width: 0;
     border-radius: var(--lens-radius-lg);
-    /* Same darker grey as the New chat slab (Owner) — no tint in the ring. */
+    /* Same darker grey as the New chat slab (Operator) — no tint in the ring. */
     border: 1px solid var(--lens-border-default);
     /* Obsidian glass: a deep near-black pane with the tint as a thin wash
        over it, not a bright fill. */
@@ -1913,14 +1913,14 @@
       var(--lens-surface-inset);
     /* No blurred outer glow: under software raster (agent SwiftShader
        launches) the big blur re-rasterizes tile-by-tile and reads as a
-       creeping gradient "animation" on the card (Owner). Keep the paint
+       creeping gradient "animation" on the card (Operator). Keep the paint
        stack cheap: wash + sheen only. */
     cursor: pointer;
     text-align: start;
   }
 
-  /* Glassy sheen (Owner): a crisp top edge plus a shallow light falloff
-     hugging the top of the pane — NOT a full-card wash (v1 diagonal sweep
+  /* Glassy sheen (Operator): a crisp top edge plus a shallow light falloff
+     hugging the top of the pane — NOT a full-card wash (revision 1 diagonal sweep
      turned the whole card lavender under the tint). Neutral white, never
      the accent, so it stays glass on every theme. */
   .lens-rail-glass-sheen {
@@ -2093,7 +2093,7 @@
   .lens-home-rail-fleet-member svg { width: 1.125rem; height: 1.125rem; }
   .lens-home-rail-empty { min-height: 2rem; justify-items: start; padding-inline: var(--lens-space-2); font-size: var(--lens-text-micro); }
 
-  /* v27 B-007: .lens-tiled-rail IS the plate (plates.css supplies radius, rim,
+  /* B-007: .lens-tiled-rail IS the plate (plates.css supplies radius, rim,
      and stage gap); .lens-projects-rail fills it cleanly with no inner border. */
   .lens-projects-rail.lens-rail-root {
     margin: 0;
@@ -2118,13 +2118,13 @@
     flex: none;
   }
 
-  /* Accordion (Owner): an OPEN section sizes to its CONTENT (shrinking +
+  /* Accordion (Operator): an OPEN section sizes to its CONTENT (shrinking +
      scrolling internally when space runs out); a FOLDED one collapses to
      its header. Sections STACK — a folded header always sits directly
      under the section above it. The old `flex: 1 1 0` force-filled the
      open band, which shoved a folded SESSIONS header across a dead-space
      void to the rail's extreme bottom edge, under the status strip =
-     Owner's "fold sessions and it disappears" bug. */
+     Operator's "fold sessions and it disappears" bug. */
   .lens-rail-sections-pinned > [data-rail-band="projects"],
   .lens-rail-sections-pinned > [data-rail-band="sessions"] {
     display: flex;
@@ -2133,7 +2133,7 @@
     min-height: 0;
   }
 
-  /* Accordion sizing (Owner, v3): PROJECTS holds its full content height —
+  /* Accordion sizing (Operator, revision 3): PROJECTS holds its full content height —
      never shrink-squeezed by the (huge) sessions list — but caps at half
      the section area so runaway project trees can't bury SESSIONS.
      SESSIONS is the LAST band: it takes exactly the remaining space down
@@ -2193,7 +2193,7 @@
     z-index: 1;
     /* NO background mask: the old bg-secondary punch-out circle cut a hole
        through the row's hover/selected wash — invisible under Void (mask ==
-       rail color) but a glaring half-moon under derived palettes (Owner, One
+       rail color) but a glaring half-moon under derived palettes (Operator, One
        Dark). The solid state dot covers its bit of the 1px rule by itself. */
   }
 
@@ -2201,7 +2201,7 @@
     padding-left: 0; /* lens-style-allow: wire-spec column alignment — session dots share the project-dot column */
   }
 
-  /* --- v27 Merged single-column left rail (Iteration 5, B-007..B-070) ---- */
+  /* --- Merged single-column left rail (Iteration 5, B-007..B-070) ---- */
 
   .lens-rail-merged {
     flex: 1 1 auto;
@@ -2456,7 +2456,7 @@
     opacity: 1;
   }
 
-  /* Inline pin marker on session rows (v27 B-055) */
+  /* Inline pin marker on session rows (B-055) */
   .lens-rail-pin-mark {
     display: inline-flex;
     color: var(--lens-text-muted);
@@ -2492,7 +2492,7 @@
   }
   .lens-rail-linked-session:hover > .lens-rail-linked-unlink,
   .lens-rail-linked-unlink:focus-visible { opacity: 1; }
-  /* The provider's channels follow its agents in the bar (v27): their label
+  /* The provider's channels follow its agents in the bar: their label
      gets the same space above as every other bar label. */
   .lens-projects-rail .lens-rail-agents-channels .nx-project-section[aria-label="Linked channels"] > .nx-project-section-head {
     padding-top: var(--lens-space-4);

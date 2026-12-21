@@ -44,7 +44,7 @@ beforeEach(() => {
   latest.mockReset().mockImplementation(async target => target.threadId === task.threadId ? {
     status: "entries", replies: 1, entries: [{
       id: "comment-2", ref: "TH-42#2", number: 2, thread_id: task.threadId, kind: "note", body: "The report is ready to publish.",
-      source: "local_user", author: { type: "user", label: "Nimbus" }, created_at: Date.now(),
+      source: "local_user", author: { type: "user", label: "Navigator" }, created_at: Date.now(),
     }],
   } : { status: "empty" });
   open.mockReset().mockResolvedValue(true);
@@ -87,7 +87,7 @@ describe("discussion references as chips", () => {
     hover(chip);
     const card = await screen.findByRole("tooltip", {}, { timeout: 2000 });
     await within(card).findByText("The report is ready to publish.", {}, { timeout: 5000 });
-    expect(within(card).getByText("Nimbus")).toBeTruthy();
+    expect(within(card).getByText("Navigator")).toBeTruthy();
     const action = within(card).getByRole("button", { name: "Open discussion" });
     expect(action.textContent).toBe("");
     expect(within(card).getByRole("button", { name: "Expand" }).textContent).toBe("");
@@ -119,7 +119,7 @@ describe("discussion references as chips", () => {
       : { ref, kind: "task", task: { id: task.ownerId, ref: task.ownerRef, title: task.ownerTitle, egregoreProjectId: "project" } });
     const listEntries = vi.fn(async () => ({ thread_id: thread.id, before: null, entries: [
       { id: "entry-1", ref: "TH-42#1", number: 1, thread_id: thread.id, kind: "note", body: "Original note." },
-      { id: "entry-2", ref: "TH-42#2", number: 2, thread_id: thread.id, kind: "note", body: "Delivered earlier today.", source: "local_user", author: { type: "user", label: "Owner" }, created_at: Date.now() },
+      { id: "entry-2", ref: "TH-42#2", number: 2, thread_id: thread.id, kind: "note", body: "Delivered earlier today.", source: "local_user", author: { type: "user", label: "Host" }, created_at: Date.now() },
       { id: "entry-3", ref: "TH-42#3", number: 3, thread_id: thread.id, kind: "system", body: "Thread closed." },
     ] }));
     installLensRuntime(createTestRuntime({ projects: { lookupRef }, comments: { listEntries } } as never));
@@ -130,7 +130,7 @@ describe("discussion references as chips", () => {
     hover(chip);
     const card = await screen.findByRole("tooltip", {}, { timeout: 2000 });
     await within(card).findByText("Delivered earlier today.");
-    expect(within(card).getByText("Owner")).toBeTruthy();
+    expect(within(card).getByText("Host")).toBeTruthy();
     expect(card.textContent).toMatch(/Original note[\s\S]*Delivered earlier today\./);
     expect(card.textContent).not.toMatch(/Thread closed/);
     expect(within(card).getByText("1 reply")).toBeTruthy();

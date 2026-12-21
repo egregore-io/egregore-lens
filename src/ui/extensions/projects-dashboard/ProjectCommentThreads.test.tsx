@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// The project page's Threads tab replies in place (Owner 2026-11-25): a row
+// The project page's Threads tab replies in place: a row
 // expands to its task's (or decision's) discussion, the shared CommentThreads
 // panel, through the real comments port, runtime bindings and the fake
 // backend; the task reference stays a separate link to the task. The host's
@@ -123,7 +123,7 @@ describe("Threads tab: reply in place", () => {
   });
 
   it("uses the project operator only for placeholder local message headers", async () => {
-    host.operator = "Alpha";
+    host.operator = "Ace";
     const row = await threadOn(SHIP, "Ready?", 1);
     backend.comments.storeEntry(row.threadId, {
       body: "Earlier note", author: { type: "user", id: "user", label: "Lee" },
@@ -135,7 +135,7 @@ describe("Threads tab: reply in place", () => {
     fireEvent.click(toggle("T-113 Ship it"));
     const article = await screen.findByRole("article", { name: "Comment thread TH-1" });
     const authors = Array.from(article.querySelectorAll(".lens-comments-entry-head .lens-comments-author"));
-    expect(authors.map(author => author.textContent)).toEqual(["Alpha", "Lee", "Triage"]);
+    expect(authors.map(author => author.textContent)).toEqual(["Ace", "Lee", "Triage"]);
   });
 
   it("renders the Builder verification table and referenced follow-up when its Threads row is opened", async () => {
@@ -236,7 +236,7 @@ describe("Threads tab: reply in place", () => {
       project_id: "p1", kind: COORDINATOR.recipient.kind, source: COORDINATOR.recipient.source, target_id: COORDINATOR.recipient.targetId,
     });
     const send = vi.fn(async () => ({ status: "accepted" as const, providerId: "lens.nexus", messageId: "m_1" }));
-    // triage is the task's assignee (a_triage), so its owner: every comment goes to her (Owner 12-10).
+    // manager is the task's assignee (a_manager), so its owner: every comment goes to her.
     host.delivery = {
       targets: [COORDINATOR], projectManagerLinkId: null, ownerLinkId: COORDINATOR.linkId, unavailableReason: null, send,
     } satisfies CommentDelivery;
@@ -343,14 +343,14 @@ it("finds an earlier recorded mention across comment pages and ignores other pro
   for (const [thread, project] of [[ship, "p1"], [release, "p2"]] as const) {
     backend.comments.storeEntry(thread.threadId, {
       body: "Check the schedule",
-      metadata: { v: 1, mentions: [{ label: "Timber", recipient: {
-        kind: "nexus-agent", source: "gateway", project_id: project, target_id: "a_timber",
+      metadata: { v: 1, mentions: [{ label: "Tech", recipient: {
+        kind: "nexus-agent", source: "gateway", project_id: project, target_id: "a_tech",
       } }] },
     });
     for (let i = 0; i < 51; i++) backend.comments.storeEntry(thread.threadId, { body: "Later" });
   }
   render(<ProjectCommentThreads projectId="p1" rows={[ship, release]} unavailable={false}
-    initialSearch="timber" decisions={noDecisions()} onOpen={vi.fn()} />);
+    initialSearch="tech" decisions={noDecisions()} onOpen={vi.fn()} />);
   await waitFor(() => expect(screen.getAllByRole("listitem")).toHaveLength(1));
   expect(toggle("T-113 Ship it")).toBeTruthy();
 });

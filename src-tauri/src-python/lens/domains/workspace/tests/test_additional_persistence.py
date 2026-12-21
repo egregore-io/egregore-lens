@@ -41,7 +41,7 @@ def test_late_close_error_does_not_escape_after_publication(tmp_path,monkeypatch
         result=save(p,g)
     except OSError:
         result=None
-    # ORACLE CHANGED (Bravo, fifth review): the staging file is now closed before the
+    # ORACLE CHANGED (Reviewer, fifth review): the staging file is now closed before the
     # rename, so its close error is known first: discard, fail, zero renames.
     assert p.read_text()=="first"
     assert result is not None and (result.status, result.written)==("failed", False), result

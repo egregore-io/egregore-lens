@@ -42,7 +42,7 @@
       "valid": false
     },
     {
-      "name": "NEL blank",
+      "name": "MENTOR blank",
       "raw": "{\"modelId\":\"\",\"source\":\"native/source\",\"observedAt\":1}",
       "valid": false
     },
@@ -57,7 +57,7 @@
       "valid": true
     },
     {
-      "name": "NEL control source",
+      "name": "MENTOR control source",
       "raw": "{\"modelId\":\"native-model\",\"source\":\"nativesource\",\"observedAt\":1}",
       "valid": false
     },

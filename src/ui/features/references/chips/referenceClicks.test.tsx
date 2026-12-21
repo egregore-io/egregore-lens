@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Owner 2026-11-25: a ticket link clicked in a channel opened the ticket in a
+//: a ticket link clicked in a channel opened the ticket in a
 // SPLIT PANE at the bottom ("I don't want this behavior for any nexus link").
 // Clicking a reference never opens a bottom or side split: a ticket opens
 // over the window (the Action Board's pop-up), a decision its card in the
@@ -50,7 +50,7 @@ vi.mock("@/stores/workbench/navigation/NavigationProvider", async (original) => 
   ...(await original<object>()),
   useNavigationOptional: () => ({ to: (ref: unknown) => { calls.to.push(ref); } }),
 }));
-// A layout whose clicked pane is a channel in the right rail (Owner's case).
+// A layout whose clicked pane is a channel in the right rail (the case).
 const layout = vi.hoisted(() => ({
   state: {
     surfaces: { channel: { id: "channel", regionAffinity: "right", chatBinding: { resolverId: "nexus" } } },
@@ -85,8 +85,8 @@ vi.mock("@/stores/workbench/layout", async (original) => ({
 }));
 
 const noLayout = vi.hoisted(() => ({current:false}));
-const task = { id: "task-242", ref: "T-242", title: "Message refused", description: "", status: "in_review", assignee: { type: "profile", id: "nimbus" }, project: "Nexus", egregoreProjectId: "p1", updatedAt: 0 };
-const decided = { id: "dec-45", ref: "D-45", project_id: "p1", title: "Report inside the lane?", context: "", options: [{ key: "a", label: "Yes", description: "" }], recommended_key: "a", state: "decided", asked_by: { type: "agent", id: "t", label: "triage" }, answer: { option_label: "Yes", option_key: "a", text: null, note: "", by: { type: "user", id: "e", label: "Owner" } }, created_at: 0, decided_at: 0 };
+const task = { id: "task-242", ref: "T-242", title: "Message refused", description: "", status: "in_review", assignee: { type: "profile", id: "navigator" }, project: "Nexus", egregoreProjectId: "p1", updatedAt: 0 };
+const decided = { id: "dec-45", ref: "D-45", project_id: "p1", title: "Report inside the lane?", context: "", options: [{ key: "a", label: "Yes", description: "" }], recommended_key: "a", state: "decided", asked_by: { type: "agent", id: "t", label: "triage" }, answer: { option_label: "Yes", option_key: "a", text: null, note: "", by: { type: "user", id: "e", label: "Host" } }, created_at: 0, decided_at: 0 };
 const open = { ...decided, id: "dec-46", ref: "D-46", state: "open", answer: null, title: "Open one?" };
 const scopedOpened: unknown[] = [];
 const disposers: Array<() => void> = [];
@@ -136,7 +136,7 @@ beforeEach(() => {
   } as never));
   const id = "ab".repeat(16);
   for (const [kind, grammar, names] of [
-    ["t.nexus/agent", { type: "sigil-name", sigil: "@" }, { nimbus: "a_nimbus" }],
+    ["t.nexus/agent", { type: "sigil-name", sigil: "@" }, { navigator: "a_navigator" }],
     ["t.nexus/channel", { type: "sigil-name", sigil: "#" }, { Nexus: "g\n#Nexus" }],
     ["t.nexus/message", { type: "prefixed-hex", prefix: "m_" }, { [id]: `m_${id}` }],
   ] as const) {
@@ -148,8 +148,8 @@ beforeEach(() => {
         confirm: (token) => ({ target: token }),
         context: () => ({ where: "&Nexus", messages: [
           { from: "triage", text: "before it", when: 1 },
-          { from: "prism", text: "Official c41b7476 HELD", when: 2, focus: true },
-          { from: "nimbus", text: "after it", when: 3 },
+          { from: "peer", text: "Official c41b7476 HELD", when: 2, focus: true },
+          { from: "navigator", text: "after it", when: 3 },
         ] }),
       },
       open: (params) => { scopedOpened.push(params); return true; },
@@ -302,25 +302,25 @@ describe("a click never opens a split", () => {
   });
 
   it("a channel goes to the channel, an agent goes to its session, a file to Files: no overlay, no split", async () => {
-    render(<View text="in &Nexus ask @nimbus about /home/u/proj/app.ts" />);
+    render(<View text="in &Nexus ask @navigator about /home/u/proj/app.ts" />);
     await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
     fireEvent.click(chip("channel"));
     fireEvent.click(chip("file"));
     fireEvent.click(chip("agent"));
-    expect(scopedOpened).toEqual([{ target: "Nexus" }, { target: "nimbus" }]);
+    expect(scopedOpened).toEqual([{ target: "Nexus" }, { target: "navigator" }]);
     expect(calls.files).toEqual(["/home/u/proj/app.ts"]);
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(calls.layout).toEqual([]);
   });
 
   it("opens a named agent from its face in the enclosing scope; focus and hover show no peek, only its name", async () => {
-    render(<View text=""><PeekFor openOnClick person={{ name: "nimbus", role: "Wrote this comment" }}>
+    render(<View text=""><PeekFor openOnClick person={{ name: "navigator", role: "Wrote this comment" }}>
       <span>author face</span>
     </PeekFor></View>);
     fireEvent.click(screen.getByText("author face"));
-    expect(scopedOpened).toEqual([{ target: "nimbus" }]);
-    const trigger = screen.getByRole("button", { name: "Open nimbus’s lane" });
-    expect(trigger.getAttribute("title")).toBe("nimbus");
+    expect(scopedOpened).toEqual([{ target: "navigator" }]);
+    const trigger = screen.getByRole("button", { name: "Open navigator’s lane" });
+    expect(trigger.getAttribute("title")).toBe("navigator");
     act(() => trigger.focus());
     fireEvent.pointerEnter(trigger, { pointerType: "mouse" });
     fireEvent.pointerMove(trigger, { pointerType: "mouse" });
@@ -357,7 +357,7 @@ describe("the right-click menu, the same for every kind", () => {
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
     render(<View text="see !T-242" />);
     await waitFor(() => expect(chip("ticket").dataset.chipState).toBe("ready"));
-    // T-910 r2: "Open as tab in main" (Owner) follows the rail open.
+    // "Open as tab in main" (Operator) follows the rail open.
     expect(await menuOf(chip("ticket"))).toEqual(["Go to board", "Open in overlay", "Open in right rail", "Open as tab in main", "Copy link", "Copy id"]);
     pick("Go to board");
     await waitFor(() => expect(calls.to).toHaveLength(1));
@@ -384,7 +384,7 @@ describe("the right-click menu, the same for every kind", () => {
   });
 
   it("a decision, a channel, an agent, a message and a file each offer Go to source and their copies", async () => {
-    render(<View text={`D-45 &Nexus @nimbus ${MESSAGE} /home/u/proj/app.ts`} />);
+    render(<View text={`D-45 &Nexus @navigator ${MESSAGE} /home/u/proj/app.ts`} />);
     await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
     expect(await menuOf(chip("decision"))).toEqual(["Go to board", "Open in overlay", "Copy link", "Copy id"]);
     pick("Go to board");
@@ -399,7 +399,7 @@ describe("the right-click menu, the same for every kind", () => {
     expect(await menuOf(chip("link"))).toEqual(["Go to conversation", "Open in overlay", "Copy link", "Copy id"]);
     pick("Go to conversation");
     await settle();
-    expect(scopedOpened).toEqual([{ target: "Nexus" }, { target: "nimbus" }, { target: "ab".repeat(16) }]);
+    expect(scopedOpened).toEqual([{ target: "Nexus" }, { target: "navigator" }, { target: "ab".repeat(16) }]);
     expect(await menuOf(chip("file"))).toEqual(["Open file", "Copy link", "Copy path"]);
     pick("Open file");
     await waitFor(() => expect(calls.files).toEqual(["/home/u/proj/app.ts"]));
@@ -467,7 +467,7 @@ describe("hover peek card mockup fidelity", () => {
                 latestUpdate: {
                   id: "u1",
                   kind: "started",
-                  author: "vector",
+                  author: "verifier",
                   body: "Wired pop-out card and latest update row",
                   auto: false,
                   createdAt: Date.now() - 120_000,
@@ -491,7 +491,7 @@ describe("hover peek card mockup fidelity", () => {
                 latestUpdate: {
                   id: "u2",
                   kind: "shipped",
-                  author: "prism",
+                  author: "peer",
                   body: "Merged to main",
                   auto: false,
                   createdAt: Date.now() - 60_000,
@@ -517,7 +517,7 @@ describe("hover peek card mockup fidelity", () => {
     expect(dialog.querySelectorAll(".lens-peek-part ul li:not(.lens-peek-part-more)")).toHaveLength(4);
     expect(dialog.querySelector(".lens-peek-part-more")?.textContent).toBe("and 2 more");
     expect(dialog.querySelector(".lens-peek-latest .lens-upd-mark")).toBeTruthy();
-    expect(dialog.querySelector(".lens-peek-latest")?.textContent).toContain("vector");
+    expect(dialog.querySelector(".lens-peek-latest")?.textContent).toContain("verifier");
     expect(dialog.querySelector(".lens-peek-latest")?.textContent).toContain("Wired pop-out card");
 
     const writeText = vi.fn(async (_text: string) => undefined);
@@ -625,7 +625,7 @@ describe("hover peek card mockup fidelity", () => {
               "**Now (2026-11-30):** Reusing ticketBrief dated-heading parser",
               "**Left:**",
               "- Confirm dated Now renders in compact and expanded views",
-              "- Verify Bravo control passes",
+              "- Verify Bot control passes",
             ].join("\n"),
           },
         }),

@@ -129,4 +129,4 @@ migration.
 
 Projects/coding currently stores session identity inside project context. That
 violates this contract's sessionless scope law. The migration is tracked in
-`../superpowers/plans/2026-07-08-projects-sessionless-context-followup.md`.
+`../superpowers/plans/projects-sessionless-context-followup.md`.

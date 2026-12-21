@@ -49,7 +49,7 @@ describe("comments explanation popover placement", () => {
                 alias: "TH-1#1",
                 number: 1,
                 threadId: "t1",
-                author: { kind: "agent", label: "Prism", id: "prism" },
+                author: { kind: "agent", label: "Peer", id: "peer" },
                 provenance: "relay",
                 body: "Relayed",
                 createdAt: 1,

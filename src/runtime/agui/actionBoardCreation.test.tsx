@@ -27,7 +27,7 @@ vi.mock("@/ui/extensions/host", async (original) => {
     useOpenTaskTabOptional: () => openRail,
     useOpenTaskTabReplacing: () => openRail,
     useProjectCommentDelivery: () => ({ targets: [{ label: "Mara", recipient: { targetId: "a-42" } }] }),
-    // T-981 r3: owner names come from the read-only linked-targets hook (the same linked agent).
+    // owner names come from the read-only linked-targets hook (the same linked agent).
     useProjectLinkedTargets: () => ({ runtime: {}, loading: false, targets: [{ label: "Mara", recipient: { targetId: "a-42" } }] }),
   };
 });
@@ -54,7 +54,7 @@ beforeEach(() => {
   backend.table.set("parent", { ...EMPTY_DRAFT, id: "parent", ref: "T-4", title: "Parent",
     project: "One", egregoreProjectId: "p1", createdAt: 1, updatedAt: 1, labels: ["board"], assignee: { type: "user", id: "a-42" } });
 });
-// T-981 r2: the Owner picker stores a linked agent by its exact target id (Mara is a-42), the
+// the Owner picker stores a linked agent by its exact target id (Mara is a-42), the
 // comment owner's key; it is shown by name in the picker, the form and the task's owner chip.
 afterEach(async () => { cleanup(); await act(async () => undefined); delete window.lensElectron; });
 
@@ -220,7 +220,7 @@ it("creates an idea without ticket-only fields", async () => {
   openForm();
   fill("Type", "Idea");
   fill("Title", "Offline voice");
-  fill("Owner’s words", "Transcribe while offline");
+  fill("Operator’s words", "Transcribe while offline");
   expect(screen.queryByLabelText("Assignee")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Create item" }));
   await waitFor(() => expect(create).toHaveBeenCalledTimes(1));

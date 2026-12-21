@@ -106,7 +106,7 @@ async def apply_offer(backend, body: HookRuleRequest, *, always: bool):
                     rule = store.create_confirmed(viewer, offer.selector, offer.use, offer.option_id,
                                                   receipt.model_dump(by_alias=True, exclude_none=True), first_winner=True)
             answered_by = rule["id"] if rule else rule_id
-            # T-1170 B2: the asks ledger records which Lens rule answered.
+            # B2: the asks ledger records which Lens rule answered.
             note_settled = getattr(watches, "note_settled", None)
             if note_settled is not None:
                 note_settled(reply, gateway, receipt, approval_rule_id=answered_by, outcome="allow_once")
